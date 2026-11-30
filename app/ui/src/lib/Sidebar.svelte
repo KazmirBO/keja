@@ -5,7 +5,7 @@
   import Modal from './Modal.svelte';
   import { pieces, t, tn } from './i18n/index.svelte';
   import { notify, openHost, refresh, ui } from './store.svelte';
-  import { buildTree, descendantIds, edgeScrollSpeed, matches, type FolderNode } from './tree';
+  import { buildTree, compareText, descendantIds, edgeScrollSpeed, matches, type FolderNode } from './tree';
 
   let {
     onNewHost, onNewFolder, onEditHost, onDuplicateHost, onEditFolder, onExportFolder, onSettings, onSync, onLock,
@@ -100,7 +100,7 @@
   const hosts = $derived(ui.doc?.hosts ?? []);
   const tree = $derived(buildTree(folders, hosts));
   const filtering = $derived(query.trim().length > 0);
-  const favorites = $derived(hosts.filter((h) => h.favorite && matches(h, query)).sort((a, b) => a.name.localeCompare(b.name, 'pl')));
+  const favorites = $derived(hosts.filter((h) => h.favorite && matches(h, query)).sort((a, b) => compareText(a.name, b.name)));
 
   const subtreeHasMatch = (n: FolderNode): boolean =>
     n.hosts.some((h) => matches(h, query)) || n.folders.some(subtreeHasMatch);

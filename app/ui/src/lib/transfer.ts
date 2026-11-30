@@ -1,6 +1,7 @@
 // Eksport i import hostów: kategorie danych, teksty podsumowań i kontrole formularza.
 import type { FolderView, Id } from './api';
 import { t, tn } from './i18n/index.svelte';
+import { compareText } from './tree';
 
 export type PartId =
   | 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'login_command' | 'notes' | 'trusted_keys';
@@ -73,7 +74,7 @@ export function folderChoices(folders: FolderView[]): { id: Id; label: string }[
     }
     return names.join(' / ');
   };
-  return folders.map((f) => ({ id: f.id, label: path(f) })).sort((a, b) => a.label.localeCompare(b.label, 'pl'));
+  return folders.map((f) => ({ id: f.id, label: path(f) })).sort((a, b) => compareText(a.label, b.label));
 }
 
 /** Hasło pliku eksportu: co najmniej 8 znaków, dwa razy to samo. */
