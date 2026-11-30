@@ -39,6 +39,7 @@ export const shell = {
   'shell.sidebar.new_folder': 'New folder',
   'shell.sidebar.search': 'Search',
   'shell.sidebar.search_hosts': 'Search hosts',
+  'shell.sidebar.search_clear': 'Clear search',
   'shell.sidebar.no_hosts': 'No hosts.',
   'shell.sidebar.favorites': 'Favorites',
   'shell.sidebar.all': 'All',

@@ -2,6 +2,12 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## Niewydane
+
+### Zmiany
+
+- Pole wyszukiwania hostów ma przycisk czyszczenia (x), widoczny, gdy w polu jest tekst. Po wyczyszczeniu fokus zostaje w polu.
+
 ## 0.1.1-rc4 - 2026-11-30
 
 Wydanie wstępne, czwarty kandydat do wersji 0.1.1: pakiety są niepodpisane. Pierwsze wydanie pod nazwą Keja i pierwsze z pakietem deb, który da się zainstalować. Nowa nazwa, wybór języka i klucz sprzętowy nie były jeszcze sprawdzone w działającym programie; lista rzeczy do przejścia ręcznie jest w `TESTY-RECZNE.md`.
