@@ -2,6 +2,20 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.1-rc6 - 2026-11-30
+
+Wydanie wstępne, szósty kandydat do wersji 0.1.1: pakiety są niepodpisane. Dwie nowe funkcje ze zgłoszeń; nie były jeszcze sprawdzone w działającym programie.
+
+### Zmiany
+
+- Duplikowanie hosta (zgłoszenie #26): pozycja "Duplikuj" w menu hosta otwiera okno nowego hosta z jego danymi (nazwa z dopiskiem "(kopia)", adres, katalog, notatka, wszystkie ustawienia). Zapisane hasło i klucz SSH przechodzą do kopii, chyba że w oknie je zmienisz albo usuniesz. Kopia nie jest ulubiona.
+- Podgląd notatki hosta (zgłoszenie #27): host z notatką ma w drzewie ikonę notatki, a po chwili najechania myszą (albo od razu po przejściu na niego klawiaturą) obok wiersza pojawia się okienko z nazwą, adresem i treścią notatki.
+
+### Pakiety
+
+- `keja_0.1.1-rc6_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.1-rc6_amd64.deb` - pakiet dla Debiana i Ubuntu.
+
 ## 0.1.1-rc5 - 2026-11-30
 
 Wydanie wstępne, piąty kandydat do wersji 0.1.1: pakiety są niepodpisane. Drobne usprawnienia interfejsu ze zgłoszeń; nie były jeszcze sprawdzone w działającym programie.
