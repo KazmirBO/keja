@@ -18,7 +18,8 @@
   import Unlock from './lib/Unlock.svelte';
   import { allowedWithModal, binding, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
-  import { edgeScrollSpeed, plural } from './lib/tree';
+  import { edgeScrollSpeed } from './lib/tree';
+  import { pieces, t, tn } from './lib/i18n/index.svelte';
   import { answerCloseTabs, applyTheme, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, refreshSync, reportActivity, requestCloseTabs, ui } from './lib/store.svelte';
 
   type Dialog =
@@ -47,7 +48,7 @@
           if (url) void openLink(url);
         });
       } else {
-        notify('Link czeka na odblokowanie pliku.');
+        notify(t('shell.app.link_waiting'));
       }
     });
     // Backend pyta o zakończenie programu, gdy są otwarte sesje i włączono `confirm_quit`.
@@ -278,7 +279,7 @@
 />
 
 {#if ui.phase === 'loading'}
-  <div class="center muted">Ładowanie...</div>
+  <div class="center muted">{t('shell.app.loading')}</div>
 {:else if ui.phase !== 'unlocked'}
   <Unlock />
 {:else}
@@ -294,24 +295,24 @@
       onLock={lockVault}
     />
     <main>
-      <div class="tabs" role="tablist" aria-label="Sesje" tabindex="-1" bind:this={tabsEl} onwheel={tabsWheel}
+      <div class="tabs" role="tablist" aria-label={t('shell.app.sessions')} tabindex="-1" bind:this={tabsEl} onwheel={tabsWheel}
         ondragenter={tabsDragOver} ondragover={tabsDragOver} ondrop={tabDrop}>
-        {#each ui.tabs as t (t.id)}
-          <div class="tab" class:active={ui.activeTab === t.id} class:dragged={dragTab === t.id}
-            class:drop-before={dropMark?.id === t.id && !dropMark.after} class:drop-after={dropMark?.id === t.id && dropMark.after}
-            role="presentation" data-tab={t.id} draggable="true"
-            ondragstart={(e) => tabDragStart(e, t.id)} ondragend={tabDragEnd}
-            ondragenter={(e) => tabDragOver(e, t.id)} ondragover={(e) => tabDragOver(e, t.id)} ondrop={tabDrop}
-            oncontextmenu={(e) => openTabMenu(e, t.id)}>
-            <button role="tab" aria-selected={ui.activeTab === t.id} title={t.title} onclick={() => (ui.activeTab = t.id)}>
-              <span class="badge {t.protocol}">{t.protocol.toUpperCase()}</span> <span class="tab-title">{t.title}</span>
+        {#each ui.tabs as tb (tb.id)}
+          <div class="tab" class:active={ui.activeTab === tb.id} class:dragged={dragTab === tb.id}
+            class:drop-before={dropMark?.id === tb.id && !dropMark.after} class:drop-after={dropMark?.id === tb.id && dropMark.after}
+            role="presentation" data-tab={tb.id} draggable="true"
+            ondragstart={(e) => tabDragStart(e, tb.id)} ondragend={tabDragEnd}
+            ondragenter={(e) => tabDragOver(e, tb.id)} ondragover={(e) => tabDragOver(e, tb.id)} ondrop={tabDrop}
+            oncontextmenu={(e) => openTabMenu(e, tb.id)}>
+            <button role="tab" aria-selected={ui.activeTab === tb.id} title={tb.title} onclick={() => (ui.activeTab = tb.id)}>
+              <span class="badge {tb.protocol}">{tb.protocol.toUpperCase()}</span> <span class="tab-title">{tb.title}</span>
             </button>
-            <button class="icon-btn x" aria-label="Zamknij kartę {t.title}" onclick={() => requestCloseTabs([t.id])}><Icon name="close" size={14} /></button>
+            <button class="icon-btn x" aria-label={t('shell.app.close_tab_named', { title: tb.title })} onclick={() => requestCloseTabs([tb.id])}><Icon name="close" size={14} /></button>
           </div>
         {/each}
         <!-- Przycisk zostaje przy prawej krawędzi także wtedy, gdy pasek kart jest przewinięty. -->
         <div class="add">
-          <button class="icon-btn" aria-label="Szybkie łączenie" title="Szybkie łączenie" onclick={() => (dialog = { kind: 'quick' })}>
+          <button class="icon-btn" aria-label={t('shell.quick_connect')} title={t('shell.quick_connect')} onclick={() => (dialog = { kind: 'quick' })}>
             <Icon name="plus" />
           </button>
         </div>
@@ -330,17 +331,17 @@
           <div class="welcome muted">
             <Icon name="terminal" size={28} />
             {#if binding(ui.doc?.settings, 'quick_connect')}
-              <p>Kliknij dwukrotnie hosta w panelu albo naciśnij <kbd>{binding(ui.doc?.settings, 'quick_connect')}</kbd>, aby połączyć.</p>
+              <p>{#each pieces(t('shell.app.welcome_with_key')) as part}{#if part === '{key}'}<kbd>{binding(ui.doc?.settings, 'quick_connect')}</kbd>{:else}{part}{/if}{/each}</p>
             {:else}
-              <p>Kliknij dwukrotnie hosta w panelu, aby połączyć.</p>
+              <p>{t('shell.app.welcome')}</p>
             {/if}
           </div>
         {/if}
       </div>
       <div class="status mono muted">
-        <span>{ui.doc?.hosts.length ?? 0} {plural(ui.doc?.hosts.length ?? 0, 'host', 'hosty', 'hostów')}</span>
-        <span>Otwartych sesji: {ui.tabs.length}</span>
-        <button class="bell" aria-label="Powiadomienia ({ui.history.length})" title="Powiadomienia" onclick={() => (dialog = { kind: 'notices' })}>
+        <span>{tn('shell.app.hosts_count', ui.doc?.hosts.length ?? 0)}</span>
+        <span>{t('shell.app.open_sessions', { n: ui.tabs.length })}</span>
+        <button class="bell" aria-label={t('shell.app.notifications_count', { n: ui.history.length })} title={t('shell.notifications')} onclick={() => (dialog = { kind: 'notices' })}>
           <Icon name="bell" size={14} />
           {#if ui.history.length}<span>{ui.history.length}</span>{/if}
         </button>
@@ -360,34 +361,35 @@
     <QuickConnect onclose={() => (dialog = null)} onlink={openLink} />
   {:else if dialog?.kind === 'link'}
     {@const d = dialog}
-    <Modal title="Połączyć z {d.host.name}?" onclose={() => (dialog = null)} width={460}>
+    <Modal title={t('shell.app.link_title', { name: d.host.name })} onclose={() => (dialog = null)} width={460}>
       <p class="link-q">
-        Link wskazuje zapisany host <b>{d.host.name}</b> ({d.host.protocol.toUpperCase()}, <span class="mono">{d.target}</span>).
-        Połączenie użyje zapisanych ustawień tego hosta.
+        {#each pieces(t('shell.app.link_text', { protocol: d.host.protocol.toUpperCase() })) as part}
+          {#if part === '{host}'}<b>{d.host.name}</b>{:else if part === '{target}'}<span class="mono">{d.target}</span>{:else}{part}{/if}
+        {/each}
       </p>
       {#snippet footer()}
-        <button class="btn" type="button" onclick={() => (dialog = null)}>Anuluj</button>
-        <button class="btn primary" type="button" onclick={() => { openHost(d.host); dialog = null; }}>Połącz</button>
+        <button class="btn" type="button" onclick={() => (dialog = null)}>{t('common.cancel')}</button>
+        <button class="btn primary" type="button" onclick={() => { openHost(d.host); dialog = null; }}>{t('shell.connect')}</button>
       {/snippet}
     </Modal>
   {/if}
   {#if ui.closeConfirm}
     {@const c = ui.closeConfirm}
-    <Modal title={c.ids.length > 1 ? 'Zamknąć karty?' : 'Zamknąć kartę?'} onclose={() => answerCloseTabs(false)} width={460}>
-      <p class="link-q">{c.live === 1 && c.ids.length === 1 ? 'Sesja w tej karcie jest połączona i zostanie rozłączona.' : `Połączone sesje (${c.live}) zostaną rozłączone.`}</p>
+    <Modal title={c.ids.length > 1 ? t('shell.app.close_tabs_title_many') : t('shell.app.close_tabs_title_one')} onclose={() => answerCloseTabs(false)} width={460}>
+      <p class="link-q">{c.live === 1 && c.ids.length === 1 ? t('shell.app.close_tabs_one_live') : t('shell.app.close_tabs_many_live', { n: c.live })}</p>
       {#snippet footer()}
-        <button class="btn" type="button" onclick={() => answerCloseTabs(false)}>Anuluj</button>
-        <button class="btn primary" type="button" onclick={() => answerCloseTabs(true)}>Zamknij</button>
+        <button class="btn" type="button" onclick={() => answerCloseTabs(false)}>{t('common.cancel')}</button>
+        <button class="btn primary" type="button" onclick={() => answerCloseTabs(true)}>{t('common.close')}</button>
       {/snippet}
     </Modal>
   {/if}
   {#if ui.quitConfirm}
     {@const q = ui.quitConfirm}
-    <Modal title="Zakończyć program?" onclose={() => { ui.quitConfirm = null; void api.answerQuit(false); }} width={460}>
-      <p class="link-q">Otwarte sesje ({q.sessions}) zostaną rozłączone.</p>
+    <Modal title={t('shell.app.quit_title')} onclose={() => { ui.quitConfirm = null; void api.answerQuit(false); }} width={460}>
+      <p class="link-q">{t('shell.app.quit_text', { n: q.sessions })}</p>
       {#snippet footer()}
-        <button class="btn" type="button" onclick={() => { ui.quitConfirm = null; void api.answerQuit(false); }}>Anuluj</button>
-        <button class="btn primary" type="button" onclick={() => { ui.quitConfirm = null; void api.answerQuit(true); }}>Zakończ</button>
+        <button class="btn" type="button" onclick={() => { ui.quitConfirm = null; void api.answerQuit(false); }}>{t('common.cancel')}</button>
+        <button class="btn primary" type="button" onclick={() => { ui.quitConfirm = null; void api.answerQuit(true); }}>{t('shell.app.quit')}</button>
       {/snippet}
     </Modal>
   {/if}
@@ -404,15 +406,15 @@
 {#if tabMenu && menuTab}
   {@const tab = menuTab}
   <div class="menu" role="menu" style="left:{tabMenu.x}px; top:{tabMenu.y}px">
-    <button role="menuitem" onclick={() => reconnect(tab.id)}><Icon name="refresh" /> Połącz ponownie</button>
-    <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost)}><Icon name="copy" /> Duplikuj kartę</button>
+    <button role="menuitem" onclick={() => reconnect(tab.id)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
+    <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost)}><Icon name="copy" /> {t('shell.app.tab_duplicate')}</button>
     <hr />
-    <button role="menuitem" disabled={ui.tabs[0]?.id === tab.id} onclick={() => moveTab(tab.id, -1)}><Icon name="chevron-left" /> Przesuń w lewo</button>
-    <button role="menuitem" disabled={ui.tabs[ui.tabs.length - 1]?.id === tab.id} onclick={() => moveTab(tab.id, 1)}><Icon name="chevron-right" /> Przesuń w prawo</button>
+    <button role="menuitem" disabled={ui.tabs[0]?.id === tab.id} onclick={() => moveTab(tab.id, -1)}><Icon name="chevron-left" /> {t('shell.app.tab_move_left')}</button>
+    <button role="menuitem" disabled={ui.tabs[ui.tabs.length - 1]?.id === tab.id} onclick={() => moveTab(tab.id, 1)}><Icon name="chevron-right" /> {t('shell.app.tab_move_right')}</button>
     <hr />
-    <button role="menuitem" onclick={() => requestCloseTabs([tab.id])}><Icon name="close" /> Zamknij kartę</button>
-    <button role="menuitem" disabled={ui.tabs.length < 2} onclick={() => closeTabsExcept(tab.id)}><Icon name="close" /> Zamknij pozostałe</button>
-    <button role="menuitem" onclick={() => closeTabsExcept(null)}><Icon name="close" /> Zamknij wszystkie</button>
+    <button role="menuitem" onclick={() => requestCloseTabs([tab.id])}><Icon name="close" /> {t('shell.close_tab')}</button>
+    <button role="menuitem" disabled={ui.tabs.length < 2} onclick={() => closeTabsExcept(tab.id)}><Icon name="close" /> {t('shell.app.tab_close_others')}</button>
+    <button role="menuitem" onclick={() => closeTabsExcept(null)}><Icon name="close" /> {t('shell.app.tab_close_all')}</button>
   </div>
 {/if}
 

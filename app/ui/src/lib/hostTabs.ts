@@ -1,13 +1,15 @@
 import type { Protocol } from './api';
+import { t } from './i18n/index.svelte';
 
 export type HostTab = 'general' | 'login' | 'connection' | 'terminal' | 'redirects';
 
+// Etykiety jako gettery, żeby zmiana języka była widoczna bez ponownego ładowania modułu.
 export const TAB_LABELS: Record<HostTab, string> = {
-  general: 'Ogólne',
-  login: 'Logowanie',
-  connection: 'Połączenie',
-  terminal: 'Terminal',
-  redirects: 'Przekierowania',
+  get general() { return t('hosts.tab.general'); },
+  get login() { return t('hosts.tab.login'); },
+  get connection() { return t('hosts.tab.connection'); },
+  get terminal() { return t('hosts.tab.terminal'); },
+  get redirects() { return t('hosts.tab.redirects'); },
 };
 
 /** ssh: general, login, connection, terminal; rdp: general, login, connection, redirects; null (katalog): wszystkie. */

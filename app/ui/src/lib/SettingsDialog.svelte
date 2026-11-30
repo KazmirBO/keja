@@ -75,7 +75,7 @@
       if (oldPw || newPw || newPw2) {
         await api.changePassword(oldPw, newPw);
         oldPw = newPw = newPw2 = '';
-        notify('Hasło główne zostało zmienione.');
+        notify(t('settings.dialog.password_changed'));
       }
       await api.saveSettings($state.snapshot(settings));
       if (local && localLoaded) {
@@ -86,7 +86,7 @@
       }
       await refresh();
       applyTheme(settings);
-      notify('Zapisano ustawienia.');
+      notify(t('settings.dialog.saved'));
       onclose();
     } catch (err) {
       error = String(err);
@@ -96,14 +96,14 @@
   }
 </script>
 
-<Modal title="Ustawienia" {onclose} width={760} height={600} flush>
+<Modal title={t('settings.dialog.title')} {onclose} width={760} height={600} flush>
   <form id="settings-form" class="form-fill" novalidate onsubmit={save}>
-    <Tabs orientation="vertical" label="Kategorie ustawień" idPrefix="settings" {items} bind:selected {panel} />
+    <Tabs orientation="vertical" label={t('settings.dialog.categories')} idPrefix="settings" {items} bind:selected {panel} />
   </form>
   {#snippet footer()}
     {#if error}<div class="form-error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
-    <button class="btn" type="button" onclick={onclose}>Anuluj</button>
-    <button class="btn primary" type="submit" form="settings-form" disabled={busy}>Zapisz</button>
+    <button class="btn" type="button" onclick={onclose}>{t('common.cancel')}</button>
+    <button class="btn primary" type="submit" form="settings-form" disabled={busy}>{t('common.save')}</button>
   {/snippet}
 </Modal>
 
@@ -118,11 +118,11 @@
 {#snippet panel(id: string)}
   {#if id === 'appearance'}
     <div class="field">
-      <label for="s-theme">Motyw</label>
+      <label for="s-theme">{t('settings.appearance.theme')}</label>
       <select id="s-theme" bind:value={settings.theme}>
-        <option value="system">Zgodnie z systemem</option>
-        <option value="dark">Ciemny</option>
-        <option value="light">Jasny</option>
+        <option value="system">{t('settings.appearance.theme_system')}</option>
+        <option value="dark">{t('settings.appearance.theme_dark')}</option>
+        <option value="light">{t('settings.appearance.theme_light')}</option>
       </select>
     </div>
     <div class="field">
@@ -132,45 +132,45 @@
     </div>
   {:else if id === 'terminal'}
     <div class="field">
-      <label for="s-tfont">Krój czcionki</label>
+      <label for="s-tfont">{t('settings.terminal.font_family')}</label>
       <select id="s-tfont" bind:value={settings.terminal_font}>
-        <option value="bundled">JetBrains Mono (wbudowana)</option>
-        <option value="system">Systemowa o stałej szerokości</option>
+        <option value="bundled">{t('settings.terminal.font_bundled')}</option>
+        <option value="system">{t('settings.terminal.font_system')}</option>
       </select>
     </div>
     <div class="two">
       <div class="field">
-        <label for="s-font">Rozmiar czcionki (px)</label>
+        <label for="s-font">{t('settings.terminal.font_size')}</label>
         <input id="s-font" type="number" min="9" max="32" bind:value={settings.terminal_font_size} />
       </div>
       <div class="field">
-        <label for="s-scheme">Schemat</label>
+        <label for="s-scheme">{t('settings.terminal.scheme')}</label>
         <select id="s-scheme" bind:value={settings.terminal_scheme}>
           {#each Object.entries(SCHEMES) as [sid, name] (sid)}<option value={sid}>{name}</option>{/each}
         </select>
       </div>
     </div>
     <div class="field">
-      <label for="s-cursor">Kształt kursora</label>
+      <label for="s-cursor">{t('settings.terminal.cursor_shape')}</label>
       <select id="s-cursor" bind:value={settings.terminal_cursor}>
-        <option value="block">Blok</option>
-        <option value="bar">Kreska</option>
-        <option value="underline">Podkreślenie</option>
+        <option value="block">{t('settings.terminal.cursor_block')}</option>
+        <option value="bar">{t('settings.terminal.cursor_bar')}</option>
+        <option value="underline">{t('settings.terminal.cursor_underline')}</option>
       </select>
     </div>
-    <label class="check"><input type="checkbox" bind:checked={settings.terminal_cursor_blink} /><span>Migający kursor</span></label>
+    <label class="check"><input type="checkbox" bind:checked={settings.terminal_cursor_blink} /><span>{t('settings.terminal.cursor_blink')}</span></label>
     <div class="field">
-      <label for="s-scroll">Historia przewijania (wiersze)</label>
+      <label for="s-scroll">{t('settings.terminal.scrollback')}</label>
       <input id="s-scroll" type="number" min="0" max="100000" bind:value={settings.terminal_scrollback} />
-      <span class="hint muted">Każda karta trzyma tyle wierszy w pamięci.</span>
+      <span class="hint muted">{t('settings.terminal.scrollback_hint')}</span>
     </div>
-    <label class="check"><input type="checkbox" bind:checked={settings.terminal_copy_on_select} /><span>Kopiuj zaznaczony tekst do schowka</span></label>
+    <label class="check"><input type="checkbox" bind:checked={settings.terminal_copy_on_select} /><span>{t('settings.terminal.copy_on_select')}</span></label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.terminal_paste_right_click} />
-      <span>Wklejaj prawym przyciskiem myszy <span class="muted">(zamiast menu kontekstowego)</span></span>
+      <span>{t('settings.terminal.paste_right_click')} <span class="muted">{t('settings.terminal.paste_right_click_note')}</span></span>
     </label>
     <div class="field">
-      <label for="s-term">Domyślny typ terminala (TERM)</label>
+      <label for="s-term">{t('settings.terminal.term')}</label>
       <input id="s-term" type="text" class="mono" list="s-term-list" bind:value={settings.ssh_term} autocomplete="off" maxlength="64" placeholder="xterm-256color" />
       <datalist id="s-term-list">
         <option value="xterm-256color"></option>
@@ -180,66 +180,66 @@
         <option value="aixterm"></option>
         <option value="ansi"></option>
       </datalist>
-      <span class="hint muted">Używany, gdy host ani katalog nie ustawia własnego. Dotyczy nowych połączeń.</span>
+      <span class="hint muted">{t('settings.terminal.term_hint')}</span>
     </div>
-    <p class="form-note">Zmiany wyglądu terminala działają także w otwartych kartach. Rozmiar czcionki i schemat można też ustawić dla katalogu lub hosta.</p>
+    <p class="form-note">{t('settings.terminal.note')}</p>
   {:else if id === 'rdp'}
     <div class="field">
-      <label for="s-profile">Łącze RDP</label>
+      <label for="s-profile">{t('settings.rdp.profile')}</label>
       <select id="s-profile" bind:value={settings.rdp_profile}>
-        <option value="fast">Szybkie</option>
-        <option value="slow">Wolne</option>
+        <option value="fast">{t('settings.rdp.profile_fast')}</option>
+        <option value="slow">{t('settings.rdp.profile_slow')}</option>
       </select>
-      <span class="hint muted">Wolne wyłącza efekty pulpitu (tapetę, animacje, motywy) i wygładzanie czcionek, żeby serwer wysyłał mniej zmian obrazu. Profil można zmienić dla katalogu lub hosta.</span>
+      <span class="hint muted">{t('settings.rdp.profile_hint')}</span>
     </div>
     <div class="field">
-      <label for="s-keys">Przechwytywanie klawiszy w sesji RDP</label>
+      <label for="s-keys">{t('settings.rdp.keys')}</label>
       <select id="s-keys" bind:value={settings.rdp_keys}>
-        <option value="never">Nigdy</option>
-        <option value="fullscreen">Tylko na pełnym ekranie</option>
-        <option value="always">Zawsze, gdy sesja ma fokus</option>
+        <option value="never">{t('settings.rdp.keys_never')}</option>
+        <option value="fullscreen">{t('settings.rdp.keys_fullscreen')}</option>
+        <option value="always">{t('settings.rdp.keys_always')}</option>
       </select>
-      <span class="hint muted">Przechwycone klawisze, także skróty aplikacji, trafiają do zdalnego pulpitu. Skrót zwalniający: {binding(settings, 'release_keys')}.</span>
+      <span class="hint muted">{t('settings.rdp.keys_hint', { combo: binding(settings, 'release_keys') })}</span>
     </div>
     {#if local}
       <label class="check">
         <input type="checkbox" bind:checked={local.rdp_clipboard} />
-        <span>Udostępniaj schowek sesjom RDP <span class="muted">(tekst, HTML, obrazy i pliki, w obie strony)</span></span>
+        <span>{t('settings.rdp.clipboard')} <span class="muted">{t('settings.rdp.clipboard_note')}</span></span>
       </label>
     {/if}
   {:else if id === 'sessions'}
-    <label class="check"><input type="checkbox" bind:checked={settings.confirm_close_tab} /><span>Pytaj przed zamknięciem karty z połączoną sesją</span></label>
-    <label class="check"><input type="checkbox" bind:checked={settings.confirm_quit} /><span>Pytaj przed zamknięciem programu, gdy są otwarte sesje</span></label>
+    <label class="check"><input type="checkbox" bind:checked={settings.confirm_close_tab} /><span>{t('settings.sessions.confirm_close_tab')}</span></label>
+    <label class="check"><input type="checkbox" bind:checked={settings.confirm_quit} /><span>{t('settings.sessions.confirm_quit')}</span></label>
     <div class="field">
-      <label for="s-ka">Podtrzymywanie połączenia SSH (sekundy)</label>
+      <label for="s-ka">{t('settings.sessions.keepalive')}</label>
       <input id="s-ka" type="number" min="0" max="3600" bind:value={settings.ssh_keepalive_secs} />
-      <span class="hint muted">Co tyle sekund program wysyła serwerowi pusty komunikat, żeby zapora albo serwer nie zamknęły bezczynnego połączenia. 0 wyłącza. Dotyczy nowych połączeń.</span>
+      <span class="hint muted">{t('settings.sessions.keepalive_hint')}</span>
     </div>
     {#if local}
       <label class="check">
         <input type="checkbox" bind:checked={local.log_sessions} />
-        <span>Zapisuj wyjście sesji SSH do plików <span class="muted">(dziennik sesji, tylko ta maszyna)</span></span>
+        <span>{t('settings.sessions.log')} <span class="muted">{t('settings.sessions.log_note')}</span></span>
       </label>
       <p class="form-note mono">{local.logs_dir}</p>
     {/if}
   {:else if id === 'security'}
     <div class="field">
-      <label for="s-lock">Automatyczna blokada po bezczynności (minuty)</label>
+      <label for="s-lock">{t('settings.security.auto_lock')}</label>
       <input id="s-lock" type="number" min="0" max="1440" bind:value={settings.auto_lock_minutes} />
-      <span class="hint muted">Gdy przez tyle minut nie używasz klawiatury ani myszy w oknie programu (także w sesjach), plik z hostami zostaje zablokowany, a sesje rozłączone. 0 wyłącza.</span>
+      <span class="hint muted">{t('settings.security.auto_lock_hint')}</span>
     </div>
     {#if local}
       <div class="field">
-        <label for="s-bak">Liczba kopii zapasowych</label>
+        <label for="s-bak">{t('settings.security.backup_count')}</label>
         <input id="s-bak" type="number" min="1" max="20" bind:value={local.backup_count} />
-        <span class="hint muted">Kopie poprzednich wersji pliku z hostami na tej maszynie. Zmniejszenie liczby usuwa starsze kopie ponad limit.</span>
+        <span class="hint muted">{t('settings.security.backup_count_hint')}</span>
       </div>
     {/if}
-    <h3 class="section-title">Zmiana hasła głównego</h3>
-    <div class="field"><label for="s-old">Obecne hasło</label><input id="s-old" type="password" bind:value={oldPw} autocomplete="off" /></div>
-    <div class="field"><label for="s-new">Nowe hasło</label><input id="s-new" type="password" bind:value={newPw} autocomplete="off" /></div>
-    <div class="field"><label for="s-new2">Powtórz nowe hasło</label><input id="s-new2" type="password" bind:value={newPw2} autocomplete="off" /></div>
-    <p class="form-note">Zaufane klucze i certyfikaty: {ui.doc?.trusted_count ?? 0}.</p>
+    <h3 class="section-title">{t('settings.security.change_password')}</h3>
+    <div class="field"><label for="s-old">{t('settings.security.old_password')}</label><input id="s-old" type="password" bind:value={oldPw} autocomplete="off" /></div>
+    <div class="field"><label for="s-new">{t('settings.security.new_password')}</label><input id="s-new" type="password" bind:value={newPw} autocomplete="off" /></div>
+    <div class="field"><label for="s-new2">{t('settings.security.repeat_password')}</label><input id="s-new2" type="password" bind:value={newPw2} autocomplete="off" /></div>
+    <p class="form-note">{t('settings.security.trusted_count', { n: ui.doc?.trusted_count ?? 0 })}</p>
     <KeysPanel />
     <MfaPanel />
   {:else if id === 'sync'}
@@ -250,16 +250,16 @@
     <ShortcutsPanel bind:settings />
   {:else if id === 'tools'}
     <div class="tools">
-      <button type="button" class="btn compact" onclick={() => (tool = 'backups')}><Icon name="clock" size={14} /> Kopie zapasowe</button>
-      <button type="button" class="btn compact" onclick={() => (tool = 'diagnostics')}><Icon name="file-text" size={14} /> Dziennik diagnostyczny</button>
-      <button type="button" class="btn compact" onclick={() => (tool = 'about')}><Icon name="info" size={14} /> O programie</button>
+      <button type="button" class="btn compact" onclick={() => (tool = 'backups')}><Icon name="clock" size={14} /> {t('settings.tools.backups')}</button>
+      <button type="button" class="btn compact" onclick={() => (tool = 'diagnostics')}><Icon name="file-text" size={14} /> {t('settings.tools.diagnostics')}</button>
+      <button type="button" class="btn compact" onclick={() => (tool = 'about')}><Icon name="info" size={14} /> {t('settings.tools.about')}</button>
     </div>
     {#if local}
       <label class="check updates">
         <input type="checkbox" bind:checked={local.check_updates} />
-        <span>Sprawdzaj po uruchomieniu, czy jest nowa wersja <span class="muted">(program łączy się wtedy z api.github.com; tylko ta maszyna)</span></span>
+        <span>{t('settings.tools.check_updates')} <span class="muted">{t('settings.tools.check_updates_note')}</span></span>
       </label>
-      <p class="form-note">Program tylko informuje o nowym wydaniu i niczego sam nie pobiera. Zmiana obowiązuje po zapisaniu ustawień.</p>
+      <p class="form-note">{t('settings.tools.updates_note')}</p>
     {/if}
   {/if}
 {/snippet}

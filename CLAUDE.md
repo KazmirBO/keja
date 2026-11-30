@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Produkt
 
-Desktopowa aplikacja do sesji SSH i RDP z panelem bocznym w stylu mRemoteNG (katalogi, dziedziczenie ustawień). Linux (Gentoo) i Windows. Rust + Tauri 2, frontend Svelte 5 + xterm.js, interfejs po polsku. Program nazywa się Keja, polecenie to `keja` (do 0.1.1-rc3 robocze "Menedżer sesji" i `multiremotemanager`). Dawna nazwa zostaje celowo w identyfikatorze `dev.multiremotemanager.client` (katalog danych), znaczniku pliku `MRMV`, identyfikatorze kluczy `mrmv:` i zmiennej `MRM_RDP_WORKER`: ich zmiana odcięłaby istniejące dane albo zarejestrowane klucze. Licencja MIT OR Apache-2.0. Zakres jest wąski: tylko terminal SSH (bez SFTP, tuneli, podzielonych widoków, importu z mRemoteNG).
+Desktopowa aplikacja do sesji SSH i RDP z panelem bocznym w stylu mRemoteNG (katalogi, dziedziczenie ustawień). Linux (Gentoo) i Windows. Rust + Tauri 2, frontend Svelte 5 + xterm.js, interfejs po polsku (domyślnie) albo po angielsku. Program nazywa się Keja, polecenie to `keja` (do 0.1.1-rc3 robocze "Menedżer sesji" i `multiremotemanager`). Dawna nazwa zostaje celowo w identyfikatorze `dev.multiremotemanager.client` (katalog danych), znaczniku pliku `MRMV`, identyfikatorze kluczy `mrmv:` i zmiennej `MRM_RDP_WORKER`: ich zmiana odcięłaby istniejące dane albo zarejestrowane klucze. Licencja MIT OR Apache-2.0. Zakres jest wąski: tylko terminal SSH (bez SFTP, tuneli, podzielonych widoków, importu z mRemoteNG).
 
 Dokumenty źródłowe: `PROJECT.md` (ustalenia, wyniki prototypu RDP, stan prac, mapa ekran -> moduł) i `design/DESIGN.md` (tokeny wizualne). Plany robocze leżą poza repozytorium w `~/.claude/plans/`.
 
@@ -96,4 +96,4 @@ Reguły z `design/DESIGN.md`, które łatwo złamać: paleta monochromatyczna (z
 
 ## Konwencje
 
-Jedynym znakiem kreski w tekstach i kodzie jest łącznik `-`. Komunikaty dla użytkownika i komentarze są po polsku.
+Jedynym znakiem kreski w tekstach i kodzie jest łącznik `-`. Komentarze są po polsku. Stałe teksty interfejsu nie leżą w komponentach, tylko w słownikach `app/ui/src/lib/i18n` (`pl/<obszar>.ts` jako wzorzec i `en/<obszar>.ts`), a kod bierze je przez `t` i `tn` (liczba mnoga); nowy tekst trzeba dodać w obu językach, czego pilnują typ `Translation` i `i18n.test.ts`. Tekst w stałej modułu podaje getter, bo język może się zmienić w trakcie działania. Komunikaty backendu (błędy, pytania o zaufanie, dziennik diagnostyczny) są po polsku i nie przechodzą przez słowniki. Język interfejsu to ustawienie komputera (`config.json`, pole `language`), a nie pliku z hostami.

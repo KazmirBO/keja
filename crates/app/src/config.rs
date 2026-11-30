@@ -127,6 +127,7 @@ mod tests {
             log_sessions: true,
             backup_count: 12,
             check_updates: false,
+            language: "en".into(),
         };
         assert!(
             Config::default().rdp_clipboard,

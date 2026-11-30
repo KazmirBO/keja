@@ -45,6 +45,15 @@ function fill(text: string, params?: Params): string {
   return text.replace(/\{(\w+)\}/g, (whole, name: string) => (name in params ? String(params[name]) : whole));
 }
 
+/**
+ * Rozbija tekst na kawałki w miejscach znaczników `{nazwa}`, żeby szablon mógł w miejscu znacznika
+ * wstawić element (pogrubienie, klawisz) zamiast tekstu. Znacznik, którego nie podano w
+ * parametrach `t`, zostaje w tekście i trafia tu jako osobny kawałek.
+ */
+export function pieces(text: string): string[] {
+  return text.split(/(\{\w+\})/);
+}
+
 /** Tekst o podanym kluczu w bieżącym języku, z parametrami `{nazwa}` podstawionymi z `params`. */
 export function t(key: TextKey, params?: Params): string {
   const entry = dicts[current][key];
