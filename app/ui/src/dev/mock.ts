@@ -227,7 +227,7 @@ const handlers: Record<string, Handler> = {
     enrolling = true;
     return {
       secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
-      uri: 'otpauth://totp/Mened%C5%BCer%20sesji:plik%20z%20hostami?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Mened%C5%BCer%20sesji&algorithm=SHA1&digits=6&period=30',
+      uri: 'otpauth://totp/Keja:plik%20z%20hostami?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Keja&algorithm=SHA1&digits=6&period=30',
     };
   },
   totp_enable: ({ code }) => {

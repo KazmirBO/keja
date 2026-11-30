@@ -1,4 +1,4 @@
-# Menedżer sesji SSH i RDP - specyfikacja wizualna
+# Keja (menedżer sesji SSH i RDP) - specyfikacja wizualna
 
 Źródło: artefakt projektowy "Menedżer sesji SSH i RDP" (każda plansza to plik `.dc.html`). Ten dokument spisuje decyzje wizualne w jednym miejscu. Wartości są wyciągnięte z plansz, nie wymyślone osobno.
 
@@ -84,5 +84,5 @@ Ikona programu: `app-icon.svg` (jasne tło) i `app-icon-light.svg`. Ikony zasobn
 ## Uwagi
 
 - Dane na planszach (nazwy hostów, odciski, wersje, ścieżki) są przykładowe.
-- Nazwa programu "Menedżer sesji" i polecenie `multiremotemanager` są robocze.
+- Plansze pokazują roboczą nazwę "Menedżer sesji" i polecenie `multiremotemanager`; program nazywa się Keja, a polecenie to `keja`.
 - Plansze nie były sprawdzane w przeglądarce w czasie tworzenia.

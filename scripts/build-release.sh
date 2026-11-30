@@ -17,7 +17,7 @@ else
 fi
 
 mkdir -p crates/app/binaries
-cp "tools/rdp/target/$profile/rdp-worker$ext" "crates/app/binaries/multiremotemanager-rdp-worker-$triple$ext"
+cp "tools/rdp/target/$profile/rdp-worker$ext" "crates/app/binaries/keja-rdp-worker-$triple$ext"
 
 pnpm --dir app/ui install --frozen-lockfile
 pnpm --dir app/ui build

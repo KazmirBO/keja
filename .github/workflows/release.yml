@@ -47,7 +47,7 @@ jobs:
       - name: Budowa pakietu
         shell: bash
         run: bash scripts/build-release.sh --bundles ${{ matrix.bundle }}
-      # Nazwa produktu ma polskie znaki i spację; pliki wydania dostają nazwy ASCII.
+      # Pliki wydania dostają stałe nazwy z wersją, niezależne od nazw nadawanych przez Tauri.
       - name: Pliki wydania
         shell: bash
         run: |
@@ -55,8 +55,8 @@ jobs:
           test -n "$version"
           mkdir -p dist
           case "${{ matrix.bundle }}" in
-            deb) cp target/release/bundle/deb/*.deb "dist/multiremotemanager_${version}_amd64.deb" ;;
-            nsis) cp target/release/bundle/nsis/*.exe "dist/multiremotemanager_${version}_x64-setup.exe" ;;
+            deb) cp target/release/bundle/deb/*.deb "dist/keja_${version}_amd64.deb" ;;
+            nsis) cp target/release/bundle/nsis/*.exe "dist/keja_${version}_x64-setup.exe" ;;
           esac
           ls -l dist
       - uses: actions/upload-artifact@v4
@@ -99,6 +99,6 @@ jobs:
           ls -l dist
           gh release create "v$version" dist/* \
             --target "$GITHUB_SHA" \
-            --title "Menedżer sesji $version" \
+            --title "Keja $version" \
             --notes-file notes.md \
             "${flags[@]}"

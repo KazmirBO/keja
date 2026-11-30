@@ -32,7 +32,7 @@
 <Modal title="O programie" {onclose} width={440}>
   <div class="about">
     <div class="logo"><Icon name="terminal" size={28} /></div>
-    <h3>Menedżer sesji</h3>
+    <h3>Keja</h3>
     <p class="muted">Wersja {version}</p>
     {#if ui.update}
       <p class="update" role="status"><Icon name="info" size={14} /> Dostępna jest nowa wersja {ui.update}.</p>
