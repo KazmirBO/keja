@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte';
   import { openHost, ui } from './store.svelte';
   import { matches } from './tree';
+  import { t, tn } from './i18n/index.svelte';
   import type { HostView } from './api';
 
   let { onclose, onlink }: { onclose: () => void; onlink: (url: string) => void } = $props();
@@ -34,17 +35,17 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onmousedown={(e) => e.target === e.currentTarget && onclose()} onkeydown={key}>
-  <div class="box" role="dialog" aria-modal="true" aria-label="Szybkie łączenie">
+  <div class="box" role="dialog" aria-modal="true" aria-label={t('shell.quick_connect')}>
     <div class="search">
       <Icon name="search" size={16} />
-      <input bind:this={input} bind:value={query} type="text" placeholder="Szukaj hosta albo wklej link ssh:// lub rdp://" aria-label="Szukaj hosta" />
+      <input bind:this={input} bind:value={query} type="text" placeholder={t('shell.quick.placeholder')} aria-label={t('shell.quick.search_label')} />
     </div>
     <ul role="listbox">
       {#if isLink}
         <li role="option" aria-selected="true">
           <button class="sel" onclick={() => { onlink(query.trim()); onclose(); }}>
             <Icon name="link" size={16} />
-            <span class="name">Otwórz link</span>
+            <span class="name">{t('shell.quick.open_link')}</span>
             <span class="addr mono muted">{query.trim()}</span>
           </button>
         </li>
@@ -58,7 +59,7 @@
           </button>
         </li>
       {:else}
-        {#if !isLink}<li class="empty muted">Brak wyników.</li>{/if}
+        {#if !isLink}<li class="empty muted">{t('shell.quick.no_results')}</li>{/if}
       {/each}
     </ul>
   </div>

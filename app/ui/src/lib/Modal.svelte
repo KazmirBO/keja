@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { initialFocusIndex } from './focus';
+  import { t } from './i18n/index.svelte';
 
   let {
     title, onclose, children, footer, width = 520, dismissible = true, height, flush = false,
@@ -59,7 +60,7 @@
     <header>
       <h2>{title}</h2>
       {#if dismissible}
-        <button class="icon-btn" aria-label="Zamknij" onclick={onclose}><Icon name="close" /></button>
+        <button class="icon-btn" aria-label={t('common.close')} onclick={onclose}><Icon name="close" /></button>
       {/if}
     </header>
     <div class="body" class:flush>{@render children()}</div>

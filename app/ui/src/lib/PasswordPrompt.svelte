@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import { ui } from './store.svelte';
+  import { t, tn } from './i18n/index.svelte';
 
   let password = $state('');
   let show = $state(false);
@@ -25,22 +26,22 @@
 </script>
 
 {#if prompt}
-  <Modal title="Hasło dla {prompt.title}" onclose={cancel} width={460}>
+  <Modal title={t('shell.password.title', { subject: prompt.title })} onclose={cancel} width={460}>
     <form id="pw-prompt" onsubmit={submit}>
       <p class="muted reason">{prompt.reason}</p>
       <div class="field">
-        <label for="pp-pw">Hasło (tylko na tę sesję, nie jest zapisywane)</label>
+        <label for="pp-pw">{t('shell.password.label')}</label>
         <div class="row">
           <input id="pp-pw" type={show ? 'text' : 'password'} bind:value={password} autocomplete="off" />
-          <button type="button" class="icon-btn" aria-label={show ? 'Ukryj hasło' : 'Pokaż hasło'} onclick={() => (show = !show)}>
+          <button type="button" class="icon-btn" aria-label={show ? t('common.hide_password') : t('common.show_password')} onclick={() => (show = !show)}>
             <Icon name={show ? 'eye-off' : 'eye'} />
           </button>
         </div>
       </div>
     </form>
     {#snippet footer()}
-      <button class="btn" type="button" onclick={cancel}>Anuluj</button>
-      <button class="btn primary" type="submit" form="pw-prompt" disabled={!password}>Połącz</button>
+      <button class="btn" type="button" onclick={cancel}>{t('common.cancel')}</button>
+      <button class="btn primary" type="submit" form="pw-prompt" disabled={!password}>{t('shell.connect')}</button>
     {/snippet}
   </Modal>
 {/if}

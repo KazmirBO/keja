@@ -3,6 +3,7 @@
   import { api } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
+  import { language, t } from './i18n/index.svelte';
   import { notify } from './store.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -16,15 +17,15 @@
     const i = line.indexOf(' ');
     const secs = Number(line.slice(0, i));
     const text = line.slice(i + 1);
-    return `${Number.isFinite(secs) ? new Date(secs * 1000).toLocaleTimeString('pl-PL') : '--:--:--'}  ${text}`;
+    return `${Number.isFinite(secs) ? new Date(secs * 1000).toLocaleTimeString(language() === 'pl' ? 'pl-PL' : 'en-GB') : '--:--:--'}  ${text}`;
   }
   const text = $derived(lines.map(format).join('\n'));
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);
-      notify('Skopiowano dziennik.');
+      notify(t('shell.diag.copied'));
     } catch {
-      notify('Nie udało się skopiować.', true);
+      notify(t('shell.diag.copy_failed'), true);
     }
   }
   async function clear() {
@@ -33,15 +34,15 @@
   }
 </script>
 
-<Modal title="Dziennik diagnostyczny" {onclose} width={680}>
-  <p class="muted note"><Icon name="shield-check" size={14} /> Dziennik nie zawiera haseł ani kluczy: tylko zdarzenia (połączenia, błędy, synchronizacja). Żyje w pamięci do zamknięcia aplikacji.</p>
+<Modal title={t('shell.diag.title')} {onclose} width={680}>
+  <p class="muted note"><Icon name="shield-check" size={14} /> {t('shell.diag.note')}</p>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <pre class="mono log" tabindex="0" aria-label="Wpisy dziennika">{text || 'Brak wpisów.'}</pre>
+  <pre class="mono log" tabindex="0" aria-label={t('shell.diag.entries')}>{text || t('shell.diag.empty')}</pre>
   {#snippet footer()}
-    <button class="btn" onclick={load}><Icon name="refresh" /> Odśwież</button>
-    <button class="btn" onclick={copy} disabled={!lines.length}><Icon name="copy" /> Kopiuj</button>
-    <button class="btn" onclick={clear} disabled={!lines.length}><Icon name="trash" /> Wyczyść</button>
-    <button class="btn primary" onclick={onclose}>Zamknij</button>
+    <button class="btn" onclick={load}><Icon name="refresh" /> {t('shell.diag.refresh')}</button>
+    <button class="btn" onclick={copy} disabled={!lines.length}><Icon name="copy" /> {t('common.copy')}</button>
+    <button class="btn" onclick={clear} disabled={!lines.length}><Icon name="trash" /> {t('shell.clear')}</button>
+    <button class="btn primary" onclick={onclose}>{t('common.close')}</button>
   {/snippet}
 </Modal>
 

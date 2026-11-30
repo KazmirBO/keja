@@ -3,6 +3,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { connectRdp, rdpClipboardFocus, rdpClose, rdpGrabKeys, rdpSend, type Id, type RdpControl } from './api';
   import Icon from './Icon.svelte';
+  import { t } from './i18n/index.svelte';
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
   import { desktopSize } from './rdpSize';
   import { scancodeFor } from './scancodes';
@@ -212,7 +213,7 @@
         // Błąd wywołania (r === null) albo tryb wyłączony w międzyczasie: bez powiadomienia.
         if (!r || r.system || warnedSystem || gen !== grabGen || !grabbed) return;
         warnedSystem = true;
-        notify('Klawisze systemowe (Windows, Alt+Tab) zostają lokalne. Pozostałe skróty trafiają do zdalnego pulpitu.');
+        notify(t('shell.rdp.system_keys_local'));
       });
     } else {
       releaseAll();
@@ -308,15 +309,15 @@
             message = c.message;
           } else if (c.t === 'closed') {
             status = 'closed';
-            message = `Sesja zakończona: ${c.reason}`;
+            message = t('shell.session.ended', { reason: c.reason });
           }
         },
       ).catch(async (e) => {
         // RDP z NLA wymaga hasła: bez zapisanego pytamy na tę sesję.
         const reason = needsPassword(e);
         if (reason === null || password !== null) throw e;
-        const pw = await requestPassword(`hosta ${hostById(hostId)?.name ?? ''}`.trim(), reason, tabId);
-        if (pw === null || disposed) throw 'Anulowano łączenie.';
+        const pw = await requestPassword(t('shell.session.subject_host', { name: hostById(hostId)?.name ?? '' }).trim(), reason, tabId);
+        if (pw === null || disposed) throw t('shell.session.cancelled');
         return attempt(pw);
       });
 
@@ -356,7 +357,7 @@
       const reason = e.payload.reason ?? 'combo';
       if (reason === 'foreground') return;
       manual = false;
-      if (reason === 'hook_lost') notify('System przerwał przechwytywanie klawiszy. Włącz je ponownie przyciskiem na pasku sesji.');
+      if (reason === 'hook_lost') notify(t('shell.rdp.hook_lost'));
     });
 
     return () => {
@@ -390,7 +391,7 @@
     <canvas
       bind:this={canvas}
       tabindex="0"
-      aria-label="Zdalny pulpit"
+      aria-label={t('shell.rdp.desktop')}
       onmousemove={onMove}
       onpointerdown={(e) => canvas.setPointerCapture(e.pointerId)}
       onmousedown={(e) => onButton(e, true)}
@@ -418,7 +419,7 @@
       <div
         class="grip"
         aria-hidden="true"
-        title="Przeciągnij, aby przesunąć panel. Dwukrotne kliknięcie przywraca miejsce domyślne."
+        title={t('shell.rdp.grip')}
         onpointerdown={onGripDown}
         onpointermove={onGripMove}
         onpointerup={onGripUp}
@@ -428,15 +429,15 @@
           canvas.focus();
         }}
       ></div>
-      <button class="icon-btn" title={fullscreen ? 'Wyjdź z pełnego ekranu' : 'Pełny ekran'} aria-label={fullscreen ? 'Wyjdź z pełnego ekranu' : 'Pełny ekran'} onclick={toggleFullscreen}>
+      <button class="icon-btn" title={fullscreen ? t('shell.rdp.exit_fullscreen') : t('shell.rdp.fullscreen')} aria-label={fullscreen ? t('shell.rdp.exit_fullscreen') : t('shell.rdp.fullscreen')} onclick={toggleFullscreen}>
         <Icon name="fullscreen" size={18} />
       </button>
       <button
         class="icon-btn toggle"
         class:on={wanted}
         aria-pressed={wanted}
-        title={`Przechwytywanie klawiszy: ${wanted ? 'włączone' : 'wyłączone'}. Zwolnienie: ${releaseKey}`}
-        aria-label={`Przechwytywanie klawiszy (zwolnienie: ${releaseKey})`}
+        title={t(wanted ? 'shell.rdp.grab_on' : 'shell.rdp.grab_off', { key: releaseKey })}
+        aria-label={t('shell.rdp.grab_label', { key: releaseKey })}
         onclick={() => {
           manual = !wanted;
           canvas.focus();
@@ -444,7 +445,7 @@
       >
         <Icon name="keyboard" size={18} />
       </button>
-      <button class="icon-btn" title="Ctrl+Alt+Del" aria-label="Wyślij Ctrl+Alt+Del" onclick={() => send({ t: 'ctrl_alt_del' })}>
+      <button class="icon-btn" title="Ctrl+Alt+Del" aria-label={t('shell.rdp.send_cad')} onclick={() => send({ t: 'ctrl_alt_del' })}>
         <Icon name="ctrl-alt-del" size={18} />
       </button>
     </div>
@@ -453,13 +454,13 @@
       <div class="card">
         {#if status === 'connecting'}
           <Icon name="plug" size={28} />
-          <p>Łączenie...</p>
+          <p>{t('shell.session.connecting')}</p>
         {:else}
           <Icon name={status === 'error' ? 'alert' : 'link-off'} size={28} />
           <p>{message}</p>
           <div class="actions">
-            <button class="btn primary" onclick={() => reconnect(tabId)}><Icon name="refresh" /> Połącz ponownie</button>
-            <button class="btn" onclick={() => closeTab(tabId)}>Zamknij kartę</button>
+            <button class="btn primary" onclick={() => reconnect(tabId)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
+            <button class="btn" onclick={() => closeTab(tabId)}>{t('shell.close_tab')}</button>
           </div>
         {/if}
       </div>

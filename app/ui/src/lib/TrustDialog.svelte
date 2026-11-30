@@ -3,10 +3,12 @@
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import { notify } from './store.svelte';
+  import { pieces, t, tn } from './i18n/index.svelte';
 
   let { request, ondone }: { request: TrustRequest; ondone: () => void } = $props();
   const changed = $derived(request.previous !== null);
   const rdp = $derived(request.protocol === 'rdp');
+  const text = $derived(t(`shell.trust.text_${rdp ? 'rdp' : 'ssh'}_${changed ? 'changed' : 'new'}` as const));
 
   // Kolejne pytanie pojawia się w tym samym miejscu, więc przez chwilę po pokazaniu przyciski są
   // nieaktywne: podwójne kliknięcie w poprzednim oknie nie zatwierdzi klucza bez przeczytania odcisku.
@@ -30,26 +32,22 @@
   }
 </script>
 
-<Modal title={rdp ? (changed ? 'Certyfikat serwera się zmienił' : 'Nowy certyfikat serwera') : changed ? 'Klucz hosta się zmienił' : 'Nowy klucz hosta'} onclose={() => answer(false, false)} width={560}>
+<Modal title={rdp ? (changed ? t('shell.trust.title_rdp_changed') : t('shell.trust.title_rdp_new')) : changed ? t('shell.trust.title_ssh_changed') : t('shell.trust.title_ssh_new')} onclose={() => answer(false, false)} width={560}>
   <div class="head">
     <Icon name={changed ? 'alert' : 'shield'} size={28} />
     <p>
-      {#if changed}
-        {rdp ? 'Certyfikat' : 'Klucz hosta'} <b>{request.host}:{request.port}</b> różni się od zapamiętanego. Może to oznaczać podszywanie się pod serwer. Kontynuuj tylko, jeśli znasz przyczynę zmiany.
-      {:else}
-        Łączysz się z <b>{request.host}:{request.port}</b> po raz pierwszy. Porównaj odcisk {rdp ? 'certyfikatu' : 'klucza'} z tym, który podał administrator serwera. Hasło zostanie wysłane dopiero po Twojej zgodzie.
-      {/if}
+      {#each pieces(text) as part}{#if part === '{addr}'}<b>{request.host}:{request.port}</b>{:else}{part}{/if}{/each}
     </p>
   </div>
   <dl>
-    <dt>Algorytm</dt><dd class="mono">{request.algorithm}</dd>
-    <dt>Odcisk</dt><dd class="mono">{request.fingerprint}</dd>
-    {#if changed}<dt>Poprzedni</dt><dd class="mono">{request.previous}</dd>{/if}
+    <dt>{t('shell.trust.algorithm')}</dt><dd class="mono">{request.algorithm}</dd>
+    <dt>{t('shell.trust.fingerprint')}</dt><dd class="mono">{request.fingerprint}</dd>
+    {#if changed}<dt>{t('shell.trust.previous')}</dt><dd class="mono">{request.previous}</dd>{/if}
   </dl>
   {#snippet footer()}
-    <button class="btn" onclick={() => answer(false, false)}>Odrzuć</button>
-    <button class="btn" disabled={!ready} onclick={() => answer(true, false)}>Połącz jednorazowo</button>
-    <button class="btn primary" disabled={!ready} onclick={() => answer(true, true)}>{changed ? (rdp ? 'Zaufaj nowemu certyfikatowi' : 'Zaufaj nowemu kluczowi') : 'Zapamiętaj i połącz'}</button>
+    <button class="btn" onclick={() => answer(false, false)}>{t('shell.trust.reject')}</button>
+    <button class="btn" disabled={!ready} onclick={() => answer(true, false)}>{t('shell.trust.once')}</button>
+    <button class="btn primary" disabled={!ready} onclick={() => answer(true, true)}>{changed ? (rdp ? t('shell.trust.accept_new_cert') : t('shell.trust.accept_new_key')) : t('shell.trust.remember')}</button>
   {/snippet}
 </Modal>
 

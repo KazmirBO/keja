@@ -1,6 +1,6 @@
 // Różnice między wersją lokalną a plikiem z folderu synchronizacji: typy z backendu i teksty.
 import type { Id, Protocol, SyncStatus } from './api';
-import { plural } from './tree';
+import { t, tn } from './i18n/index.svelte';
 
 export type DiffSide = 'local_only' | 'remote_only' | 'changed';
 /** Kategoria pól, w której host albo katalog się różni; wartości backend nie ujawnia. */
@@ -30,27 +30,27 @@ export interface DocDiff {
 /** `readable: false` oznacza plik z innym hasłem głównym albo inną listą kluczy sprzętowych: nie da się go odczytać kluczem z pamięci. */
 export interface SyncDiff { readable: boolean; diff: DocDiff | null }
 
+// Gettery, żeby zmiana języka była widoczna bez ponownego ładowania modułu.
 const PART_LABELS: Record<FieldPart, string> = {
-  usernames: 'nazwa użytkownika albo domena',
-  passwords: 'hasło',
-  ssh_keys: 'klucz prywatny SSH',
-  key_paths: 'ścieżka pliku klucza',
-  options: 'opcje połączenia',
-  login_command: 'polecenie po zalogowaniu',
+  get usernames() { return t('data.diff.part_usernames'); },
+  get passwords() { return t('data.diff.part_passwords'); },
+  get ssh_keys() { return t('data.diff.part_ssh_keys'); },
+  get key_paths() { return t('data.diff.part_key_paths'); },
+  get options() { return t('data.diff.part_options'); },
+  get login_command() { return t('data.diff.part_login_command'); },
 };
 
-const place = (path: string) => path || 'najwyższy poziom';
-const sides = (what: string, local: string, remote: string) => `${what}: u Ciebie „${local}”, w folderze „${remote}”`;
+const place = (path: string) => path || t('data.diff.top_level');
 
 /** Jedna różnica słowami. Wartości mają tylko nazwa, adres, protokół i położenie. */
 export function changeText(c: DiffChange): string {
   switch (c.kind) {
-    case 'name': return sides('nazwa', c.local, c.remote);
-    case 'address': return sides('adres', c.local, c.remote);
-    case 'protocol': return sides('protokół', c.local.toUpperCase(), c.remote.toUpperCase());
-    case 'location': return sides('położenie', place(c.local), place(c.remote));
-    case 'favorite': return 'oznaczenie ulubionego';
-    case 'notes': return 'notatki';
+    case 'name': return t('data.diff.name', { local: c.local, remote: c.remote });
+    case 'address': return t('data.diff.address', { local: c.local, remote: c.remote });
+    case 'protocol': return t('data.diff.protocol', { local: c.local.toUpperCase(), remote: c.remote.toUpperCase() });
+    case 'location': return t('data.diff.location', { local: place(c.local), remote: place(c.remote) });
+    case 'favorite': return t('data.diff.favorite');
+    case 'notes': return t('data.diff.notes');
     case 'part': return PART_LABELS[c.part];
   }
 }
@@ -59,9 +59,9 @@ export interface DiffRow extends DiffItem { type: 'folder' | 'host' }
 export interface DiffGroup { side: DiffSide; title: string; rows: DiffRow[] }
 
 const TITLES: Record<DiffSide, string> = {
-  local_only: 'Tylko u Ciebie',
-  remote_only: 'Tylko w folderze',
-  changed: 'Różnią się',
+  get local_only() { return t('data.diff.title_local_only'); },
+  get remote_only() { return t('data.diff.title_remote_only'); },
+  get changed() { return t('data.diff.title_changed'); },
 };
 
 /** Pozycje pogrupowane według strony; w grupie najpierw katalogi, potem hosty. Puste grupy odpadają. */
@@ -78,12 +78,12 @@ export function diffGroups(d: DocDiff): DiffGroup[] {
 /** Różnice poza hostami i katalogami: ustawienia domyślne drzewa, zaufane klucze, ustawienia programu. */
 export function extraLines(d: DocDiff): string[] {
   const out: string[] = [];
-  if (d.defaults.length) out.push(`Ustawienia domyślne drzewa: ${d.defaults.map((p) => PART_LABELS[p]).join(', ')}.`);
+  if (d.defaults.length) out.push(t('data.diff.extra_defaults', { parts: d.defaults.map((p) => PART_LABELS[p]).join(', ') }));
   if (d.trusted_local_only || d.trusted_remote_only) {
-    out.push(`Zaufane klucze i certyfikaty: ${d.trusted_local_only} tylko u Ciebie, ${d.trusted_remote_only} tylko w folderze.`);
+    out.push(t('data.diff.extra_trusted', { local: d.trusted_local_only, remote: d.trusted_remote_only }));
   }
-  if (d.settings_differ) out.push('Ustawienia programu różnią się.');
-  if (d.mfa_differ) out.push('Różni się wymóg dodatkowego składnika przy otwieraniu pliku.');
+  if (d.settings_differ) out.push(t('data.diff.extra_settings'));
+  if (d.mfa_differ) out.push(t('data.diff.extra_mfa'));
   return out;
 }
 
@@ -94,18 +94,18 @@ export function diffIsEmpty(d: DocDiff): boolean {
 /** Liczba różniących się hostów i katalogów, do nagłówka listy. */
 export function diffCount(d: DocDiff): string {
   const h = d.hosts.length, f = d.folders.length;
-  return `${h} ${plural(h, 'host', 'hosty', 'hostów')} i ${f} ${plural(f, 'katalog', 'katalogi', 'katalogów')}`;
+  return t('data.diff.count', { hosts: tn('data.count.hosts', h), folders: tn('data.count.folders', f) });
 }
 
 /** Co synchronizacja zrobi z pokazanymi różnicami, zależnie od stanu. */
 export function diffIntro(status: SyncStatus | null): string {
   switch (status) {
     case 'zdalne_zmiany':
-      return 'Synchronizacja pobierze wersję z folderu: pozycje „tylko u Ciebie” znikną, „tylko w folderze” dojdą, a różniące się przyjmą stan z folderu.';
+      return t('data.diff.intro_remote');
     case 'lokalne_zmiany':
-      return 'Synchronizacja wyśle Twoją wersję do folderu: pozycje „tylko w folderze” znikną stamtąd, „tylko u Ciebie” dojdą, a różniące się przyjmą Twój stan.';
+      return t('data.diff.intro_local');
     case 'konflikt':
-      return 'Plik zmienił się po obu stronach. Zachowanie jednej wersji odrzuca różnice z drugiej; odrzucona wersja zostaje jako kopia konfliktu.';
+      return t('data.diff.intro_conflict');
     default:
       return '';
   }

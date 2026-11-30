@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Settings } from '../api';
   import Icon from '../Icon.svelte';
+  import { t } from '../i18n/index.svelte';
   import { ACTIONS, OFF, REQUIRED_ACTIONS, binding, comboFromEvent, findConflict, hasScancode, validCombo } from '../shortcuts';
 
   let { settings = $bindable() }: { settings: Settings } = $props();
@@ -20,16 +21,16 @@
     const combo = comboFromEvent(e);
     if (!combo) return; // sam modyfikator: czekamy na właściwy klawisz
     if (!validCombo(combo)) {
-      error = 'Skrót musi zawierać Ctrl, Alt albo Meta (albo być klawiszem funkcyjnym).';
+      error = t('settings.shortcuts.err_modifier');
       return;
     }
     if (capturing === 'release_keys' && !hasScancode(combo)) {
-      error = 'Tego klawisza nie da się użyć do zwolnienia klawiszy: zdalny pulpit nie ma dla niego kodu klawisza. Wybierz inny, np. klawisz funkcyjny F1-F12.';
+      error = t('settings.shortcuts.err_scancode');
       return;
     }
     const clash = findConflict(settings, capturing, combo);
     if (clash) {
-      error = `Skrót ${combo} jest już używany przez: ${label(clash)}.`;
+      error = t('settings.shortcuts.err_conflict', { combo, action: label(clash) });
       return;
     }
     settings.shortcuts[capturing] = combo;
@@ -52,18 +53,18 @@
 
 <svelte:window onkeydowncapture={capture} />
 
-<p class="muted note">Kliknij „Zmień” i naciśnij nową kombinację. Esc anuluje. Przypisany skrót działa także w sesjach, więc ta kombinacja przestaje docierać do zdalnej powłoki i pulpitu (poza trybem przechwytywania klawiszy RDP). Zmiany zapisuje przycisk Zapisz.</p>
+<p class="muted note">{t('settings.shortcuts.hint')}</p>
   <ul>
     {#each ACTIONS as a (a.id)}
       <li>
         <span>{a.label}</span>
         <span class="right">
-          <kbd class:capturing={capturing === a.id} class:none={capturing !== a.id && !binding(settings, a.id)}>{capturing === a.id ? 'Naciśnij skrót...' : binding(settings, a.id) || 'brak'}</kbd>
-          <button type="button" class="btn compact" onclick={() => { capturing = a.id; error = ''; }}>Zmień</button>
-          <button type="button" class="icon-btn" aria-label="Wyłącz skrót: {a.label}" title="Wyłącz skrót" disabled={REQUIRED_ACTIONS.has(a.id) || !binding(settings, a.id)} onclick={() => disable(a.id)}>
+          <kbd class:capturing={capturing === a.id} class:none={capturing !== a.id && !binding(settings, a.id)}>{capturing === a.id ? t('settings.shortcuts.capturing') : binding(settings, a.id) || t('settings.shortcuts.none')}</kbd>
+          <button type="button" class="btn compact" onclick={() => { capturing = a.id; error = ''; }}>{t('settings.shortcuts.change')}</button>
+          <button type="button" class="icon-btn" aria-label={t('settings.shortcuts.disable_aria', { name: a.label })} title={t('settings.shortcuts.disable_title')} disabled={REQUIRED_ACTIONS.has(a.id) || !binding(settings, a.id)} onclick={() => disable(a.id)}>
             <Icon name="close" size={14} />
           </button>
-          <button type="button" class="icon-btn" aria-label="Przywróć domyślny skrót: {a.label}" title={a.default ? `Przywróć domyślny (${a.default})` : 'Przywróć domyślny (brak)'} disabled={!settings.shortcuts[a.id]} onclick={() => reset(a.id)}>
+          <button type="button" class="icon-btn" aria-label={t('settings.shortcuts.reset_aria', { name: a.label })} title={a.default ? t('settings.shortcuts.reset_title', { combo: a.default }) : t('settings.shortcuts.reset_title_none')} disabled={!settings.shortcuts[a.id]} onclick={() => reset(a.id)}>
             <Icon name="refresh" size={14} />
           </button>
         </span>

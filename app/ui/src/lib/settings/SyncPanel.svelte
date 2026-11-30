@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type SyncStatus } from '../api';
   import Icon from '../Icon.svelte';
+  import { t } from '../i18n/index.svelte';
   import { onLocked, notify, refreshSync, ui } from '../store.svelte';
   import { changeText, diffCount, diffGroups, diffIntro, diffIsEmpty, extraLines, type SyncDiff } from '../syncDiff';
 
@@ -10,12 +11,13 @@
   let error = $state('');
   let busy = $state(false);
 
+  // Gettery, żeby tekst zależał od bieżącego języka w chwili użycia.
   const texts: Record<SyncStatus, string> = {
-    aktualny: 'Plik jest aktualny.',
-    brak_pliku: 'W folderze nie ma jeszcze pliku. Pierwsza synchronizacja wyśle lokalny plik.',
-    lokalne_zmiany: 'Lokalny plik ma zmiany do wysłania.',
-    zdalne_zmiany: 'W folderze jest nowsza wersja pliku. Pobranie zablokuje plik, odblokujesz go hasłem głównym.',
-    konflikt: 'Plik zmieniono po obu stronach. Wybierz, którą wersję zachować. Druga zostanie zapisana jako kopia konfliktu.',
+    get aktualny() { return t('data.sync.status_current'); },
+    get brak_pliku() { return t('data.sync.status_missing'); },
+    get lokalne_zmiany() { return t('data.sync.status_local'); },
+    get zdalne_zmiany() { return t('data.sync.status_remote'); },
+    get konflikt() { return t('data.sync.status_conflict'); },
   };
 
   // Różnice między wersją lokalną a plikiem z folderu; lista znika po każdej operacji, bo stan się zmienia.
@@ -59,25 +61,24 @@
     run(async () => {
       const r = await api.syncRun(keep);
       if (r.locked) {
-        notify('Pobrano zdalną wersję. Odblokuj plik hasłem głównym.');
+        notify(t('data.sync.downloaded'));
         onclose();
         onLocked();
       } else {
-        notify('Synchronizacja zakończona.');
+        notify(t('data.sync.done'));
       }
     });
 </script>
 
-  <p class="form-note">Działania w tej kategorii wykonują się od razu, przycisk Zapisz ich nie dotyczy.</p>
+  <p class="form-note">{t('data.panel.immediate_note')}</p>
   <p class="muted note">
-    Zaszyfrowany plik jest kopiowany do wskazanego folderu (np. zsynchronizowanego przez Syncthing, Nextcloud albo dysk sieciowy). Zawartość
-    pozostaje zaszyfrowana hasłem głównym.
+    {t('data.sync.intro')}
   </p>
   <div class="field">
-    <label for="sy-folder">Folder synchronizacji</label>
+    <label for="sy-folder">{t('data.sync.folder')}</label>
     <div class="row">
-      <input id="sy-folder" type="text" bind:value={folder} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void setFolder(); } }} placeholder="/ścieżka/do/folderu" class="mono" />
-      <button type="button" class="btn" onclick={setFolder} disabled={busy}>{folder.trim() ? 'Ustaw' : 'Wyłącz'}</button>
+      <input id="sy-folder" type="text" bind:value={folder} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void setFolder(); } }} placeholder={t('data.sync.folder_placeholder')} class="mono" />
+      <button type="button" class="btn" onclick={setFolder} disabled={busy}>{folder.trim() ? t('data.sync.set') : t('data.sync.disable')}</button>
     </div>
   </div>
 
@@ -89,22 +90,21 @@
     {#if canDiff}
       <div class="actions diff-toggle">
         <button type="button" class="btn" disabled={busy} aria-expanded={!!diff} onclick={toggleDiff}>
-          <Icon name={diff ? 'eye-off' : 'eye'} /> {diff ? 'Ukryj różnice' : 'Pokaż różnice'}
+          <Icon name={diff ? 'eye-off' : 'eye'} /> {diff ? t('data.sync.hide_diff') : t('data.sync.show_diff')}
         </button>
       </div>
     {/if}
     {#if diff && canDiff}
-      <section class="diff" aria-label="Różnice między wersją lokalną a plikiem z folderu">
+      <section class="diff" aria-label={t('data.sync.diff_label')}>
         {#if !diff.readable || !diff.diff}
           <p class="diff-note">
-            Plik w folderze ma inne hasło główne albo inną listę kluczy sprzętowych (zmieniono je na innym komputerze), więc nie
-            da się go porównać. Różnice zobaczysz dopiero po pobraniu i ponownym odblokowaniu.
+            {t('data.sync.diff_unreadable')}
           </p>
         {:else if diffIsEmpty(diff.diff)}
-          <p class="diff-note">Zawartość jest taka sama po obu stronach; pliki różnią się tylko zapisem.</p>
+          <p class="diff-note">{t('data.sync.diff_same')}</p>
         {:else}
           <p class="diff-note">{diffIntro(ui.sync.status)}</p>
-          {#if groups.length}<p class="diff-note">Różnice: {diffCount(diff.diff)}.</p>{/if}
+          {#if groups.length}<p class="diff-note">{t('data.sync.diff_count', { count: diffCount(diff.diff) })}</p>{/if}
           <div class="diff-list">
             {#each groups as g (g.side)}
               <h4>{g.title} ({g.rows.length})</h4>
@@ -119,7 +119,7 @@
                       {/if}
                       <span class="name">{r.name}</span>
                       {#if r.address}<span class="muted mono">{r.address}</span>{/if}
-                      <span class="muted where">{r.path || 'najwyższy poziom'}</span>
+                      <span class="muted where">{r.path || t('data.diff.top_level')}</span>
                     </div>
                     {#if r.changes.length}
                       <ul class="changes">
@@ -137,12 +137,12 @@
     {/if}
     {#if ui.sync.status === 'konflikt'}
       <div class="actions">
-        <button type="button" class="btn" disabled={busy} onclick={() => sync('local')}><Icon name="upload" /> Zachowaj lokalną</button>
-        <button type="button" class="btn" disabled={busy} onclick={() => sync('remote')}><Icon name="download" /> Zachowaj zdalną</button>
+        <button type="button" class="btn" disabled={busy} onclick={() => sync('local')}><Icon name="upload" /> {t('data.sync.keep_local')}</button>
+        <button type="button" class="btn" disabled={busy} onclick={() => sync('remote')}><Icon name="download" /> {t('data.sync.keep_remote')}</button>
       </div>
     {:else}
       <div class="actions">
-        <button type="button" class="btn primary" disabled={busy || !!ui.sync.error} onclick={() => sync()}><Icon name="sync" /> Synchronizuj teraz</button>
+        <button type="button" class="btn primary" disabled={busy || !!ui.sync.error} onclick={() => sync()}><Icon name="sync" /> {t('data.sync.sync_now')}</button>
       </div>
     {/if}
   {/if}

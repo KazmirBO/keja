@@ -1,5 +1,5 @@
 import { api, type DocView, type QuitRequest, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
-import { setLanguage } from './i18n/index.svelte';
+import { setLanguage, t } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { dropIndex, moveItem } from './tabOrder';
 import { checkForUpdate } from './updateCheck';
@@ -111,7 +111,7 @@ async function checkUpdates() {
     const found = await checkForUpdate(current);
     if (!found) return;
     ui.update = found;
-    notify(`Dostępna jest nowa wersja ${found} (masz ${current}). Szczegóły: Ustawienia, Narzędzia, O programie.`);
+    notify(t('shell.update.available', { version: found, current }));
   } catch {
     /* sprawdzanie wersji nie może przeszkadzać w pracy */
   }
