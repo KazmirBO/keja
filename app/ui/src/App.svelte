@@ -23,7 +23,7 @@
   import { answerCloseTabs, applyTheme, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, refreshSync, reportActivity, requestCloseTabs, ui } from './lib/store.svelte';
 
   type Dialog =
-    | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null }
+    | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
     | { kind: 'folder'; folder: FolderView | null; parent: Id | null }
     | { kind: 'settings'; category?: SettingsCategory; exportFolder?: Id }
     | { kind: 'notices' }
@@ -300,6 +300,7 @@
       onNewHost={(folder) => (dialog = { kind: 'host', host: null, folder })}
       onNewFolder={(parent) => (dialog = { kind: 'folder', folder: null, parent })}
       onEditHost={(host) => (dialog = { kind: 'host', host, folder: null })}
+      onDuplicateHost={(copy) => (dialog = { kind: 'host', host: null, folder: copy.folder, copy })}
       onEditFolder={(folder) => (dialog = { kind: 'folder', folder, parent: null })}
       onSettings={() => (dialog = { kind: 'settings' })}
       onSync={() => (dialog = { kind: 'settings', category: 'sync' })}
@@ -363,7 +364,7 @@
   </div>
 
   {#if dialog?.kind === 'host'}
-    <HostDialog host={dialog.host} defaultFolder={dialog.folder} prefill={dialog.prefill ?? null} onclose={() => (dialog = null)} />
+    <HostDialog host={dialog.host} copy={dialog.copy ?? null} defaultFolder={dialog.folder} prefill={dialog.prefill ?? null} onclose={() => (dialog = null)} />
   {:else if dialog?.kind === 'folder'}
     <FolderDialog folder={dialog.folder} defaultParent={dialog.parent} onclose={() => (dialog = null)} />
   {:else if dialog?.kind === 'settings'}

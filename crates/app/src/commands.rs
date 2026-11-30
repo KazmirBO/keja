@@ -382,7 +382,11 @@ pub async fn save_folder(state: State<'_, AppState>, input: FolderInput) -> Resu
 }
 
 #[tauri::command]
-pub async fn save_host(state: State<'_, AppState>, mut input: HostInput) -> Result<Id, String> {
+pub async fn save_host(state: State<'_, AppState>, input: HostInput) -> Result<Id, String> {
+    save_host_in(&state, input).await
+}
+
+pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Result<Id, String> {
     if input.name.trim().is_empty() || input.address.trim().is_empty() {
         return Err("Nazwa i adres hosta są wymagane.".into());
     }
@@ -405,6 +409,18 @@ pub async fn save_host(state: State<'_, AppState>, mut input: HostInput) -> Resu
     let id = state
         .mutate(|doc| {
             let before = doc.tree.clone();
+            // Kopia istniejącego hosta zaczyna od jego pól, więc zapisane hasło i klucz przechodzą,
+            // jeśli formularz ich nie zmienia (`FieldsIo::apply` zachowuje je z pól bazowych).
+            let copied = match (input.id, input.copy_from) {
+                (None, Some(src)) => Some(
+                    doc.tree
+                        .host(src)
+                        .ok_or("Nie ma hosta, z którego miała powstać kopia.")?
+                        .fields
+                        .clone(),
+                ),
+                _ => None,
+            };
             let id = match input.id {
                 Some(id) => {
                     doc.tree.host(id).ok_or("Nie ma takiego hosta")?;
@@ -431,7 +447,8 @@ pub async fn save_host(state: State<'_, AppState>, mut input: HostInput) -> Resu
             h.address = input.address.trim().to_owned();
             h.protocol = input.protocol;
             h.notes = input.notes;
-            h.fields = input.fields.apply(&h.fields, imported);
+            let base = copied.unwrap_or_else(|| h.fields.clone());
+            h.fields = input.fields.apply(&base, imported);
             // Bastion nie może prowadzić do cyklu ani zepsuć łańcuchów innych hostów (np. zmiana
             // protokołu bastionu na RDP).
             doc.tree.jump_chain(id).map_err(err)?;
@@ -439,7 +456,7 @@ pub async fn save_host(state: State<'_, AppState>, mut input: HostInput) -> Resu
             Ok(id)
         })
         .await?;
-    log_import(&state, logged, "hosta", &name);
+    log_import(state, logged, "hosta", &name);
     Ok(id)
 }
 
@@ -626,6 +643,116 @@ mod tests {
             ..Settings::default()
         };
         assert!(validate_settings(&unknown_scheme).is_err());
+    }
+
+    #[tokio::test]
+    async fn duplicated_host_keeps_secrets_unless_changed() {
+        use crate::dto::{FieldsIo, HostInput};
+        use crate::state::Unlocked;
+        use vault::{KdfParams, Vault};
+        let dir = std::env::temp_dir().join(format!("mrm-dup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        let doc = Document::default();
+        let vault = Vault::create(&path, "haslo-glowne", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(Unlocked { vault, doc });
+        let input = |copy_from: Option<Id>, fields: FieldsIo| HostInput {
+            id: None,
+            name: "kopia".into(),
+            address: "10.0.0.2".into(),
+            protocol: Protocol::Ssh,
+            folder: None,
+            notes: String::new(),
+            fields,
+            copy_from,
+        };
+        async fn password(state: &AppState, id: Id) -> Option<String> {
+            state
+                .read(|d| Ok(d.tree.host(id).unwrap().fields.password.clone()))
+                .await
+                .unwrap()
+        }
+        let src = save_host_in(
+            &state,
+            HostInput {
+                name: "zrodlo".into(),
+                address: "10.0.0.1".into(),
+                ..input(
+                    None,
+                    FieldsIo {
+                        username: Some("admin".into()),
+                        password: Some("tajne".into()),
+                        ..FieldsIo::default()
+                    },
+                )
+            },
+        )
+        .await
+        .unwrap();
+        // Formularz kopii nie zna hasła: przychodzi bez niego, a kopia je dostaje.
+        let copy = save_host_in(
+            &state,
+            input(
+                Some(src),
+                FieldsIo {
+                    username: Some("inny".into()),
+                    ..FieldsIo::default()
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert_ne!(copy, src);
+        assert_eq!(password(&state, copy).await.as_deref(), Some("tajne"));
+        state
+            .read(|d| {
+                let c = d.tree.host(copy).unwrap();
+                assert_eq!(c.fields.username.as_deref(), Some("inny"));
+                assert!(!c.favorite);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Usunięcie i podmiana hasła w formularzu kopii działają jak przy zwykłym zapisie.
+        let cleared = save_host_in(
+            &state,
+            input(
+                Some(src),
+                FieldsIo {
+                    clear_password: true,
+                    ..FieldsIo::default()
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(password(&state, cleared).await, None);
+        let replaced = save_host_in(
+            &state,
+            input(
+                Some(src),
+                FieldsIo {
+                    password: Some("nowe".into()),
+                    ..FieldsIo::default()
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(password(&state, replaced).await.as_deref(), Some("nowe"));
+        // Źródło bez zmian, nowy host bez kopii nie dostaje cudzego hasła, nieznane źródło to błąd.
+        assert_eq!(password(&state, src).await.as_deref(), Some("tajne"));
+        let plain = save_host_in(&state, input(None, FieldsIo::default()))
+            .await
+            .unwrap();
+        assert_eq!(password(&state, plain).await, None);
+        let e = save_host_in(&state, input(Some(Id::new_v4()), FieldsIo::default()))
+            .await
+            .unwrap_err();
+        assert!(e.contains("kopia"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
