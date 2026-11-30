@@ -9,25 +9,31 @@
   import { errorTab, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
 
   export interface Prefill { protocol: Protocol; address: string; port: number | null; username: string | null; domain: string | null }
-  let { host, defaultFolder = null, prefill = null, onclose }: {
-    host: HostView | null; defaultFolder?: Id | null; prefill?: Prefill | null; onclose: () => void;
+  let { host, copy = null, defaultFolder = null, prefill = null, onclose }: {
+    host: HostView | null;
+    /** Nowy host jako kopia istniejącego: formularz startuje z jego danych, a zapisane hasło
+     *  i klucz kopiuje backend (`copy_from`), bo interfejs nie zna ich treści. */
+    copy?: HostView | null;
+    defaultFolder?: Id | null; prefill?: Prefill | null; onclose: () => void;
   } = $props();
+  // svelte-ignore state_referenced_locally
+  const source = host ?? copy;
 
   // Dialog jest tworzony od nowa przy każdym otwarciu, więc wartości początkowe są zamierzone.
   // svelte-ignore state_referenced_locally
-  let name = $state(host?.name ?? prefill?.address ?? '');
+  let name = $state(host?.name ?? (copy ? t('hosts.host.copy_name', { name: copy.name }) : prefill?.address ?? ''));
   // svelte-ignore state_referenced_locally
-  let address = $state(host?.address ?? prefill?.address ?? '');
+  let address = $state(source?.address ?? prefill?.address ?? '');
   // svelte-ignore state_referenced_locally
-  let protocol = $state<Protocol>(host?.protocol ?? prefill?.protocol ?? 'ssh');
+  let protocol = $state<Protocol>(source?.protocol ?? prefill?.protocol ?? 'ssh');
   // svelte-ignore state_referenced_locally
-  let folder = $state<Id | null>(host ? host.folder : defaultFolder);
+  let folder = $state<Id | null>(source ? source.folder : defaultFolder);
   // svelte-ignore state_referenced_locally
-  let notes = $state(host?.notes ?? '');
+  let notes = $state(source?.notes ?? '');
   // svelte-ignore state_referenced_locally
   let fields = $state<FieldsIo>(
-    host
-      ? { ...host.fields, password: '', clear_password: false, ssh_key: '', ssh_key_passphrase: '', clear_ssh_key: false }
+    source
+      ? { ...source.fields, password: '', clear_password: false, ssh_key: '', ssh_key_passphrase: '', clear_ssh_key: false }
       : { ...emptyFields(), port: prefill?.port ?? null, username: prefill?.username ?? null, domain: prefill?.domain ?? null, password: '', ssh_key: '', ssh_key_passphrase: '', clear_ssh_key: false },
   );
   // svelte-ignore state_referenced_locally
@@ -66,7 +72,7 @@
     }
     busy = true;
     try {
-      await api.saveHost({ id: host?.id ?? null, name, address, protocol, folder, notes, fields });
+      await api.saveHost({ id: host?.id ?? null, name, address, protocol, folder, notes, fields, copy_from: host ? null : copy?.id ?? null });
       await refresh();
       onclose();
     } catch (err) {
@@ -85,13 +91,15 @@
   }
 </script>
 
-<Modal title={host ? t('hosts.host.title_edit') : prefill ? t('hosts.host.title_link') : t('hosts.host.title_new')} {onclose} width={600} height={620} flush>
+<Modal title={host ? t('hosts.host.title_edit') : copy ? t('hosts.host.title_copy') : prefill ? t('hosts.host.title_link') : t('hosts.host.title_new')} {onclose} width={600} height={620} flush>
   <form id="host-form" class="form-fill" novalidate onsubmit={save}>
     <Tabs label={t('hosts.host.tabs_label')} idPrefix="host" items={tabItems} bind:selected={tab}>
       {#snippet panel(id)}
         {#if id === 'general'}
           {#if prefill}
             <p class="muted link-note"><Icon name="link" size={14} /> {t('hosts.host.link_note')}</p>
+          {:else if copy && !host}
+            <p class="muted link-note"><Icon name="host" size={14} /> {t('hosts.host.copy_note', { name: copy.name })}</p>
           {/if}
           <div class="field">
             <label for="h-name">{t('common.name')}</label>
