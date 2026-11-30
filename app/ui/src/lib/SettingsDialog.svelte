@@ -7,6 +7,8 @@
   import BackupsDialog from './BackupsDialog.svelte';
   import DiagnosticsDialog from './DiagnosticsDialog.svelte';
   import AboutDialog from './AboutDialog.svelte';
+  import LanguageSelect from './LanguageSelect.svelte';
+  import { t } from './i18n/index.svelte';
   import SyncPanel from './settings/SyncPanel.svelte';
   import ShortcutsPanel from './settings/ShortcutsPanel.svelte';
   import TransferPanel from './settings/TransferPanel.svelte';
@@ -122,6 +124,11 @@
         <option value="dark">Ciemny</option>
         <option value="light">Jasny</option>
       </select>
+    </div>
+    <div class="field">
+      <label for="s-lang">{t('common.language')}</label>
+      <LanguageSelect id="s-lang" labelled />
+      <span class="hint muted">{t('settings.language_hint')}</span>
     </div>
   {:else if id === 'terminal'}
     <div class="field">

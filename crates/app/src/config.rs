@@ -24,6 +24,17 @@ pub struct Config {
     /// Interfejs po uruchomieniu pyta GitHuba o najnowsze wydanie. Domyślnie włączone.
     #[serde(default = "default_true")]
     pub check_updates: bool,
+    /// Język interfejsu na tej maszynie (`pl` albo `en`). Leży tutaj, a nie w zaszyfrowanym pliku,
+    /// bo ekran odblokowania musi go znać przed otwarciem pliku, a plik bywa wspólny dla kilku osób.
+    #[serde(default = "default_language")]
+    pub language: String,
+}
+
+/// Języki interfejsu, które zna program.
+pub const LANGUAGES: [&str; 2] = ["pl", "en"];
+
+fn default_language() -> String {
+    LANGUAGES[0].to_owned()
 }
 
 fn default_backup_count() -> usize {
@@ -43,6 +54,7 @@ impl Default for Config {
             log_sessions: false,
             backup_count: vault::DEFAULT_BACKUPS,
             check_updates: true,
+            language: default_language(),
         }
     }
 }
@@ -138,6 +150,10 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"log_sessions":true}"#).unwrap();
         assert_eq!(c.backup_count, 5);
         assert_eq!(c.backup_count, vault::DEFAULT_BACKUPS);
+        // Plik sprzed wyboru języka: interfejs zostaje po polsku.
+        assert_eq!(c.language, "pl");
+        let en: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+        assert_eq!(en.language, "en");
     }
 
     #[test]

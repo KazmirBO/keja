@@ -1,0 +1,20 @@
+// Teksty wspólne dla wielu ekranów po angielsku. Klucze jak w `pl/common.ts`.
+export const common = {
+  'common.cancel': 'Cancel',
+  'common.save': 'Save',
+  'common.close': 'Close',
+  'common.delete': 'Delete',
+  'common.add': 'Add',
+  'common.edit': 'Edit',
+  'common.copy': 'Copy',
+  'common.ok': 'OK',
+  'common.yes': 'Yes',
+  'common.no': 'No',
+  'common.back': 'Back',
+  'common.working': 'Working...',
+  'common.name': 'Name',
+  'common.password': 'Password',
+  'common.show_password': 'Show password',
+  'common.hide_password': 'Hide password',
+  'common.language': 'Language',
+};
