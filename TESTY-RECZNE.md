@@ -6,7 +6,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 
 - Przejdź listę na zainstalowanym pakiecie wydania, nie na budowie ze źródeł: sprawdzasz też instalator.
 - Przejdź ją na obu systemach. Punkt oznaczony tylko jednym systemem dotyczy tylko jego.
-- Pracuj na osobnym pliku z hostami, żeby nie ryzykować własnego. Na Linuksie: `env XDG_DATA_HOME=<pusty katalog> multiremotemanager`. Na Windows zrób przed testem kopię pliku z hostami; gdyby coś poszło źle, poprzednią wersję przywrócisz też w Ustawieniach (Narzędzia, Kopie zapasowe).
+- Pracuj na osobnym pliku z hostami, żeby nie ryzykować własnego. Na Linuksie: `env XDG_DATA_HOME=<pusty katalog> keja`. Na Windows zrób przed testem kopię pliku z hostami; gdyby coś poszło źle, poprzednią wersję przywrócisz też w Ustawieniach (Narzędzia, Kopie zapasowe).
 - Przy każdym punkcie zapisz wynik: działa, nie działa (z opisem) albo pominięte (z powodem). Punkt, który nie działa, to zgłoszenie.
 - Dopisek "Potwierdzone" mówi, kiedy punkt ostatnio przeszedł w prawdziwym programie. Punkt bez dopisku nie był jeszcze potwierdzony nigdy.
 - Nowa funkcja dopisuje tu swoje punkty w tym samym PR, w którym powstaje.
@@ -14,8 +14,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 ## Instalacja i start
 
 - [ ] Windows: instalator uruchamia się i instaluje program (SmartScreen ostrzega, bo pakiet jest niepodpisany). Potwierdzone: instalator 0.0.x.
-- [ ] Linux: pakiet deb instaluje się, program jest w menu i uruchamia się poleceniem `multiremotemanager`.
+- [ ] Linux: pakiet deb instaluje się (`sudo apt install ./keja_<wersja>_amd64.deb`), program jest w menu jako Keja i uruchamia się poleceniem `keja`.
 - [ ] Instalacja na starszą wersję zachowuje plik z hostami i ustawienia.
+- [ ] Przejście z "Menedżera sesji" na Keję: po instalacji Keja otwiera dotychczasowy plik z hostami i ma dotychczasowe ustawienia. Windows: stary "Menedżer sesji" odinstalowany ręcznie, bez zaznaczania usuwania danych programu.
 - [ ] Pierwsze uruchomienie: utworzenie pliku z hasłem głównym (za krótkie hasło jest odrzucane).
 - [ ] Drugie uruchomienie programu nie otwiera drugiego okna, tylko pokazuje pierwsze.
 - [ ] Ikona w zasobniku zmienia się zależnie od blokady i liczby otwartych sesji.

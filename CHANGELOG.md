@@ -2,6 +2,14 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## Niewydane
+
+### Zmiany
+
+- Program nazywa się teraz Keja (w mowie żeglarzy: nabrzeże, przy którym się cumuje), a polecenie to `keja`; dotąd były to robocze "Menedżer sesji" i `multiremotemanager`. Zmieniają się nazwa okna, ikony w zasobniku i wpisu w menu, plik wykonywalny, proces sesji RDP (`keja-rdp-worker`) oraz nazwy plików wydania (`keja_<wersja>_...`). Plik z hostami, kopie zapasowe i ustawienia zostają tam, gdzie były: katalog danych zachowuje dawny identyfikator. Format pliku i zarejestrowane klucze sprzętowe nie zmieniają się.
+- Przejście ze starszej wersji: na Windows Keja instaluje się obok "Menedżera sesji", więc starą wersję trzeba odinstalować ręcznie (bez zaznaczania usuwania danych programu). Nowe konta w aplikacji uwierzytelniającej (TOTP) dostają wystawcę "Keja"; istniejące działają dalej pod starą nazwą.
+- Naprawiony pakiet deb: dotychczasowe pakiety miały w nazwie pakietu znak spoza ASCII (`menedżer-sesji`), przez co `dpkg` odmawiał ich instalacji. Pakiet nazywa się teraz `keja`.
+
 ## 0.1.1-rc3 - 2026-11-27
 
 Wydanie wstępne, trzeci kandydat do wersji 0.1.1: pakiety są niepodpisane. Klucz sprzętowy nie był jeszcze sprawdzony z prawdziwym kluczem ani na Linuksie, ani na Windows (testy używają programowej atrapy klucza). Zanim włączysz go na właściwym pliku z hostami, przejdź punkty z `TESTY-RECZNE.md` na osobnym pliku testowym.

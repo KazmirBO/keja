@@ -81,7 +81,7 @@ fn main() -> anyhow::Result<()> {
         },
         bitmap: None,
         client_build: 0,
-        client_name: "multiremotemanager-probe".to_owned(),
+        client_name: "keja-probe".to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
         platform: MajorPlatformType::UNIX,
         enable_server_pointer: false,
@@ -144,7 +144,7 @@ fn hostname() -> String {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "multiremotemanager".to_owned())
+        .unwrap_or_else(|| "keja".to_owned())
 }
 
 fn connect(
