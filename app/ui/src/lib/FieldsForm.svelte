@@ -124,7 +124,9 @@
       <input bind:this={keyFile} type="file" hidden onchange={loadKeyFile} />
     </div>
     {#if keyError}<span class="error"><Icon name="alert" size={12} /> {keyError}</span>{/if}
-    {#if keyPassphraseNeeded}
+    <!-- Pole jest widoczne, gdy tylko klucz jest wpisany: hasło zaszyfrowanego klucza można podać
+         od razu, a nie dopiero po nieudanym zapisie. -->
+    {#if keyPassphraseNeeded || fields.ssh_key?.trim()}
       <label for="f-key-pass">{t('hosts.fields.key_passphrase')}</label>
       <input id="f-key-pass" type="password" bind:value={fields.ssh_key_passphrase} autocomplete="off" />
     {/if}

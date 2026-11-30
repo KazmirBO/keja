@@ -65,7 +65,7 @@ export const hosts = {
   'hosts.fields.key_placeholder_replace': 'Wklej nowy klucz, aby zastąpić zapisany.',
   'hosts.fields.key_placeholder_paste': 'Wklej klucz prywatny (OpenSSH, PEM, PKCS#8, PuTTY .ppk)',
   'hosts.fields.key_load_file': 'Wczytaj z pliku...',
-  'hosts.fields.key_passphrase': 'Hasło klucza (tylko do importu, nie jest zapisywane)',
+  'hosts.fields.key_passphrase': 'Hasło klucza, jeśli klucz jest zaszyfrowany (tylko do importu, nie jest zapisywane)',
   'hosts.fields.key_encrypted_note': 'Klucz jest odszyfrowywany przy zapisie i chroniony hasłem głównym pliku.',
   'hosts.fields.key_inherited': 'Klucz dziedziczony z „{from}”:',
   'hosts.fields.key_path': 'Plik klucza SSH',
