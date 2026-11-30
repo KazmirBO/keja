@@ -7,6 +7,9 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 ### Zmiany
 
 - Pole wyszukiwania hostów ma przycisk czyszczenia (x), widoczny, gdy w polu jest tekst. Po wyczyszczeniu fokus zostaje w polu.
+- Hasło klucza SSH można podać od razu (zgłoszenie #23): pole "Hasło klucza" w oknie hosta i katalogu jest widoczne, gdy tylko klucz jest wklejony albo wczytany z pliku, a nie dopiero po nieudanym zapisie.
+- Komunikat błędu zapisu w oknach hosta, katalogu i ustawień jest wyraźniejszy (zgłoszenie #23): ma ramkę, ikonę ostrzeżenia i większy, pogrubiony tekst, tak jak na ekranie odblokowania.
+- Kliknięcie karty środkowym przyciskiem myszy zamyka ją (zgłoszenie #24), z pytaniem o potwierdzenie, jeśli jest włączone w Ustawieniach.
 
 ## 0.1.1-rc4 - 2026-11-30
 
