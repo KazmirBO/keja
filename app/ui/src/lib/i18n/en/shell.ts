@@ -40,6 +40,8 @@ export const shell = {
   'shell.sidebar.search': 'Search',
   'shell.sidebar.search_hosts': 'Search hosts',
   'shell.sidebar.search_clear': 'Clear search',
+  'shell.sidebar.duplicate': 'Duplicate',
+  'shell.sidebar.has_note': 'Has a note',
   'shell.sidebar.no_hosts': 'No hosts.',
   'shell.sidebar.favorites': 'Favorites',
   'shell.sidebar.all': 'All',

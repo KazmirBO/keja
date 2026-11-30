@@ -5,14 +5,16 @@
   import Modal from './Modal.svelte';
   import { pieces, t, tn } from './i18n/index.svelte';
   import { notify, openHost, refresh, ui } from './store.svelte';
-  import { buildTree, descendantIds, edgeScrollSpeed, matches, type FolderNode } from './tree';
+  import { buildTree, compareText, descendantIds, edgeScrollSpeed, matches, type FolderNode } from './tree';
 
   let {
-    onNewHost, onNewFolder, onEditHost, onEditFolder, onExportFolder, onSettings, onSync, onLock,
+    onNewHost, onNewFolder, onEditHost, onDuplicateHost, onEditFolder, onExportFolder, onSettings, onSync, onLock,
   }: {
     onNewHost: (folder: Id | null) => void;
     onNewFolder: (parent: Id | null) => void;
     onEditHost: (h: HostView) => void;
+    /** Otwiera okno nowego hosta wypełnione danymi istniejącego. */
+    onDuplicateHost: (h: HostView) => void;
     onEditFolder: (f: FolderView) => void;
     onExportFolder: (folder: Id) => void;
     onSettings: () => void;
@@ -30,6 +32,27 @@
     searchInput?.focus();
   }
   let selected = $state<Sel>(null);
+
+  // Podgląd notatki hosta: małe okienko obok wiersza po chwili najechania myszą albo od razu
+  // po przejściu na wiersz klawiaturą. Znika przy wyjściu, przewijaniu, przeciąganiu i menu.
+  const PEEK_DELAY_MS = 450;
+  let peek = $state<{ host: HostView; x: number; y: number } | null>(null);
+  let peekTimer: ReturnType<typeof setTimeout> | undefined;
+  function showPeek(h: HostView, row: HTMLElement, delay: number) {
+    clearTimeout(peekTimer);
+    if (!h.notes.trim()) { peek = null; return; }
+    peekTimer = setTimeout(() => {
+      const r = row.getBoundingClientRect();
+      // Na prawo od wiersza; przy prawej krawędzi okna pod wierszem.
+      const right = r.right + 8 + 320 <= innerWidth;
+      peek = { host: h, x: right ? r.right + 8 : Math.max(8, r.left), y: right ? r.top : r.bottom + 4 };
+    }, delay);
+  }
+  function hidePeek() {
+    clearTimeout(peekTimer);
+    peek = null;
+  }
+  $effect(() => () => clearTimeout(peekTimer));
   let menu = $state<{ x: number; y: number; target: Sel } | null>(null);
   let confirm = $state<{ kind: 'host' | 'folder'; id: Id; name: string; count: number } | null>(null);
   let dropTarget = $state<Id | 'root' | null>(null);
@@ -77,7 +100,7 @@
   const hosts = $derived(ui.doc?.hosts ?? []);
   const tree = $derived(buildTree(folders, hosts));
   const filtering = $derived(query.trim().length > 0);
-  const favorites = $derived(hosts.filter((h) => h.favorite && matches(h, query)).sort((a, b) => a.name.localeCompare(b.name, 'pl')));
+  const favorites = $derived(hosts.filter((h) => h.favorite && matches(h, query)).sort((a, b) => compareText(a.name, b.name)));
 
   const subtreeHasMatch = (n: FolderNode): boolean =>
     n.hosts.some((h) => matches(h, query)) || n.folders.some(subtreeHasMatch);
@@ -209,16 +232,20 @@
   <div
     class="row" data-host={h.id} class:sel={selected?.kind === 'host' && selected.id === h.id}
     role="treeitem" aria-selected={selected?.kind === 'host' && selected.id === h.id} tabindex="0"
-    style="padding-left:{8 + depth * 16}px" title="{h.name} ({h.address})"
-    draggable="true" ondragstart={(e) => dragStart(e, 'host', h.id)} ondragend={dragEnd}
+    style="padding-left:{8 + depth * 16}px" title={h.notes.trim() ? undefined : `${h.name} (${h.address})`}
+    aria-describedby={peek?.host.id === h.id ? 'host-peek' : undefined}
+    onmouseenter={(e) => showPeek(h, e.currentTarget, PEEK_DELAY_MS)} onmouseleave={hidePeek}
+    onfocus={(e) => e.currentTarget.matches(':focus-visible') && showPeek(h, e.currentTarget, 0)} onblur={hidePeek}
+    draggable="true" ondragstart={(e) => { hidePeek(); dragStart(e, 'host', h.id); }} ondragend={dragEnd}
     ondragover={(e) => dragOver(e, h.folder ?? 'root')} ondragleave={() => (dropTarget = null)} ondrop={(e) => drop(e, h.folder ?? 'root')}
     onclick={() => (selected = { kind: 'host', id: h.id })} ondblclick={() => openHost(h)}
-    oncontextmenu={(e) => openMenu(e, { kind: 'host', id: h.id })}
+    oncontextmenu={(e) => { hidePeek(); openMenu(e, { kind: 'host', id: h.id }); }}
     onkeydown={(e) => rowKey(e, 'host', h.id, e.currentTarget)}
   >
     <span class="chev"></span>
     <span class="badge {h.protocol}">{h.protocol.toUpperCase()}</span>
     <span class="label name">{h.name}</span>
+    {#if h.notes.trim()}<span class="label star" aria-label={t('shell.sidebar.has_note')} role="img"><Icon name="file-text" size={12} /></span>{/if}
     {#if h.favorite}<span class="label star"><Icon name="star" size={12} /></span>{/if}
   </div>
 {/snippet}
@@ -271,6 +298,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="tree" class:drop={dropTarget === 'root'} role="tree" tabindex="-1" bind:this={treeEl}
+    onscroll={hidePeek}
     ondragovercapture={dragScroll}
     ondragover={(e) => dragOver(e, 'root')} ondragleave={() => (dropTarget = null)} ondrop={(e) => drop(e, 'root')}
     oncontextmenu={(e) => e.target === e.currentTarget && openMenu(e, null)}
@@ -311,11 +339,20 @@
   </div>
 </aside>
 
+{#if peek}
+  <div id="host-peek" class="peek" role="tooltip" style="left:{peek.x}px; top:{Math.min(peek.y, innerHeight - 220)}px">
+    <div class="peek-head"><span class="badge {peek.host.protocol}">{peek.host.protocol.toUpperCase()}</span> <b>{peek.host.name}</b></div>
+    <div class="peek-addr mono">{peek.host.address}</div>
+    <p class="peek-note">{peek.host.notes}</p>
+  </div>
+{/if}
+
 {#if menu}
   <div class="menu" role="menu" style="left:{menu.x}px; top:{menu.y}px">
     {#if menuHost}
       <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name="terminal" /> {t('shell.connect')}</button>
       <button role="menuitem" onclick={() => onEditHost(menuHost)}><Icon name="pencil" /> {t('common.edit')}</button>
+      <button role="menuitem" onclick={() => onDuplicateHost(menuHost)}><Icon name="host" /> {t('shell.sidebar.duplicate')}</button>
       <button role="menuitem" onclick={() => run(() => api.setFavorite(menuHost.id, !menuHost.favorite))}>
         <Icon name="star" /> {menuHost.favorite ? t('shell.sidebar.remove_favorite') : t('shell.sidebar.add_favorite')}
       </button>
@@ -373,6 +410,12 @@
   .chev { width: 14px; display: inline-flex; flex-shrink: 0; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   .star { color: var(--text-muted); display: inline-flex; }
+  /* Podgląd notatki: jak menu (panel, obramowanie, cień), tylko do czytania; nie przechwytuje myszy. */
+  .peek { position: fixed; z-index: 60; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
+  .peek-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
+  .peek-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .peek-addr { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+  .peek-note { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: hidden; }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 12px; color: var(--text-muted); text-align: center; }
   .empty p { margin: 0; }
   .sync { position: relative; }

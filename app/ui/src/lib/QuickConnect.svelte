@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { openHost, ui } from './store.svelte';
-  import { matches } from './tree';
+  import { compareText, matches } from './tree';
   import { t, tn } from './i18n/index.svelte';
   import type { HostView } from './api';
 
@@ -14,7 +14,7 @@
   const results = $derived(
     (ui.doc?.hosts ?? [])
       .filter((h) => matches(h, query))
-      .sort((a, b) => Number(b.favorite) - Number(a.favorite) || a.name.localeCompare(b.name, 'pl'))
+      .sort((a, b) => Number(b.favorite) - Number(a.favorite) || compareText(a.name, b.name))
       .slice(0, 8),
   );
   $effect(() => { query; index = 0; });

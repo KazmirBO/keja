@@ -6,7 +6,13 @@ export interface FolderNode {
   hosts: HostView[];
 }
 
-const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name, 'pl');
+/**
+ * Porównanie nazw w polskim porządku alfabetycznym. Jeden wspólny obiekt zamiast `localeCompare(x, 'pl')`,
+ * które przy każdym porównaniu tworzy porządek od nowa; pierwsze utworzenie ładuje dane lokalizacji
+ * i bywa wolne (na zimnej maszynie CI z Windows trwało kilka sekund), więc dzieje się raz, przy wczytaniu modułu.
+ */
+export const compareText = new Intl.Collator('pl').compare;
+const byName = <T extends { name: string }>(a: T, b: T) => compareText(a.name, b.name);
 
 /** Buduje drzewo z płaskich list; elementy z uszkodzonym rodzicem trafiają do korzenia. */
 export function buildTree(folders: FolderView[], hosts: HostView[]): { roots: FolderNode[]; rootHosts: HostView[] } {

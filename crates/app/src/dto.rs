@@ -377,6 +377,11 @@ pub struct HostInput {
     pub folder: Option<Id>,
     pub notes: String,
     pub fields: FieldsIo,
+    /// Nowy host jako kopia istniejącego: zapisane hasło i klucz prywatny źródła przechodzą do
+    /// kopii, chyba że formularz je zmienia albo usuwa. Interfejs nie zna ich treści, więc kopiuje
+    /// je backend. Przy edycji istniejącego hosta pole jest pomijane.
+    #[serde(default)]
+    pub copy_from: Option<Id>,
 }
 
 #[cfg(test)]

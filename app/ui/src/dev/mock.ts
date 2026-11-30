@@ -114,6 +114,11 @@ function seed() {
     h('h3', 'dc01', 'dc01.firma.example', 'rdp', 'f2'),
     h('h4', 'raspberry', '192.168.1.50', 'ssh', null, true),
   ];
+  // Przykładowa notatka i zapisane hasło (podgląd notatki, duplikowanie hosta).
+  doc.hosts[3].notes = 'Malinka w szafie serwerowej.\nRestart: zasilacz po lewej.';
+  doc.hosts[3].fields.username = 'pi';
+  doc.hosts[3].fields.has_password = true;
+  secrets.set('h4', 'raspberry');
 }
 if (params.has('seed')) seed();
 
@@ -270,9 +275,13 @@ const handlers: Record<string, Handler> = {
     checkTerminalFields(input.fields, input.protocol === 'rdp');
     const id = input.id ?? `h${Date.now()}`;
     const existing = doc.hosts.find((x) => x.id === id);
-    const key = importKey(input.fields, existing?.fields);
+    // Kopia hosta: zapisane hasło i klucz źródła przechodzą jak w backendzie (`copy_from`).
+    const source = !input.id && input.copy_from ? doc.hosts.find((x) => x.id === input.copy_from) : undefined;
+    if (!input.id && input.copy_from && !source) throw 'Nie ma hosta, z którego miała powstać kopia.';
+    const key = importKey(input.fields, existing?.fields ?? source?.fields);
     const fields = { ...emptyFields(), ...input.fields, ...key, has_password: !!input.fields.password || (input.fields.has_password && !input.fields.clear_password) };
     if (input.fields.password) secrets.set(id, input.fields.password);
+    else if (source && fields.has_password && secrets.has(source.id)) secrets.set(id, secrets.get(source.id)!);
     stripInputs(fields);
     const body = { name: input.name, address: input.address, protocol: input.protocol, folder: input.folder, notes: input.notes, fields };
     if (existing) Object.assign(existing, body);

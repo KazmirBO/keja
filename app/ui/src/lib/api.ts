@@ -171,6 +171,8 @@ export const api = {
   saveHost: (input: {
     id: Id | null; name: string; address: string; protocol: Protocol; folder: Id | null;
     notes: string; fields: FieldsIo;
+    /** Nowy host jako kopia istniejącego: backend przenosi zapisane hasło i klucz źródła. */
+    copy_from?: Id | null;
   }) => call<Id>('save_host', { input }),
   deleteFolder: (id: Id) => call<number>('delete_folder', { id }),
   deleteHost: (id: Id) => call<void>('delete_host', { id }),
