@@ -1,6 +1,8 @@
 // Dodatkowe składniki przy otwieraniu pliku (klucz sprzętowy, kody TOTP): rozpoznawanie odpowiedzi
 // backendu i drobne pomocniki do wyświetlania.
 
+import { t } from './i18n/index.svelte';
+
 /** Co backend odpowiedział na próbę odblokowania albo podanie kodu. */
 export type UnlockStep =
   /** Plik wymaga klucza sprzętowego; `message` to tryb PIN-u (`app` albo `system`). */
@@ -60,6 +62,6 @@ export function pinReady(mode: PinMode, pin: string): boolean {
 
 /** Napis na czas czekania na klucz, z numerem dotknięcia, gdy jest ich kilka. */
 export function touchLabel(touch: { step: number; of: number } | null): string {
-  if (!touch || touch.of <= 1) return 'Dotknij klucza...';
-  return `Dotknij klucza (${touch.step} z ${touch.of})...`;
+  if (!touch || touch.of <= 1) return t('unlock.touch_key');
+  return t('unlock.touch_key_step', { step: touch.step, of: touch.of });
 }

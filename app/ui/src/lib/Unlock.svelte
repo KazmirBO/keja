@@ -2,6 +2,8 @@
   import { api } from './api';
   import { afterUnlock, ui } from './store.svelte';
   import Icon from './Icon.svelte';
+  import LanguageSelect from './LanguageSelect.svelte';
+  import { t } from './i18n/index.svelte';
   import { looksLikeCode, pinMode, pinReady, unlockStep, type PinMode, type UnlockStep } from './mfa';
 
   const creating = $derived(ui.phase === 'missing');
@@ -46,7 +48,7 @@
     if (step === 'code') return submitCode();
     if (step === 'key') return submitKey();
     if (creating && password !== repeat) {
-      error = 'Hasła nie są takie same.';
+      error = t('unlock.passwords_differ');
       return;
     }
     busy = true;
@@ -110,21 +112,19 @@
 
   const icon = $derived(creating ? 'shield-check' : step === 'key' ? 'key' : step === 'code' ? 'shield' : 'lock');
   const title = $derived(
-    creating ? 'Pierwsze uruchomienie'
-      : step === 'key' ? 'Użyj klucza sprzętowego'
-      : step === 'code' ? 'Podaj kod jednorazowy'
-      : 'Odblokuj hasłem głównym',
+    creating ? t('unlock.title.create')
+      : step === 'key' ? t('unlock.title.key')
+      : step === 'code' ? t('unlock.title.code')
+      : t('unlock.title.password'),
   );
   const intro = $derived(
     creating
-      ? 'Hosty, hasła i klucze będą zapisane w pliku zaszyfrowanym hasłem głównym. Nie da się go odzyskać bez tego hasła.'
+      ? t('unlock.intro.create')
       : step === 'key'
-        ? keyPin === 'app'
-          ? 'Ten plik otwiera hasło główne razem z kluczem sprzętowym. Włóż klucz, podaj jego PIN i dotknij klucza, gdy zacznie migać. Hasło sprawdzi się dopiero razem z kluczem.'
-          : 'Ten plik otwiera hasło główne razem z kluczem sprzętowym. Włóż klucz: system zapyta o jego PIN i poprosi o dotknięcie. Hasło sprawdzi się dopiero razem z kluczem.'
+        ? t(keyPin === 'app' ? 'unlock.intro.key_app' : 'unlock.intro.key_system')
         : step === 'code'
-          ? 'Hasło główne się zgadza. Ten plik wymaga jeszcze kodu z aplikacji uwierzytelniającej. Bez telefonu użyj kodu zapasowego.'
-          : 'Plik z hostami jest zaszyfrowany.',
+          ? t('unlock.intro.code')
+          : t('unlock.intro.password'),
   );
 </script>
 
@@ -136,50 +136,54 @@
     {#if step === 'key'}
       {#if keyPin === 'app'}
         <div class="field">
-          <label for="key-pin">PIN klucza</label>
+          <label for="key-pin">{t('unlock.key_pin')}</label>
           <input id="key-pin" type="password" autocomplete="off" bind:this={pinInput} bind:value={pin} class:invalid={!!error} />
         </div>
       {/if}
       {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
       <button class="btn primary" disabled={busy || !pinReady(keyPin, pin)}>
         <Icon name="key" />
-        {busy ? 'Dotknij klucza...' : 'Użyj klucza'}
+        {busy ? t('unlock.touch_key') : t('unlock.use_key')}
       </button>
-      <button type="button" class="btn back" disabled={busy} onclick={backToPassword}>Wróć do hasła</button>
+      <button type="button" class="btn back" disabled={busy} onclick={backToPassword}>{t('unlock.back_to_password')}</button>
     {:else if step === 'code'}
       <div class="field">
-        <label for="otp">Kod z aplikacji albo kod zapasowy</label>
+        <label for="otp">{t('unlock.code_label')}</label>
         <input id="otp" type="text" class="mono" inputmode="numeric" autocomplete="one-time-code" bind:this={codeInput} bind:value={code} class:invalid={!!error} />
       </div>
       {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
       <button class="btn primary" disabled={busy || !looksLikeCode(code)}>
         <Icon name="unlock" />
-        {busy ? 'Pracuję...' : 'Odblokuj'}
+        {busy ? t('common.working') : t('unlock.unlock')}
       </button>
-      <button type="button" class="btn back" disabled={busy} onclick={backToPassword}>Wróć do hasła</button>
+      <button type="button" class="btn back" disabled={busy} onclick={backToPassword}>{t('unlock.back_to_password')}</button>
     {:else}
     <div class="field">
-      <label for="pw">Hasło główne</label>
+      <label for="pw">{t('unlock.master_password')}</label>
       <div class="row">
         <input id="pw" type={show ? 'text' : 'password'} bind:value={password} class:invalid={!!error} autocomplete="off" />
-        <button type="button" class="icon-btn" aria-label={show ? 'Ukryj hasło' : 'Pokaż hasło'} onclick={() => (show = !show)}>
+        <button type="button" class="icon-btn" aria-label={show ? t('common.hide_password') : t('common.show_password')} onclick={() => (show = !show)}>
           <Icon name={show ? 'eye-off' : 'eye'} />
         </button>
       </div>
     </div>
     {#if creating}
       <div class="field">
-        <label for="pw2">Powtórz hasło</label>
+        <label for="pw2">{t('unlock.repeat_password')}</label>
         <input id="pw2" type={show ? 'text' : 'password'} bind:value={repeat} autocomplete="off" />
-        <span class="hint">Co najmniej 8 znaków.</span>
+        <span class="hint">{t('unlock.min_length')}</span>
       </div>
     {/if}
     {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
     <button class="btn primary" disabled={busy || !password}>
       <Icon name={creating ? 'plus' : 'unlock'} />
-      {busy ? 'Pracuję...' : creating ? 'Utwórz plik' : 'Odblokuj'}
+      {busy ? t('common.working') : creating ? t('unlock.create_file') : t('unlock.unlock')}
     </button>
     {/if}
+    <div class="lang">
+      <label for="unlock-lang" class="muted">{t('common.language')}</label>
+      <LanguageSelect id="unlock-lang" labelled />
+    </div>
   </form>
 </main>
 
@@ -191,6 +195,8 @@
   p { margin: 0 0 20px; font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: center; }
   .back { margin-top: 8px; }
+  .lang { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: center; justify-content: flex-end; font-size: 12px; }
+  .lang :global(select) { width: auto; }
   /* overflow-wrap: komunikat może zawierać długą ścieżkę pliku bez spacji. */
   .error { font-size: 13px; margin-bottom: 14px; display: flex; gap: 6px; align-items: center; overflow-wrap: anywhere; border: 1px solid var(--text); border-radius: var(--radius-control); padding: 8px 10px; }
 </style>
