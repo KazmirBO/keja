@@ -2,7 +2,9 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
-## Niewydane
+## 0.1.1-rc5 - 2026-11-30
+
+Wydanie wstępne, piąty kandydat do wersji 0.1.1: pakiety są niepodpisane. Drobne usprawnienia interfejsu ze zgłoszeń; nie były jeszcze sprawdzone w działającym programie.
 
 ### Zmiany
 
@@ -10,6 +12,11 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 - Hasło klucza SSH można podać od razu (zgłoszenie #23): pole "Hasło klucza" w oknie hosta i katalogu jest widoczne, gdy tylko klucz jest wklejony albo wczytany z pliku, a nie dopiero po nieudanym zapisie.
 - Komunikat błędu zapisu w oknach hosta, katalogu i ustawień jest wyraźniejszy (zgłoszenie #23): ma ramkę, ikonę ostrzeżenia i większy, pogrubiony tekst, tak jak na ekranie odblokowania.
 - Kliknięcie karty środkowym przyciskiem myszy zamyka ją (zgłoszenie #24), z pytaniem o potwierdzenie, jeśli jest włączone w Ustawieniach.
+
+### Pakiety
+
+- `keja_0.1.1-rc5_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.1-rc5_amd64.deb` - pakiet dla Debiana i Ubuntu.
 
 ## 0.1.1-rc4 - 2026-11-30
 
