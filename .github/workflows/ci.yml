@@ -37,7 +37,7 @@ jobs:
           ext=""
           case "$triple" in *windows*) ext=".exe" ;; esac
           mkdir -p crates/app/binaries
-          cp "tools/rdp/target/debug/rdp-worker$ext" "crates/app/binaries/multiremotemanager-rdp-worker-$triple$ext"
+          cp "tools/rdp/target/debug/rdp-worker$ext" "crates/app/binaries/keja-rdp-worker-$triple$ext"
       - run: cargo clippy --manifest-path tools/rdp/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path tools/rdp/Cargo.toml
       - run: cargo clippy --workspace --all-targets -- -D warnings

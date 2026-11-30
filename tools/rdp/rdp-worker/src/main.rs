@@ -973,7 +973,7 @@ fn hostname() -> String {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "multiremotemanager".to_owned())
+        .unwrap_or_else(|| "keja".to_owned())
 }
 
 /// Flagi wydajności wysyłane serwerowi w zależności od profilu łącza. `Fast` to dotychczasowe
@@ -1034,7 +1034,7 @@ fn build_config(p: &ConnectParams) -> connector::Config {
         },
         bitmap: None,
         client_build: 0,
-        client_name: "multiremotemanager".to_owned(),
+        client_name: "keja".to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
         #[cfg(windows)]
         platform: MajorPlatformType::WINDOWS,

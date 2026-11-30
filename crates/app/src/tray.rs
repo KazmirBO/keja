@@ -43,7 +43,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&show, &lock, &quit])?;
     TrayIconBuilder::with_id("main")
         .icon(icon(Kind::Locked)?)
-        .tooltip("Menedżer sesji")
+        .tooltip("Keja")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -98,9 +98,9 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                 if let (Some(tray), Ok(img)) = (handle.tray_by_id("main"), icon(kind)) {
                     let _ = tray.set_icon(Some(img));
                     let _ = tray.set_tooltip(Some(match kind {
-                        Kind::Locked => "Menedżer sesji: zablokowany",
-                        Kind::Active => "Menedżer sesji: aktywne sesje",
-                        Kind::Idle => "Menedżer sesji",
+                        Kind::Locked => "Keja: plik zablokowany",
+                        Kind::Active => "Keja: aktywne sesje",
+                        Kind::Idle => "Keja",
                     }));
                 }
                 last = Some(kind);

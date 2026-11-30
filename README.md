@@ -1,8 +1,8 @@
-# Menedżer sesji SSH i RDP
+# Keja - menedżer sesji SSH i RDP
 
 Desktopowa aplikacja do sesji SSH i RDP z drzewem hostów w stylu mRemoteNG: katalogi, dziedziczenie ustawień z katalogu na host, hasła w pliku zaszyfrowanym hasłem głównym. Rust + Tauri 2, interfejs w Svelte 5 z terminalem xterm.js, po polsku.
 
-Nazwa "Menedżer sesji" i polecenie `multiremotemanager` są robocze.
+Program nazywa się Keja (w mowie żeglarzy: nabrzeże, przy którym się cumuje), a polecenie to `keja`. Do wersji 0.1.1-rc3 nosił roboczą nazwę "Menedżer sesji" i polecenie `multiremotemanager`; katalog danych zachował dawny identyfikator `dev.multiremotemanager.client`, więc plik z hostami i ustawienia zostają na miejscu.
 
 ## Stan projektu
 
@@ -40,9 +40,9 @@ pnpm --dir app/ui install
 pnpm --dir app/ui build
 cargo build --manifest-path tools/rdp/Cargo.toml
 mkdir -p crates/app/binaries
-cp tools/rdp/target/debug/rdp-worker "crates/app/binaries/multiremotemanager-rdp-worker-$(rustc -vV | sed -n 's/^host: //p')"
+cp tools/rdp/target/debug/rdp-worker "crates/app/binaries/keja-rdp-worker-$(rustc -vV | sed -n 's/^host: //p')"
 cargo build -p app --features custom-protocol
-./target/debug/multiremotemanager
+./target/debug/keja
 ```
 
 Kilka rzeczy, które nie są oczywiste:
@@ -84,7 +84,7 @@ Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
 
 ## Dane i bezpieczeństwo
 
-- Plik hostów `hosts.mrm` leży w katalogu danych aplikacji, na Linuksie w `~/.local/share/dev.multiremotemanager.client/`. Do prób bez dotykania własnych danych: `env XDG_DATA_HOME=/tmp/proba ./target/debug/multiremotemanager`.
+- Plik hostów `hosts.mrm` leży w katalogu danych aplikacji, na Linuksie w `~/.local/share/dev.multiremotemanager.client/`. Do prób bez dotykania własnych danych: `env XDG_DATA_HOME=/tmp/proba ./target/debug/keja`.
 - Przy pierwszym uruchomieniu ustawiasz hasło główne (co najmniej 8 znaków). Nie da się go odzyskać: bez niego pliku nie można odszyfrować.
 - Plik możesz zabezpieczyć kluczem sprzętowym FIDO2 (Ustawienia, Bezpieczeństwo). Sekret, który klucz zwraca (rozszerzenie hmac-secret), jest częścią szyfrowania: plik otwiera wtedy hasło główne razem z kluczem, także w innym narzędziu. Każdy zarejestrowany klucz (do 4) otwiera plik sam, więc zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu; kodu odzyskiwania nie ma i po utracie jedynego klucza pliku nie da się otworzyć. Klucz musi mieć ustawiony PIN. Na Linuksie program pyta o PIN sam i rozmawia z kluczem po USB (dostęp do urządzenia dają zalogowanemu użytkownikowi reguły udev z systemd), na Windows pyta okno systemu. Kopie zapasowe pliku sprzed dodania klucza nadal otwiera samo hasło: jeśli to ma znaczenie, usuń je po dodaniu klucza. Plik z kluczem ma nowszą wersję formatu i starsze wersje programu go nie otworzą.
 - Otwieranie pliku możesz dodatkowo zabezpieczyć kodem jednorazowym z aplikacji uwierzytelniającej (TOTP; Ustawienia, Bezpieczeństwo). Sekret leży w zaszyfrowanym pliku, więc to bramka w programie, a nie część szyfrowania: chroni przed otwarciem pliku w programie przez kogoś, kto zna samo hasło, ale nie przed odszyfrowaniem pliku innym narzędziem. Przy włączaniu dostajesz kody zapasowe; bez telefonu i bez nich pliku nie otworzysz w programie. Plik z włączonymi kodami ma nowszą wersję formatu i starsze wersje programu go nie otworzą.
