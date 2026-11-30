@@ -65,7 +65,7 @@ export const hosts = {
   'hosts.fields.key_placeholder_replace': 'Paste a new key to replace the saved one.',
   'hosts.fields.key_placeholder_paste': 'Paste a private key (OpenSSH, PEM, PKCS#8, PuTTY .ppk)',
   'hosts.fields.key_load_file': 'Load from file...',
-  'hosts.fields.key_passphrase': 'Key passphrase (for import only, not saved)',
+  'hosts.fields.key_passphrase': 'Key passphrase, if the key is encrypted (for import only, not saved)',
   'hosts.fields.key_encrypted_note': 'The key is decrypted on save and protected by the master password of the file.',
   'hosts.fields.key_inherited': 'Key inherited from “{from}”:',
   'hosts.fields.key_path': 'SSH key file',

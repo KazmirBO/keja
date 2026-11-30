@@ -66,6 +66,18 @@
     };
   });
 
+  /** Środkowy przycisk myszy na karcie zamyka ją jak w przeglądarce (z pytaniem, jeśli jest włączone). */
+  function tabMiddleClick(e: MouseEvent, id: string) {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    requestCloseTabs([id]);
+  }
+
+  /** Wciśnięcie środkowego przycisku włącza w części systemów przewijanie albo wklejanie: na karcie tego nie chcemy. */
+  function tabMiddleDown(e: MouseEvent) {
+    if (e.button === 1) e.preventDefault();
+  }
+
   async function openLink(url: string) {
     try {
       const l = await api.resolveLink(url);
@@ -303,7 +315,8 @@
             role="presentation" data-tab={tb.id} draggable="true"
             ondragstart={(e) => tabDragStart(e, tb.id)} ondragend={tabDragEnd}
             ondragenter={(e) => tabDragOver(e, tb.id)} ondragover={(e) => tabDragOver(e, tb.id)} ondrop={tabDrop}
-            oncontextmenu={(e) => openTabMenu(e, tb.id)}>
+            oncontextmenu={(e) => openTabMenu(e, tb.id)}
+            onmousedown={tabMiddleDown} onauxclick={(e) => tabMiddleClick(e, tb.id)}>
             <button role="tab" aria-selected={ui.activeTab === tb.id} title={tb.title} onclick={() => (ui.activeTab = tb.id)}>
               <span class="badge {tb.protocol}">{tb.protocol.toUpperCase()}</span> <span class="tab-title">{tb.title}</span>
             </button>

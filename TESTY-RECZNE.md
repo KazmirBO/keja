@@ -56,7 +56,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Połączenie hasłem i przez agenta SSH. Potwierdzone: Linux.
 - [ ] Pierwsze połączenie pyta o klucz hosta; zapamiętany klucz nie pyta drugi raz; zmieniony klucz ostrzega.
 - [ ] Połączenie przez bastion i przez łańcuch bastionów. Potwierdzone: Linux.
-- [ ] Klucz prywatny zapisany w pliku z hostami: import klucza bez hasła i z hasłem (OpenSSH, PEM, PuTTY .ppk), potem połączenie.
+- [ ] Klucz prywatny zapisany w pliku z hostami: import klucza bez hasła i z hasłem (OpenSSH, PEM, PuTTY .ppk), potem połączenie. Pole "Hasło klucza" jest widoczne od razu po wklejeniu klucza.
 - [ ] Klucz ze ścieżki pliku: połączenie; klucz zaszyfrowany pyta o hasło klucza przy łączeniu.
 - [ ] Kolejność prób: klucz z pliku z hostami, plik klucza, agent, zapisane hasło, pytanie o hasło.
 - [ ] Typ terminala (np. `vt100`) dociera do serwera (`echo $TERM`).
@@ -88,6 +88,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 ## Karty i skróty
 
 - [ ] Kilka sesji naraz, przełączanie kart myszą i skrótami, zamykanie karty, pozostałych i wszystkich.
+- [ ] Środkowy przycisk myszy na karcie zamyka ją i nie włącza przy tym przewijania ani wklejania (Windows i Linux).
 - [ ] Przestawianie kart: przeciąganie na pasku (kreska pokazuje miejsce), pozycje menu "Przesuń w lewo" i "Przesuń w prawo". Sesja po przestawieniu działa dalej.
 - [ ] Pytanie przed zamknięciem karty i przed zamknięciem programu z otwartymi sesjami (po włączeniu w Ustawieniach).
 - [ ] Skróty: zmiana skrótu w Ustawieniach działa; klawisz przypisany do skrótu nie trafia do sesji, a nieprzypisany trafia.
