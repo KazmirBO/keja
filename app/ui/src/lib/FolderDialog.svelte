@@ -4,6 +4,7 @@
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import Tabs from './Tabs.svelte';
+  import { t } from './i18n/index.svelte';
   import { keyImportError, refresh, ui } from './store.svelte';
   import { errorTab, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
   import { descendantIds } from './tree';
@@ -31,9 +32,9 @@
   const tabItems = $derived(
     visibleTabs(null).map((id) => ({ id, label: TAB_LABELS[id], invalid: id === badTab })),
   );
-  function flag(t: HostTab | null) {
-    badTab = t;
-    if (t) tab = t;
+  function flag(target: HostTab | null) {
+    badTab = target;
+    if (target) tab = target;
   }
 
   const folders = $derived(ui.doc?.folders ?? []);
@@ -47,7 +48,7 @@
     badTab = null;
     error = '';
     if (!name.trim()) {
-      error = 'Nazwa katalogu nie może być pusta.';
+      error = t('hosts.folder.name_empty');
       flag('general');
       return;
     }
@@ -72,24 +73,24 @@
   }
 </script>
 
-<Modal title={folder ? 'Edycja katalogu' : 'Nowy katalog'} {onclose} width={600} height={620} flush>
+<Modal title={folder ? t('hosts.folder.title_edit') : t('hosts.folder.title_new')} {onclose} width={600} height={620} flush>
   <form id="folder-form" class="form-fill" novalidate onsubmit={save}>
-    <Tabs label="Ustawienia katalogu" idPrefix="folder" items={tabItems} bind:selected={tab}>
+    <Tabs label={t('hosts.folder.tabs_label')} idPrefix="folder" items={tabItems} bind:selected={tab}>
       {#snippet panel(id)}
         {#if id === 'general'}
           <div class="field">
-            <label for="k-name">Nazwa</label>
+            <label for="k-name">{t('common.name')}</label>
             <input id="k-name" type="text" bind:value={name} class:invalid={nameInvalid} />
-            {#if nameInvalid}<span class="error"><Icon name="alert" size={12} /> Nazwa jest wymagana.</span>{/if}
+            {#if nameInvalid}<span class="error"><Icon name="alert" size={12} /> {t('hosts.host.name_required')}</span>{/if}
           </div>
           <div class="field">
-            <label for="k-parent">Katalog nadrzędny</label>
+            <label for="k-parent">{t('hosts.folder.parent')}</label>
             <select id="k-parent" bind:value={parent}>
-              <option value={null}>(główny)</option>
+              <option value={null}>{t('hosts.host.root')}</option>
               {#each folders.filter((f) => !blocked.has(f.id)) as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
             </select>
           </div>
-          <p class="form-note">Ustawienia w pozostałych zakładkach dziedziczą hosty i podkatalogi, dopóki nie nadpiszą ich własnymi.</p>
+          <p class="form-note">{t('hosts.folder.inherit_note')}</p>
         {:else if id === 'login'}
           <FieldsForm section="login" bind:fields bind:keyPassphraseNeeded {folders} {hosts} startFolder={parent} protocol={null} />
         {:else if id === 'connection' || id === 'terminal' || id === 'redirects'}
@@ -100,7 +101,7 @@
   </form>
   {#snippet footer()}
     {#if error}<div class="form-error error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
-    <button class="btn" type="button" onclick={onclose}>Anuluj</button>
-    <button class="btn primary" type="submit" form="folder-form" disabled={busy}>Zapisz</button>
+    <button class="btn" type="button" onclick={onclose}>{t('common.cancel')}</button>
+    <button class="btn primary" type="submit" form="folder-form" disabled={busy}>{t('common.save')}</button>
   {/snippet}
 </Modal>

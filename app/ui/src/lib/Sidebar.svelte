@@ -3,8 +3,9 @@
   import { api, type FolderView, type HostView, type Id } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
+  import { pieces, t, tn } from './i18n/index.svelte';
   import { notify, openHost, refresh, ui } from './store.svelte';
-  import { buildTree, descendantIds, edgeScrollSpeed, matches, plural, type FolderNode } from './tree';
+  import { buildTree, descendantIds, edgeScrollSpeed, matches, type FolderNode } from './tree';
 
   let {
     onNewHost, onNewFolder, onEditHost, onEditFolder, onExportFolder, onSettings, onSync, onLock,
@@ -172,11 +173,11 @@
     else if (e.key === 'Delete') askDelete(kind, id);
   }
 
-  const syncLabels: Record<string, string> = {
-    aktualny: 'plik aktualny', brak_pliku: 'brak pliku w folderze', lokalne_zmiany: 'lokalne zmiany do wysłania',
-    zdalne_zmiany: 'dostępna nowsza wersja', konflikt: 'konflikt',
-  };
-  const syncLabel = $derived(!ui.sync?.folder ? 'wyłączona' : ui.sync.error ? 'błąd folderu' : syncLabels[ui.sync.status ?? ''] ?? '');
+  const syncLabels = (): Record<string, string> => ({
+    aktualny: t('shell.sidebar.sync_ok'), brak_pliku: t('shell.sidebar.sync_no_file'), lokalne_zmiany: t('shell.sidebar.sync_local'),
+    zdalne_zmiany: t('shell.sidebar.sync_remote'), konflikt: t('shell.sidebar.sync_conflict'),
+  });
+  const syncLabel = $derived(!ui.sync?.folder ? t('shell.sidebar.sync_off') : ui.sync.error ? t('shell.sidebar.sync_error') : syncLabels()[ui.sync.status ?? ''] ?? '');
   // Kropka (kształt, nie kolor) oznacza, że coś czeka na uwagę.
   const syncPending = $derived(!!ui.sync?.folder && (!!ui.sync.error || (ui.sync.status !== null && ui.sync.status !== 'aktualny')));
 
@@ -186,9 +187,9 @@
   async function copyAddress(address: string) {
     try {
       await navigator.clipboard.writeText(address);
-      notify('Skopiowano adres.');
+      notify(t('shell.sidebar.address_copied'));
     } catch {
-      notify('Nie udało się skopiować adresu.', true);
+      notify(t('shell.sidebar.address_copy_failed'), true);
     }
   }
 </script>
@@ -244,15 +245,15 @@
 
 <aside>
   <div class="head">
-    <div class="title label">Hosty</div>
+    <div class="title label">{t('shell.sidebar.hosts')}</div>
     <div class="tools">
-      <button class="icon-btn" aria-label="Nowy host" title="Nowy host" onclick={() => onNewHost(selected?.kind === 'folder' ? selected.id : null)}><Icon name="plus" /></button>
-      <button class="icon-btn" aria-label="Nowy katalog" title="Nowy katalog" onclick={() => onNewFolder(selected?.kind === 'folder' ? selected.id : null)}><Icon name="folder" /></button>
+      <button class="icon-btn" aria-label={t('shell.sidebar.new_host')} title={t('shell.sidebar.new_host')} onclick={() => onNewHost(selected?.kind === 'folder' ? selected.id : null)}><Icon name="plus" /></button>
+      <button class="icon-btn" aria-label={t('shell.sidebar.new_folder')} title={t('shell.sidebar.new_folder')} onclick={() => onNewFolder(selected?.kind === 'folder' ? selected.id : null)}><Icon name="folder" /></button>
     </div>
   </div>
   <div class="search label">
     <Icon name="search" size={14} />
-    <input id="host-search" type="text" bind:value={query} placeholder="Szukaj" aria-label="Szukaj hostów" />
+    <input id="host-search" type="text" bind:value={query} placeholder={t('shell.sidebar.search')} aria-label={t('shell.sidebar.search_hosts')} />
   </div>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -266,75 +267,75 @@
       <!-- W trybie wąskim zostaje ikona i przycisk bez podpisu, żeby pusty panel nie był całkiem pusty. -->
       <div class="empty">
         <span class="label"><Icon name="host" size={28} /></span>
-        <p class="label">Brak hostów.</p>
-        <button class="btn compact" aria-label="Nowy host" title="Nowy host" onclick={() => onNewHost(null)}>
-          <Icon name="plus" size={14} /><span class="label">Nowy host</span>
+        <p class="label">{t('shell.sidebar.no_hosts')}</p>
+        <button class="btn compact" aria-label={t('shell.sidebar.new_host')} title={t('shell.sidebar.new_host')} onclick={() => onNewHost(null)}>
+          <Icon name="plus" size={14} /><span class="label">{t('shell.sidebar.new_host')}</span>
         </button>
       </div>
     {:else}
       {#if favorites.length}
         <!-- W trybie wąskim nagłówki znikają, więc ulubione (powtórzone niżej) też są ukryte. -->
         <div class="fav">
-          <div class="section label">Ulubione</div>
+          <div class="section label">{t('shell.sidebar.favorites')}</div>
           {#each favorites as h (h.id)}{@render hostRow(h, 0)}{/each}
-          <div class="section label">Wszystkie</div>
+          <div class="section label">{t('shell.sidebar.all')}</div>
         </div>
       {/if}
       {#each tree.roots as n (n.folder.id)}{@render folderRow(n, 0)}{/each}
       {#each tree.rootHosts.filter((h) => matches(h, query)) as h (h.id)}{@render hostRow(h, 0)}{/each}
       {#if filtering && !hosts.some((h) => matches(h, query))}
-        <div class="empty label"><Icon name="search" size={28} /><p>Brak wyników dla „{query}”.</p></div>
+        <div class="empty label"><Icon name="search" size={28} /><p>{t('shell.sidebar.no_results', { query })}</p></div>
       {/if}
     {/if}
   </div>
 
   <div class="foot">
-    <button class="icon-btn" aria-label="Ustawienia" title="Ustawienia" onclick={onSettings}><Icon name="sliders" /></button>
-    <button class="icon-btn sync" aria-label="Synchronizacja: {syncLabel}" title="Synchronizacja: {syncLabel}" onclick={onSync}>
+    <button class="icon-btn" aria-label={t('shell.sidebar.settings')} title={t('shell.sidebar.settings')} onclick={onSettings}><Icon name="sliders" /></button>
+    <button class="icon-btn sync" aria-label={t('shell.sidebar.sync', { state: syncLabel })} title={t('shell.sidebar.sync', { state: syncLabel })} onclick={onSync}>
       <Icon name={ui.sync?.status === 'konflikt' ? 'alert' : 'sync'} />
       {#if syncPending}<span class="dot"></span>{/if}
     </button>
-    <button class="icon-btn" aria-label="Zablokuj" title="Zablokuj plik" onclick={onLock}><Icon name="lock" /></button>
+    <button class="icon-btn" aria-label={t('shell.sidebar.lock')} title={t('shell.sidebar.lock_file')} onclick={onLock}><Icon name="lock" /></button>
   </div>
 </aside>
 
 {#if menu}
   <div class="menu" role="menu" style="left:{menu.x}px; top:{menu.y}px">
     {#if menuHost}
-      <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name="terminal" /> Połącz</button>
-      <button role="menuitem" onclick={() => onEditHost(menuHost)}><Icon name="pencil" /> Edytuj</button>
+      <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name="terminal" /> {t('shell.connect')}</button>
+      <button role="menuitem" onclick={() => onEditHost(menuHost)}><Icon name="pencil" /> {t('common.edit')}</button>
       <button role="menuitem" onclick={() => run(() => api.setFavorite(menuHost.id, !menuHost.favorite))}>
-        <Icon name="star" /> {menuHost.favorite ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'}
+        <Icon name="star" /> {menuHost.favorite ? t('shell.sidebar.remove_favorite') : t('shell.sidebar.add_favorite')}
       </button>
-      <button role="menuitem" onclick={() => copyAddress(menuHost.address)}><Icon name="copy" /> Kopiuj adres</button>
+      <button role="menuitem" onclick={() => copyAddress(menuHost.address)}><Icon name="copy" /> {t('shell.sidebar.copy_address')}</button>
       <hr />
-      <button role="menuitem" class="danger" onclick={() => askDelete('host', menuHost.id)}><Icon name="trash" /> Usuń</button>
+      <button role="menuitem" class="danger" onclick={() => askDelete('host', menuHost.id)}><Icon name="trash" /> {t('common.delete')}</button>
     {:else if menuFolder}
-      <button role="menuitem" onclick={() => onNewHost(menuFolder.id)}><Icon name="plus" /> Nowy host tutaj</button>
-      <button role="menuitem" onclick={() => onNewFolder(menuFolder.id)}><Icon name="folder" /> Nowy podkatalog</button>
-      <button role="menuitem" onclick={() => onEditFolder(menuFolder)}><Icon name="sliders" /> Właściwości</button>
-      <button role="menuitem" onclick={() => onExportFolder(menuFolder.id)}><Icon name="upload" /> Eksportuj...</button>
+      <button role="menuitem" onclick={() => onNewHost(menuFolder.id)}><Icon name="plus" /> {t('shell.sidebar.new_host_here')}</button>
+      <button role="menuitem" onclick={() => onNewFolder(menuFolder.id)}><Icon name="folder" /> {t('shell.sidebar.new_subfolder')}</button>
+      <button role="menuitem" onclick={() => onEditFolder(menuFolder)}><Icon name="sliders" /> {t('shell.sidebar.properties')}</button>
+      <button role="menuitem" onclick={() => onExportFolder(menuFolder.id)}><Icon name="upload" /> {t('shell.sidebar.export')}</button>
       <hr />
-      <button role="menuitem" class="danger" onclick={() => askDelete('folder', menuFolder.id)}><Icon name="trash" /> Usuń</button>
+      <button role="menuitem" class="danger" onclick={() => askDelete('folder', menuFolder.id)}><Icon name="trash" /> {t('common.delete')}</button>
     {:else}
-      <button role="menuitem" onclick={() => onNewHost(null)}><Icon name="plus" /> Nowy host</button>
-      <button role="menuitem" onclick={() => onNewFolder(null)}><Icon name="folder" /> Nowy katalog</button>
+      <button role="menuitem" onclick={() => onNewHost(null)}><Icon name="plus" /> {t('shell.sidebar.new_host')}</button>
+      <button role="menuitem" onclick={() => onNewFolder(null)}><Icon name="folder" /> {t('shell.sidebar.new_folder')}</button>
     {/if}
   </div>
 {/if}
 
 {#if confirm}
-  <Modal title="Potwierdź usunięcie" onclose={() => (confirm = null)} width={440}>
+  <Modal title={t('shell.sidebar.confirm_delete')} onclose={() => (confirm = null)} width={440}>
     <p style="margin:0">
       {#if confirm.kind === 'host'}
-        Usunąć hosta <b>{confirm.name}</b>? Tej operacji nie można cofnąć.
+        {#each pieces(t('shell.sidebar.delete_host')) as part}{#if part === '{name}'}<b>{confirm.name}</b>{:else}{part}{/if}{/each}
       {:else}
-        Usunąć katalog <b>{confirm.name}</b> wraz z podkatalogami i {confirm.count} {plural(confirm.count, 'hostem', 'hostami', 'hostami')}? Tej operacji nie można cofnąć.
+        {#each pieces(tn('shell.sidebar.delete_folder', confirm.count)) as part}{#if part === '{name}'}<b>{confirm.name}</b>{:else}{part}{/if}{/each}
       {/if}
     </p>
     {#snippet footer()}
-      <button class="btn" onclick={() => (confirm = null)}>Anuluj</button>
-      <button class="btn danger" onclick={doDelete}><Icon name="trash" /> Usuń</button>
+      <button class="btn" onclick={() => (confirm = null)}>{t('common.cancel')}</button>
+      <button class="btn danger" onclick={doDelete}><Icon name="trash" /> {t('common.delete')}</button>
     {/snippet}
   </Modal>
 {/if}

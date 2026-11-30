@@ -1,0 +1,20 @@
+// Teksty wspólne dla wielu ekranów. Klucze zaczynają się od `common.`.
+export const common = {
+  'common.cancel': 'Anuluj',
+  'common.save': 'Zapisz',
+  'common.close': 'Zamknij',
+  'common.delete': 'Usuń',
+  'common.add': 'Dodaj',
+  'common.edit': 'Edytuj',
+  'common.copy': 'Kopiuj',
+  'common.ok': 'OK',
+  'common.yes': 'Tak',
+  'common.no': 'Nie',
+  'common.back': 'Wstecz',
+  'common.working': 'Pracuję...',
+  'common.name': 'Nazwa',
+  'common.password': 'Hasło',
+  'common.show_password': 'Pokaż hasło',
+  'common.hide_password': 'Ukryj hasło',
+  'common.language': 'Język',
+};

@@ -1,4 +1,5 @@
 import type { Settings } from './api';
+import { t } from './i18n/index.svelte';
 import { SCANCODES } from './scancodes';
 
 /** `default` pusty oznacza akcję bez skrótu domyślnego: działa dopiero po przypisaniu kombinacji. */
@@ -12,23 +13,23 @@ export const OFF = 'off';
  * Z tego samego powodu nowe akcje nie dostają skrótów domyślnych: każdy przypisany skrót przestaje
  * docierać do zdalnej powłoki i pulpitu, więc o tym decyduje użytkownik. */
 export const ACTIONS: ActionDef[] = [
-  { id: 'quick_connect', label: 'Szybkie łączenie', default: 'Ctrl+Shift+K' },
-  { id: 'close_tab', label: 'Zamknij kartę', default: 'Ctrl+Shift+W' },
-  { id: 'new_host', label: 'Nowy host', default: 'Ctrl+Shift+N' },
-  { id: 'next_tab', label: 'Następna karta', default: 'Ctrl+PageDown' },
-  { id: 'prev_tab', label: 'Poprzednia karta', default: 'Ctrl+PageUp' },
-  { id: 'lock', label: 'Zablokuj plik', default: 'Ctrl+Shift+L' },
-  { id: 'settings', label: 'Ustawienia', default: 'Ctrl+,' },
+  { id: 'quick_connect', get label() { return t('settings.action.quick_connect'); }, default: 'Ctrl+Shift+K' },
+  { id: 'close_tab', get label() { return t('settings.action.close_tab'); }, default: 'Ctrl+Shift+W' },
+  { id: 'new_host', get label() { return t('settings.action.new_host'); }, default: 'Ctrl+Shift+N' },
+  { id: 'next_tab', get label() { return t('settings.action.next_tab'); }, default: 'Ctrl+PageDown' },
+  { id: 'prev_tab', get label() { return t('settings.action.prev_tab'); }, default: 'Ctrl+PageUp' },
+  { id: 'lock', get label() { return t('settings.action.lock'); }, default: 'Ctrl+Shift+L' },
+  { id: 'settings', get label() { return t('settings.action.settings'); }, default: 'Ctrl+,' },
   // Działa tylko w sesji RDP w trybie przechwytywania klawiszy (patrz `rdpKeys.ts`); poza nim nic nie robi.
-  { id: 'release_keys', label: 'Zwolnij klawisze (RDP)', default: 'Ctrl+Shift+F12' },
+  { id: 'release_keys', get label() { return t('settings.action.release_keys'); }, default: 'Ctrl+Shift+F12' },
   // Działa tylko w terminalu SSH (samo Ctrl+C przerywa polecenie w powłoce); poza nim nic nie robi.
-  { id: 'copy_terminal', label: 'Kopiuj zaznaczenie (terminal SSH)', default: 'Ctrl+Shift+C' },
-  { id: 'reconnect_tab', label: 'Połącz ponownie (bieżąca karta)', default: '' },
-  { id: 'duplicate_tab', label: 'Duplikuj kartę', default: '' },
-  { id: 'move_tab_left', label: 'Przesuń kartę w lewo', default: '' },
-  { id: 'move_tab_right', label: 'Przesuń kartę w prawo', default: '' },
-  { id: 'focus_search', label: 'Szukaj hosta', default: '' },
-  ...Array.from({ length: 9 }, (_, i) => ({ id: `tab_${i + 1}`, label: `Przejdź do karty ${i + 1}`, default: '' })),
+  { id: 'copy_terminal', get label() { return t('settings.action.copy_terminal'); }, default: 'Ctrl+Shift+C' },
+  { id: 'reconnect_tab', get label() { return t('settings.action.reconnect_tab'); }, default: '' },
+  { id: 'duplicate_tab', get label() { return t('settings.action.duplicate_tab'); }, default: '' },
+  { id: 'move_tab_left', get label() { return t('settings.action.move_tab_left'); }, default: '' },
+  { id: 'move_tab_right', get label() { return t('settings.action.move_tab_right'); }, default: '' },
+  { id: 'focus_search', get label() { return t('settings.action.focus_search'); }, default: '' },
+  ...Array.from({ length: 9 }, (_, i) => ({ id: `tab_${i + 1}`, get label() { return t('settings.action.goto_tab', { n: i + 1 }); }, default: '' })),
 ];
 
 /** Numer karty (od 1) dla akcji `tab_N`; `null` dla pozostałych. */

@@ -1,9 +1,11 @@
 import type { ITheme } from '@xterm/xterm';
+import { t } from './i18n/index.svelte';
 
+// Etykiety są getterami, żeby zmiana języka działała bez przeładowania.
 export const SCHEMES: Record<string, string> = {
-  domyslny: 'Domyślny',
-  szary: 'Skala szarości',
-  kontrast: 'Wysoki kontrast',
+  get domyslny() { return t('settings.scheme.default'); },
+  get szary() { return t('settings.scheme.gray'); },
+  get kontrast() { return t('settings.scheme.contrast'); },
 };
 
 // Paleta ANSI w skali szarości (DESIGN.md: wszystkie schematy bez barwy). Kolejność: black, red,

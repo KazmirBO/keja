@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api, type Id } from '../api';
   import Icon from '../Icon.svelte';
+  import { t } from '../i18n/index.svelte';
   import { notify, refresh, ui } from '../store.svelte';
   import {
     MAX_IMPORT_FILE, PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat, reportText, summaryText,
@@ -34,13 +35,13 @@
     exportDone = '';
     const bad = exportPasswordError(exportPw, exportPw2);
     if (bad) { exportError = bad; return; }
-    if (!path.trim()) { exportError = 'Podaj ścieżkę pliku eksportu.'; return; }
+    if (!path.trim()) { exportError = t('data.transfer_panel.path_required'); return; }
     exporting = true;
     try {
       const done = await api.exportHosts(path, exportPw, $state.snapshot(exportParts), scope || null);
-      exportDone = `${exportText(done)} Plik: ${done.path}`;
+      exportDone = t('data.transfer_panel.export_done', { text: exportText(done), path: done.path });
       exportPw = exportPw2 = '';
-      notify('Eksport zakończony.');
+      notify(t('data.transfer_panel.export_notify'));
     } catch (e) {
       exportError = String(e);
     } finally {
@@ -82,14 +83,14 @@
     format = importFormat(file.name);
     importPw = '';
     if (file.size > MAX_IMPORT_FILE) {
-      importError = 'Plik jest za duży na plik importu hostów (limit 4 MiB).';
+      importError = t('data.transfer_panel.file_too_large');
       return;
     }
     try {
       fileData = new Uint8Array(await file.arrayBuffer());
       hasFile = true;
     } catch (err) {
-      importError = `Nie można odczytać pliku: ${err}`;
+      importError = t('data.transfer_panel.file_unreadable', { error: String(err) });
     }
   }
 
@@ -124,7 +125,7 @@
       fileName = '';
       importPw = '';
       await refresh();
-      notify('Import zakończony.');
+      notify(t('data.transfer_panel.import_notify'));
     } catch (e) {
       importError = String(e);
     } finally {
@@ -138,22 +139,21 @@
   };
 </script>
 
-<p class="form-note">Działania w tej kategorii wykonują się od razu, przycisk Zapisz ich nie dotyczy.</p>
+<p class="form-note">{t('data.panel.immediate_note')}</p>
 <p class="muted note">
-  Eksport zapisuje hosty i katalogi do osobnego pliku zaszyfrowanego hasłem, które podajesz niżej. Wybierasz, które dane trafiają do pliku,
-  a przy imporcie, które z niego bierzesz. Ustawienia programu nie są przenoszone.
+  {t('data.transfer_panel.intro')}
 </p>
 
-<h3 class="section-title first">Eksport</h3>
+<h3 class="section-title first">{t('data.transfer_panel.export')}</h3>
 <div class="field">
-  <label for="tr-scope">Zakres</label>
+  <label for="tr-scope">{t('data.transfer_panel.scope')}</label>
   <select id="tr-scope" bind:value={scope}>
-    <option value="">Cała lista hostów</option>
-    {#each choices as c (c.id)}<option value={c.id}>Katalog: {c.label}</option>{/each}
+    <option value="">{t('data.transfer_panel.scope_all')}</option>
+    {#each choices as c (c.id)}<option value={c.id}>{t('data.transfer_panel.scope_folder', { label: c.label })}</option>{/each}
   </select>
 </div>
 <fieldset class="parts">
-  <legend>Dane w pliku (nazwy, adresy i struktura katalogów są zawsze)</legend>
+  <legend>{t('data.transfer_panel.export_parts')}</legend>
   {#each PARTS as p (p.id)}
     <label class="check"><input type="checkbox" bind:checked={exportParts[p.id]} /><span>{p.label}</span></label>
   {/each}
@@ -161,50 +161,50 @@
 {#if leaksSecrets}
   <div class="state" role="status">
     <Icon name="alert" size={20} />
-    <span>Plik będzie zawierał hasła albo klucze prywatne. Chroni je tylko hasło pliku: kto je pozna, odczyta wszystko.</span>
+    <span>{t('data.transfer_panel.leak_warning')}</span>
   </div>
 {/if}
 <div class="two">
   <div class="field">
-    <label for="tr-pw">Hasło pliku</label>
+    <label for="tr-pw">{t('data.transfer_panel.file_password')}</label>
     <input id="tr-pw" type="password" bind:value={exportPw} autocomplete="new-password" onkeydown={onEnter(doExport)} />
   </div>
   <div class="field">
-    <label for="tr-pw2">Powtórz hasło pliku</label>
+    <label for="tr-pw2">{t('data.transfer_panel.file_password_repeat')}</label>
     <input id="tr-pw2" type="password" bind:value={exportPw2} autocomplete="new-password" onkeydown={onEnter(doExport)} />
   </div>
 </div>
 <div class="field">
-  <label for="tr-path">Plik eksportu</label>
-  <input id="tr-path" type="text" class="mono" bind:value={path} placeholder="/ścieżka/do/pliku.mrmx" onkeydown={onEnter(doExport)} />
-  <span class="hint muted">Pełna ścieżka nowego pliku. Istniejący plik nie zostanie nadpisany, a rozszerzenie .mrmx jest dopisywane.</span>
+  <label for="tr-path">{t('data.transfer_panel.export_file')}</label>
+  <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t('data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
+  <span class="hint muted">{t('data.transfer_panel.export_path_hint')}</span>
 </div>
 <div class="actions">
-  <button type="button" class="btn primary" disabled={exporting} onclick={doExport}><Icon name="upload" /> Eksportuj</button>
+  <button type="button" class="btn primary" disabled={exporting} onclick={doExport}><Icon name="upload" /> {t('data.transfer_panel.export_button')}</button>
 </div>
 {#if exportDone}<div class="result" role="status"><Icon name="check-circle" size={14} /> <span>{exportDone}</span></div>{/if}
 {#if exportError}<div class="error" role="alert"><Icon name="alert" size={14} /> <span>{exportError}</span></div>{/if}
 
-<h3 class="section-title">Import</h3>
+<h3 class="section-title">{t('data.transfer_panel.import')}</h3>
 <div class="field">
-  <label for="tr-file">Plik eksportu albo lista CSV</label>
+  <label for="tr-file">{t('data.transfer_panel.import_file')}</label>
   <div class="row">
-    <button id="tr-file" type="button" class="btn" disabled={importing} onclick={() => picker?.click()}>Wybierz plik...</button>
-    <span class="file mono" class:muted={!fileName}>{fileName || 'nie wybrano pliku'}</span>
+    <button id="tr-file" type="button" class="btn" disabled={importing} onclick={() => picker?.click()}>{t('data.transfer_panel.pick_file')}</button>
+    <span class="file mono" class:muted={!fileName}>{fileName || t('data.transfer_panel.no_file')}</span>
   </div>
   <input bind:this={picker} type="file" accept=".mrmx,.csv" hidden onchange={pick} />
-  <span class="hint muted">Plik .mrmx z eksportu albo lista hostów w .csv z kolumnami: nazwa, adres, protokol (ssh albo rdp), katalog.</span>
+  <span class="hint muted">{t('data.transfer_panel.import_hint')}</span>
 </div>
 {#if hasFile && format === 'csv'}
   <div class="actions csv-check">
-    <button type="button" class="btn" disabled={importing} onclick={check}>Sprawdź plik</button>
+    <button type="button" class="btn" disabled={importing} onclick={check}>{t('data.transfer_panel.check_file')}</button>
   </div>
 {:else if hasFile}
   <div class="field">
-    <label for="tr-ipw">Hasło pliku</label>
+    <label for="tr-ipw">{t('data.transfer_panel.file_password')}</label>
     <div class="row">
       <input id="tr-ipw" type="password" bind:value={importPw} autocomplete="off" onkeydown={onEnter(check)} />
-      <button type="button" class="btn" disabled={importing || !importPw} onclick={check}>Sprawdź plik</button>
+      <button type="button" class="btn" disabled={importing || !importPw} onclick={check}>{t('data.transfer_panel.check_file')}</button>
     </div>
   </div>
 {/if}
@@ -215,32 +215,31 @@
   </div>
   {#if available.length}
     <fieldset class="parts">
-      <legend>Dane do zaimportowania (nazwy, adresy i struktura katalogów są zawsze)</legend>
+      <legend>{t('data.transfer_panel.import_parts')}</legend>
       {#each available as p (p.id)}
         <label class="check"><input type="checkbox" bind:checked={importParts[p.id]} /><span>{p.label}</span></label>
       {/each}
       {#if needsTrust}
         <p class="form-note">
-          Polecenie po zalogowaniu i zaufane klucze bierz tylko z pliku od osoby, której ufasz: polecenie wykona się na serwerze po
-          połączeniu, a zaufany klucz wyłącza pytanie o klucz hosta przy pierwszym połączeniu.
+          {t('data.transfer_panel.trust_warning')}
         </p>
       {/if}
     </fieldset>
   {:else}
-    <p class="form-note">Plik zawiera tylko nazwy, adresy i strukturę katalogów.</p>
+    <p class="form-note">{t('data.transfer_panel.only_structure')}</p>
   {/if}
   {#if existingCount}
     <fieldset class="parts">
-      <legend>Hosty i katalogi, które już masz ({existingCount})</legend>
-      <label class="check"><input type="radio" name="tr-existing" value="skip" bind:group={existing} /><span>Pomiń (zostają bez zmian)</span></label>
+      <legend>{t('data.transfer_panel.existing', { n: existingCount })}</legend>
+      <label class="check"><input type="radio" name="tr-existing" value="skip" bind:group={existing} /><span>{t('data.transfer_panel.existing_skip')}</span></label>
       <label class="check">
         <input type="radio" name="tr-existing" value="update" bind:group={existing} />
-        <span>Zaktualizuj: nazwa, adres, protokół i położenie z pliku oraz zaznaczone wyżej dane. Niezaznaczone dane i ulubione zostają Twoje.</span>
+        <span>{t('data.transfer_panel.existing_update')}</span>
       </label>
     </fieldset>
   {/if}
   <div class="actions">
-    <button type="button" class="btn primary" disabled={importing} onclick={doImport}><Icon name="download" /> Importuj</button>
+    <button type="button" class="btn primary" disabled={importing} onclick={doImport}><Icon name="download" /> {t('data.transfer_panel.import_button')}</button>
   </div>
 {/if}
 {#if importDone}<div class="result" role="status"><Icon name="check-circle" size={14} /> <span>{importDone}</span></div>{/if}

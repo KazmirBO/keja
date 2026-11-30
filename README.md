@@ -1,12 +1,12 @@
 # Keja - menedżer sesji SSH i RDP
 
-Desktopowa aplikacja do sesji SSH i RDP z drzewem hostów w stylu mRemoteNG: katalogi, dziedziczenie ustawień z katalogu na host, hasła w pliku zaszyfrowanym hasłem głównym. Rust + Tauri 2, interfejs w Svelte 5 z terminalem xterm.js, po polsku.
+Desktopowa aplikacja do sesji SSH i RDP z drzewem hostów w stylu mRemoteNG: katalogi, dziedziczenie ustawień z katalogu na host, hasła w pliku zaszyfrowanym hasłem głównym. Rust + Tauri 2, interfejs w Svelte 5 z terminalem xterm.js, po polsku albo po angielsku (komunikaty błędów są po polsku).
 
 Program nazywa się Keja (w mowie żeglarzy: nabrzeże, przy którym się cumuje), a polecenie to `keja`. Do wersji 0.1.1-rc3 nosił roboczą nazwę "Menedżer sesji" i polecenie `multiremotemanager`; katalog danych zachował dawny identyfikator `dev.multiremotemanager.client`, więc plik z hostami i ustawienia zostają na miejscu.
 
 ## Stan projektu
 
-Wczesna wersja rozwojowa. Bieżące wydanie to 0.1.0, a wydania wstępne 0.1.1-rc1 do 0.1.1-rc3 dodają m.in. eksport i import hostów, podgląd różnic synchronizacji oraz kody jednorazowe i klucz sprzętowy przy otwieraniu pliku; pakiety są niepodpisane: instalator dla Windows i deb; opis zmian jest w [CHANGELOG.md](CHANGELOG.md). Wcześniejsze wydania wstępne mają numery 0.0.0-0.0.5 (do 20.11.2026 nosiły numery 0.1.0-0.1.5 i ich instalatory nadal je zgłaszają). Rozwijana i używana na Linuksie (Gentoo, KDE na Waylandzie). Kod jest pisany także pod Windows: instalator był uruchamiany na Windows, a sesje RDP i przechwytywanie klawiszy (hak klawiatury, od 0.0.3) potwierdzono tam w 0.0.4, ale większość funkcji nie ma na Windows pełnego sprawdzenia.
+Wczesna wersja rozwojowa. Bieżące wydanie to 0.1.0, a wydania wstępne 0.1.1-rc1 do 0.1.1-rc4 dodają m.in. eksport i import hostów, podgląd różnic synchronizacji, kody jednorazowe i klucz sprzętowy przy otwieraniu pliku, nazwę Keja oraz wybór języka interfejsu; pakiety są niepodpisane: instalator dla Windows i deb; opis zmian jest w [CHANGELOG.md](CHANGELOG.md). Wcześniejsze wydania wstępne mają numery 0.0.0-0.0.5 (do 20.11.2026 nosiły numery 0.1.0-0.1.5 i ich instalatory nadal je zgłaszają). Rozwijana i używana na Linuksie (Gentoo, KDE na Waylandzie). Kod jest pisany także pod Windows: instalator był uruchamiany na Windows, a sesje RDP i przechwytywanie klawiszy (hak klawiatury, od 0.0.3) potwierdzono tam w 0.0.4, ale większość funkcji nie ma na Windows pełnego sprawdzenia.
 
 Sprawdzone w działaniu: sesje SSH (także przez bastion), sesje RDP z NLA, zmiana rozdzielczości pulpitu razem z oknem i schowek w obie strony. Niesprawdzone: Kerberos z prawdziwym KDC oraz dodane 16.11.2026 lokalny kursor RDP, profil łącza, przechwytywanie klawiszy na Linuksie (na Windows potwierdzone w 0.0.4) i renderer WebGL terminala. Szczegóły i lista rzeczy niezweryfikowanych są w [PROJECT.md](PROJECT.md). Lista kontrolna do przejścia ręcznie przed wydaniem jest w [TESTY-RECZNE.md](TESTY-RECZNE.md).
 

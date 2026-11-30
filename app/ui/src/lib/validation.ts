@@ -1,18 +1,19 @@
 import type { Settings } from './api';
+import { t } from './i18n/index.svelte';
 import type { SettingsCategory } from './settings/categories';
 
 /** Sprawdza rozmiar czcionki terminala: liczba całkowita z zakresu 9-32, inaczej komunikat błędu. */
 export function fontSizeError(value: unknown): string | null {
   if (typeof value === 'number' && Number.isInteger(value) && value >= 9 && value <= 32) return null;
-  return 'Rozmiar czcionki terminala musi być liczbą od 9 do 32.';
+  return t('hosts.validation.font_size');
 }
 
 /** Sprawdza zmianę hasła głównego; gdy wszystkie pola są puste, zmiany nie ma i wynik to null. */
 export function passwordChangeError(oldPw: string, newPw: string, newPw2: string): string | null {
   if (oldPw === '' && newPw === '' && newPw2 === '') return null;
-  if (oldPw === '') return 'Podaj obecne hasło.';
-  if ([...newPw].length < 8) return 'Nowe hasło musi mieć co najmniej 8 znaków.';
-  if (newPw !== newPw2) return 'Nowe hasła nie są takie same.';
+  if (oldPw === '') return t('hosts.validation.password_current');
+  if ([...newPw].length < 8) return t('hosts.validation.password_short');
+  if (newPw !== newPw2) return t('hosts.validation.password_mismatch');
   return null;
 }
 
@@ -20,7 +21,7 @@ const intInRange = (v: unknown, min: number, max: number) => typeof v === 'numbe
 
 /** Sprawdza liczbę kopii zapasowych (1-20); teksty jak w backendzie. */
 export function backupCountError(n: unknown): string | null {
-  return intInRange(n, 1, 20) ? null : 'Liczba kopii zapasowych musi być liczbą od 1 do 20.';
+  return intInRange(n, 1, 20) ? null : t('hosts.validation.backup_count');
 }
 
 /** Sprawdza całą kopię ustawień; zwraca pierwszy błąd i kategorię, w której leży pole. */
@@ -28,16 +29,16 @@ export function settingsError(s: Settings): { category: SettingsCategory; messag
   const fs = fontSizeError(s.terminal_font_size);
   if (fs) return { category: 'terminal', message: fs };
   if (typeof s.ssh_term !== 'string' || !/^[A-Za-z0-9._+-]{1,64}$/.test(s.ssh_term)) {
-    return { category: 'terminal', message: 'Domyślny typ terminala może mieć najwyżej 64 znaki: litery, cyfry oraz - _ . + (np. xterm-256color).' };
+    return { category: 'terminal', message: t('hosts.validation.term') };
   }
   if (!intInRange(s.terminal_scrollback, 0, 100000)) {
-    return { category: 'terminal', message: 'Historia przewijania musi być liczbą od 0 do 100000 wierszy.' };
+    return { category: 'terminal', message: t('hosts.validation.scrollback') };
   }
   if (!intInRange(s.ssh_keepalive_secs, 0, 3600)) {
-    return { category: 'sessions', message: 'Odstęp podtrzymywania połączenia SSH musi być liczbą od 0 do 3600 sekund.' };
+    return { category: 'sessions', message: t('hosts.validation.keepalive') };
   }
   if (!intInRange(s.auto_lock_minutes, 0, 1440)) {
-    return { category: 'security', message: 'Czas automatycznej blokady musi być liczbą od 0 do 1440 minut.' };
+    return { category: 'security', message: t('hosts.validation.auto_lock') };
   }
   return null;
 }

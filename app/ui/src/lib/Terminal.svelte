@@ -9,6 +9,7 @@
   import { terminalOptions } from './terminalOptions';
   import { terminalTheme } from './terminalThemes';
   import Icon from './Icon.svelte';
+  import { t } from './i18n/index.svelte';
 
   let { tabId, hostId, active }: { tabId: string; hostId: Id; active: boolean } = $props();
 
@@ -146,21 +147,21 @@
           if (c.t !== 'exit' && status === 'closed') return;
           status = 'closed';
           setTabLive(tabId, false);
-          message = c.t === 'exit' ? `Sesja zakończona (kod wyjścia ${c.code}).` : 'Połączenie zostało zamknięte.';
+          message = c.t === 'exit' ? t('shell.session.exited', { code: c.code }) : t('shell.session.closed');
         },
       ).catch(async (e) => {
         // Zaszyfrowany klucz ze ścieżki: pytamy o jego hasło (przy złym haśle backend pyta znowu).
         const keyReason = needsKeyPassphrase(e);
         if (keyReason !== null) {
-          const kp = await requestPassword(`klucza SSH (${h?.name ?? 'host'})`, keyReason, tabId);
-          if (kp === null || disposed) throw 'Anulowano łączenie.';
+          const kp = await requestPassword(t('shell.session.subject_key', { name: h?.name ?? t('shell.session.host_word') }), keyReason, tabId);
+          if (kp === null || disposed) throw t('shell.session.cancelled');
           return attempt(password, kp);
         }
         // Brak agenta albo kluczy: pytamy o hasło tylko na tę sesję i próbujemy jeszcze raz.
         const reason = needsPassword(e);
         if (reason === null || password !== null) throw e;
-        const pw = await requestPassword(`hosta ${h?.name ?? ''}`.trim(), reason, tabId);
-        if (pw === null || disposed) throw 'Anulowano łączenie.';
+        const pw = await requestPassword(t('shell.session.subject_host', { name: h?.name ?? '' }).trim(), reason, tabId);
+        if (pw === null || disposed) throw t('shell.session.cancelled');
         return attempt(pw, keyPassphrase);
       });
 
@@ -202,13 +203,13 @@
       <div class="card">
         {#if status === 'connecting'}
           <Icon name="plug" size={28} />
-          <p>Łączenie...</p>
+          <p>{t('shell.session.connecting')}</p>
         {:else}
           <Icon name={status === 'error' ? 'alert' : 'link-off'} size={28} />
           <p>{message}</p>
           <div class="actions">
-            <button class="btn primary" onclick={() => reconnect(tabId)}><Icon name="refresh" /> Połącz ponownie</button>
-            <button class="btn" onclick={() => requestCloseTabs([tabId])}>Zamknij kartę</button>
+            <button class="btn primary" onclick={() => reconnect(tabId)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
+            <button class="btn" onclick={() => requestCloseTabs([tabId])}>{t('shell.close_tab')}</button>
           </div>
         {/if}
       </div>
