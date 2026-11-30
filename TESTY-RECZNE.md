@@ -97,6 +97,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 
 - [ ] Każda kategoria otwiera się, a "Zapisz" zapisuje zmiany z wielu kategorii naraz.
 - [ ] Motyw jasny, ciemny i systemowy.
+- [ ] Język: zmiana na angielski w Ustawieniach (Wygląd) i na ekranie odblokowania działa od razu, zostaje po ponownym uruchomieniu i nie zmienia języka na drugim komputerze z tym samym plikiem. Okno 640 x 480 po angielsku mieści wszystkie teksty.
 - [ ] Błędna wartość (np. rozmiar czcionki 200) daje błąd i przenosi do właściwej kategorii.
 - [ ] Dziennik diagnostyczny pokazuje wpisy i nie zawiera haseł.
 - [ ] Nowa wersja: program starszy od najnowszego wydania pokazuje po uruchomieniu powiadomienie, a "O programie" podaje numer; przycisk "Strona wydań" otwiera przeglądarkę. Po wyłączeniu w Ustawieniach (Narzędzia) powiadomienia nie ma.

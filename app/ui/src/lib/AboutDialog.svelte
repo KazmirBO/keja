@@ -4,6 +4,7 @@
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import { ui } from './store.svelte';
+  import { t, tn } from './i18n/index.svelte';
   import { RELEASES_URL } from './updateCheck';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -29,21 +30,21 @@
   });
 </script>
 
-<Modal title="O programie" {onclose} width={440}>
+<Modal title={t('shell.about.title')} {onclose} width={440}>
   <div class="about">
     <div class="logo"><Icon name="terminal" size={28} /></div>
     <h3>Keja</h3>
-    <p class="muted">Wersja {version}</p>
+    <p class="muted">{t('shell.about.version', { version })}</p>
     {#if ui.update}
-      <p class="update" role="status"><Icon name="info" size={14} /> Dostępna jest nowa wersja {ui.update}.</p>
+      <p class="update" role="status"><Icon name="info" size={14} /> {t('shell.about.update', { version: ui.update })}</p>
     {/if}
-    <button type="button" class="btn compact" onclick={openReleases}><Icon name="download" size={14} /> Strona wydań</button>
+    <button type="button" class="btn compact" onclick={openReleases}><Icon name="download" size={14} /> {t('shell.about.releases')}</button>
     <p class="muted small mono">{RELEASES_URL}</p>
     {#if openError}<p class="small" role="alert">{openError}</p>{/if}
-    <p>Klient SSH i RDP z drzewem hostów, zaszyfrowanym plikiem i synchronizacją przez folder.</p>
-    <p class="muted small">Licencja MIT lub Apache-2.0. Hasła i klucze prywatne są zapisane tylko w pliku zaszyfrowanym hasłem głównym; poza tę maszynę trafiają wyłącznie do folderu synchronizacji, jeśli go ustawisz.</p>
+    <p>{t('shell.about.summary')}</p>
+    <p class="muted small">{t('shell.about.license')}</p>
   </div>
-  {#snippet footer()}<button class="btn primary" onclick={onclose}>Zamknij</button>{/snippet}
+  {#snippet footer()}<button class="btn primary" onclick={onclose}>{t('common.close')}</button>{/snippet}
 </Modal>
 
 <style>

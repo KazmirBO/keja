@@ -3,6 +3,7 @@
   import { api, type KeyStatus } from '../api';
   import Icon from '../Icon.svelte';
   import { pinMode, pinReady, touchLabel } from '../mfa';
+  import { t } from '../i18n/index.svelte';
   import { notify } from '../store.svelte';
 
   let status = $state<KeyStatus | null>(null);
@@ -52,12 +53,12 @@
   const add = () => run(async () => {
     status = await api.keyAdd(usedPin(), name);
     name = '';
-    notify('Klucz sprzętowy jest dodany.');
+    notify(t('settings.keys.added'));
   });
 
   const remove = (id: string) => run(async () => {
     status = await api.keyRemove(id, usedPin());
-    if (!status.removal) notify('Klucz sprzętowy jest usunięty.');
+    if (!status.removal) notify(t('settings.keys.removed'));
   });
 
   const cancelRemoval = () => run(async () => {
@@ -67,7 +68,7 @@
 
   const check = () => run(async () => {
     const found = await api.keyCheck(usedPin());
-    notify(`Klucz "${found}" pasuje do pliku.`);
+    notify(t('settings.keys.check_ok', { name: found }));
   });
 
   /** Enter w polach tej sekcji nie może wysłać formularza całych ustawień. */
@@ -76,23 +77,18 @@
   };
 </script>
 
-<h3 class="section-title">Klucz sprzętowy przy otwieraniu pliku (FIDO2)</h3>
-<p class="form-note">
-  Plik otwiera wtedy hasło główne razem z kluczem: sekret klucza jest częścią szyfrowania, więc sam plik i hasło nie wystarczą.
-  Każdy zarejestrowany klucz otwiera plik samodzielnie. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu: po utracie
-  jedynego klucza pliku nie da się odzyskać. Klucz musi mieć ustawiony PIN. Wersje programu starsze niż ta nie otworzą pliku
-  z kluczem. Działania w tej sekcji wykonują się od razu.
-</p>
+<h3 class="section-title">{t('settings.keys.title')}</h3>
+<p class="form-note">{t('settings.keys.intro')}</p>
 
 {#if status && !status.available}
-  <p class="status"><Icon name="info" size={14} /> Ta wersja programu nie obsługuje kluczy sprzętowych na tym systemie.</p>
+  <p class="status"><Icon name="info" size={14} /> {t('settings.keys.unavailable')}</p>
 {:else if status}
   {#if keys.length === 0}
-    <p class="status"><Icon name="shield" size={14} /> Wyłączone: plik otwiera samo hasło główne.</p>
+    <p class="status"><Icon name="shield" size={14} /> {t('settings.keys.status_off')}</p>
   {:else}
     <p class="status">
       <Icon name={keys.length === 1 ? 'alert' : 'shield-check'} size={14} />
-      {keys.length === 1 ? 'Włączone, zarejestrowany jeden klucz. Dodaj drugi na wypadek utraty pierwszego.' : `Włączone, zarejestrowane klucze: ${keys.length}.`}
+      {keys.length === 1 ? t('settings.keys.status_one') : t('settings.keys.status_many', { n: keys.length })}
     </p>
     <ul class="keys">
       {#each keys as k (k.id)}
@@ -100,7 +96,7 @@
           <Icon name="key" size={14} />
           <span class="name">{k.name}</span>
           <button type="button" class="btn compact" disabled={busy || !ready || !!status.removal} onclick={() => remove(k.id)}>
-            <Icon name="trash" size={14} /> Usuń
+            <Icon name="trash" size={14} /> {t('common.delete')}
           </button>
         </li>
       {/each}
@@ -112,14 +108,13 @@
       <Icon name="alert" size={20} />
       <div>
         <p>
-          Usuwanie klucza "{removalName}" nie jest skończone. Plik dostaje nowy klucz szyfrujący, więc każdy klucz, który zostaje,
-          musi go potwierdzić. Podłącz kolejny klucz ({status.removal.waiting.join(', ')}) i dotknij go dwa razy.
+          {t('settings.keys.removal_pending', { name: removalName, waiting: status.removal.waiting.join(', ') })}
         </p>
         <div class="actions">
           <button type="button" class="btn compact" disabled={busy || !ready} onclick={() => remove(status!.removal!.id)}>
-            <Icon name="key" size={14} /> {busy ? touchLabel(touch) : 'Użyj kolejnego klucza'}
+            <Icon name="key" size={14} /> {busy ? touchLabel(touch) : t('settings.keys.use_next')}
           </button>
-          <button type="button" class="btn compact" disabled={busy} onclick={cancelRemoval}>Anuluj usuwanie</button>
+          <button type="button" class="btn compact" disabled={busy} onclick={cancelRemoval}>{t('settings.keys.cancel_removal')}</button>
         </div>
       </div>
     </div>
@@ -127,33 +122,33 @@
 
   {#if mode === 'app'}
     <div class="field">
-      <label for="key-pin-set">PIN klucza</label>
+      <label for="key-pin-set">{t('settings.keys.pin')}</label>
       <input id="key-pin-set" type="password" autocomplete="off" bind:value={pin} onkeydown={onEnter(() => {}, () => false)} />
-      <span class="hint muted">Potrzebny do każdej operacji na kluczu. Program go nie zapisuje.</span>
+      <span class="hint muted">{t('settings.keys.pin_hint')}</span>
     </div>
   {:else}
-    <p class="form-note">O PIN klucza zapyta system we własnym oknie.</p>
+    <p class="form-note">{t('settings.keys.pin_system')}</p>
   {/if}
 
   {#if !full}
     <div class="field">
-      <label for="key-name">Nazwa nowego klucza</label>
+      <label for="key-name">{t('settings.keys.new_name')}</label>
       <div class="row">
-        <input id="key-name" type="text" maxlength="40" placeholder="np. niebieski, zapasowy" autocomplete="off" bind:value={name}
+        <input id="key-name" type="text" maxlength="40" placeholder={t('settings.keys.name_placeholder')} autocomplete="off" bind:value={name}
           onkeydown={onEnter(add, () => ready && !!name.trim() && !status?.removal)} />
         <button type="button" class="btn" disabled={busy || !ready || !name.trim() || !!status.removal} onclick={add}>
-          <Icon name="plus" size={14} /> Dodaj klucz
+          <Icon name="plus" size={14} /> {t('settings.keys.add')}
         </button>
       </div>
-      <span class="hint muted">Przy dodawaniu klucz trzeba dotknąć trzy razy: przy rejestracji i dwukrotnie przy odczycie sekretu.</span>
+      <span class="hint muted">{t('settings.keys.add_hint')}</span>
     </div>
   {/if}
   {#if keys.length > 0}
     <div class="actions">
       <button type="button" class="btn compact" disabled={busy || !ready} onclick={check}>
-        <Icon name="check-circle" size={14} /> Sprawdź klucz
+        <Icon name="check-circle" size={14} /> {t('settings.keys.check')}
       </button>
-      <span class="note muted">Sprawdza, czy podłączony klucz otworzy ten plik, niczego nie zmieniając.</span>
+      <span class="note muted">{t('settings.keys.check_hint')}</span>
     </div>
   {/if}
   {#if busy}<p class="status waiting" role="status"><Icon name="key" size={14} /> {touchLabel(touch)}</p>{/if}

@@ -1,4 +1,5 @@
 import { api, type DocView, type QuitRequest, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
+import { setLanguage, t } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { dropIndex, moveItem } from './tabOrder';
 import { checkForUpdate } from './updateCheck';
@@ -86,6 +87,13 @@ export async function refresh() {
 }
 
 export async function init() {
+  // Język jest w konfiguracji komputera, więc znamy go przed odblokowaniem pliku. Błąd odczytu
+  // zostawia język domyślny.
+  try {
+    setLanguage((await api.getLocalConfig()).language);
+  } catch {
+    // Zostaje język domyślny.
+  }
   ui.phase = await api.vaultState();
   if (ui.phase === 'unlocked') await refresh();
   void checkUpdates();
@@ -103,7 +111,7 @@ async function checkUpdates() {
     const found = await checkForUpdate(current);
     if (!found) return;
     ui.update = found;
-    notify(`Dostępna jest nowa wersja ${found} (masz ${current}). Szczegóły: Ustawienia, Narzędzia, O programie.`);
+    notify(t('shell.update.available', { version: found, current }));
   } catch {
     /* sprawdzanie wersji nie może przeszkadzać w pracy */
   }

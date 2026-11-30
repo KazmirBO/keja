@@ -1,0 +1,160 @@
+// Teksty obszaru "shell" po angielsku. Klucze i parametry muszą być takie same jak w `pl/shell.ts`.
+export const shell = {
+  // Wspólne dla okien i widoków sesji
+  'shell.connect': 'Connect',
+  'shell.reconnect': 'Reconnect',
+  'shell.close_tab': 'Close tab',
+  'shell.clear': 'Clear',
+  'shell.quick_connect': 'Quick connect',
+  'shell.notifications': 'Notifications',
+
+  // Główne okno
+  'shell.app.loading': 'Loading...',
+  'shell.app.link_waiting': 'The link is waiting for the file to be unlocked.',
+  'shell.app.sessions': 'Sessions',
+  'shell.app.close_tab_named': 'Close tab {title}',
+  'shell.app.welcome_with_key': 'Double-click a host in the sidebar or press {key} to connect.',
+  'shell.app.welcome': 'Double-click a host in the sidebar to connect.',
+  'shell.app.hosts_count': { one: '{n} host', other: '{n} hosts' },
+  'shell.app.open_sessions': 'Open sessions: {n}',
+  'shell.app.notifications_count': 'Notifications ({n})',
+  'shell.app.link_title': 'Connect to {name}?',
+  'shell.app.link_text': 'The link points to the saved host {host} ({protocol}, {target}). The connection will use the saved settings of this host.',
+  'shell.app.close_tabs_title_many': 'Close tabs?',
+  'shell.app.close_tabs_title_one': 'Close tab?',
+  'shell.app.close_tabs_one_live': 'The session in this tab is connected and will be disconnected.',
+  'shell.app.close_tabs_many_live': 'Connected sessions ({n}) will be disconnected.',
+  'shell.app.quit_title': 'Quit the program?',
+  'shell.app.quit_text': 'Open sessions ({n}) will be disconnected.',
+  'shell.app.quit': 'Quit',
+  'shell.app.tab_duplicate': 'Duplicate tab',
+  'shell.app.tab_move_left': 'Move left',
+  'shell.app.tab_move_right': 'Move right',
+  'shell.app.tab_close_others': 'Close others',
+  'shell.app.tab_close_all': 'Close all',
+
+  // Pasek boczny
+  'shell.sidebar.hosts': 'Hosts',
+  'shell.sidebar.new_host': 'New host',
+  'shell.sidebar.new_folder': 'New folder',
+  'shell.sidebar.search': 'Search',
+  'shell.sidebar.search_hosts': 'Search hosts',
+  'shell.sidebar.no_hosts': 'No hosts.',
+  'shell.sidebar.favorites': 'Favorites',
+  'shell.sidebar.all': 'All',
+  'shell.sidebar.no_results': 'No results for “{query}”.',
+  'shell.sidebar.settings': 'Settings',
+  'shell.sidebar.sync': 'Sync: {state}',
+  'shell.sidebar.lock': 'Lock',
+  'shell.sidebar.lock_file': 'Lock the file',
+  'shell.sidebar.sync_off': 'off',
+  'shell.sidebar.sync_error': 'folder error',
+  'shell.sidebar.sync_ok': 'file up to date',
+  'shell.sidebar.sync_no_file': 'no file in the folder',
+  'shell.sidebar.sync_local': 'local changes to upload',
+  'shell.sidebar.sync_remote': 'a newer version is available',
+  'shell.sidebar.sync_conflict': 'conflict',
+  'shell.sidebar.remove_favorite': 'Remove from favorites',
+  'shell.sidebar.add_favorite': 'Add to favorites',
+  'shell.sidebar.copy_address': 'Copy address',
+  'shell.sidebar.new_host_here': 'New host here',
+  'shell.sidebar.new_subfolder': 'New subfolder',
+  'shell.sidebar.properties': 'Properties',
+  'shell.sidebar.export': 'Export...',
+  'shell.sidebar.address_copied': 'Address copied.',
+  'shell.sidebar.address_copy_failed': 'Could not copy the address.',
+  'shell.sidebar.confirm_delete': 'Confirm deletion',
+  'shell.sidebar.delete_host': 'Delete host {name}? This cannot be undone.',
+  'shell.sidebar.delete_folder': {
+    one: 'Delete folder {name} with its subfolders and {n} host? This cannot be undone.',
+    other: 'Delete folder {name} with its subfolders and {n} hosts? This cannot be undone.',
+  },
+
+  // Zakładki w oknach
+  'shell.tabs.invalid': 'Contains an error',
+  'shell.tabs.invalid_named': '{label}, contains an error',
+
+  // Szybkie łączenie
+  'shell.quick.placeholder': 'Search for a host or paste an ssh:// or rdp:// link',
+  'shell.quick.search_label': 'Search for a host',
+  'shell.quick.open_link': 'Open link',
+  'shell.quick.no_results': 'No results.',
+
+  // Hasło na jedną sesję
+  'shell.password.title': 'Password for {subject}',
+  'shell.password.label': 'Password (for this session only, not saved)',
+
+  // Zaufanie do klucza hosta i certyfikatu
+  'shell.trust.title_rdp_changed': 'The server certificate has changed',
+  'shell.trust.title_rdp_new': 'New server certificate',
+  'shell.trust.title_ssh_changed': 'The host key has changed',
+  'shell.trust.title_ssh_new': 'New host key',
+  'shell.trust.text_rdp_changed': 'The certificate of {addr} differs from the remembered one. This may mean someone is impersonating the server. Continue only if you know the reason for the change.',
+  'shell.trust.text_ssh_changed': 'The host key of {addr} differs from the remembered one. This may mean someone is impersonating the server. Continue only if you know the reason for the change.',
+  'shell.trust.text_rdp_new': 'You are connecting to {addr} for the first time. Compare the certificate fingerprint with the one given by the server administrator. The password will be sent only after you agree.',
+  'shell.trust.text_ssh_new': 'You are connecting to {addr} for the first time. Compare the key fingerprint with the one given by the server administrator. The password will be sent only after you agree.',
+  'shell.trust.algorithm': 'Algorithm',
+  'shell.trust.fingerprint': 'Fingerprint',
+  'shell.trust.previous': 'Previous',
+  'shell.trust.reject': 'Reject',
+  'shell.trust.once': 'Connect once',
+  'shell.trust.accept_new_cert': 'Trust the new certificate',
+  'shell.trust.accept_new_key': 'Trust the new key',
+  'shell.trust.remember': 'Remember and connect',
+
+  // Powiadomienia
+  'shell.notices.empty': 'No notifications in this session.',
+
+  // O programie
+  'shell.about.title': 'About',
+  'shell.about.version': 'Version {version}',
+  'shell.about.update': 'A new version {version} is available.',
+  'shell.about.releases': 'Releases page',
+  'shell.about.summary': 'An SSH and RDP client with a host tree, an encrypted file and sync through a folder.',
+  'shell.about.license': 'Licensed under MIT or Apache-2.0. Passwords and private keys are stored only in the file encrypted with the master password; they leave this machine only to the sync folder, if you set one.',
+
+  // Kopie zapasowe
+  'shell.backups.title': 'Backups',
+  'shell.backups.note': 'On every save the previous version of the file is kept as a backup (you set the number of backups in the Security category). Restoring replaces the current contents, and the current version becomes a backup itself.',
+  'shell.backups.loading': 'Loading...',
+  'shell.backups.empty': 'No backups. They will appear after the first change.',
+  'shell.backups.item': 'backup {n} · {size}',
+  'shell.backups.restore': 'Restore',
+  'shell.backups.password': 'Master password of this backup (it may differ from the current one)',
+  'shell.backups.restore_n': 'Restore backup {n}',
+  'shell.backups.restored': 'Backup restored.',
+
+  // Dziennik diagnostyczny
+  'shell.diag.title': 'Diagnostic log',
+  'shell.diag.note': 'The log contains no passwords or keys: only events (connections, errors, sync). It lives in memory until the app is closed.',
+  'shell.diag.entries': 'Log entries',
+  'shell.diag.empty': 'No entries.',
+  'shell.diag.refresh': 'Refresh',
+  'shell.diag.copied': 'Log copied.',
+  'shell.diag.copy_failed': 'Could not copy.',
+
+  // Sesje (terminal i pulpit)
+  'shell.session.connecting': 'Connecting...',
+  'shell.session.cancelled': 'Connection cancelled.',
+  'shell.session.subject_host': 'host {name}',
+  'shell.session.subject_key': 'SSH key ({name})',
+  'shell.session.host_word': 'host',
+  'shell.session.exited': 'Session ended (exit code {code}).',
+  'shell.session.closed': 'The connection was closed.',
+  'shell.session.ended': 'Session ended: {reason}',
+
+  // Pulpit zdalny
+  'shell.rdp.desktop': 'Remote desktop',
+  'shell.rdp.grip': 'Drag to move the panel. Double-click to restore the default position.',
+  'shell.rdp.exit_fullscreen': 'Exit full screen',
+  'shell.rdp.fullscreen': 'Full screen',
+  'shell.rdp.grab_on': 'Key capture: on. Release: {key}',
+  'shell.rdp.grab_off': 'Key capture: off. Release: {key}',
+  'shell.rdp.grab_label': 'Key capture (release: {key})',
+  'shell.rdp.send_cad': 'Send Ctrl+Alt+Del',
+  'shell.rdp.system_keys_local': 'System keys (Windows, Alt+Tab) stay local. Other shortcuts go to the remote desktop.',
+  'shell.rdp.hook_lost': 'The system interrupted key capture. Turn it on again with the button on the session bar.',
+
+  // Sprawdzanie wersji
+  'shell.update.available': 'A new version {version} is available (you have {current}). Details: Settings, Tools, About.',
+};

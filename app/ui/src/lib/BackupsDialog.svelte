@@ -3,6 +3,7 @@
   import { api, type BackupInfo } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
+  import { language, t } from './i18n/index.svelte';
   import { notify, refresh } from './store.svelte';
 
   let { onclose, onrestored }: { onclose: () => void; onrestored?: () => void } = $props();
@@ -16,7 +17,7 @@
     api.listBackups().then((b) => (backups = b)).catch((e) => (error = String(e)));
   });
 
-  const fmt = (secs: number) => new Date(secs * 1000).toLocaleString('pl-PL');
+  const fmt = (secs: number) => new Date(secs * 1000).toLocaleString(language() === 'pl' ? 'pl-PL' : 'en-GB');
   const kb = (n: number) => `${Math.max(1, Math.round(n / 1024))} KiB`;
 
   async function restore(e: Event) {
@@ -27,7 +28,7 @@
     try {
       await api.restoreBackup(restoring, password);
       await refresh();
-      notify('Przywrócono kopię zapasową.');
+      notify(t('shell.backups.restored'));
       onclose();
       onrestored?.();
     } catch (err) {
@@ -38,20 +39,20 @@
   }
 </script>
 
-<Modal title="Kopie zapasowe" {onclose} width={520}>
+<Modal title={t('shell.backups.title')} {onclose} width={520}>
   <p class="muted note">
-    Przy każdym zapisie poprzednia wersja pliku trafia do kopii (liczbę kopii ustawisz w kategorii Bezpieczeństwo). Przywrócenie zastępuje obecną zawartość, a obecna wersja sama staje się kopią.
+    {t('shell.backups.note')}
   </p>
   {#if backups === null}
-    <p class="muted">Wczytywanie...</p>
+    <p class="muted">{t('shell.backups.loading')}</p>
   {:else if backups.length === 0}
-    <div class="empty muted"><Icon name="clock" size={28} /><p>Brak kopii. Pojawią się po pierwszej zmianie.</p></div>
+    <div class="empty muted"><Icon name="clock" size={28} /><p>{t('shell.backups.empty')}</p></div>
   {:else}
     <ul>
       {#each backups as b (b.n)}
         <li>
-          <div><div>{fmt(b.modified)}</div><div class="muted mono">kopia {b.n} · {kb(b.size)}</div></div>
-          <button class="btn compact" onclick={() => { restoring = b.n; password = ''; error = ''; }}>Przywróć</button>
+          <div><div>{fmt(b.modified)}</div><div class="muted mono">{t('shell.backups.item', { n: b.n, size: kb(b.size) })}</div></div>
+          <button class="btn compact" onclick={() => { restoring = b.n; password = ''; error = ''; }}>{t('shell.backups.restore')}</button>
         </li>
       {/each}
     </ul>
@@ -59,14 +60,14 @@
   {#if restoring !== null}
     <form id="restore-form" onsubmit={restore} class="restore">
       <div class="field">
-        <label for="bk-pw">Hasło główne tej kopii (mogło być inne niż obecne)</label>
+        <label for="bk-pw">{t('shell.backups.password')}</label>
         <input id="bk-pw" type="password" bind:value={password} autocomplete="off" />
       </div>
-      <button class="btn primary" disabled={busy || !password}>Przywróć kopię {restoring}</button>
+      <button class="btn primary" disabled={busy || !password}>{t('shell.backups.restore_n', { n: restoring })}</button>
     </form>
   {/if}
   {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
-  {#snippet footer()}<button class="btn" onclick={onclose}>Zamknij</button>{/snippet}
+  {#snippet footer()}<button class="btn" onclick={onclose}>{t('common.close')}</button>{/snippet}
 </Modal>
 
 <style>

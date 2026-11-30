@@ -92,6 +92,8 @@ async function useKey(pin: unknown, touches: number) {
     await sleep(500);
   }
 }
+// `?lang=en` zaczyna z angielskim interfejsem (jak zapisany wybór w konfiguracji komputera).
+let uiLanguage = params.get('lang') === 'en' ? 'en' : 'pl';
 const trusted = new Set<string>();
 
 function seed() {
@@ -470,8 +472,12 @@ const handlers: Record<string, Handler> = {
   },
   get_diagnostics: () => [...diag],
   clear_diagnostics: () => { diag.length = 0; },
-  get_local_config: () => ({ log_sessions: logSessions, rdp_clipboard: true, logs_dir: '/home/użytkownik/.local/share/dev.multiremotemanager.app/logs', backup_count: backupCount, check_updates: checkUpdates }),
+  get_local_config: () => ({ log_sessions: logSessions, rdp_clipboard: true, logs_dir: '/home/użytkownik/.local/share/dev.multiremotemanager.app/logs', backup_count: backupCount, check_updates: checkUpdates, language: uiLanguage }),
   set_check_updates: ({ enabled }) => { checkUpdates = enabled; },
+  set_language: ({ language }) => {
+    if (language !== 'pl' && language !== 'en') throw 'Nieznany język interfejsu.';
+    uiLanguage = language;
+  },
   open_releases_page: () => {
     if (params.get('update') === 'nobrowser') throw 'Nie udało się otworzyć przeglądarki. Adres strony wydań: https://github.com/KazmirBO/remotemanager/releases';
     diag.push(`${Math.floor(Date.now() / 1000)} otwarto stronę wydań (atrapa)`);

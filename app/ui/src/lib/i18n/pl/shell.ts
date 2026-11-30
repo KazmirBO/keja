@@ -1,0 +1,162 @@
+// Teksty obszaru "shell" po polsku. Klucze zaczynają się od `shell.`.
+export const shell = {
+  // Wspólne dla okien i widoków sesji
+  'shell.connect': 'Połącz',
+  'shell.reconnect': 'Połącz ponownie',
+  'shell.close_tab': 'Zamknij kartę',
+  'shell.clear': 'Wyczyść',
+  'shell.quick_connect': 'Szybkie łączenie',
+  'shell.notifications': 'Powiadomienia',
+
+  // Główne okno
+  'shell.app.loading': 'Ładowanie...',
+  'shell.app.link_waiting': 'Link czeka na odblokowanie pliku.',
+  'shell.app.sessions': 'Sesje',
+  'shell.app.close_tab_named': 'Zamknij kartę {title}',
+  'shell.app.welcome_with_key': 'Kliknij dwukrotnie hosta w panelu albo naciśnij {key}, aby połączyć.',
+  'shell.app.welcome': 'Kliknij dwukrotnie hosta w panelu, aby połączyć.',
+  'shell.app.hosts_count': { one: '{n} host', few: '{n} hosty', many: '{n} hostów', other: '{n} hostów' },
+  'shell.app.open_sessions': 'Otwartych sesji: {n}',
+  'shell.app.notifications_count': 'Powiadomienia ({n})',
+  'shell.app.link_title': 'Połączyć z {name}?',
+  'shell.app.link_text': 'Link wskazuje zapisany host {host} ({protocol}, {target}). Połączenie użyje zapisanych ustawień tego hosta.',
+  'shell.app.close_tabs_title_many': 'Zamknąć karty?',
+  'shell.app.close_tabs_title_one': 'Zamknąć kartę?',
+  'shell.app.close_tabs_one_live': 'Sesja w tej karcie jest połączona i zostanie rozłączona.',
+  'shell.app.close_tabs_many_live': 'Połączone sesje ({n}) zostaną rozłączone.',
+  'shell.app.quit_title': 'Zakończyć program?',
+  'shell.app.quit_text': 'Otwarte sesje ({n}) zostaną rozłączone.',
+  'shell.app.quit': 'Zakończ',
+  'shell.app.tab_duplicate': 'Duplikuj kartę',
+  'shell.app.tab_move_left': 'Przesuń w lewo',
+  'shell.app.tab_move_right': 'Przesuń w prawo',
+  'shell.app.tab_close_others': 'Zamknij pozostałe',
+  'shell.app.tab_close_all': 'Zamknij wszystkie',
+
+  // Pasek boczny
+  'shell.sidebar.hosts': 'Hosty',
+  'shell.sidebar.new_host': 'Nowy host',
+  'shell.sidebar.new_folder': 'Nowy katalog',
+  'shell.sidebar.search': 'Szukaj',
+  'shell.sidebar.search_hosts': 'Szukaj hostów',
+  'shell.sidebar.no_hosts': 'Brak hostów.',
+  'shell.sidebar.favorites': 'Ulubione',
+  'shell.sidebar.all': 'Wszystkie',
+  'shell.sidebar.no_results': 'Brak wyników dla „{query}”.',
+  'shell.sidebar.settings': 'Ustawienia',
+  'shell.sidebar.sync': 'Synchronizacja: {state}',
+  'shell.sidebar.lock': 'Zablokuj',
+  'shell.sidebar.lock_file': 'Zablokuj plik',
+  'shell.sidebar.sync_off': 'wyłączona',
+  'shell.sidebar.sync_error': 'błąd folderu',
+  'shell.sidebar.sync_ok': 'plik aktualny',
+  'shell.sidebar.sync_no_file': 'brak pliku w folderze',
+  'shell.sidebar.sync_local': 'lokalne zmiany do wysłania',
+  'shell.sidebar.sync_remote': 'dostępna nowsza wersja',
+  'shell.sidebar.sync_conflict': 'konflikt',
+  'shell.sidebar.remove_favorite': 'Usuń z ulubionych',
+  'shell.sidebar.add_favorite': 'Dodaj do ulubionych',
+  'shell.sidebar.copy_address': 'Kopiuj adres',
+  'shell.sidebar.new_host_here': 'Nowy host tutaj',
+  'shell.sidebar.new_subfolder': 'Nowy podkatalog',
+  'shell.sidebar.properties': 'Właściwości',
+  'shell.sidebar.export': 'Eksportuj...',
+  'shell.sidebar.address_copied': 'Skopiowano adres.',
+  'shell.sidebar.address_copy_failed': 'Nie udało się skopiować adresu.',
+  'shell.sidebar.confirm_delete': 'Potwierdź usunięcie',
+  'shell.sidebar.delete_host': 'Usunąć hosta {name}? Tej operacji nie można cofnąć.',
+  'shell.sidebar.delete_folder': {
+    one: 'Usunąć katalog {name} wraz z podkatalogami i {n} hostem? Tej operacji nie można cofnąć.',
+    few: 'Usunąć katalog {name} wraz z podkatalogami i {n} hostami? Tej operacji nie można cofnąć.',
+    many: 'Usunąć katalog {name} wraz z podkatalogami i {n} hostami? Tej operacji nie można cofnąć.',
+    other: 'Usunąć katalog {name} wraz z podkatalogami i {n} hostami? Tej operacji nie można cofnąć.',
+  },
+
+  // Zakładki w oknach
+  'shell.tabs.invalid': 'Zawiera błąd',
+  'shell.tabs.invalid_named': '{label}, zawiera błąd',
+
+  // Szybkie łączenie
+  'shell.quick.placeholder': 'Szukaj hosta albo wklej link ssh:// lub rdp://',
+  'shell.quick.search_label': 'Szukaj hosta',
+  'shell.quick.open_link': 'Otwórz link',
+  'shell.quick.no_results': 'Brak wyników.',
+
+  // Hasło na jedną sesję
+  'shell.password.title': 'Hasło dla {subject}',
+  'shell.password.label': 'Hasło (tylko na tę sesję, nie jest zapisywane)',
+
+  // Zaufanie do klucza hosta i certyfikatu
+  'shell.trust.title_rdp_changed': 'Certyfikat serwera się zmienił',
+  'shell.trust.title_rdp_new': 'Nowy certyfikat serwera',
+  'shell.trust.title_ssh_changed': 'Klucz hosta się zmienił',
+  'shell.trust.title_ssh_new': 'Nowy klucz hosta',
+  'shell.trust.text_rdp_changed': 'Certyfikat {addr} różni się od zapamiętanego. Może to oznaczać podszywanie się pod serwer. Kontynuuj tylko, jeśli znasz przyczynę zmiany.',
+  'shell.trust.text_ssh_changed': 'Klucz hosta {addr} różni się od zapamiętanego. Może to oznaczać podszywanie się pod serwer. Kontynuuj tylko, jeśli znasz przyczynę zmiany.',
+  'shell.trust.text_rdp_new': 'Łączysz się z {addr} po raz pierwszy. Porównaj odcisk certyfikatu z tym, który podał administrator serwera. Hasło zostanie wysłane dopiero po Twojej zgodzie.',
+  'shell.trust.text_ssh_new': 'Łączysz się z {addr} po raz pierwszy. Porównaj odcisk klucza z tym, który podał administrator serwera. Hasło zostanie wysłane dopiero po Twojej zgodzie.',
+  'shell.trust.algorithm': 'Algorytm',
+  'shell.trust.fingerprint': 'Odcisk',
+  'shell.trust.previous': 'Poprzedni',
+  'shell.trust.reject': 'Odrzuć',
+  'shell.trust.once': 'Połącz jednorazowo',
+  'shell.trust.accept_new_cert': 'Zaufaj nowemu certyfikatowi',
+  'shell.trust.accept_new_key': 'Zaufaj nowemu kluczowi',
+  'shell.trust.remember': 'Zapamiętaj i połącz',
+
+  // Powiadomienia
+  'shell.notices.empty': 'Brak powiadomień w tej sesji.',
+
+  // O programie
+  'shell.about.title': 'O programie',
+  'shell.about.version': 'Wersja {version}',
+  'shell.about.update': 'Dostępna jest nowa wersja {version}.',
+  'shell.about.releases': 'Strona wydań',
+  'shell.about.summary': 'Klient SSH i RDP z drzewem hostów, zaszyfrowanym plikiem i synchronizacją przez folder.',
+  'shell.about.license': 'Licencja MIT lub Apache-2.0. Hasła i klucze prywatne są zapisane tylko w pliku zaszyfrowanym hasłem głównym; poza tę maszynę trafiają wyłącznie do folderu synchronizacji, jeśli go ustawisz.',
+
+  // Kopie zapasowe
+  'shell.backups.title': 'Kopie zapasowe',
+  'shell.backups.note': 'Przy każdym zapisie poprzednia wersja pliku trafia do kopii (liczbę kopii ustawisz w kategorii Bezpieczeństwo). Przywrócenie zastępuje obecną zawartość, a obecna wersja sama staje się kopią.',
+  'shell.backups.loading': 'Wczytywanie...',
+  'shell.backups.empty': 'Brak kopii. Pojawią się po pierwszej zmianie.',
+  'shell.backups.item': 'kopia {n} · {size}',
+  'shell.backups.restore': 'Przywróć',
+  'shell.backups.password': 'Hasło główne tej kopii (mogło być inne niż obecne)',
+  'shell.backups.restore_n': 'Przywróć kopię {n}',
+  'shell.backups.restored': 'Przywrócono kopię zapasową.',
+
+  // Dziennik diagnostyczny
+  'shell.diag.title': 'Dziennik diagnostyczny',
+  'shell.diag.note': 'Dziennik nie zawiera haseł ani kluczy: tylko zdarzenia (połączenia, błędy, synchronizacja). Żyje w pamięci do zamknięcia aplikacji.',
+  'shell.diag.entries': 'Wpisy dziennika',
+  'shell.diag.empty': 'Brak wpisów.',
+  'shell.diag.refresh': 'Odśwież',
+  'shell.diag.copied': 'Skopiowano dziennik.',
+  'shell.diag.copy_failed': 'Nie udało się skopiować.',
+
+  // Sesje (terminal i pulpit)
+  'shell.session.connecting': 'Łączenie...',
+  'shell.session.cancelled': 'Anulowano łączenie.',
+  'shell.session.subject_host': 'hosta {name}',
+  'shell.session.subject_key': 'klucza SSH ({name})',
+  'shell.session.host_word': 'host',
+  'shell.session.exited': 'Sesja zakończona (kod wyjścia {code}).',
+  'shell.session.closed': 'Połączenie zostało zamknięte.',
+  'shell.session.ended': 'Sesja zakończona: {reason}',
+
+  // Pulpit zdalny
+  'shell.rdp.desktop': 'Zdalny pulpit',
+  'shell.rdp.grip': 'Przeciągnij, aby przesunąć panel. Dwukrotne kliknięcie przywraca miejsce domyślne.',
+  'shell.rdp.exit_fullscreen': 'Wyjdź z pełnego ekranu',
+  'shell.rdp.fullscreen': 'Pełny ekran',
+  'shell.rdp.grab_on': 'Przechwytywanie klawiszy: włączone. Zwolnienie: {key}',
+  'shell.rdp.grab_off': 'Przechwytywanie klawiszy: wyłączone. Zwolnienie: {key}',
+  'shell.rdp.grab_label': 'Przechwytywanie klawiszy (zwolnienie: {key})',
+  'shell.rdp.send_cad': 'Wyślij Ctrl+Alt+Del',
+  'shell.rdp.system_keys_local': 'Klawisze systemowe (Windows, Alt+Tab) zostają lokalne. Pozostałe skróty trafiają do zdalnego pulpitu.',
+  'shell.rdp.hook_lost': 'System przerwał przechwytywanie klawiszy. Włącz je ponownie przyciskiem na pasku sesji.',
+
+  // Sprawdzanie wersji
+  'shell.update.available': 'Dostępna jest nowa wersja {version} (masz {current}). Szczegóły: Ustawienia, Narzędzia, O programie.',
+};

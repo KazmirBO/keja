@@ -6,6 +6,7 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { tabKeyTarget } from './tabNav';
+  import { t, tn } from './i18n/index.svelte';
 
   let {
     items, selected = $bindable(), label, idPrefix, orientation = 'horizontal', panel,
@@ -40,12 +41,12 @@
         type="button" role="tab" class="tab" class:active
         id="{idPrefix}-tab-{item.id}" aria-selected={active} aria-controls="{idPrefix}-panel-{item.id}"
         tabindex={active ? 0 : -1}
-        aria-label={item.invalid ? `${item.label}, zawiera błąd` : undefined}
+        aria-label={item.invalid ? t('shell.tabs.invalid_named', { label: item.label }) : undefined}
         onclick={() => (selected = item.id)} onkeydown={(e) => keydown(e, i)}
       >
         {#if item.icon}<Icon name={item.icon} size={16} />{/if}
         <span class="text">{item.label}</span>
-        {#if item.invalid}<span class="bad" title="Zawiera błąd"><Icon name="alert" size={12} /></span>{/if}
+        {#if item.invalid}<span class="bad" title={t('shell.tabs.invalid')}><Icon name="alert" size={12} /></span>{/if}
       </button>
     {/each}
   </div>

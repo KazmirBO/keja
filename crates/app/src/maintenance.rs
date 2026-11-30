@@ -375,6 +375,7 @@ pub struct LocalConfig {
     logs_dir: String,
     backup_count: usize,
     check_updates: bool,
+    language: String,
 }
 
 #[tauri::command]
@@ -385,13 +386,19 @@ pub async fn get_local_config(state: State<'_, AppState>) -> Result<LocalConfig,
 fn local_config(state: &AppState) -> LocalConfig {
     // Jedna blokada: dwa `lock()` w jednym wyrażeniu zakleszczały wątek, bo tymczasowa blokada
     // z pierwszego pola żyje do końca całego wyrażenia.
-    let (log_sessions, rdp_clipboard, backup_count, check_updates) = {
+    let (log_sessions, rdp_clipboard, backup_count, check_updates, language) = {
         let c = state.config.lock().expect("config");
         (
             c.log_sessions,
             c.rdp_clipboard,
             c.backup_count,
             c.check_updates,
+            // Wartość spoza listy (np. wpisana ręcznie w pliku) daje język domyślny.
+            crate::config::LANGUAGES
+                .iter()
+                .find(|l| **l == c.language)
+                .unwrap_or(&crate::config::LANGUAGES[0])
+                .to_string(),
         )
     };
     LocalConfig {
@@ -399,6 +406,7 @@ fn local_config(state: &AppState) -> LocalConfig {
         rdp_clipboard,
         backup_count,
         check_updates,
+        language,
         logs_dir: state.data_dir.join("logs").display().to_string(),
     }
 }
@@ -438,6 +446,19 @@ pub async fn set_log_sessions(state: State<'_, AppState>, enabled: bool) -> Resu
 #[tauri::command]
 pub async fn set_check_updates(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     state.config.lock().expect("config").check_updates = enabled;
+    state.save_config();
+    Ok(())
+}
+
+/// Zapisuje język interfejsu dla tej maszyny. Dotyczy tylko stałych tekstów interfejsu:
+/// komunikaty backendu i dziennik diagnostyczny zostają po polsku. Działa także przy
+/// zablokowanym pliku, bo język wybiera się już na ekranie odblokowania.
+#[tauri::command]
+pub async fn set_language(state: State<'_, AppState>, language: String) -> Result<(), String> {
+    if !crate::config::LANGUAGES.contains(&language.as_str()) {
+        return Err("Nieznany język interfejsu.".into());
+    }
+    state.config.lock().expect("config").language = language;
     state.save_config();
     Ok(())
 }

@@ -2,6 +2,7 @@
   import { api } from '../api';
   import Icon from '../Icon.svelte';
   import { groupSecret, looksLikeCode } from '../mfa';
+  import { t } from '../i18n/index.svelte';
   import { notify, refresh, ui } from '../store.svelte';
 
   const enabled = $derived(ui.doc?.mfa.totp ?? false);
@@ -38,7 +39,7 @@
     setup = null;
     code = '';
     await refresh();
-    notify('Kody jednorazowe są włączone.');
+    notify(t('settings.mfa.enabled_notice'));
   });
 
   const disable = () => run(async () => {
@@ -46,15 +47,15 @@
     code = '';
     recovery = null;
     await refresh();
-    notify('Kody jednorazowe są wyłączone.');
+    notify(t('settings.mfa.disabled_notice'));
   });
 
   async function copy(text: string, what: string) {
     try {
       await navigator.clipboard.writeText(text);
-      notify(`Skopiowano ${what}.`);
+      notify(t('settings.mfa.copied', { what }));
     } catch {
-      notify(`Nie udało się skopiować. Przepisz ${what} ręcznie.`, true);
+      notify(t('settings.mfa.copy_failed', { what }), true);
     }
   }
 
@@ -64,59 +65,55 @@
   };
 </script>
 
-<h3 class="section-title">Kody jednorazowe przy otwieraniu pliku (TOTP)</h3>
-<p class="form-note">
-  Po haśle głównym program pyta jeszcze o kod z aplikacji uwierzytelniającej w telefonie. To zabezpieczenie otwierania pliku
-  w programie, a nie część szyfrowania: kto ma plik i zna hasło główne, odszyfruje go innym narzędziem. Wersje programu
-  starsze niż ta nie otworzą pliku z włączonymi kodami. Działania w tej sekcji wykonują się od razu.
-</p>
+<h3 class="section-title">{t('settings.mfa.title')}</h3>
+<p class="form-note">{t('settings.mfa.intro')}</p>
 
 {#if recovery}
   <div class="state" role="status">
     <Icon name="alert" size={20} />
     <div>
-      <p>Zapisz kody zapasowe teraz. Każdy otwiera plik raz, gdy nie masz telefonu, i nie zobaczysz ich ponownie.</p>
+      <p>{t('settings.mfa.recovery_warning')}</p>
       <ul class="codes mono">{#each recovery as c (c)}<li>{c}</li>{/each}</ul>
       <div class="actions">
-        <button type="button" class="btn compact" onclick={() => copy(recovery!.join('\n'), 'kody zapasowe')}><Icon name="copy" size={14} /> Kopiuj kody</button>
-        <button type="button" class="btn compact" onclick={() => (recovery = null)}>Zapisałem, schowaj</button>
+        <button type="button" class="btn compact" onclick={() => copy(recovery!.join('\n'), t('settings.mfa.what_recovery'))}><Icon name="copy" size={14} /> {t('settings.mfa.copy_codes')}</button>
+        <button type="button" class="btn compact" onclick={() => (recovery = null)}>{t('settings.mfa.saved_hide')}</button>
       </div>
     </div>
   </div>
 {/if}
 
 {#if enabled}
-  <p class="status"><Icon name="shield-check" size={14} /> Włączone. Kodów zapasowych: {recoveryLeft}.</p>
+  <p class="status"><Icon name="shield-check" size={14} /> {t('settings.mfa.status_on', { n: recoveryLeft })}</p>
   <div class="field">
-    <label for="mfa-off">Kod z aplikacji albo kod zapasowy, żeby wyłączyć</label>
+    <label for="mfa-off">{t('settings.mfa.disable_label')}</label>
     <div class="row">
       <input id="mfa-off" type="text" class="mono" inputmode="numeric" autocomplete="off" bind:value={code} onkeydown={onEnter(disable)} />
-      <button type="button" class="btn" disabled={busy || !looksLikeCode(code)} onclick={disable}>Wyłącz</button>
+      <button type="button" class="btn" disabled={busy || !looksLikeCode(code)} onclick={disable}>{t('settings.mfa.disable')}</button>
     </div>
   </div>
 {:else if setup}
   <div class="field">
-    <span class="label">1. Dodaj konto w aplikacji uwierzytelniającej, wpisując ten sekret (typ: oparty na czasie)</span>
+    <span class="label">{t('settings.mfa.step1')}</span>
     <div class="row">
       <span class="secret mono">{groupSecret(setup.secret)}</span>
-      <button type="button" class="btn compact" onclick={() => copy(setup!.secret, 'sekret')}><Icon name="copy" size={14} /> Kopiuj</button>
+      <button type="button" class="btn compact" onclick={() => copy(setup!.secret, t('settings.mfa.what_secret'))}><Icon name="copy" size={14} /> {t('settings.mfa.copy')}</button>
     </div>
-    <span class="hint muted">Zamiast sekretu możesz wkleić w aplikacji adres konfiguracji.</span>
+    <span class="hint muted">{t('settings.mfa.uri_hint')}</span>
     <div class="actions">
-      <button type="button" class="btn compact" onclick={() => copy(setup!.uri, 'adres konfiguracji')}><Icon name="link" size={14} /> Kopiuj adres konfiguracji</button>
+      <button type="button" class="btn compact" onclick={() => copy(setup!.uri, t('settings.mfa.what_uri'))}><Icon name="link" size={14} /> {t('settings.mfa.copy_uri')}</button>
     </div>
   </div>
   <div class="field">
-    <label for="mfa-on">2. Wpisz kod, który pokazuje aplikacja</label>
+    <label for="mfa-on">{t('settings.mfa.step2')}</label>
     <div class="row">
       <input id="mfa-on" type="text" class="mono" inputmode="numeric" autocomplete="off" bind:value={code} onkeydown={onEnter(enable)} />
-      <button type="button" class="btn primary" disabled={busy || !looksLikeCode(code)} onclick={enable}>Potwierdź i włącz</button>
-      <button type="button" class="btn" disabled={busy} onclick={() => { setup = null; code = ''; error = ''; }}>Anuluj</button>
+      <button type="button" class="btn primary" disabled={busy || !looksLikeCode(code)} onclick={enable}>{t('settings.mfa.confirm')}</button>
+      <button type="button" class="btn" disabled={busy} onclick={() => { setup = null; code = ''; error = ''; }}>{t('common.cancel')}</button>
     </div>
   </div>
 {:else}
   <div class="actions">
-    <button type="button" class="btn" disabled={busy} onclick={begin}><Icon name="shield" size={14} /> Włącz kody jednorazowe</button>
+    <button type="button" class="btn" disabled={busy} onclick={begin}><Icon name="shield" size={14} /> {t('settings.mfa.enable')}</button>
   </div>
 {/if}
 {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> <span>{error}</span></div>{/if}

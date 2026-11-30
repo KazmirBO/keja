@@ -1,6 +1,6 @@
 // Eksport i import hostów: kategorie danych, teksty podsumowań i kontrole formularza.
 import type { FolderView, Id } from './api';
-import { plural } from './tree';
+import { t, tn } from './i18n/index.svelte';
 
 export type PartId =
   | 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'login_command' | 'notes' | 'trusted_keys';
@@ -40,14 +40,14 @@ export const MAX_IMPORT_FILE = 4 * 1024 * 1024;
  * a zaufany klucz z pliku wyłącza pytanie o klucz hosta, więc bierze się je świadomie.
  */
 export const PARTS: { id: PartId; label: string; secret?: boolean; trust?: boolean }[] = [
-  { id: 'usernames', label: 'Nazwy użytkowników i domeny' },
-  { id: 'passwords', label: 'Hasła', secret: true },
-  { id: 'ssh_keys', label: 'Klucze prywatne SSH zapisane w pliku z hostami', secret: true },
-  { id: 'key_paths', label: 'Ścieżki plików kluczy SSH (zależne od komputera)', secret: true },
-  { id: 'options', label: 'Opcje połączenia (port, bastion, typ terminala, opcje RDP, wygląd terminala)' },
-  { id: 'login_command', label: 'Polecenie po zalogowaniu', trust: true },
-  { id: 'notes', label: 'Notatki' },
-  { id: 'trusted_keys', label: 'Zaufane klucze hostów i certyfikaty', trust: true },
+  { id: 'usernames', get label() { return t('data.transfer.part_usernames'); } },
+  { id: 'passwords', get label() { return t('data.transfer.part_passwords'); }, secret: true },
+  { id: 'ssh_keys', get label() { return t('data.transfer.part_ssh_keys'); }, secret: true },
+  { id: 'key_paths', get label() { return t('data.transfer.part_key_paths'); }, secret: true },
+  { id: 'options', get label() { return t('data.transfer.part_options'); } },
+  { id: 'login_command', get label() { return t('data.transfer.part_login_command'); }, trust: true },
+  { id: 'notes', get label() { return t('data.transfer.part_notes'); } },
+  { id: 'trusted_keys', get label() { return t('data.transfer.part_trusted_keys'); }, trust: true },
 ];
 
 /**
@@ -78,19 +78,19 @@ export function folderChoices(folders: FolderView[]): { id: Id; label: string }[
 
 /** Hasło pliku eksportu: co najmniej 8 znaków, dwa razy to samo. */
 export function exportPasswordError(pw: string, pw2: string): string | null {
-  if ([...pw].length < 8) return 'Hasło pliku eksportu musi mieć co najmniej 8 znaków.';
-  if (pw !== pw2) return 'Hasła pliku eksportu nie są takie same.';
+  if ([...pw].length < 8) return t('data.transfer.password_short');
+  if (pw !== pw2) return t('data.transfer.password_mismatch');
   return null;
 }
 
-const hosts = (n: number) => `${n} ${plural(n, 'host', 'hosty', 'hostów')}`;
-const folders = (n: number) => `${n} ${plural(n, 'katalog', 'katalogi', 'katalogów')}`;
-const fresh = (n: number) => `${n} ${plural(n, 'nowy', 'nowe', 'nowych')}`;
+const hosts = (n: number) => tn('data.count.hosts', n);
+const folders = (n: number) => tn('data.count.folders', n);
+const fresh = (n: number) => tn('data.count.fresh', n);
 
 /** Jedno zdanie o tym, co zapisał eksport. */
 export function exportText(d: ExportDone): string {
-  const keys = d.trusted_keys ? `, zaufane klucze: ${d.trusted_keys}` : '';
-  return `Zapisano ${hosts(d.hosts)} i ${folders(d.folders)}${keys}.`;
+  const p = { hosts: hosts(d.hosts), folders: folders(d.folders) };
+  return d.trusted_keys ? t('data.transfer.export_saved_keys', { ...p, keys: d.trusted_keys }) : t('data.transfer.export_saved', p);
 }
 
 /** Podgląd importu: co jest w pliku i ile z tego już masz. */
@@ -98,20 +98,19 @@ export function summaryText(s: ImportSummary): string {
   const h = s.hosts_new + s.hosts_existing;
   const f = s.folders_new + s.folders_existing;
   const part = (total: string, n: number, existing: number) =>
-    existing ? `${total} (${fresh(n)}, ${existing} już masz)` : total;
-  let text = `W pliku: ${part(hosts(h), s.hosts_new, s.hosts_existing)} i ${part(folders(f), s.folders_new, s.folders_existing)}.`;
-  if (s.parts.trusted_keys) text += ` Zaufane klucze do dodania: ${s.trusted_new}.`;
-  return text;
+    existing ? t('data.transfer.part_existing', { total, fresh: fresh(n), existing }) : total;
+  const p = { hosts: part(hosts(h), s.hosts_new, s.hosts_existing), folders: part(folders(f), s.folders_new, s.folders_existing) };
+  return s.parts.trusted_keys ? t('data.transfer.summary_trusted', { ...p, trusted: s.trusted_new }) : t('data.transfer.summary', p);
 }
 
 /** Wynik importu w zdaniach; pomija to, czego nie było. */
 export function reportText(r: ImportReport): string {
   const out: string[] = [];
-  if (r.hosts_added || r.folders_added) out.push(`Dodano ${hosts(r.hosts_added)} i ${folders(r.folders_added)}.`);
-  if (r.hosts_updated || r.folders_updated) out.push(`Zaktualizowano ${hosts(r.hosts_updated)} i ${folders(r.folders_updated)}.`);
-  if (r.unchanged) out.push(`Bez zmian: ${r.unchanged}.`);
-  if (r.trusted_added) out.push(`Dodano zaufane klucze: ${r.trusted_added}.`);
-  if (r.trusted_conflicts) out.push(`Pominięto zaufane klucze: ${r.trusted_conflicts} (masz dla tych hostów inny odcisk).`);
-  if (r.jumps_dropped) out.push(`Usunięto odwołania do bastionów, których nie ma na liście: ${r.jumps_dropped}.`);
-  return out.length ? out.join(' ') : 'Plik nie wniósł żadnych zmian.';
+  if (r.hosts_added || r.folders_added) out.push(t('data.transfer.report_added', { hosts: hosts(r.hosts_added), folders: folders(r.folders_added) }));
+  if (r.hosts_updated || r.folders_updated) out.push(t('data.transfer.report_updated', { hosts: hosts(r.hosts_updated), folders: folders(r.folders_updated) }));
+  if (r.unchanged) out.push(t('data.transfer.report_unchanged', { n: r.unchanged }));
+  if (r.trusted_added) out.push(t('data.transfer.report_trusted_added', { n: r.trusted_added }));
+  if (r.trusted_conflicts) out.push(t('data.transfer.report_trusted_conflicts', { n: r.trusted_conflicts }));
+  if (r.jumps_dropped) out.push(t('data.transfer.report_jumps_dropped', { n: r.jumps_dropped }));
+  return out.length ? out.join(' ') : t('data.transfer.report_nothing');
 }
