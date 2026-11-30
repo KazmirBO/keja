@@ -22,6 +22,13 @@
 
   type Sel = { kind: 'host' | 'folder'; id: Id } | null;
   let query = $state('');
+  let searchInput = $state<HTMLInputElement>();
+
+  /** Czyści pole wyszukiwania i zostawia w nim fokus, żeby można było od razu pisać dalej. */
+  function clearSearch() {
+    query = '';
+    searchInput?.focus();
+  }
   let selected = $state<Sel>(null);
   let menu = $state<{ x: number; y: number; target: Sel } | null>(null);
   let confirm = $state<{ kind: 'host' | 'folder'; id: Id; name: string; count: number } | null>(null);
@@ -253,7 +260,12 @@
   </div>
   <div class="search label">
     <Icon name="search" size={14} />
-    <input id="host-search" type="text" bind:value={query} placeholder={t('shell.sidebar.search')} aria-label={t('shell.sidebar.search_hosts')} />
+    <input id="host-search" type="text" bind:value={query} bind:this={searchInput} placeholder={t('shell.sidebar.search')} aria-label={t('shell.sidebar.search_hosts')} />
+    {#if query}
+      <button type="button" class="clear" aria-label={t('shell.sidebar.search_clear')} title={t('shell.sidebar.search_clear')} onclick={clearSearch}>
+        <Icon name="close" size={14} />
+      </button>
+    {/if}
   </div>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -346,7 +358,10 @@
   .title { font-size: 16px; font-weight: 600; }
   .tools { display: flex; gap: 2px; }
   .search { display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 0 10px; height: 32px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface); }
-  .search input { border: none; background: transparent; height: 100%; padding: 0; outline: none; }
+  .search input { border: none; background: transparent; height: 100%; padding: 0; outline: none; flex: 1; min-width: 0; }
+  /* Przycisk czyszczenia mieści się w polu: bez własnego tła i ramki, wyróżnia go jasność ikony. */
+  .search .clear { flex: none; display: grid; place-items: center; width: 20px; height: 20px; margin-right: -4px; padding: 0; border: none; background: transparent; color: var(--text-muted); border-radius: 4px; cursor: pointer; }
+  .search .clear:hover { color: var(--text); background: var(--hover); }
   .tree { flex: 1; overflow: auto; padding: 4px 6px; }
   .tree.drop { outline: 2px dashed var(--border-strong); outline-offset: -4px; }
   .section { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); padding: 10px 10px 4px; }
