@@ -23,9 +23,9 @@ pub const EVENT_QUEUE: usize = 8;
 
 /// Nazwa pliku wykonywalnego procesu obok aplikacji.
 pub const WORKER_NAME: &str = if cfg!(windows) {
-    "multiremotemanager-rdp-worker.exe"
+    "keja-rdp-worker.exe"
 } else {
-    "multiremotemanager-rdp-worker"
+    "keja-rdp-worker"
 };
 
 #[derive(Debug)]
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn development_build_prefers_freshly_built_worker_over_stale_sidecar_copy() {
-        let sibling = || Some(PathBuf::from("target/debug/multiremotemanager-rdp-worker"));
+        let sibling = || Some(PathBuf::from("target/debug/keja-rdp-worker"));
         let dev = || Some(PathBuf::from("tools/rdp/target/debug/rdp-worker"));
         assert_eq!(pick_worker(sibling(), dev(), true), dev());
         assert_eq!(pick_worker(sibling(), None, true), sibling());

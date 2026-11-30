@@ -1,4 +1,4 @@
-# Menedżer sesji SSH i RDP - informacje startowe
+# Keja (menedżer sesji SSH i RDP) - informacje startowe
 
 Własna aplikacja desktopowa do sesji SSH i RDP z panelem bocznym w stylu mRemoteNG (katalogi, grupowanie hostów). Autor: Sebastian. Dokument zbiera ustalenia, żeby można było zacząć pisać kod bez wracania do rozmowy. Rzeczy oznaczone jako "propozycja" nie są jeszcze zatwierdzone.
 
@@ -113,6 +113,6 @@ W `design/`:
 
 ## Uwagi
 
-- Dane na planszach (nazwy hostów, odciski, wersje, ścieżki) są przykładowe. Nazwa "Menedżer sesji" i polecenie `multiremotemanager` są robocze.
+- Dane na planszach (nazwy hostów, odciski, wersje, ścieżki) są przykładowe. Plansze pokazują roboczą nazwę "Menedżer sesji" i polecenie `multiremotemanager`; od 30.11.2026 program nazywa się Keja, a polecenie to `keja`.
 - Plansze nie były oglądane w przeglądarce podczas tworzenia.
 - Sekretów (hasła, klucze prywatne) nie wolno zapisywać w logach ani w dzienniku diagnostycznym; ekran dziennika zakłada tę regułę.

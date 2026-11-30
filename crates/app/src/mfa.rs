@@ -157,7 +157,7 @@ pub(crate) async fn begin_enrollment(state: &AppState) -> Result<TotpSetup, Stri
     let secret = vault::random_bytes::<{ mfa::SECRET_LEN }>().map_err(|e| e.to_string())?;
     let setup = TotpSetup {
         secret: mfa::base32(&secret),
-        uri: mfa::otpauth_uri(&secret, "Menedżer sesji", "plik z hostami"),
+        uri: mfa::otpauth_uri(&secret, "Keja", "plik z hostami"),
     };
     *state.totp_enroll.lock().expect("totp_enroll") = Some(Enrollment {
         secret: Zeroizing::new(secret.to_vec()),

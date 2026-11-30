@@ -92,9 +92,9 @@ pub async fn connect_rdp(
 
     let worker = rdp::find_worker().ok_or_else(|| {
         let msg = if cfg!(debug_assertions) {
-            "Nie znaleziono procesu RDP (multiremotemanager-rdp-worker). Zbuduj go: cargo build --manifest-path tools/rdp/Cargo.toml, albo ustaw MRM_RDP_WORKER."
+            "Nie znaleziono procesu RDP (keja-rdp-worker). Zbuduj go: cargo build --manifest-path tools/rdp/Cargo.toml, albo ustaw MRM_RDP_WORKER."
         } else {
-            "Nie znaleziono procesu RDP (multiremotemanager-rdp-worker) obok aplikacji. Zainstaluj aplikację ponownie, a przy budowie ze źródeł skopiuj proces obok pliku aplikacji albo wskaż go zmienną MRM_RDP_WORKER."
+            "Nie znaleziono procesu RDP (keja-rdp-worker) obok aplikacji. Zainstaluj aplikację ponownie, a przy budowie ze źródeł skopiuj proces obok pliku aplikacji albo wskaż go zmienną MRM_RDP_WORKER."
         };
         state.log(format!("RDP: {host}:{port}: {msg}"));
         msg.to_string()
