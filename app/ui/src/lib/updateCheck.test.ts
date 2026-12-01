@@ -73,6 +73,6 @@ describe('checkForUpdate', () => {
       return new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(new Error('przerwano'))));
     }) as unknown as typeof fetch;
     expect(await checkForUpdate('0.1.0', slow, 20)).toBeNull();
-    expect(asked).toBe('https://api.github.com/repos/KazmirBO/remotemanager/releases?per_page=30');
+    expect(asked).toBe('https://api.github.com/repos/KazmirBO/keja/releases?per_page=30');
   });
 });
