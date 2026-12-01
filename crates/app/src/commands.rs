@@ -149,6 +149,8 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
     // Przechwytywanie klawiszy należy do sesji RDP: musi zniknąć razem z nimi (na Windows
     // zapomniany hak zatrzymywałby całą klawiaturę, dopóki okno jest na pierwszym planie).
     state.keys.release_all();
+    // Rozpoczęte wysyłki plików giną razem z sesjami.
+    state.uploads.lock().expect("uploads").clear();
     let ssh: Vec<_> = state
         .sessions
         .lock()

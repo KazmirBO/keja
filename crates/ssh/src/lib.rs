@@ -1,5 +1,5 @@
 //! Sesje SSH: uwierzytelnianie (klucz prywatny, agent, hasło), bastiony (ProxyJump przez `direct-tcpip`),
-//! weryfikacja klucza hosta przez wstrzyknięty callback, powłoka z PTY.
+//! weryfikacja klucza hosta przez wstrzyknięty callback, powłoka z PTY, wysyłanie plików przez SFTP.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -17,6 +17,8 @@ use zeroize::Zeroizing;
 
 mod keys;
 pub use keys::{KeyError, KeyInfo, MAX_KEY_TEXT, SecretKey, import_key, parse_key, read_key_file};
+mod sftp;
+pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, valid_file_name};
 
 /// Limit prób uwierzytelniania na jeden przystanek (sshd domyślnie rozłącza po 6).
 pub const MAX_AUTH_ATTEMPTS: usize = 5;
@@ -39,6 +41,16 @@ pub enum Error {
     Timeout(String),
     #[error("agent SSH nie odpowiedział (przekroczono czas oczekiwania na potwierdzenie)")]
     AgentTimeout,
+    #[error("serwer nie udostępnia SFTP (brak podsystemu sftp)")]
+    SftpUnavailable,
+    #[error("plik {0} już istnieje")]
+    FileExists(String),
+    #[error("niepoprawna nazwa pliku")]
+    InvalidFileName,
+    #[error("katalog docelowy {0} nie istnieje albo nie jest katalogiem")]
+    NotADirectory(String),
+    #[error("SFTP: {0}")]
+    Sftp(String),
 }
 
 impl From<russh::Error> for Error {

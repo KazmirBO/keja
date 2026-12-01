@@ -996,3 +996,152 @@ async fn keepalive_can_be_disabled_or_shortened() {
     }
     let _ = std::fs::remove_dir_all(&env.dir);
 }
+
+/// Połączenie agentem z serwerem z podsystemem `sftp` (domyślny `sshd` testów go nie ma).
+async fn sftp_env() -> Option<(Env, Session)> {
+    let env = setup_with(&["Subsystem sftp internal-sftp"])?;
+    let (verifier, _) = accept_all();
+    let session = Session::connect(
+        &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
+        verifier,
+    )
+    .await
+    .unwrap();
+    Some((env, session))
+}
+
+/// Pliki tymczasowe wysyłki, które zostały w katalogu.
+fn leftovers(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with(".keja-"))
+        .collect()
+}
+
+async fn upload(sftp: &ssh::Sftp, dir: &str, name: &str, overwrite: bool, data: &[u8]) {
+    let mut up = sftp.begin_upload(dir, name, overwrite).await.unwrap();
+    for part in data.chunks(100_000) {
+        up.write(part).await.unwrap();
+    }
+    assert_eq!(up.written(), data.len() as u64);
+    up.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn sftp_uploads_overwrites_and_aborts() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let sftp = session.open_sftp().await.unwrap();
+    assert!(sftp.home().await.unwrap().starts_with('/'));
+    let out = env.dir.join("wysylka");
+    std::fs::create_dir(&out).unwrap();
+    let dir = out.display().to_string();
+    let target = out.join("plik.bin");
+
+    // Kilka porcji, razem więcej niż okno zapisów potokowych biblioteki.
+    let data: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();
+    upload(&sftp, &dir, "plik.bin", false, &data).await;
+    assert_eq!(std::fs::read(&target).unwrap(), data);
+
+    // Bez zgody na nadpisanie: błąd i plik bez zmian, także gdy katalog podano z ukośnikiem.
+    let err = sftp
+        .begin_upload(&format!("{dir}/"), "plik.bin", false)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, Error::FileExists(ref n) if n == "plik.bin"),
+        "{err:?}"
+    );
+
+    // Nadpisanie zachowuje uprawnienia istniejącego pliku.
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o750)).unwrap();
+    upload(&sftp, &dir, "plik.bin", true, b"nowa tresc").await;
+    assert_eq!(std::fs::read(&target).unwrap(), b"nowa tresc");
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o750);
+
+    // Przerwana wysyłka nie zostawia pliku tymczasowego ani nie rusza pliku docelowego.
+    let mut up = sftp.begin_upload(&dir, "plik.bin", true).await.unwrap();
+    up.write(b"czesc").await.unwrap();
+    up.abort().await;
+    assert_eq!(std::fs::read(&target).unwrap(), b"nowa tresc");
+
+    // Pusty plik i nazwa z polskimi znakami.
+    upload(&sftp, &dir, "pusty żółw.txt", false, b"").await;
+    assert_eq!(std::fs::read(out.join("pusty żółw.txt")).unwrap(), b"");
+
+    // Plik, który pojawił się w trakcie wysyłki bez nadpisywania, zostaje nietknięty.
+    let mut up = sftp.begin_upload(&dir, "wyscig.txt", false).await.unwrap();
+    up.write(b"z programu").await.unwrap();
+    std::fs::write(out.join("wyscig.txt"), b"z zewnatrz").unwrap();
+    let err = up.finish().await.err().unwrap();
+    assert!(matches!(err, Error::FileExists(_)), "{err:?}");
+    assert_eq!(
+        std::fs::read(out.join("wyscig.txt")).unwrap(),
+        b"z zewnatrz"
+    );
+
+    // Odmowy przed utworzeniem czegokolwiek.
+    std::fs::create_dir(out.join("katalog")).unwrap();
+    let err = sftp
+        .begin_upload(&dir, "katalog", true)
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(err, Error::Sftp(_)), "{err:?}");
+    let err = sftp.begin_upload(&dir, "a/b", false).await.err().unwrap();
+    assert!(matches!(err, Error::InvalidFileName), "{err:?}");
+    let missing = format!("{dir}/brak");
+    let err = sftp.begin_upload(&missing, "x", false).await.err().unwrap();
+    assert!(matches!(err, Error::NotADirectory(_)), "{err:?}");
+    let err = sftp
+        .begin_upload(&target.display().to_string(), "x", false)
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(err, Error::NotADirectory(_)), "{err:?}");
+
+    assert_eq!(leftovers(&out), Vec::<String>::new());
+    session.disconnect().await;
+}
+
+#[tokio::test]
+async fn sftp_and_shell_share_one_connection() {
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let (shell, mut rx) = session
+        .open_shell(ssh::DEFAULT_TERM, 100, 30)
+        .await
+        .unwrap();
+    let sftp = session.open_sftp().await.unwrap();
+    let dir = env.dir.display().to_string();
+    upload(&sftp, &dir, "z-sesji.txt", false, b"SFTP-OK").await;
+    shell
+        .write(format!("cat {dir}/z-sesji.txt; echo\n").into_bytes())
+        .unwrap();
+    read_until(&mut rx, "SFTP-OK").await;
+    shell.close().await.unwrap();
+    session.disconnect().await;
+}
+
+#[tokio::test]
+async fn server_without_sftp_is_reported() {
+    let Some(env) = setup() else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let (verifier, _) = accept_all();
+    let session = Session::connect(
+        &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
+        verifier,
+    )
+    .await
+    .unwrap();
+    let err = session.open_sftp().await.err().unwrap();
+    assert!(matches!(err, Error::SftpUnavailable), "{err:?}");
+    session.disconnect().await;
+}

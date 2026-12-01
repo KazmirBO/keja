@@ -17,6 +17,7 @@ mod sessions;
 mod state;
 mod transfer;
 mod tray;
+mod upload;
 
 /// Link `ssh://` albo `rdp://` z listy argumentów.
 fn link_in(args: impl IntoIterator<Item = String>) -> Option<String> {
@@ -127,6 +128,11 @@ fn main() {
             sessions::ssh_resize,
             sessions::ssh_ack,
             sessions::ssh_close,
+            upload::sftp_home,
+            upload::upload_start,
+            upload::upload_chunk,
+            upload::upload_finish,
+            upload::upload_cancel,
             maintenance::sync_status,
             maintenance::sync_set_folder,
             maintenance::sync_run,
