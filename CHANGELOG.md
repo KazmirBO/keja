@@ -2,6 +2,33 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.1 - 2026-12-01
+
+Wydanie stabilne. Zbiera zmiany z wydań wstępnych 0.1.1-rc1 do 0.1.1-rc6; ich szczegółowe opisy są niżej. Pakiety są niepodpisane, więc Windows przy instalacji ostrzega o nieznanym wydawcy.
+
+Potwierdzone w działającym programie: import pliku `.mrmx`, kody jednorazowe (TOTP), klucz sprzętowy na Windows 11 (dodanie i odblokowanie), pole hasła klucza SSH widoczne od razu i zamykanie karty środkowym przyciskiem myszy. Pozostałe zmiany sprawdzono testami i w atrapie interfejsu; lista rzeczy do przejścia ręcznie jest w `TESTY-RECZNE.md`.
+
+### Przed aktualizacją
+
+- Program nazywa się teraz Keja, a polecenie to `keja`. Na Windows instaluje się obok "Menedżera sesji": starą wersję odinstaluj ręcznie, bez zaznaczania usuwania danych programu. Plik z hostami, kopie zapasowe i ustawienia zostają na miejscu.
+- Pakiet deb z wersji 0.1.0 i wcześniejszych nie dawał się zainstalować (znak spoza ASCII w nazwie pakietu); pakiet `keja` z tego wydania instaluje się normalnie.
+- Plik z włączonymi kodami jednorazowymi albo kluczem sprzętowym ma wersję 2 formatu, której wersje sprzed 0.1.1 nie otworzą. Przy synchronizacji zaktualizuj program na wszystkich komputerach, zanim włączysz któryś z tych składników.
+
+### Zmiany względem 0.1.0
+
+- Eksport i import hostów do zaszyfrowanego pliku `.mrmx` z wyborem przenoszonych danych (rc1) oraz import listy hostów z pliku CSV, np. z Active Directory (rc2).
+- Synchronizacja: podgląd różnic między wersją lokalną a plikiem z folderu (rc2).
+- Dodatkowe składniki przy otwieraniu pliku z hostami: kody jednorazowe TOTP z kodami zapasowymi (rc2) i klucz sprzętowy FIDO2 jako część szyfrowania, do 4 kluczy (rc3).
+- Powiadomienie o nowej wersji po uruchomieniu, z możliwością wyłączenia (rc2).
+- Nowa nazwa Keja i polecenie `keja` (rc4).
+- Wybór języka interfejsu: polski albo angielski; komunikaty błędów i dziennik diagnostyczny zostają po polsku (rc4).
+- Drobniejsze usprawnienia ze zgłoszeń: przycisk czyszczenia wyszukiwania, pole hasła klucza SSH widoczne od razu, wyraźniejszy komunikat błędu zapisu, zamykanie karty środkowym przyciskiem myszy (rc5), duplikowanie hosta i podgląd notatki hosta (rc6).
+
+### Pakiety
+
+- `keja_0.1.1_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.1_amd64.deb` - pakiet dla Debiana i Ubuntu.
+
 ## 0.1.1-rc6 - 2026-11-30
 
 Wydanie wstępne, szósty kandydat do wersji 0.1.1: pakiety są niepodpisane. Dwie nowe funkcje ze zgłoszeń; nie były jeszcze sprawdzone w działającym programie.
