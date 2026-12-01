@@ -70,6 +70,11 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Podtrzymywanie połączenia: bezczynna sesja nie zrywa się po kilkunastu minutach.
 - [ ] Dziennik sesji: po włączeniu powstaje plik z wyjściem serwera.
 - [ ] Zerwanie połączenia (np. wyłączenie sieci) daje czytelny stan karty, a "Połącz ponownie" działa.
+- [ ] Wysyłanie plików: przeciągnięcie kilku plików z menedżera plików na terminal otwiera okno wysyłania (nakładka przy przeciąganiu), a "Wyślij pliki..." w menu karty otwiera systemowy wybór plików. Na obu systemach.
+- [ ] Wysyłanie plików: domyślny katalog to katalog domowy, `~/podkatalog` działa, nieistniejący katalog daje czytelny błąd; istniejący plik: zastąp, zastąp wszystkie, pomiń, przerwij.
+- [ ] Wysyłanie plików: duży plik (np. 1 GiB) idzie z rozsądną szybkością, pasek postępu się przesuwa, terminal w tym czasie odpowiada, a przerwanie nie zostawia na serwerze pliku `.keja-*.part`.
+- [ ] Wysyłanie plików przez bastion i do serwera bez SFTP (czytelny komunikat zamiast wysyłki).
+- [ ] Upuszczenie pliku na rozłączoną kartę albo poza terminal nie otwiera pliku w oknie programu zamiast interfejsu.
 
 ## RDP
 

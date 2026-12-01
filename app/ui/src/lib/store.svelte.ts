@@ -3,6 +3,7 @@ import { setLanguage, t } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { dropIndex, moveItem } from './tabOrder';
 import { checkForUpdate } from './updateCheck';
+import { forgetDirs } from './upload';
 
 export interface Tab {
   id: string;
@@ -145,6 +146,24 @@ export function onLocked() {
   ui.sync = null;
   ui.doc = null;
   ui.phase = 'locked';
+  forgetDirs();
+}
+
+// Otwieranie wyboru plików do wysłania w karcie SSH. Widok terminala rejestruje swoją funkcję,
+// a menu karty woła ją od razu w obsłudze kliknięcia, bo systemowe okno wyboru pliku otwiera się
+// tylko w odpowiedzi na gest użytkownika.
+const uploadPickers = new Map<string, () => void>();
+
+/** Rejestruje otwieranie wyboru plików dla karty; zwraca funkcję wyrejestrowania. */
+export function registerUploadPicker(tabId: string, open: () => void): () => void {
+  uploadPickers.set(tabId, open);
+  return () => {
+    if (uploadPickers.get(tabId) === open) uploadPickers.delete(tabId);
+  };
+}
+
+export function openUploadPicker(tabId: string) {
+  uploadPickers.get(tabId)?.();
 }
 
 export async function lockVault() {

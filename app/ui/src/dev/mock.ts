@@ -128,6 +128,9 @@ function nextIndexSender(callbackId: number) {
 }
 
 const sessions = new Map<string, (m: unknown) => void>();
+const remoteDirs = new Set(['/', '/home', '/home/atrapa', '/tmp']);
+const remoteFiles = new Map<string, number>([['/home/atrapa/notatki.txt', 12]]);
+const uploads = new Map<string, { path: string; size: number; written: number }>();
 /** Wpisywana linia w sesji SSH atrapy; `exit` kończy sesję jak prawdziwa powłoka. */
 const typed = new Map<string, string>();
 const text = (s: string) => new TextEncoder().encode(s).buffer;
@@ -374,6 +377,38 @@ const handlers: Record<string, Handler> = {
     }
     send(text('\r\n$ '));
   },
+  // Wysyłanie plików przez SFTP: pliki "na serwerze" to mapa ścieżka -> rozmiar. Porcje są lekko
+  // opóźnione, żeby było widać pasek postępu. `?sftp=none` udaje serwer bez SFTP.
+  sftp_home: ({ id }) => {
+    if (!sessions.has(id)) throw 'Sesja już nie istnieje.';
+    if (new URLSearchParams(location.search).get('sftp') === 'none') throw 'Serwer nie udostępnia SFTP (brak podsystemu sftp)';
+    return '/home/atrapa';
+  },
+  upload_start: ({ id, dir, name, size, overwrite }) => {
+    if (!sessions.has(id)) throw 'Sesja już nie istnieje.';
+    const d = String(dir).replace(/^~(?=\/|$)/, '/home/atrapa').replace(/\/+$/, '') || '/';
+    if (!remoteDirs.has(d)) throw `Katalog docelowy ${d} nie istnieje albo nie jest katalogiem`;
+    const path = `${d === '/' ? '' : d}/${name}`;
+    if (remoteFiles.has(path) && !overwrite) throw `EXISTS:${name}`;
+    const upload = crypto.randomUUID();
+    uploads.set(upload, { path, size, written: 0 });
+    return upload;
+  },
+  upload_chunk: async (_a, ctx) => {
+    const u = uploads.get(ctx.headers?.['x-upload'] ?? '');
+    if (!u || !ctx.raw) throw 'Wysyłka została przerwana.';
+    await new Promise((r) => setTimeout(r, 120));
+    u.written += ctx.raw.length;
+  },
+  upload_finish: ({ upload }) => {
+    const u = uploads.get(upload);
+    uploads.delete(upload);
+    if (!u) throw 'Wysyłka została przerwana.';
+    if (u.written !== u.size) throw 'Plik zmienił się w trakcie wysyłania (jest krótszy niż na początku).';
+    remoteFiles.set(u.path, u.size);
+    diag.push(`${Math.floor(Date.now() / 1000)} SFTP: atrapa: wysłano plik (${u.size} B)`);
+  },
+  upload_cancel: ({ upload }) => { uploads.delete(upload); },
   sync_status: () => syncView(),
   sync_set_folder: ({ folder }) => { syncFolder = folder; syncStatus = 'brak_pliku'; return syncView(); },
   sync_run: ({ keep }) => {
