@@ -34,6 +34,11 @@ export function language(): Lang {
   return current;
 }
 
+/** Ustawienia regionalne daty i godziny dla bieżącego języka. */
+export function dateLocale(): string {
+  return current === 'pl' ? 'pl-PL' : 'en-GB';
+}
+
 /** Zmienia język interfejsu; nieznana wartość daje język domyślny (polski). */
 export function setLanguage(value: unknown) {
   current = isLang(value) ? value : 'pl';

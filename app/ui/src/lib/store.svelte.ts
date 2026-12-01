@@ -46,6 +46,8 @@ export const ui = $state({
   activeTab: null as string | null,
   /** Host do pokazania i zaznaczenia w drzewie (np. po otwarciu linku); drzewo zeruje to pole. */
   reveal: null as Id | null,
+  /** Licznik zmian efektywnego motywu (jasny/ciemny), na który reagują terminale. */
+  themeRev: 0,
   notice: null as string | null,
   noticeError: false,
   /** Miejsce panelu z przyciskami w widoku RDP, wspólne dla wszystkich kart. */
@@ -76,8 +78,10 @@ export function notify(message: string, error = false) {
 export function applyTheme(settings: Settings | undefined) {
   const mode = settings?.theme ?? 'system';
   const light = mode === 'light' || (mode === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
+  const before = document.documentElement.dataset.theme;
   if (light) document.documentElement.dataset.theme = 'light';
   else delete document.documentElement.dataset.theme;
+  if (document.documentElement.dataset.theme !== before) ui.themeRev++;
 }
 
 export async function refresh() {
@@ -135,6 +139,10 @@ export function onLocked() {
   ui.tabs = [];
   ui.activeTab = null;
   cancelPasswordPrompts();
+  clearTimeout(noticeTimer);
+  ui.notice = null;
+  ui.history = [];
+  ui.sync = null;
   ui.doc = null;
   ui.phase = 'locked';
 }

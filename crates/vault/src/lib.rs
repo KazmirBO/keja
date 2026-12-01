@@ -60,10 +60,12 @@ const MAX_CREDENTIAL: usize = 1024;
 pub const MAX_KEY_NAME: usize = 64;
 /// Opakowany klucz danych: 32 bajty i znacznik uwierzytelnienia.
 const WRAP_LEN: usize = 32 + 16;
-/// Górne limity parametrów Argon2id przyjmowanych z nagłówka (pamięć w KiB: 4 GiB).
-const MAX_M_COST: u32 = 4 * 1024 * 1024;
-const MAX_T_COST: u32 = 100;
-const MAX_P_COST: u32 = 64;
+/// Górne limity parametrów Argon2id przyjmowanych z nagłówka (pamięć w KiB: 1 GiB). Muszą
+/// zostać z zapasem powyżej `KdfParams::DEFAULT`, bo nagłówek bywa spreparowany (import,
+/// folder synchronizacji), a limit chroni przed alokacją gigabajtów i minutami liczenia.
+const MAX_M_COST: u32 = 1024 * 1024;
+const MAX_T_COST: u32 = 10;
+const MAX_P_COST: u32 = 16;
 /// Domyślna liczba zachowywanych kopii zapasowych.
 pub const DEFAULT_BACKUPS: usize = 5;
 
@@ -589,7 +591,14 @@ impl Vault {
         path: impl Into<PathBuf>,
         password: &str,
     ) -> Result<(Self, T)> {
-        match Self::open_step(path, password)? {
+        let path = path.into();
+        let data = fs::read(&path)?;
+        let h = parse_header(&data)?;
+        // Plik z kluczem sprzętowym rozpoznajemy przed KDF: wynik i tak byłby odrzucony.
+        if h.keys.is_some() {
+            return Err(Error::NeedsKey);
+        }
+        match Self::open_data(path, data, h, password)? {
             Opened::Ready(vault, doc) => Ok((vault, doc)),
             Opened::NeedsKey(_) => Err(Error::NeedsKey),
         }
@@ -604,6 +613,15 @@ impl Vault {
         let path = path.into();
         let data = fs::read(&path)?;
         let h = parse_header(&data)?;
+        Self::open_data(path, data, h, password)
+    }
+
+    fn open_data<T: DeserializeOwned>(
+        path: PathBuf,
+        data: Vec<u8>,
+        h: Header,
+        password: &str,
+    ) -> Result<Opened<T>> {
         let key = derive_key(password.as_bytes(), &h.salt, h.kdf)?;
         if h.keys.is_some() {
             return Ok(Opened::NeedsKey(KeyChallenge {
@@ -1355,6 +1373,17 @@ mod tests {
             Vault::open::<Doc>(&p, "x"),
             Err(Error::BadKdfParams)
         ));
+        // 2 GiB pamięci to więcej niż limit.
+        let mut data = fs::read(&p).unwrap();
+        data[5..9].copy_from_slice(&(2u32 * 1024 * 1024).to_le_bytes());
+        fs::write(&p, &data).unwrap();
+        assert!(matches!(validate_file(&p), Err(Error::BadKdfParams)));
+    }
+
+    #[test]
+    fn default_kdf_fits_limits() {
+        let d = KdfParams::DEFAULT;
+        assert!(d.m_cost <= MAX_M_COST && d.t_cost <= MAX_T_COST && d.p_cost <= MAX_P_COST);
     }
 
     #[test]

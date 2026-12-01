@@ -97,6 +97,8 @@
   });
 
   const folders = $derived(ui.doc?.folders ?? []);
+  // Zaznaczony katalog, który jeszcze istnieje (po usunięciu albo pobraniu zdalnej wersji id bywa nieaktualne).
+  const selFolder = $derived(selected?.kind === 'folder' && folders.some((f) => f.id === selected!.id) ? selected.id : null);
   const hosts = $derived(ui.doc?.hosts ?? []);
   const tree = $derived(buildTree(folders, hosts));
   const filtering = $derived(query.trim().length > 0);
@@ -225,7 +227,7 @@
 </script>
 
 <!-- Prawy przycisk gdziekolwiek zamyka otwarte menu (faza przechwytywania), zanim element drzewa otworzy nowe. -->
-<svelte:window onclick={closeMenu} oncontextmenucapture={closeMenu} onkeydown={(e) => e.key === 'Escape' && closeMenu()} />
+<svelte:window onclick={closeMenu} oncontextmenucapture={closeMenu} onkeydown={(e) => { if (e.key === 'Escape') { closeMenu(); hidePeek(); } }} />
 
 {#snippet hostRow(h: HostView, depth: number)}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -281,8 +283,8 @@
   <div class="head">
     <div class="title label">{t('shell.sidebar.hosts')}</div>
     <div class="tools">
-      <button class="icon-btn" aria-label={t('shell.sidebar.new_host')} title={t('shell.sidebar.new_host')} onclick={() => onNewHost(selected?.kind === 'folder' ? selected.id : null)}><Icon name="plus" /></button>
-      <button class="icon-btn" aria-label={t('shell.sidebar.new_folder')} title={t('shell.sidebar.new_folder')} onclick={() => onNewFolder(selected?.kind === 'folder' ? selected.id : null)}><Icon name="folder" /></button>
+      <button class="icon-btn" aria-label={t('shell.sidebar.new_host')} title={t('shell.sidebar.new_host')} onclick={() => onNewHost(selFolder)}><Icon name="plus" /></button>
+      <button class="icon-btn" aria-label={t('shell.sidebar.new_folder')} title={t('shell.sidebar.new_folder')} onclick={() => onNewFolder(selFolder)}><Icon name="folder" /></button>
     </div>
   </div>
   <div class="search label">

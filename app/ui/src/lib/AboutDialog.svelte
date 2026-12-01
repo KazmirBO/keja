@@ -4,7 +4,7 @@
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import { ui } from './store.svelte';
-  import { t, tn } from './i18n/index.svelte';
+  import { t } from './i18n/index.svelte';
   import { RELEASES_URL } from './updateCheck';
 
   let { onclose }: { onclose: () => void } = $props();

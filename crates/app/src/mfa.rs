@@ -40,13 +40,6 @@ pub struct Enrollment {
     since: Instant,
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// Odkłada odszyfrowany plik do czasu podania kodu (zastępuje poprzednio odłożony).
 pub fn begin_second_step(state: &AppState, unlocked: Unlocked) {
     *state.pending_unlock.lock().expect("pending_unlock") = Some(PendingUnlock {
@@ -62,13 +55,37 @@ pub fn clear(state: &AppState) {
     *state.totp_enroll.lock().expect("totp_enroll") = None;
 }
 
+/// Porzuca odłożony plik i niedokończone włączanie po upływie ich czasu. Woła to zadanie
+/// bezczynności także przy zablokowanym pliku, bo bez tego porzucony krok kodu trzymałby
+/// odszyfrowany dokument w pamięci do końca działania programu.
+pub fn expire(state: &AppState) {
+    let mut slot = state.pending_unlock.lock().expect("pending_unlock");
+    if slot
+        .as_ref()
+        .is_some_and(|p| p.since.elapsed() > PENDING_TTL)
+    {
+        *slot = None;
+    }
+    drop(slot);
+    let mut slot = state.totp_enroll.lock().expect("totp_enroll");
+    if slot
+        .as_ref()
+        .is_some_and(|e| e.since.elapsed() > ENROLL_TTL)
+    {
+        *slot = None;
+    }
+}
+
 /// Drugi krok odblokowania: kod TOTP albo kod zapasowy (ten jest wtedy zużywany).
 pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Result<(), String> {
     // Blokada jest zwalniana przed każdym `await`.
     let outcome = {
         let mut slot = state.pending_unlock.lock().expect("pending_unlock");
         let Some(p) = slot.as_mut() else {
-            return Err("Najpierw podaj hasło główne.".into());
+            return Err(
+                "TOTP_EXPIRED:Najpierw podaj hasło główne. Krok kodu wygasł albo odblokowanie przerwano."
+                    .into(),
+            );
         };
         if p.since.elapsed() > PENDING_TTL {
             *slot = None;
@@ -135,7 +152,7 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
 /// Drugi krok odblokowania pliku, który wymaga kodu.
 #[tauri::command]
 pub async fn unlock_totp(state: State<'_, AppState>, code: String) -> Result<(), String> {
-    finish_unlock(&state, &code, now_secs()).await
+    finish_unlock(&state, &code, crate::state::unix_secs()).await
 }
 
 /// Dane do skonfigurowania aplikacji uwierzytelniającej. Pokazywane raz, przy włączaniu.
@@ -215,7 +232,7 @@ pub(crate) async fn finish_enrollment(
 /// Włącza wymóg kodu po sprawdzeniu pierwszego kodu. Zwraca kody zapasowe do jednorazowego pokazania.
 #[tauri::command]
 pub async fn totp_enable(state: State<'_, AppState>, code: String) -> Result<Vec<String>, String> {
-    finish_enrollment(&state, &code, now_secs()).await
+    finish_enrollment(&state, &code, crate::state::unix_secs()).await
 }
 
 pub(crate) async fn disable(state: &AppState, code: &str, now: u64) -> Result<(), String> {
@@ -240,7 +257,7 @@ pub(crate) async fn disable(state: &AppState, code: &str, now: u64) -> Result<()
 /// Wyłącza wymóg kodu. Wymaga bieżącego kodu albo kodu zapasowego.
 #[tauri::command]
 pub async fn totp_disable(state: State<'_, AppState>, code: String) -> Result<(), String> {
-    disable(&state, &code, now_secs()).await
+    disable(&state, &code, crate::state::unix_secs()).await
 }
 
 #[cfg(test)]
@@ -301,6 +318,25 @@ mod tests {
 
     async fn is_unlocked(state: &AppState) -> bool {
         state.inner.lock().await.is_some()
+    }
+
+    #[tokio::test]
+    async fn expire_drops_stale_pending_unlock() {
+        let d = dir("wygasanie");
+        let state = unlocked_state(&d).await;
+        let (vault, doc) = Vault::open::<Document>(state.path.clone(), "haslo-glowne").unwrap();
+        begin_second_step(&state, Unlocked { vault, doc });
+        expire(&state);
+        assert!(
+            state.pending_unlock.lock().unwrap().is_some(),
+            "świeży zostaje"
+        );
+        let old = Instant::now() - PENDING_TTL - Duration::from_secs(1);
+        state.pending_unlock.lock().unwrap().as_mut().unwrap().since = old;
+        expire(&state);
+        assert!(state.pending_unlock.lock().unwrap().is_none());
+        let e = finish_unlock(&state, "000000", NOW).await.unwrap_err();
+        assert!(e.starts_with("TOTP_EXPIRED:"), "{e}");
     }
 
     #[tokio::test]

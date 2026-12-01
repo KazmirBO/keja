@@ -6,7 +6,7 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { tabKeyTarget } from './tabNav';
-  import { t, tn } from './i18n/index.svelte';
+  import { t } from './i18n/index.svelte';
 
   let {
     items, selected = $bindable(), label, idPrefix, orientation = 'horizontal', panel,

@@ -551,7 +551,7 @@ impl ClipState {
         let (descs, entries, skipped) = build_local_files(paths);
         if skipped > 0 {
             notice(format!(
-                "Pominięto {skipped} elementów (dowiązania, zbyt długie nazwy albo limit {MAX_ENTRIES})."
+                "Pominięto {skipped} elementów (dowiązania, zbyt długie nazwy, zbyt głęboko zagnieżdżone albo nieczytelne katalogi, limit {MAX_ENTRIES})."
             ));
         }
         if descs.is_empty() {
@@ -1042,13 +1042,21 @@ fn walk(
         is_dir: ft.is_dir(),
         id: file_id(&meta),
     });
-    if ft.is_dir() && depth < MAX_DEPTH {
+    if ft.is_dir() && depth >= MAX_DEPTH {
+        // Dzieci tak głębokiego katalogu nie trafią do listy: liczymy je jako pominięte.
+        if fs::read_dir(path).is_ok_and(|mut r| r.next().is_some()) {
+            *skipped += 1;
+        }
+    } else if ft.is_dir() {
         let child_rel = if rel.is_empty() {
             name.to_owned()
         } else {
             format!("{rel}\\{name}")
         };
-        let Ok(rd) = fs::read_dir(path) else { return };
+        let Ok(rd) = fs::read_dir(path) else {
+            *skipped += 1;
+            return;
+        };
         let mut children: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
         children.sort();
         for c in children {
@@ -1161,6 +1169,20 @@ mod tests {
         // Dowiązanie powstaje tylko na Unix; na innych systemach nic nie jest pomijane.
         assert_eq!(skipped, usize::from(cfg!(unix)));
         assert!(!names.iter().any(|(n, _)| n == "link"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn directories_deeper_than_the_limit_are_counted_as_skipped() {
+        let root = tmp("deep");
+        let mut dir = root.clone();
+        for _ in 0..=MAX_DEPTH + 2 {
+            dir = dir.join("d");
+        }
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("f.txt"), b"x").unwrap();
+        let (_, _, skipped) = build_local_files(&[root.join("d").to_string_lossy().into_owned()]);
+        assert!(skipped > 0);
         let _ = fs::remove_dir_all(root);
     }
 

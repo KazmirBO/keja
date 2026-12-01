@@ -81,6 +81,8 @@ const MAX_SEND: usize = 66 * 1024;
 const MAX_RECV: usize = 66 * 1024;
 const MAX_CACHE_ITEMS: usize = 256;
 const MAX_CACHE_ITEM: usize = 64 * 1024;
+/// Najdłuższa nazwa wpisu pamięci podręcznej (w bajtach): serwer nie ogranicza jej sam.
+const MAX_CACHE_NAME: usize = 256;
 /// Tyle czytników dostaje neutralną nazwę i tyle nazw trafia do jednej odpowiedzi.
 const MAX_READERS: usize = 32;
 /// Tyle razy trafia do dziennika wywołanie, którego biblioteka nie obsługuje (serwer bywa natarczywy).
@@ -1021,6 +1023,9 @@ impl<S: Service> Engine<S> {
             ScardCall::ReadCacheCall(call) => {
                 let key = (call.common.card_uuid, call.lookup_name);
                 let body = match self.cache.get(&key) {
+                    _ if key.1.len() > MAX_CACHE_NAME => {
+                        Body::Cache(E_INVALID_PARAMETER, Vec::new())
+                    }
                     None => Body::Cache(W_CACHE_ITEM_NOT_FOUND, Vec::new()),
                     Some((freshness, _)) if *freshness != call.common.freshness_counter => {
                         Body::Cache(W_CACHE_ITEM_STALE, Vec::new())
@@ -1031,7 +1036,9 @@ impl<S: Service> Engine<S> {
             }
             ScardCall::WriteCacheCall(call) => {
                 let key = (call.common.card_uuid, call.lookup_name);
-                let code = if call.common.data.len() > MAX_CACHE_ITEM {
+                let code = if key.1.len() > MAX_CACHE_NAME {
+                    E_INVALID_PARAMETER
+                } else if call.common.data.len() > MAX_CACHE_ITEM {
                     W_CACHE_ITEM_TOO_BIG
                 } else if self.cache.len() >= MAX_CACHE_ITEMS && !self.cache.contains_key(&key) {
                     E_NO_MEMORY
@@ -2073,6 +2080,15 @@ mod tests {
                 write("b", 1, vec![0; MAX_CACHE_ITEM + 1])
             ),
             Body::Long(W_CACHE_ITEM_TOO_BIG)
+        );
+        let long = "n".repeat(MAX_CACHE_NAME + 1);
+        assert_eq!(
+            rig.call(ScardIoCtlCode::WriteCacheW, write(&long, 1, vec![1])),
+            Body::Long(E_INVALID_PARAMETER)
+        );
+        assert_eq!(
+            rig.call(ScardIoCtlCode::ReadCacheW, read(&long, 1)),
+            Body::Cache(E_INVALID_PARAMETER, Vec::new())
         );
     }
 

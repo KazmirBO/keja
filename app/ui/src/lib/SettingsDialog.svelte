@@ -47,7 +47,7 @@
     api.getLocalConfig().then((c) => {
       local = c;
       localLoaded = { ...c };
-    }).catch(() => {});
+    }).catch((e) => notify(String(e), true));
   });
 
   function fail(category: SettingsCategory, message: string) {

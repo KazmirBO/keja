@@ -187,8 +187,19 @@ pub async fn sync_run(
         crate::commands::lock_all(&app, &state, "synchronizacja: plik zablokowany po pobraniu")
             .await;
     }
-    state.config.lock().expect("config").sync_base = out.new_base;
-    state.save_config();
+    let same_folder = {
+        let mut c = state.config.lock().expect("config");
+        let same = c.sync_folder.as_deref() == Some(folder.as_path());
+        if same {
+            c.sync_base = out.new_base;
+        }
+        same
+    };
+    if same_folder {
+        state.save_config();
+    } else {
+        state.log("synchronizacja: folder zmieniono w trakcie, bazy nie zapisano");
+    }
     state.log(format!(
         "synchronizacja: {}{}",
         status_name(out.status),
@@ -341,17 +352,32 @@ pub async fn restore_backup(
     n: usize,
     password: String,
 ) -> Result<(), String> {
+    restore_in(&state, n, password).await
+}
+
+/// Przywraca kopię nr `n`; wspólna część komendy i testów.
+pub(crate) async fn restore_in(state: &AppState, n: usize, password: String) -> Result<(), String> {
     if !(1..=20).contains(&n) {
         return Err("Nieprawidłowy numer kopii.".into());
     }
-    let doc = read_backup(&state, n, password).await?;
-    state
+    let doc = read_backup(state, n, password).await?;
+    // Dodatkowy składnik (kody jednorazowe) zostaje bieżący: kopia nie może go wyłączyć bez kodu
+    // ani przywrócić zużytych kodów zapasowych czy dawnego sekretu.
+    let differs = state
         .mutate(|d| {
+            let mfa = std::mem::take(&mut d.mfa);
+            let differs = doc.mfa != mfa;
             *d = doc;
-            Ok(())
+            d.mfa = mfa;
+            Ok(differs)
         })
         .await?;
     state.log(format!("przywrócono kopię nr {n}"));
+    if differs {
+        state.log(format!(
+            "przywrócono kopię nr {n}; ustawienia kodów jednorazowych zostają bieżące"
+        ));
+    }
     Ok(())
 }
 
@@ -486,7 +512,13 @@ pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     match cmd.spawn() {
-        Ok(_) => Ok(()),
+        Ok(mut child) => {
+            // Zbiera proces, żeby po zakończeniu xdg-open nie zostawał jako zombie.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok(())
+        }
         Err(e) => {
             state.log(format!("nie udało się otworzyć strony wydań: {e}"));
             Err(format!(
@@ -665,6 +697,51 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         state.trust.lock().unwrap().insert(Uuid::new_v4(), tx);
         (state, rx)
+    }
+
+    #[tokio::test]
+    async fn restoring_backup_keeps_current_one_time_codes() {
+        let (path, _) = dirs("przywracanie-mfa");
+        let (state, _rx) = unlocked(path).await;
+        // Kopia nr 1 to plik sprzed włączenia kodów, z jednym katalogiem więcej.
+        state
+            .mutate(|d| {
+                d.tree
+                    .add_folder("Z kopii", None)
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let totp = model::mfa::Totp::new(vec![7; model::mfa::SECRET_LEN], &[]);
+        state
+            .mutate(|d| {
+                d.tree.folders.retain(|f| f.name != "Z kopii");
+                d.mfa.totp = Some(totp);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let e = restore_in(&state, 0, "haslo".into()).await.unwrap_err();
+        assert!(e.contains("numer"), "{e}");
+        restore_in(&state, 1, "haslo".into()).await.unwrap();
+        // Drzewo pochodzi z kopii, a wymóg kodu zostaje.
+        state
+            .read(|d| {
+                assert!(d.tree.folders.iter().any(|f| f.name == "Z kopii"));
+                assert!(d.mfa.totp.is_some());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            state
+                .diag
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("zostają bieżące"))
+        );
     }
 
     #[tokio::test]
