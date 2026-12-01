@@ -2,6 +2,12 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## Niewydane
+
+### Zmiany
+
+- Repozytorium nazywa się teraz `KazmirBO/keja` (dotąd `KazmirBO/remotemanager`). Sprawdzanie nowej wersji i przycisk "Strona wydań" używają nowego adresu. Wersje do 0.1.1 korzystają ze starego adresu, który GitHub przekierowuje na nowy.
+
 ## 0.1.1 - 2026-12-01
 
 Wydanie stabilne. Zbiera zmiany z wydań wstępnych 0.1.1-rc1 do 0.1.1-rc6; ich szczegółowe opisy są niżej. Pakiety są niepodpisane, więc Windows przy instalacji ostrzega o nieznanym wydawcy.
