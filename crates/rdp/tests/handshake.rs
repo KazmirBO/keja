@@ -9,15 +9,27 @@ use std::time::Duration;
 use rdp::{ConnectParams, Event, FromWorker, LinkProfile, Pointer, RdpClient};
 use tokio::sync::mpsc::channel;
 
+/// Atrapa procesu razem z katalogiem tymczasowym, który znika po teście (także po panice).
+struct Worker {
+    dir: PathBuf,
+    script: PathBuf,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// Atrapa procesu: skrypt, który wypisuje przygotowaną ramkę i czeka.
-fn fake_worker(name: &str, first: &FromWorker) -> PathBuf {
+fn fake_worker(name: &str, first: &FromWorker) -> Worker {
     let mut frame = Vec::new();
     rdp_proto::write_json(&mut frame, first).unwrap();
     fake_worker_bytes(name, &frame)
 }
 
 /// Atrapa procesu wypisująca dokładnie podane bajty (także uszkodzone ramki).
-fn fake_worker_bytes(name: &str, bytes: &[u8]) -> PathBuf {
+fn fake_worker_bytes(name: &str, bytes: &[u8]) -> Worker {
     let dir = std::env::temp_dir().join(format!("mrm-hello-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -29,7 +41,7 @@ fn fake_worker_bytes(name: &str, bytes: &[u8]) -> PathBuf {
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    script
+    Worker { dir, script }
 }
 
 fn params() -> ConnectParams {
@@ -49,13 +61,18 @@ fn params() -> ConnectParams {
     }
 }
 
-async fn first_event(worker: PathBuf) -> Event {
+async fn first_event(worker: &Worker) -> Event {
+    events(worker, 1).await.remove(0)
+}
+
+/// Pierwsze `n` zdarzeń z atrapy procesu.
+async fn events(worker: &Worker, n: usize) -> Vec<Event> {
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     // Świeżo zapisany skrypt bywa chwilowo "zajęty" (ETXTBSY), gdy inny test równolegle forkuje
     // proces z jeszcze otwartym deskryptorem zapisu; wtedy ponawiamy.
     let mut attempts = 0;
     let client = loop {
-        match RdpClient::spawn(&worker, params(), tx.clone()) {
+        match RdpClient::spawn(&worker.script, params(), tx.clone()) {
             Ok(c) => break c,
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
                 attempts += 1;
@@ -65,12 +82,16 @@ async fn first_event(worker: PathBuf) -> Event {
         }
     };
     drop(tx);
-    let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-        .await
-        .expect("brak zdarzenia")
-        .expect("kanał zamknięty");
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("brak zdarzenia")
+            .expect("kanał zamknięty");
+        out.push(ev);
+    }
     client.close();
-    ev
+    out
 }
 
 #[tokio::test]
@@ -83,11 +104,14 @@ async fn worker_without_greeting_is_rejected_with_a_clear_error() {
             subject: String::new(),
         },
     );
-    let Event::Worker(FromWorker::Error { message }) = first_event(worker.clone()).await else {
+    let Event::Worker(FromWorker::Error { message }) = first_event(&worker).await else {
         panic!("oczekiwano błędu wersji")
     };
     assert!(message.contains("innej wersji"), "{message}");
-    assert!(message.contains(&worker.display().to_string()), "{message}");
+    assert!(
+        message.contains(&worker.script.display().to_string()),
+        "{message}"
+    );
 }
 
 #[tokio::test]
@@ -98,7 +122,7 @@ async fn worker_with_other_protocol_version_is_rejected() {
             protocol: rdp_proto::PROTOCOL + 1,
         },
     );
-    let Event::Worker(FromWorker::Error { message }) = first_event(worker).await else {
+    let Event::Worker(FromWorker::Error { message }) = first_event(&worker).await else {
         panic!("oczekiwano błędu wersji")
     };
     assert!(message.contains("innej wersji"), "{message}");
@@ -134,7 +158,7 @@ async fn assert_corrupt_frame_ends_session(name: &str, corrupt: &[u8]) {
     let mut bytes = hello_frame();
     bytes.extend_from_slice(corrupt);
     let Event::Worker(FromWorker::Error { message }) =
-        first_event(fake_worker_bytes(name, &bytes)).await
+        first_event(&fake_worker_bytes(name, &bytes)).await
     else {
         panic!("oczekiwano błędu po uszkodzonej ramce")
     };
@@ -163,8 +187,9 @@ async fn truncated_image_frame_after_greeting_ends_the_session_with_an_error() {
 
 #[tokio::test]
 async fn unknown_control_message_is_skipped_and_the_session_goes_on() {
-    // Nieznany wariant JSON po powitaniu jest pomijany (nowszy proces mógłby go wysyłać), a
-    // kolejna poprawna wiadomość dociera bez zakłóceń.
+    // Nieznany wariant JSON po powitaniu nie kończy sesji (nowszy proces mógłby go wysyłać), ale
+    // zostawia ślad w dzienniku diagnostycznym, bez treści ramki.
+    // Ramka, która w ogóle nie jest JSON-em, też. Po obu sesja trwa i kolejna wiadomość dociera.
     let mut bytes = hello_frame();
     bytes.extend(raw_frame(1, br#"{"t":"wariant_z_przyszlosci","x":1}"#));
     bytes.extend(raw_frame(1, b"to nie jest json"));
@@ -175,10 +200,38 @@ async fn unknown_control_message_is_skipped_and_the_session_goes_on() {
         },
     )
     .unwrap();
+    let got = events(&fake_worker_bytes("nieznany", &bytes), 3).await;
+    for ev in &got[..2] {
+        let Event::Worker(FromWorker::Log { message }) = ev else {
+            panic!("oczekiwano wpisu do dziennika, jest {ev:?}")
+        };
+        assert!(!message.contains("wariant_z_przyszlosci"), "{message}");
+        assert!(!message.contains("to nie jest json"), "{message}");
+    }
+    let Event::Worker(FromWorker::Notice { message }) = &got[2] else {
+        panic!(
+            "oczekiwano wiadomości po pominiętych ramkach, jest {:?}",
+            got[2]
+        )
+    };
+    assert_eq!(message, "dalej");
+}
+
+#[tokio::test]
+async fn repeated_hello_is_skipped() {
+    let mut bytes = hello_frame();
+    bytes.extend(hello_frame());
+    rdp_proto::write_json(
+        &mut bytes,
+        &FromWorker::Notice {
+            message: "dalej".into(),
+        },
+    )
+    .unwrap();
     let Event::Worker(FromWorker::Notice { message }) =
-        first_event(fake_worker_bytes("nieznany", &bytes)).await
+        first_event(&fake_worker_bytes("hello2", &bytes)).await
     else {
-        panic!("oczekiwano wiadomości po pominiętych")
+        panic!("oczekiwano wiadomości po powtórnym powitaniu")
     };
     assert_eq!(message, "dalej");
 }
@@ -194,7 +247,7 @@ async fn pointer_frame_arrives_as_pointer_event() {
     };
     let mut bytes = hello_frame();
     rdp_proto::write_pointer(&mut bytes, &pointer).unwrap();
-    let Event::Pointer(got) = first_event(fake_worker_bytes("wskaznik", &bytes)).await else {
+    let Event::Pointer(got) = first_event(&fake_worker_bytes("wskaznik", &bytes)).await else {
         panic!("oczekiwano wskaźnika")
     };
     assert_eq!(got, pointer);
@@ -205,14 +258,14 @@ async fn pointer_default_and_hidden_arrive_in_order() {
     let mut bytes = hello_frame();
     rdp_proto::write_json(&mut bytes, &FromWorker::PointerHidden).unwrap();
     let Event::Worker(FromWorker::PointerHidden) =
-        first_event(fake_worker_bytes("ukryty", &bytes)).await
+        first_event(&fake_worker_bytes("ukryty", &bytes)).await
     else {
         panic!("oczekiwano ukrytego wskaźnika")
     };
     let mut bytes = hello_frame();
     rdp_proto::write_json(&mut bytes, &FromWorker::PointerDefault).unwrap();
     let Event::Worker(FromWorker::PointerDefault) =
-        first_event(fake_worker_bytes("domyslny", &bytes)).await
+        first_event(&fake_worker_bytes("domyslny", &bytes)).await
     else {
         panic!("oczekiwano wskaźnika domyślnego")
     };

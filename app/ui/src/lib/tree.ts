@@ -107,13 +107,6 @@ export function inheritsSshKey(
       : null);
 }
 
-/** Odmiana rzeczownika po liczbie: `one` dla 1, `few` dla 2-4 (poza 12-14), `many` w pozostałych. */
-export function plural(n: number, one: string, few: string, many: string): string {
-  if (n === 1) return one;
-  const t = n % 10, h = n % 100;
-  return t >= 2 && t <= 4 && (h < 12 || h > 14) ? few : many;
-}
-
 /** Strefa przy krawędzi listy (w pikselach), w której przeciągany element przewija listę. */
 export const EDGE_SCROLL_ZONE = 40;
 /** Największy krok przewijania na klatkę (w pikselach), tuż przy krawędzi. */

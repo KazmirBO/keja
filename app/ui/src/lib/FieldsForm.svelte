@@ -30,9 +30,9 @@
     keyPassphraseNeeded?: boolean;
   } = $props();
 
-  const hint = (key: InheritableKey) => {
+  const hint = (key: InheritableKey, label?: (value: string) => string) => {
     const v = inherited(folders, startFolder, key);
-    return v ? t('hosts.fields.inherited_from', { from: v.from, value: String(v.value) }) : null;
+    return v ? t('hosts.fields.inherited_from', { from: v.from, value: label ? label(String(v.value)) : String(v.value) }) : null;
   };
   const jumpCandidates = $derived(hosts.filter((h) => h.protocol === 'ssh' && h.id !== selfId));
   const inheritedPw = $derived(inheritsPassword(folders, startFolder));
@@ -255,7 +255,7 @@
       {#each Object.entries(SCHEMES) as [id, name] (id)}<option value={id}>{name}</option>{/each}
     </select>
     {#if fields.terminal_scheme === null && hint('terminal_scheme')}
-      <span class="hint"><Icon name="route" size={12} /> {hint('terminal_scheme')}</span>
+      <span class="hint"><Icon name="route" size={12} /> {hint('terminal_scheme', (v) => SCHEMES[v] ?? v)}</span>
     {/if}
   </div>
   <div class="field">

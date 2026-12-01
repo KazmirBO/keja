@@ -286,8 +286,8 @@ fn save_png(path: &std::path::Path, image: &DecodedImage) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Jak w procesie RDP: certyfikatu nie ocenia (sonda tylko wypisuje jego odcisk), ale podpis
-/// uzgadniania TLS sprawdza, żeby odcisk dotyczył serwera, który ma klucz prywatny z certyfikatu.
+/// Jak w procesie RDP podpis uzgadniania TLS jest sprawdzany (rozmówca musi mieć klucz prywatny
+/// z certyfikatu), ale sam certyfikat nie jest oceniany ani pokazywany: to tylko sonda.
 #[derive(Debug)]
 struct PinnedCert {
     algorithms: rustls::crypto::WebPkiSupportedAlgorithms,

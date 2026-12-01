@@ -27,7 +27,7 @@ export const settings = {
   'settings.terminal.term': 'Default terminal type (TERM)',
   'settings.terminal.term_hint': 'Used when neither the host nor its folder sets its own. Applies to new connections.',
   'settings.terminal.note': 'Terminal appearance changes also apply to open tabs. Font size and color scheme can also be set per folder or host.',
-  'settings.rdp.profile': 'RDP connection',
+  'settings.rdp.profile': 'RDP connection speed',
   'settings.rdp.profile_fast': 'Fast',
   'settings.rdp.profile_slow': 'Slow',
   'settings.rdp.profile_hint': 'Slow turns off desktop effects (wallpaper, animations, themes) and font smoothing so the server sends fewer screen updates. The profile can also be set per folder or host.',

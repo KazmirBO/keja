@@ -172,6 +172,30 @@ fn read_twice(
     Ok(first)
 }
 
+/// Porzuca odłożone wyzwanie i rozpoczęte usuwanie klucza po upływie ich czasu. Oba czekają
+/// dalej, gdy trwa operacja na kluczu (`key_op`), żeby nie przerwać dotknięcia.
+pub fn expire(state: &AppState) {
+    let Ok(_op) = state.key_op.try_lock() else {
+        return;
+    };
+    {
+        let mut slot = state.pending_key.lock().expect("pending_key");
+        if slot
+            .as_ref()
+            .is_some_and(|p| p.since.elapsed() > PENDING_TTL)
+        {
+            *slot = None;
+        }
+    }
+    let mut slot = state.key_removal.lock().expect("key_removal");
+    if slot
+        .as_ref()
+        .is_some_and(|r| r.since.elapsed() > REMOVAL_TTL)
+    {
+        *slot = None;
+    }
+}
+
 /// Drugi krok odblokowania pliku z kluczem sprzętowym. Błąd `KEY_BAD:` pozwala spróbować
 /// ponownie (inny klucz, PIN), `KEY_EXPIRED:` wraca do hasła głównego.
 pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Result<(), String> {
@@ -186,7 +210,12 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
                     "KEY_EXPIRED:Minął czas na użycie klucza. Podaj hasło główne ponownie.".into(),
                 );
             }
-            None => return Err("KEY_EXPIRED:Najpierw podaj hasło główne.".into()),
+            None => {
+                return Err(
+                    "KEY_EXPIRED:Najpierw podaj hasło główne. Krok klucza wygasł albo odblokowanie przerwano."
+                        .into(),
+                );
+            }
         }
     };
     let credentials: Vec<Vec<u8>> = challenge.keys().into_iter().map(|k| k.credential).collect();
@@ -797,6 +826,36 @@ mod tests {
             .unwrap_err();
         assert!(e.contains("Najpierw"), "{e}");
         assert!(!is_unlocked(&state).await);
+    }
+
+    #[tokio::test]
+    async fn expire_drops_stale_removal_only_when_no_key_operation_runs() {
+        let d = dir("wygasanie");
+        let state = unlocked_state(&d).await;
+        let old = Instant::now() - REMOVAL_TTL - Duration::from_secs(1);
+        let stale = || Removal {
+            target: vec![1],
+            base_salt: [0; vault::KEY_SECRET_LEN],
+            new_salt: [1; vault::KEY_SECRET_LEN],
+            collected: Vec::new(),
+            since: old,
+        };
+        // Trwa operacja na kluczu (np. czekanie na dotknięcie): usuwanie czeka dalej.
+        *state.key_removal.lock().unwrap() = Some(stale());
+        {
+            let _op = state.key_op.lock().await;
+            expire(&state);
+            assert!(state.key_removal.lock().unwrap().is_some());
+        }
+        // Bez operacji wygasłe usuwanie znika, a świeże zostaje.
+        expire(&state);
+        assert!(state.key_removal.lock().unwrap().is_none());
+        *state.key_removal.lock().unwrap() = Some(Removal {
+            since: Instant::now(),
+            ..stale()
+        });
+        expire(&state);
+        assert!(state.key_removal.lock().unwrap().is_some());
     }
 
     #[tokio::test]

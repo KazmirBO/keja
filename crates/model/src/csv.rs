@@ -108,8 +108,11 @@ fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> 
         }
         match c {
             '"' if field.is_empty() => quoted = true,
-            '\r' => {}
-            '\n' => {
+            // Koniec wiersza: LF, CRLF albo samo CR (stare eksporty z Maca).
+            '\r' | '\n' => {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
                 fields.push(std::mem::take(&mut field));
                 out.push((start, std::mem::take(&mut fields)));
                 line += 1;
@@ -146,6 +149,10 @@ fn find(header: &[String], names: &[&str]) -> Option<usize> {
         .position(|h| names.contains(&column(h).as_str()))
 }
 
+fn lower_path(path: &[String]) -> Vec<String> {
+    path.iter().map(|p| p.to_lowercase()).collect()
+}
+
 /// Buduje pakiet importu z tekstu CSV.
 pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     if text.len() > MAX_CSV {
@@ -157,7 +164,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         return Err(Error::NotText);
     }
     let header_line = text
-        .lines()
+        .split(['\r', '\n'])
         .find(|l| !l.trim().is_empty())
         .ok_or(Error::Empty)?;
     let delim = delimiter(header_line);
@@ -173,7 +180,9 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     let folder_col = find(&header, &["katalog", "folder"]);
 
     // Ścieżka katalogu -> identyfikator; BTreeMap daje stałą kolejność (rodzic przed dzieckiem).
-    let mut folders: BTreeMap<Vec<String>, Id> = BTreeMap::new();
+    // Klucz to ścieżka małymi literami (spójnie z identyfikatorem, który nie rozróżnia wielkości
+    // liter); wartość to pisownia z pierwszego wystąpienia i identyfikator.
+    let mut folders: BTreeMap<Vec<String>, (Vec<String>, Id)> = BTreeMap::new();
     let mut hosts = Vec::new();
     let mut seen = HashSet::new();
     for (row, fields) in rows {
@@ -204,16 +213,16 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
             .map(str::to_owned)
             .collect();
         for depth in 1..=path.len() {
-            let key = path[..depth].to_vec();
-            let id = folder_id(&key);
-            folders.entry(key).or_insert(id);
+            let spelled = path[..depth].to_vec();
+            let id = folder_id(&spelled);
+            folders.entry(lower_path(&spelled)).or_insert((spelled, id));
         }
         hosts.push(Host {
             id: host_id(address),
             name: name.to_owned(),
             address: address.to_owned(),
             protocol,
-            folder: folders.get(&path).copied(),
+            folder: folders.get(&lower_path(&path)).map(|(_, id)| *id),
             favorite: false,
             notes: String::new(),
             fields: Fields::default(),
@@ -226,7 +235,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     // przeniósł go w inne miejsce drzewa, ponowny import go nie cofnie.
     let mut tops = folders.keys().filter(|k| k.len() == 1);
     let root = match (tops.next(), tops.next()) {
-        (Some(only), None) => folders.get(only).copied(),
+        (Some(only), None) => folders.get(only).map(|(_, id)| *id),
         _ => None,
     };
     let pkg = Package {
@@ -235,10 +244,10 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         root,
         folders: folders
             .iter()
-            .map(|(path, id)| Folder {
+            .map(|(key, (path, id))| Folder {
                 id: *id,
                 name: path.last().expect("niepusta ścieżka").clone(),
-                parent: (path.len() > 1).then(|| folders[&path[..path.len() - 1]]),
+                parent: (key.len() > 1).then(|| folders[&key[..key.len() - 1]].1),
                 fields: Fields::default(),
             })
             .collect(),
@@ -461,5 +470,32 @@ mod tests {
         // pakietu, którą wykonuje import.
         let p = package_from_csv("nazwa,adres,protokol\n\"a\nb\",a.example,ssh\n").unwrap();
         assert_eq!(check(&p), Err(transfer::Error::BadName));
+    }
+
+    #[test]
+    fn folders_differing_only_in_case_are_one_folder() {
+        let p = package_from_csv(
+            "nazwa,adres,protokol,katalog\na,a.example,ssh,Serwery\nb,b.example,ssh,serwery\n",
+        )
+        .unwrap();
+        assert_eq!(check(&p), Ok(()));
+        assert_eq!(p.folders.len(), 1);
+        assert_eq!(p.folders[0].name, "Serwery");
+        assert_eq!(host(&p, "a").folder, host(&p, "b").folder);
+    }
+
+    #[test]
+    fn accepts_lone_cr_line_endings() {
+        let p =
+            package_from_csv("nazwa;adres;protokol\ra;a.example;ssh\rb;b.example;rdp\r").unwrap();
+        assert_eq!(p.hosts.len(), 2);
+        let err = package_from_csv("nazwa,adres,protokol\ra,a.example,ssh\rb,,ssh\r").err();
+        assert_eq!(
+            err,
+            Some(Error::Row {
+                row: 3,
+                reason: "brak adresu"
+            })
+        );
     }
 }
