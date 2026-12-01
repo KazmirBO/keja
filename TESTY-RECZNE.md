@@ -103,13 +103,14 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Język: zmiana na angielski w Ustawieniach (Wygląd) i na ekranie odblokowania działa od razu, zostaje po ponownym uruchomieniu i nie zmienia języka na drugim komputerze z tym samym plikiem. Okno 640 x 480 po angielsku mieści wszystkie teksty.
 - [ ] Błędna wartość (np. rozmiar czcionki 200) daje błąd i przenosi do właściwej kategorii.
 - [ ] Dziennik diagnostyczny pokazuje wpisy i nie zawiera haseł.
-- [ ] Nowa wersja: program starszy od najnowszego wydania pokazuje po uruchomieniu powiadomienie, a "O programie" podaje numer; przycisk "Strona wydań" otwiera przeglądarkę. Po wyłączeniu w Ustawieniach (Narzędzia) powiadomienia nie ma.
+- [ ] Nowa wersja: program starszy od najnowszego wydania pokazuje po uruchomieniu powiadomienie, a "O programie" podaje numer; przycisk "Strona wydań" otwiera przeglądarkę. Po wyłączeniu w Ustawieniach (Narzędzia) powiadomienia nie ma. Zapytanie idzie na `api.github.com/repos/KazmirBO/keja`, a "Strona wydań" otwiera `github.com/KazmirBO/keja/releases`; sprawdzić w WebView2 i WebKitGTK, że polityka treści przepuszcza zapytanie.
 
 ## Synchronizacja
 
 - [ ] Ustawienie folderu i pierwsza synchronizacja wysyła plik.
 - [ ] Zmiana na jednym komputerze pojawia się jako "zmiany zdalne" na drugim; pobranie blokuje plik i wymaga hasła głównego.
 - [ ] Zmiana po obu stronach daje konflikt; wybór wersji zostawia drugą jako kopię konfliktu.
+- [ ] Windows: synchronizacja przez folder OneDrive z plikami na żądanie działa (stan, wysyłka, pobranie); program odmawia tylko dowiązań, potoków i urządzeń w miejscu pliku.
 - [ ] "Pokaż różnice" przy zmianach lokalnych, zdalnych i w konflikcie pokazuje właściwe hosty i katalogi oraz to, co się w nich zmieniło.
 - [ ] Zmiana hasła głównego na jednym komputerze: drugi po pobraniu wymaga nowego hasła, a "Pokaż różnice" mówi, że porównanie wymaga pobrania.
 

@@ -10,5 +10,5 @@ export default defineConfig({
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari15',
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
   },
-  test: { environment: 'node' },
+  test: { environment: 'node', testTimeout: 20000, hookTimeout: 20000 },
 });

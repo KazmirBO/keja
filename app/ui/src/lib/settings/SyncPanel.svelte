@@ -61,9 +61,10 @@
     run(async () => {
       const r = await api.syncRun(keep);
       if (r.locked) {
-        notify(t('data.sync.downloaded'));
+        // onLocked czyści powiadomienia, więc komunikat idzie po nim.
         onclose();
         onLocked();
+        notify(t('data.sync.downloaded'));
       } else {
         notify(t('data.sync.done'));
       }

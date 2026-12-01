@@ -43,6 +43,9 @@ pub fn spawn(app: AppHandle) {
         loop {
             tick.tick().await;
             let state = app.state::<AppState>();
+            // Porzucone kroki odblokowania wygasają także przy zablokowanym pliku.
+            crate::mfa::expire(&state);
+            crate::hwkey::expire(&state);
             // Zajęta blokada: pomijamy ten obrót. Brak dokumentu: plik już jest zablokowany.
             let minutes = match state.inner.try_lock() {
                 Ok(g) => g.as_ref().map(|u| u.doc.settings.auto_lock_minutes),

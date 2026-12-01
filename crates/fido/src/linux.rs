@@ -11,7 +11,7 @@ use ctap_hid_fido2::fidokey::make_credential::make_credential_params::Extension 
 use ctap_hid_fido2::fidokey::{GetAssertionArgsBuilder, MakeCredentialArgsBuilder};
 use ctap_hid_fido2::public_key_credential_user_entity::PublicKeyCredentialUserEntity;
 use ctap_hid_fido2::{Cfg, FidoKeyHid, FidoKeyHidFactory};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{Authenticator, Error, PinEntry, RP_ID, RP_NAME, SECRET_LEN, Secret, prf_salt};
 
@@ -140,7 +140,7 @@ impl Authenticator for HidKey {
             let assertions = device
                 .get_assertion_with_args(&builder.build())
                 .map_err(|e| map_err(&device, &e.to_string()))?;
-            let assertion = assertions
+            let mut assertion = assertions
                 .into_iter()
                 .next()
                 .ok_or_else(|| Error::Other("klucz nie odpowiedział".into()))?;
@@ -148,11 +148,16 @@ impl Authenticator for HidKey {
             if !assertion.flags.user_verified_result {
                 return Err(Error::Other("klucz nie potwierdził PIN-u".into()));
             }
+            // Źródło zerujemy po skopiowaniu; wewnętrzne bufory biblioteki zostają poza naszym zasięgiem.
             let secret = assertion
                 .extensions
-                .iter()
+                .iter_mut()
                 .find_map(|e| match e {
-                    GetExt::HmacSecret(Some(out)) => Some(Zeroizing::new(*out)),
+                    GetExt::HmacSecret(Some(out)) => {
+                        let copy = Zeroizing::new(*out);
+                        out.zeroize();
+                        Some(copy)
+                    }
                     _ => None,
                 })
                 .ok_or_else(|| {

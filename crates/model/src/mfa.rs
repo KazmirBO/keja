@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 /// Długość okna czasu kodu w sekundach.
 pub const PERIOD: u64 = 30;
 /// Liczba cyfr kodu.
-pub const DIGITS: usize = 6;
+const DIGITS: usize = 6;
 /// Długość sekretu w bajtach (zalecana dla HMAC-SHA1).
 pub const SECRET_LEN: usize = 20;
 /// Liczba kodów zapasowych wydawanych przy włączeniu.
@@ -123,7 +123,7 @@ fn normalize_recovery(text: &str) -> String {
 }
 
 /// Skrót kodu zapasowego przechowywany w dokumencie zamiast samego kodu.
-pub fn recovery_hash(code: &str) -> String {
+fn recovery_hash(code: &str) -> String {
     Sha256::digest(normalize_recovery(code).as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))

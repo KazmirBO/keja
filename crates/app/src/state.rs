@@ -27,6 +27,14 @@ pub struct TrustAnswer {
 
 const DIAG_LIMIT: usize = 500;
 
+/// Bieżący czas w sekundach epoki UNIX (0, gdy zegar jest przed epoką).
+pub(crate) fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 pub struct AppState {
     pub path: PathBuf,
     pub data_dir: PathBuf,
@@ -116,10 +124,7 @@ impl AppState {
 
     /// Dopisuje wpis do dziennika diagnostycznego (czas to sekundy epoki UNIX).
     pub fn log(&self, msg: impl AsRef<str>) {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let secs = unix_secs();
         let mut d = self.diag.lock().expect("diag");
         if d.len() >= DIAG_LIMIT {
             d.pop_front();
@@ -172,9 +177,22 @@ impl AppState {
         }
         match sync::push(&self.path, &folder, Some(&base)) {
             Ok(hash) => {
-                self.config.lock().expect("config").sync_base = Some(hash);
-                self.save_config();
-                self.log("synchronizacja: plik wysłany automatycznie");
+                let same = {
+                    let mut c = self.config.lock().expect("config");
+                    let same = c.sync_folder.as_deref() == Some(folder.as_path());
+                    if same {
+                        c.sync_base = Some(hash);
+                    }
+                    same
+                };
+                if same {
+                    self.save_config();
+                    self.log("synchronizacja: plik wysłany automatycznie");
+                } else {
+                    self.log(
+                        "synchronizacja: folder zmieniono w trakcie wysyłki, bazy nie zapisano",
+                    );
+                }
             }
             Err(e) => self.log(format!(
                 "synchronizacja: automatyczna wysyłka nie powiodła się: {e}"

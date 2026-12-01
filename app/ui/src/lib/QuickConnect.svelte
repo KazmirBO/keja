@@ -2,7 +2,7 @@
   import Icon from './Icon.svelte';
   import { openHost, ui } from './store.svelte';
   import { compareText, matches } from './tree';
-  import { t, tn } from './i18n/index.svelte';
+  import { t } from './i18n/index.svelte';
   import type { HostView } from './api';
 
   let { onclose, onlink }: { onclose: () => void; onlink: (url: string) => void } = $props();

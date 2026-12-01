@@ -92,7 +92,7 @@ export const hosts = {
   'hosts.fields.legacy_allow': 'Allow',
   'hosts.fields.legacy_deny': 'Do not allow',
   'hosts.fields.legacy_note': 'For old servers that do not know the new algorithms and reject the connection during the handshake. Allows key exchange and hashes based on SHA-1 and CBC ciphers; they are weaker, so enable this only for hosts that cannot connect otherwise. A server that knows the new algorithms will still use them.',
-  'hosts.fields.profile': 'Link (RDP)',
+  'hosts.fields.profile': 'Connection speed (RDP)',
   'hosts.fields.profile_fast_option': 'Fast',
   'hosts.fields.profile_slow_option': 'Slow',
   'hosts.fields.profile_from_app': 'From app settings: {value}',

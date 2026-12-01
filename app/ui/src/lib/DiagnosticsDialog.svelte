@@ -3,7 +3,7 @@
   import { api } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { language, t } from './i18n/index.svelte';
+  import { dateLocale, t } from './i18n/index.svelte';
   import { notify } from './store.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -17,7 +17,7 @@
     const i = line.indexOf(' ');
     const secs = Number(line.slice(0, i));
     const text = line.slice(i + 1);
-    return `${Number.isFinite(secs) ? new Date(secs * 1000).toLocaleTimeString(language() === 'pl' ? 'pl-PL' : 'en-GB') : '--:--:--'}  ${text}`;
+    return `${Number.isFinite(secs) ? new Date(secs * 1000).toLocaleTimeString(dateLocale()) : '--:--:--'}  ${text}`;
   }
   const text = $derived(lines.map(format).join('\n'));
   async function copy() {
@@ -29,8 +29,12 @@
     }
   }
   async function clear() {
-    await api.clearDiagnostics();
-    lines = [];
+    try {
+      await api.clearDiagnostics();
+      lines = [];
+    } catch (e) {
+      notify(String(e), true);
+    }
   }
 </script>
 

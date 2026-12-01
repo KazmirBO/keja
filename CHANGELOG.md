@@ -7,6 +7,14 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 ### Zmiany
 
 - Repozytorium nazywa się teraz `KazmirBO/keja` (dotąd `KazmirBO/remotemanager`). Sprawdzanie nowej wersji i przycisk "Strona wydań" używają nowego adresu. Wersje do 0.1.1 korzystają ze starego adresu, który GitHub przekierowuje na nowy.
+- Konserwacja (przegląd całego kodu przez 24 agentów, poprawki tylko drobne i potwierdzone). Zmiany zauważalne w programie:
+  - Przywrócenie kopii zapasowej nie zmienia już kodów jednorazowych: kopia sprzed ich włączenia nie wyłącza ich bez kodu i nie przywraca zużytych kodów zapasowych.
+  - Synchronizacja odmawia pracy z dowiązaniem symbolicznym, potokiem albo urządzeniem w miejscu pliku z hostami (w folderze synchronizacji i lokalnie), zamiast czytać jego cel.
+  - Eksport, którego plik przekroczyłby limity importu (np. bardzo długa notatka), kończy się czytelnym błędem i pliku nie zapisuje.
+  - Import CSV przyjmuje pliki z końcami wierszy w starym stylu (samo CR), a katalogi różniące się tylko wielkością liter traktuje jako jeden katalog.
+  - Porzucony krok kodu albo klucza przy odblokowaniu wygasa po 5 minutach także wtedy, gdy program nie jest używany; odszyfrowany plik nie czeka wtedy w pamięci.
+  - Zmiana motywu systemu przełącza od razu także kolory terminala; Escape zamyka podgląd notatki hosta; blokada pliku czyści historię powiadomień.
+  - Schowek RDP: powiadomienie o pominiętych plikach wymienia też zbyt głębokie zagnieżdżenie i katalogi, których nie da się odczytać.
 
 ## 0.1.1 - 2026-12-01
 

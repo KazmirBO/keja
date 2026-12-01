@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { language, t } from './i18n/index.svelte';
+  import { dateLocale, t } from './i18n/index.svelte';
   import { ui } from './store.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -14,7 +14,7 @@
     <ul>
       {#each ui.history as n (n.time + n.text)}
         <li>
-          <span class="mono muted">{new Date(n.time).toLocaleTimeString(language() === 'pl' ? 'pl-PL' : 'en-GB')}</span>
+          <span class="mono muted">{new Date(n.time).toLocaleTimeString(dateLocale())}</span>
           <span>{n.text}</span>
         </li>
       {/each}

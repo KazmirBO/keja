@@ -3,7 +3,7 @@
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import { notify } from './store.svelte';
-  import { pieces, t, tn } from './i18n/index.svelte';
+  import { pieces, t } from './i18n/index.svelte';
 
   let { request, ondone }: { request: TrustRequest; ondone: () => void } = $props();
   const changed = $derived(request.previous !== null);
