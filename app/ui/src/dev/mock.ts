@@ -488,7 +488,7 @@ const handlers: Record<string, Handler> = {
     uiLanguage = language;
   },
   open_releases_page: () => {
-    if (params.get('update') === 'nobrowser') throw 'Nie udało się otworzyć przeglądarki. Adres strony wydań: https://github.com/KazmirBO/remotemanager/releases';
+    if (params.get('update') === 'nobrowser') throw 'Nie udało się otworzyć przeglądarki. Adres strony wydań: https://github.com/KazmirBO/keja/releases';
     diag.push(`${Math.floor(Date.now() / 1000)} otwarto stronę wydań (atrapa)`);
   },
   // Wersja programu dla sprawdzania wydań; bez `?update=...` atrapa nie pyta sieci.
