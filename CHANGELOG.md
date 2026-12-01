@@ -2,7 +2,9 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
-## Niewydane
+## 0.1.2-rc1 - 2026-12-01
+
+Wydanie wstępne, pierwszy kandydat do wersji 0.1.2: pakiety są niepodpisane. Nowa nazwa repozytorium i poprawki z przeglądu całego kodu; zmiany sprawdzono testami, ale nie w działającym programie.
 
 ### Zmiany
 
@@ -15,6 +17,11 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
   - Porzucony krok kodu albo klucza przy odblokowaniu wygasa po 5 minutach także wtedy, gdy program nie jest używany; odszyfrowany plik nie czeka wtedy w pamięci.
   - Zmiana motywu systemu przełącza od razu także kolory terminala; Escape zamyka podgląd notatki hosta; blokada pliku czyści historię powiadomień.
   - Schowek RDP: powiadomienie o pominiętych plikach wymienia też zbyt głębokie zagnieżdżenie i katalogi, których nie da się odczytać.
+
+### Pakiety
+
+- `keja_0.1.2-rc1_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc1_amd64.deb` - pakiet dla Debiana i Ubuntu.
 
 ## 0.1.1 - 2026-12-01
 
