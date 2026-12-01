@@ -220,7 +220,23 @@ export const api = {
     return call<void>('ssh_close', { id });
   },
   sshAck: (id: string, bytes: number) => call<void>('ssh_ack', { id, bytes }),
+  /** Katalog domowy na serwerze sesji SSH (otwiera kanał SFTP przy pierwszym użyciu). */
+  sftpHome: (id: string) => call<string>('sftp_home', { id }),
+  /** Zaczyna wysyłkę pliku; błąd `EXISTS:<nazwa>`, gdy plik istnieje, a `overwrite` jest fałszywe. */
+  uploadStart: (id: string, dir: string, name: string, size: number, overwrite: boolean) =>
+    call<string>('upload_start', { id, dir, name, size, overwrite }),
+  uploadFinish: (upload: string) => call<void>('upload_finish', { upload }),
+  uploadCancel: (upload: string) => call<void>('upload_cancel', { upload }),
 };
+
+/** Porcja wysyłanego pliku jako surowe bajty; identyfikator wysyłki w nagłówku. */
+export async function uploadChunk(upload: string, data: Uint8Array): Promise<void> {
+  try {
+    await invoke<void>('upload_chunk', data, { headers: { 'x-upload': upload } });
+  } catch (e) {
+    throw typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
+  }
+}
 
 /** Sprzątanie nasłuchu widoczności dokumentu dla otwartych sesji SSH (patrz `connectSsh`). */
 const sshStops = new Map<string, () => void>();

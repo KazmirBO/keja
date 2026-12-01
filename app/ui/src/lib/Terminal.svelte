@@ -4,11 +4,13 @@
   import { FitAddon } from '@xterm/addon-fit';
   import { WebglAddon } from '@xterm/addon-webgl';
   import { api, connectSsh, sshWrite, type Id } from './api';
-  import { cancelPasswordPrompts, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
+  import { cancelPasswordPrompts, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerUploadPicker, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { terminalOptions } from './terminalOptions';
   import { terminalTheme } from './terminalThemes';
   import Icon from './Icon.svelte';
+  import UploadFiles from './UploadFiles.svelte';
+  import { droppedFiles, hasFiles } from './upload';
   import { t } from './i18n/index.svelte';
 
   let { tabId, hostId, active }: { tabId: string; hostId: Id; active: boolean } = $props();
@@ -18,7 +20,11 @@
   let message = $state('');
   let term: Terminal | undefined;
   let fit: FitAddon | undefined;
-  let sessionId: string | null = null;
+  let sessionId = $state<string | null>(null);
+  let uploader = $state<ReturnType<typeof UploadFiles>>();
+  /** Nad terminalem są przeciągane pliki. */
+  let dropping = $state(false);
+  const hostName = $derived(hostById(hostId)?.name ?? '');
   let stopOpts = () => {};
   // Opcje zależne od ustawień, hosta i katalogów; zmiana działa też w otwartych kartach.
   const opts = $derived(terminalOptions(ui.doc?.settings, hostById(hostId), ui.doc?.folders ?? []));
@@ -53,8 +59,37 @@
     }
   });
 
+  // Przeciąganie plików na terminal wysyła je na serwer (SFTP). Zdarzenia z innymi danymi (karta,
+  // host z drzewa) są pomijane. Upuszczenia plików zatrzymujemy zawsze, także przy rozłączonej sesji:
+  // inaczej WebView otworzyłby plik zamiast interfejsu.
+  function dragOver(e: DragEvent) {
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = status === 'connected' ? 'copy' : 'none';
+    dropping = status === 'connected';
+  }
+
+  function dragLeave(e: DragEvent) {
+    const to = e.relatedTarget;
+    if (!(to instanceof Node) || !(e.currentTarget as HTMLElement).contains(to)) dropping = false;
+  }
+
+  function drop(e: DragEvent) {
+    if (!hasFiles(e.dataTransfer) || !e.dataTransfer) return;
+    e.preventDefault();
+    dropping = false;
+    if (status !== 'connected') {
+      notify(t('shell.upload.not_connected'), true);
+      return;
+    }
+    const { files, folders } = droppedFiles(e.dataTransfer);
+    if (folders) notify(t('shell.upload.folders_skipped', { n: folders }), !files.length);
+    uploader?.start(files);
+  }
+
   onMount(() => {
     let disposed = false;
+    const unregisterPicker = registerUploadPicker(tabId, () => uploader?.pick());
     const css = getComputedStyle(document.documentElement);
     // Schemat: własny dla hosta, odziedziczony z katalogu albo domyślny z ustawień.
     const h = hostById(hostId);
@@ -190,6 +225,7 @@
 
     return () => {
       disposed = true;
+      unregisterPicker();
       cancelPasswordPrompts(tabId);
       observer.disconnect();
       stopOpts();
@@ -199,8 +235,15 @@
   });
 </script>
 
-<div class="wrap" class:hidden={!active}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="wrap" class:hidden={!active} ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}>
   <div class="term" bind:this={el}></div>
+  <UploadFiles bind:this={uploader} sessionId={status === 'connected' ? sessionId : null} {hostId} {hostName} />
+  {#if dropping}
+    <div class="drop" aria-hidden="true">
+      <div class="card"><Icon name="upload" size={28} /><p>{t('shell.upload.drop', { host: hostName })}</p></div>
+    </div>
+  {/if}
   {#if status !== 'connected'}
     <div class="overlay" role="status">
       <div class="card">
@@ -230,4 +273,7 @@
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 460px; text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
   .card p { margin: 0; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  /* Nakładka przeciągania nie przechwytuje zdarzeń: zostają przy `.wrap`, więc nie miga przy
+     przejściu kursora nad jej elementami. */
+  .drop { position: absolute; inset: 8px; display: grid; place-items: center; pointer-events: none; z-index: 3; border: 2px dashed var(--text); border-radius: var(--radius-window); background: color-mix(in srgb, var(--terminal) 70%, transparent); }
 </style>

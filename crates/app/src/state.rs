@@ -18,6 +18,10 @@ pub struct Unlocked {
 pub struct Live {
     pub session: ssh::Session,
     pub shell: ssh::ShellHandle,
+    /// Nazwa hosta do dziennika diagnostycznego.
+    pub name: String,
+    /// Kanał SFTP do wysyłania plików, otwierany przy pierwszej wysyłce (`upload.rs`).
+    pub sftp: tokio::sync::OnceCell<Arc<ssh::Sftp>>,
 }
 
 pub struct TrustAnswer {
@@ -66,6 +70,8 @@ pub struct AppState {
     pub rdp_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
     /// Kontrola przepływu wyjścia terminala sesji SSH (potwierdzenia z interfejsu).
     pub ssh_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
+    /// Rozpoczęte wysyłki plików przez SFTP (`upload.rs`).
+    pub uploads: crate::upload::Uploads,
     /// Przechwytywanie klawiszy systemowych przez sesję RDP (najwyżej jedno naraz).
     pub keys: crate::keys::Grabs,
     /// Licznik przeładowań interfejsu. Połączenie, które zaczęło się przed przeładowaniem, a skończyło
@@ -101,6 +107,7 @@ impl AppState {
             rdp_clip: Mutex::new(HashMap::new()),
             rdp_flow: Mutex::new(HashMap::new()),
             ssh_flow: Mutex::new(HashMap::new()),
+            uploads: Mutex::new(HashMap::new()),
             keys: crate::keys::Grabs::default(),
             reloads: AtomicU64::new(0),
             quit_pending: AtomicBool::new(false),
