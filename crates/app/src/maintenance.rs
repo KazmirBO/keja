@@ -464,7 +464,7 @@ pub async fn set_language(state: State<'_, AppState>, language: String) -> Resul
 }
 
 /// Strona wydań programu. Stała: komenda otwierająca przeglądarkę nie przyjmuje adresu z interfejsu.
-pub const RELEASES_URL: &str = "https://github.com/KazmirBO/remotemanager/releases";
+pub const RELEASES_URL: &str = "https://github.com/KazmirBO/keja/releases";
 
 /// Otwiera stronę wydań w domyślnej przeglądarce systemu. Adres jest stałą programu, więc do
 /// polecenia systemowego nie trafia nic, co pochodzi z interfejsu albo z sieci.

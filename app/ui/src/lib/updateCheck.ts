@@ -1,9 +1,9 @@
 // Sprawdzanie, czy na GitHubie jest nowsze wydanie programu. Tylko informacja: niczego nie pobiera.
 
 /** Lista wydań w API GitHuba (repozytorium jest publiczne, więc bez uwierzytelnienia). */
-export const RELEASES_API = 'https://api.github.com/repos/KazmirBO/remotemanager/releases?per_page=30';
+export const RELEASES_API = 'https://api.github.com/repos/KazmirBO/keja/releases?per_page=30';
 /** Strona wydań dla człowieka; ten sam adres otwiera backend (`open_releases_page`). */
-export const RELEASES_URL = 'https://github.com/KazmirBO/remotemanager/releases';
+export const RELEASES_URL = 'https://github.com/KazmirBO/keja/releases';
 
 export interface Release { tag_name: string; prerelease: boolean; draft: boolean }
 interface Version { core: [number, number, number]; pre: string[] }
