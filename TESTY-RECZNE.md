@@ -28,12 +28,12 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Blokada pliku (przycisk i skrót) zamyka sesje i chowa drzewo hostów.
 - [ ] Zmiana hasła głównego: stare hasło przestaje działać, nowe działa po ponownym uruchomieniu.
 - [ ] Automatyczna blokada po bezczynności blokuje po ustawionym czasie, także gdy fokus ma sesja.
-- [ ] Kody jednorazowe (TOTP): włączenie z prawdziwą aplikacją uwierzytelniającą (sekret wpisany ręcznie i przez adres konfiguracji), potem odblokowanie wymaga hasła i kodu; zły kod nie odblokowuje, a po 5 błędach program wraca do hasła.
+- [ ] Kody jednorazowe (TOTP): włączenie z prawdziwą aplikacją uwierzytelniającą (sekret wpisany ręcznie i przez adres konfiguracji), potem odblokowanie wymaga hasła i kodu; zły kod nie odblokowuje, a po 5 błędach program wraca do hasła. Potwierdzone: 30.11.2026.
 - [ ] Kod zapasowy odblokowuje plik raz; wyłączenie kodów wymaga kodu.
 - [ ] Plik z włączonymi kodami: starsza wersja programu (np. 0.1.1-rc1) odmawia otwarcia z błędem o wersji formatu; po wyłączeniu kodów znowu go otwiera.
 - [ ] Synchronizacja pliku z włączonymi kodami między dwoma komputerami z tą wersją programu działa; "Pokaż różnice" zgłasza różnicę w wymogu dodatkowego składnika.
 - [ ] Klucz sprzętowy (FIDO2), Linux: dodanie klucza z PIN-em (trzy dotknięcia), potem odblokowanie wymaga hasła, PIN-u i dotknięcia; zły PIN podaje liczbę pozostałych prób, a złe hasło wychodzi po użyciu klucza.
-- [ ] Klucz sprzętowy, Windows: to samo, o PIN i dotknięcie pyta okno systemu.
+- [ ] Klucz sprzętowy, Windows: to samo, o PIN i dotknięcie pyta okno systemu. Potwierdzone: Windows 11 Pro, dodanie i odblokowanie, 30.11.2026 (zgłoszenie #17).
 - [ ] Klucz zarejestrowany na Linuksie otwiera ten sam plik na Windows i odwrotnie ("Sprawdź klucz" mówi, że pasuje).
 - [ ] Drugi klucz: po dodaniu każdy z dwóch otwiera plik; usunięcie jednego wymaga dwóch dotknięć drugiego, a usunięty klucz pliku już nie otwiera. Usunięcie ostatniego klucza (z jego dotknięciem) wraca do samego hasła.
 - [ ] Klucz bez ustawionego PIN-u i klucz bez hmac-secret są odrzucane z czytelnym komunikatem; brak klucza w gnieździe też.
@@ -58,7 +58,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Połączenie hasłem i przez agenta SSH. Potwierdzone: Linux.
 - [ ] Pierwsze połączenie pyta o klucz hosta; zapamiętany klucz nie pyta drugi raz; zmieniony klucz ostrzega.
 - [ ] Połączenie przez bastion i przez łańcuch bastionów. Potwierdzone: Linux.
-- [ ] Klucz prywatny zapisany w pliku z hostami: import klucza bez hasła i z hasłem (OpenSSH, PEM, PuTTY .ppk), potem połączenie. Pole "Hasło klucza" jest widoczne od razu po wklejeniu klucza.
+- [ ] Klucz prywatny zapisany w pliku z hostami: import klucza bez hasła i z hasłem (OpenSSH, PEM, PuTTY .ppk), potem połączenie. Pole "Hasło klucza" jest widoczne od razu po wklejeniu klucza. Potwierdzone: pole hasła klucza widoczne od razu, 30.11.2026 (0.1.1-rc5, zgłoszenie #23).
 - [ ] Klucz ze ścieżki pliku: połączenie; klucz zaszyfrowany pyta o hasło klucza przy łączeniu.
 - [ ] Kolejność prób: klucz z pliku z hostami, plik klucza, agent, zapisane hasło, pytanie o hasło.
 - [ ] Typ terminala (np. `vt100`) dociera do serwera (`echo $TERM`).
@@ -90,7 +90,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 ## Karty i skróty
 
 - [ ] Kilka sesji naraz, przełączanie kart myszą i skrótami, zamykanie karty, pozostałych i wszystkich.
-- [ ] Środkowy przycisk myszy na karcie zamyka ją i nie włącza przy tym przewijania ani wklejania (Windows i Linux).
+- [ ] Środkowy przycisk myszy na karcie zamyka ją i nie włącza przy tym przewijania ani wklejania (Windows i Linux). Potwierdzone: 30.11.2026 (0.1.1-rc5, zgłoszenie #24).
 - [ ] Przestawianie kart: przeciąganie na pasku (kreska pokazuje miejsce), pozycje menu "Przesuń w lewo" i "Przesuń w prawo". Sesja po przestawieniu działa dalej.
 - [ ] Pytanie przed zamknięciem karty i przed zamknięciem programu z otwartymi sesjami (po włączeniu w Ustawieniach).
 - [ ] Skróty: zmiana skrótu w Ustawieniach działa; klawisz przypisany do skrótu nie trafia do sesji, a nieprzypisany trafia.
