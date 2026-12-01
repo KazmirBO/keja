@@ -3,7 +3,7 @@
   import { api, type BackupInfo } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
-  import { language, t } from './i18n/index.svelte';
+  import { dateLocale, t } from './i18n/index.svelte';
   import { notify, refresh } from './store.svelte';
 
   let { onclose, onrestored }: { onclose: () => void; onrestored?: () => void } = $props();
@@ -17,7 +17,7 @@
     api.listBackups().then((b) => (backups = b)).catch((e) => (error = String(e)));
   });
 
-  const fmt = (secs: number) => new Date(secs * 1000).toLocaleString(language() === 'pl' ? 'pl-PL' : 'en-GB');
+  const fmt = (secs: number) => new Date(secs * 1000).toLocaleString(dateLocale());
   const kb = (n: number) => `${Math.max(1, Math.round(n / 1024))} KiB`;
 
   async function restore(e: Event) {

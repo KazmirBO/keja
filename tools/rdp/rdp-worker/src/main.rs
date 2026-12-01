@@ -1179,7 +1179,6 @@ fn connect(
     Ok((result, framed))
 }
 
-/// Nawiązuje TLS i prosi aplikację o decyzję o certyfikacie, zanim wyśle jakiekolwiek poświadczenia.
 /// Konfiguracja TLS klienta RDP.
 fn tls_client_config() -> rustls::ClientConfig {
     // Ten sam dostawca kryptografii, którego używa `ClientConfig::builder()`.
@@ -1221,6 +1220,7 @@ fn handshake_error(e: io::Error) -> anyhow::Error {
     }
 }
 
+/// Nawiązuje TLS i prosi aplikację o decyzję o certyfikacie, zanim wyśle jakiekolwiek poświadczenia.
 fn tls_upgrade(
     stream: TcpStream,
     host: &str,

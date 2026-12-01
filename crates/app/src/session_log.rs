@@ -3,7 +3,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Zamienia nazwę hosta na bezpieczną nazwę pliku.
 pub fn sanitize(name: &str) -> String {
@@ -37,10 +36,7 @@ pub fn open(data_dir: &Path, host: &str, tag: &str) -> io::Result<File> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = crate::state::unix_secs();
     let mut options = OpenOptions::new();
     options.create_new(true).append(true);
     #[cfg(unix)]

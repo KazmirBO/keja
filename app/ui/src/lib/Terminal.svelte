@@ -37,6 +37,7 @@
 
   $effect(() => {
     const o = opts;
+    void ui.themeRev;
     if (!term) return;
     const fontChanged = term.options.fontFamily !== o.fontFamily || term.options.fontSize !== o.fontSize;
     term.options.fontFamily = o.fontFamily;
@@ -173,7 +174,9 @@
         }
         sessionId = id;
         if (status === 'connecting') status = 'connected';
-        setTabLive(tabId, true);
+        // Komunikat `closed` mógł dotrzeć przed odpowiedzią, wtedy karta nie jest już żywa.
+        setTabLive(tabId, status === 'connected');
+        if (status !== 'connected') return;
         refit();
         // Dialog zaufania oddaje fokus wierszowi drzewa, więc po połączeniu terminal przejmuje go z powrotem,
         // chyba że użytkownik pisze akurat w innym oknie.

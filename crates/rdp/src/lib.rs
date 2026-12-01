@@ -22,7 +22,7 @@ pub use rdp_proto::{
 pub const EVENT_QUEUE: usize = 8;
 
 /// Nazwa pliku wykonywalnego procesu obok aplikacji.
-pub const WORKER_NAME: &str = if cfg!(windows) {
+const WORKER_NAME: &str = if cfg!(windows) {
     "keja-rdp-worker.exe"
 } else {
     "keja-rdp-worker"
@@ -158,6 +158,8 @@ impl RdpClient {
                                 events.blocking_send(Event::Worker(FromWorker::Error { message }));
                             break;
                         }
+                        // Powtórne powitanie nie niesie nic nowego.
+                        Ok(FromWorker::Hello { .. }) => continue,
                         Ok(ev) => {
                             finished |=
                                 matches!(ev, FromWorker::Closed { .. } | FromWorker::Error { .. });
@@ -165,7 +167,16 @@ impl RdpClient {
                                 break;
                             }
                         }
-                        Err(_) => continue,
+                        // Nieznany albo uszkodzony komunikat: ślad w dzienniku, bez treści ramki.
+                        Err(_) => {
+                            let message = "nieznany komunikat procesu RDP".to_string();
+                            if events
+                                .blocking_send(Event::Worker(FromWorker::Log { message }))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
                     },
                     Ok(Some(rdp_proto::Message::Clip { kind, data })) => {
                         if events.blocking_send(Event::Clip { kind, data }).is_err() {

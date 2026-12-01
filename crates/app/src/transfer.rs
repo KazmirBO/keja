@@ -43,10 +43,7 @@ fn civil_date(secs: u64) -> (i64, u32, u32) {
 }
 
 fn default_name() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = crate::state::unix_secs();
     let (y, m, d) = civil_date(secs);
     format!("hosty-{y:04}-{m:02}-{d:02}.{EXTENSION}")
 }
@@ -145,6 +142,10 @@ async fn export_to(
     if pkg.folders.is_empty() && pkg.hosts.is_empty() {
         return Err("Nie ma czego eksportować: lista hostów jest pusta.".into());
     }
+    // Plik, którego import odrzuciłby własne limity, nie powstaje.
+    transfer::check(&pkg).map_err(|e| {
+        format!("Nie można wyeksportować: lista przekracza limity importu ({e}). Skróć notatki albo wyeksportuj mniejszy katalog.")
+    })?;
     let done = ExportDone {
         path: path.to_string_lossy().into_owned(),
         folders: pkg.folders.len(),
@@ -154,6 +155,9 @@ async fn export_to(
     // KDF jest celowo wolny, więc szyfrowanie i zapis idą poza wątkami asynchronicznymi.
     tokio::task::spawn_blocking(move || {
         let data = vault::seal_export(&password, kdf, &pkg).map_err(|e| e.to_string())?;
+        if data.len() > MAX_IMPORT_FILE {
+            return Err("Plik eksportu przekroczyłby limit importu (4 MiB). Wyeksportuj mniejszy katalog albo mniej kategorii.".to_string());
+        }
         write_new(&path, &data)
     })
     .await
@@ -649,6 +653,23 @@ mod tests {
         let empty = state_with(&empty_dir, Document::default()).await;
         let nothing = export_to(&empty, &other, pass("haslo-pliku"), Parts::ALL, None, FAST).await;
         assert!(nothing.unwrap_err().contains("Nie ma czego"));
+        assert!(!Path::new(&other).exists());
+        // Lista, której import odrzuciłby własne limity (za długa notatka), nie powstaje.
+        let long_dir = dir("katalog-limit");
+        let mut long = Document::default();
+        let h = long
+            .tree
+            .add_host("dlugi", "dlugi.example", Protocol::Ssh, None)
+            .unwrap();
+        long.tree
+            .hosts
+            .iter_mut()
+            .find(|x| x.id == h)
+            .unwrap()
+            .notes = "x".repeat(transfer::MAX_NOTES + 1);
+        let long = state_with(&long_dir, long).await;
+        let too_big = export_to(&long, &other, pass("haslo-pliku"), Parts::ALL, None, FAST).await;
+        assert!(too_big.unwrap_err().contains("limity importu"));
         assert!(!Path::new(&other).exists());
         // Zablokowany plik z hostami: eksport i import odmawiają.
         *state.inner.lock().await = None;

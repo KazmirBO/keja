@@ -7,7 +7,7 @@
 - Paleta jest monochromatyczna. Znaczenie niosą jasność, grubość obramowania, kształt i ikona, nigdy sam kolor.
 - Protokoły rozróżnia kształt odznaki: SSH ma tło wypełnione kolorem akcentu, RDP ma tylko obrys.
 - Brak przycisków w kształcie pigułki. Przyciski i pola mają promień 6 px.
-- Cały interfejs po polsku. Jedyny znak kreski w tekstach to łącznik `-`.
+- Interfejs jest po polsku (domyślnie) albo po angielsku; teksty leżą w słownikach `app/ui/src/lib/i18n`, plansze pokazują wersję polską. Okno 640 x 480 musi mieścić także dłuższe teksty angielskie. Jedyny znak kreski w tekstach to łącznik `-`.
 - Natywna ramka okna na Linuksie i Windows, bez własnego paska tytułu.
 - Minimalny rozmiar okna 640 x 480. Poniżej 900 px szerokości pasek boczny zwija się do ikon.
 
@@ -86,3 +86,5 @@ Ikona programu: `app-icon.svg` (jasne tło) i `app-icon-light.svg`. Ikony zasobn
 - Dane na planszach (nazwy hostów, odciski, wersje, ścieżki) są przykładowe.
 - Plansze pokazują roboczą nazwę "Menedżer sesji" i polecenie `multiremotemanager`; program nazywa się Keja, a polecenie to `keja`.
 - Plansze nie były sprawdzane w przeglądarce w czasie tworzenia.
+- Ścieżki na planszach (`~/.config/multiremotemanager/...`, `hosty.vault`) są przykładowe: rzeczywisty plik to `hosts.mrm` w katalogu danych `dev.multiremotemanager.client`, a polecenia z linii poleceń pokazane na planszach (np. `connect zabbix`) nie istnieją w programie. Plansz nie zmieniamy.
+- Plansze nie mają podglądu notatki hosta.

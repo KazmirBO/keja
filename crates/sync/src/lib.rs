@@ -25,6 +25,8 @@ pub enum Error {
     NoFolder(PathBuf),
     #[error("operacja wymaga rozstrzygnięcia konfliktu")]
     Conflict,
+    #[error("plik w folderze synchronizacji nie jest zwykłym plikiem: {0}")]
+    NotRegular(PathBuf),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -51,7 +53,7 @@ pub enum Keep {
 }
 
 /// Nazwa pliku w folderze synchronizacji.
-pub const REMOTE_NAME: &str = "hosts.mrm";
+const REMOTE_NAME: &str = "hosts.mrm";
 
 pub fn remote_path(folder: &Path) -> PathBuf {
     folder.join(REMOTE_NAME)
@@ -59,9 +61,24 @@ pub fn remote_path(folder: &Path) -> PathBuf {
 
 /// Skrót SHA-256 pliku (hex) albo `None`, gdy pliku nie ma.
 pub fn file_hash(path: &Path) -> Result<Option<String>> {
+    if !is_regular(path)? {
+        return Ok(None);
+    }
     match fs::read(path) {
         Ok(bytes) => Ok(Some(hex(&Sha256::digest(&bytes)))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Czy `path` istnieje i jest zwykłym plikiem. Dowiązanie, FIFO, urządzenie i katalog to błąd
+/// `NotRegular`, sprawdzany jeszcze przed otwarciem (otwarcie FIFO blokuje, a dowiązanie
+/// pozwoliłoby wyciągnąć dowolny plik użytkownika do folderu współdzielonego).
+fn is_regular(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() => Ok(true),
+        Ok(_) => Err(Error::NotRegular(path.to_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
 }
@@ -140,6 +157,9 @@ fn tmp_path(to: &Path) -> PathBuf {
 /// bez podążania za dowiązaniem i bez dzielenia pliku z drugą maszyną na dysku sieciowym; na Unix
 /// tryb 0600), `fsync`, `rename` i `fsync` katalogu. Przy błędzie plik tymczasowy jest usuwany.
 fn copy_atomic(from: &Path, to: &Path) -> Result<()> {
+    if !is_regular(from)? {
+        return Err(io::Error::from(io::ErrorKind::NotFound).into());
+    }
     let data = fs::read(from)?;
     let mut tmp = tmp_path(to);
     let mut tries = 0;
@@ -478,5 +498,47 @@ mod tests {
         assert_eq!(st, Status::RemoteChanged);
         assert_eq!(fs::read(&d.local).unwrap(), b"zdalny");
         assert!(base.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_as_remote_file_is_rejected() {
+        let d = Dirs::new("symlink-remote");
+        let secret = d.root.join("sekret");
+        fs::write(&secret, b"tajne").unwrap();
+        std::os::unix::fs::symlink(&secret, d.remote()).unwrap();
+        fs::write(&d.local, b"lokalny").unwrap();
+        assert!(matches!(file_hash(&d.remote()), Err(Error::NotRegular(_))));
+        assert!(matches!(
+            status(&d.local, &d.folder, None),
+            Err(Error::NotRegular(_))
+        ));
+        assert!(push(&d.local, &d.folder, Some("inna")).is_err());
+        assert!(sync(&d.local, &d.folder, Some("inna"), Some(Keep::Local)).is_err());
+        assert!(pull(&d.local, &d.folder, None).is_err());
+        assert_eq!(d.conflicts(&d.folder), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_as_remote_file_does_not_block() {
+        let d = Dirs::new("fifo");
+        let ok = std::process::Command::new("mkfifo")
+            .arg(d.remote())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return;
+        }
+        let path = d.remote();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(file_hash(&path));
+        });
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("file_hash zawiesił się na FIFO");
+        assert!(matches!(res, Err(Error::NotRegular(_))));
     }
 }
