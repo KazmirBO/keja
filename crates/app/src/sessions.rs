@@ -543,7 +543,12 @@ pub async fn connect_ssh(
         state.log(format!("SSH: {host_name}: {hop}: uwierzytelniono {how}"));
     }
     let id = Uuid::new_v4();
-    let live = Arc::new(Live { session, shell });
+    let live = Arc::new(Live {
+        session,
+        shell,
+        name: host_name.clone(),
+        sftp: tokio::sync::OnceCell::new(),
+    });
     state
         .sessions
         .lock()
@@ -646,6 +651,7 @@ pub async fn connect_ssh(
             .lock()
             .expect("flow")
             .remove(&id);
+        crate::upload::drop_session_uploads(&app3.state::<AppState>(), id);
         let live = app3
             .state::<AppState>()
             .sessions
@@ -724,6 +730,7 @@ pub async fn ssh_close(state: State<'_, AppState>, id: Uuid) -> Result<(), Strin
         l.session.disconnect().await;
     }
     state.ssh_flow.lock().expect("flow").remove(&id);
+    crate::upload::drop_session_uploads(&state, id);
     Ok(())
 }
 

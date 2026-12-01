@@ -20,7 +20,7 @@
   import { api } from './lib/api';
   import { edgeScrollSpeed } from './lib/tree';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
-  import { answerCloseTabs, applyTheme, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, refreshSync, reportActivity, requestCloseTabs, ui } from './lib/store.svelte';
+  import { answerCloseTabs, applyTheme, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, openUploadPicker, reconnect, refreshSync, reportActivity, requestCloseTabs, ui } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -422,6 +422,9 @@
   <div class="menu" role="menu" style="left:{tabMenu.x}px; top:{tabMenu.y}px">
     <button role="menuitem" onclick={() => reconnect(tab.id)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
     <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost)}><Icon name="copy" /> {t('shell.app.tab_duplicate')}</button>
+    {#if tab.protocol === 'ssh'}
+      <button role="menuitem" disabled={!tab.live} onclick={() => openUploadPicker(tab.id)}><Icon name="upload" /> {t('shell.upload.menu')}</button>
+    {/if}
     <hr />
     <button role="menuitem" disabled={ui.tabs[0]?.id === tab.id} onclick={() => moveTab(tab.id, -1)}><Icon name="chevron-left" /> {t('shell.app.tab_move_left')}</button>
     <button role="menuitem" disabled={ui.tabs[ui.tabs.length - 1]?.id === tab.id} onclick={() => moveTab(tab.id, 1)}><Icon name="chevron-right" /> {t('shell.app.tab_move_right')}</button>

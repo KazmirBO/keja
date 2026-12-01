@@ -2,6 +2,12 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## Niewydane
+
+### Zmiany
+
+- Wysyłanie plików do sesji SSH przez SFTP, w tym samym połączeniu co terminal (bez ponownego logowania, także przez bastion). Pliki wybiera się przeciągnięciem na terminal albo pozycją "Wyślij pliki..." w menu karty. Okno pyta o katalog docelowy (domyślnie katalog domowy, potem ostatnio użyty dla hosta), a przy istniejącym pliku o zastąpienie, pominięcie albo przerwanie. Postęp i przycisk przerwania widać nad terminalem, który działa w tym czasie normalnie. Plik pojawia się pod właściwą nazwą dopiero po odebraniu całości, a zastąpiony plik zachowuje swoje uprawnienia. Na razie tylko pojedyncze pliki, bez katalogów i bez pobierania z serwera. Serwer musi mieć włączony podsystem SFTP (OpenSSH ma go domyślnie).
+
 ## 0.1.2-rc1 - 2026-12-01
 
 Wydanie wstępne, pierwszy kandydat do wersji 0.1.2: pakiety są niepodpisane. Nowa nazwa repozytorium i poprawki z przeglądu całego kodu; zmiany sprawdzono testami, ale nie w działającym programie.
