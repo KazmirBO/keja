@@ -51,7 +51,7 @@ Kilka rzeczy, które nie są oczywiste:
 - Cecha `custom-protocol` wbudowuje interfejs w binarkę. Bez niej okno ładuje `http://localhost:1420` i wymaga działającego `pnpm --dir app/ui dev`.
 - Po zmianie interfejsu trzeba ponowić `pnpm --dir app/ui build` i budowę aplikacji, a po zmianie procesu RDP jego budowę.
 
-Pakiet instalacyjny (deb) z procesem RDP w środku buduje `scripts/build-release.sh --bundles deb`. Wydanie na GitHubie (tag, instalator NSIS i deb) robi workflow `wydanie` uruchamiany ręcznie z gałęzi `main`; wersję bierze z `crates/app/tauri.conf.json`, a opis z `CHANGELOG.md`.
+Pakiet instalacyjny (deb) z procesem RDP w środku buduje `scripts/build-release.sh --bundles deb`. Wydanie na GitHubie (tag, instalator NSIS i deb) robi workflow `wydanie` uruchamiany ręcznie z gałęzi `main`; wersję bierze z `crates/app/tauri.conf.json`, a opis z `CHANGELOG.md`. Pakiety nie mają podpisu, ale każde wydanie ma plik `SHA256SUMS` i atestację pochodzenia z GitHub Actions: pobrany plik sprawdza `sha256sum -c --ignore-missing SHA256SUMS` (w katalogu z pobranymi plikami) albo `gh attestation verify keja_<wersja>_x64-setup.exe --repo KazmirBO/keja`.
 
 ## Import listy hostów z CSV
 

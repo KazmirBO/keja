@@ -6,6 +6,10 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 
 ### Zmiany
 
+- Pakiet deb: budowany na Ubuntu 22.04 i deklaruje wymagane `libc6 (>= 2.35)` oraz `libudev1`. Wcześniej pakiet z wydania wymagał glibc 2.38 bez deklaracji, więc na Debianie 12 i Ubuntu 22.04 instalował się, ale program nie startował. Pakiet rpm deklaruje `libudev.so.1`.
+- Windows: proces RDP ma wbudowane środowisko Visual C++ (jak sama aplikacja), więc połączenia RDP działają na czystym Windows bez pakietu "Microsoft Visual C++ Redistributable".
+- Wydanie na GitHubie ma plik `SHA256SUMS` z sumami pakietów i atestację pochodzenia; pobrany plik sprawdza `sha256sum -c --ignore-missing SHA256SUMS` albo `gh attestation verify <plik> --repo KazmirBO/keja`.
+- SSH: biblioteka `russh` 0.65.4 (z `rsa` 0.10.0) zamiast 0.64.1; nowsza wersja sprawdza, czy podpis klucza hosta używa wynegocjowanego algorytmu (jak OpenSSH), i przyjmuje podpisy ECDSA z nadmiarowymi zerami (np. urządzenia Huawei). Zależności `url`, `cookie` i `curve25519-dalek` podniesione do wersji z poprawkami opublikowanych porad bezpieczeństwa.
 - Terminal: wklejany tekst (prawy przycisk, skrót, środkowy przycisk) traci ESC i pozostałe znaki sterujące poza tabulacją i końcem wiersza. Tekst ze schowka zdalnego pulpitu albo ścieżka z nazw z serwera nie mogą już zakończyć trybu bracketed paste przed czasem i wykonać polecenia w powłoce.
 - Panel plików: "Kopiuj ścieżkę" odmawia ścieżki z niewidocznymi znakami sterującymi (np. końcem wiersza w nazwie pliku), a nazwy ze znakami sterującymi i znakami kierunku tekstu (np. U+202E, który pokazuje `fakturaexe.pdf` zamiast `faktura...fdp.exe`) panel i okno pobierania pokazują jako widoczny zapis `\u202E`. Pobrany plik ma w miejscu takiego znaku `_`.
 - Upuszczenie pliku albo linku poza miejscami, które je przyjmują (np. na pulpit RDP albo ekran odblokowania), nic nie robi. Wcześniej okno programu otwierało upuszczony plik albo stronę zamiast interfejsu, a wszystkie sesje się zamykały. Dodatkowo okno nie przechodzi pod żaden adres spoza aplikacji.
