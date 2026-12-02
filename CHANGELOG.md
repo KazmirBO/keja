@@ -2,12 +2,19 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
-## Niewydane
+## 0.1.2-rc6 - 2026-12-02
+
+Wydanie wstępne, szósty kandydat do wersji 0.1.2: pakiety są niepodpisane. Połączenia z serwerami SSH, które znają tylko ECDH na krzywych NIST, i kolorowy schemat terminala; sprawdzone testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
 
 ### Zmiany
 
 - SSH: wymiana kluczy `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384` i `ecdh-sha2-nistp521`. Połączenie z serwerem, który oferuje tylko je (np. urządzenia sieciowe, systemy w trybie FIPS), kończyło się błędem "No common Kex algorithm". Algorytmy stoją w tym samym miejscu co w OpenSSH, zaraz po `curve25519`, więc serwer, który zna `curve25519`, nadal go wybierze. Nie trzeba włączać opcji starszych algorytmów.
 - Terminal: nowy schemat kolorów "Kolorowy" (Ustawienia, Terminal, albo dla katalogu i hosta) z prawdziwymi kolorami ANSI w wersji dla motywu ciemnego i jasnego. Kolorowe `ls`, `git diff` i podświetlanie składni nie są już szare. Dotychczasowe schematy w skali szarości zostają, a interfejs programu nadal jest bez barwy.
+
+### Pakiety
+
+- `keja_0.1.2-rc6_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc6_amd64.deb` - pakiet dla Debiana i Ubuntu.
 
 ## 0.1.2-rc5 - 2026-12-02
 
