@@ -495,7 +495,7 @@ pub async fn connect_ssh(
                     e,
                     ssh::Error::AgentUnavailable(_)
                         | ssh::Error::NoIdentities
-                        | ssh::Error::AuthFailed
+                        | ssh::Error::AuthFailed { .. }
                 );
             // Pominięty plik klucza bywa właściwą przyczyną niepowodzenia, więc komunikat go wymienia.
             let reason = if skipped.is_empty() {
@@ -539,6 +539,7 @@ pub async fn connect_ssh(
                 "hasłem podanym przy łączeniu".to_string()
             }
             AuthUsed::Password => "hasłem zapisanym w pliku z hostami".to_string(),
+            AuthUsed::None => "bez uwierzytelniania (serwer nie wymagał)".to_string(),
         };
         state.log(format!("SSH: {host_name}: {hop}: uwierzytelniono {how}"));
     }
