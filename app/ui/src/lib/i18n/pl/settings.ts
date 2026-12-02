@@ -137,6 +137,7 @@ export const settings = {
   'settings.action.move_tab_left': 'Przesuń kartę w lewo',
   'settings.action.move_tab_right': 'Przesuń kartę w prawo',
   'settings.action.focus_search': 'Szukaj hosta',
+  'settings.action.toggle_files': 'Panel plików na serwerze (SSH)',
   'settings.action.goto_tab': 'Przejdź do karty {n}',
   'settings.scheme.default': 'Domyślny',
   'settings.scheme.gray': 'Skala szarości',

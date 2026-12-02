@@ -1145,3 +1145,93 @@ async fn server_without_sftp_is_reported() {
     assert!(matches!(err, Error::SftpUnavailable), "{err:?}");
     session.disconnect().await;
 }
+
+#[tokio::test]
+async fn shell_cwd_follows_cd_and_foreground_process() {
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let spaced = env.dir.join("a b");
+    std::fs::create_dir(&spaced).unwrap();
+    let spaced = std::fs::canonicalize(&spaced).unwrap();
+    let (shell, mut rx) = session
+        .open_shell(ssh::DEFAULT_TERM, 100, 30)
+        .await
+        .unwrap();
+    // Wynik polecenia różni się od jego echa (arytmetyka liczona przez powłokę).
+    shell
+        .write(format!("cd \"{}\"; echo R$((2+3))\n", spaced.display()).into_bytes())
+        .unwrap();
+    read_until(&mut rx, "R5").await;
+    assert_eq!(
+        session.shell_cwd().await.unwrap().as_deref(),
+        Some(spaced.to_str().unwrap())
+    );
+
+    // Program na pierwszym planie ma własny katalog: liczy się jego, a nie powłoki.
+    shell
+        .write(b"sh -c 'cd /; echo S$((1+1))UB; sleep 30'\n".to_vec())
+        .unwrap();
+    read_until(&mut rx, "S2UB").await;
+    assert_eq!(session.shell_cwd().await.unwrap().as_deref(), Some("/"));
+    shell.write(vec![3]).unwrap();
+    shell.write(b"echo P$((3+4))\n".to_vec()).unwrap();
+    read_until(&mut rx, "P7").await;
+    assert_eq!(
+        session.shell_cwd().await.unwrap().as_deref(),
+        Some(spaced.to_str().unwrap())
+    );
+    shell.close().await.unwrap();
+    session.disconnect().await;
+}
+
+#[tokio::test]
+async fn sftp_lists_directories_with_links() {
+    use ssh::EntryKind;
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let root = env.dir.join("lista");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("plik.txt"), b"12345").unwrap();
+    std::fs::write(root.join(".ukryty"), b"").unwrap();
+    std::fs::create_dir(root.join("katalog")).unwrap();
+    std::os::unix::fs::symlink(root.join("katalog"), root.join("do-katalogu")).unwrap();
+    std::os::unix::fs::symlink(root.join("plik.txt"), root.join("do-pliku")).unwrap();
+    std::os::unix::fs::symlink(root.join("brak"), root.join("wiszace")).unwrap();
+    let sftp = session.open_sftp().await.unwrap();
+
+    let list = sftp.list(&root.display().to_string()).await.unwrap();
+    assert_eq!(
+        list.path,
+        std::fs::canonicalize(&root).unwrap().to_str().unwrap()
+    );
+    assert_eq!(list.more, 0);
+    let mut got: Vec<_> = list
+        .entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.kind, e.size))
+        .collect();
+    got.sort_by(|a, b| a.0.cmp(b.0));
+    assert_eq!(
+        got,
+        vec![
+            (".ukryty", EntryKind::File, Some(0)),
+            ("do-katalogu", EntryKind::LinkDir, None),
+            ("do-pliku", EntryKind::Link, None),
+            ("katalog", EntryKind::Dir, None),
+            ("plik.txt", EntryKind::File, Some(5)),
+            ("wiszace", EntryKind::Link, None),
+        ]
+    );
+    // Katalog domowy i korzeń.
+    assert!(sftp.list("~").await.unwrap().path.starts_with('/'));
+    assert!(!sftp.list("/").await.unwrap().entries.is_empty());
+    let err = sftp
+        .list(&format!("{}/brak", root.display()))
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(err, Error::NotADirectory(_)), "{err:?}");
+    session.disconnect().await;
+}

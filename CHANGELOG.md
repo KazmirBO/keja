@@ -2,6 +2,19 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.2-rc3 - 2026-12-02
+
+Wydanie wstępne, trzeci kandydat do wersji 0.1.2: pakiety są niepodpisane. Panel plików na serwerze w sesji SSH; sprawdzony testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
+
+### Zmiany
+
+- Panel plików na serwerze w sesji SSH: wysuwa się z prawej strony terminala (przycisk w rogu terminala albo "Pliki na serwerze" w menu karty) i pokazuje drzewo katalogów i plików od `/`, rozwinięte do bieżącego katalogu terminala. Katalog terminala program odczytuje sam na serwerach z Linuksem (także gdy działa w nim inny program, np. podpowłoka); gdzie się nie da, pokazuje katalog domowy. Przycisk w panelu ponownie ustala bieżący katalog. Pliki ukryte pokazuje przełącznik. Upuszczenie plików na katalog w drzewie albo "Wyślij pliki tutaj..." w jego menu wysyła je do tego katalogu. Panel tylko przegląda: plików nie da się z niego pobrać, usunąć ani zmienić.
+
+### Pakiety
+
+- `keja_0.1.2-rc3_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc3_amd64.deb` - pakiet dla Debiana i Ubuntu.
+
 ## 0.1.2-rc2 - 2026-12-01
 
 Wydanie wstępne, drugi kandydat do wersji 0.1.2: pakiety są niepodpisane. Wysyłanie plików do sesji SSH przez SFTP; sprawdzone testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.

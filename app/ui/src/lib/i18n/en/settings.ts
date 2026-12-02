@@ -137,6 +137,7 @@ export const settings = {
   'settings.action.move_tab_left': 'Move tab left',
   'settings.action.move_tab_right': 'Move tab right',
   'settings.action.focus_search': 'Search hosts',
+  'settings.action.toggle_files': 'Files on the server panel (SSH)',
   'settings.action.goto_tab': 'Go to tab {n}',
   'settings.scheme.default': 'Default',
   'settings.scheme.gray': 'Grayscale',

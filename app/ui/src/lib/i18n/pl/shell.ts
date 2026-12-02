@@ -175,6 +175,24 @@ export const shell = {
   'shell.upload.drop': 'Upuść pliki, aby wysłać je na {host}',
   'shell.upload.folders_skipped': 'Katalogów nie da się jeszcze wysłać, pominięto: {n}.',
 
+  // Panel plików na serwerze
+  'shell.files.title': 'Pliki na serwerze',
+  'shell.files.open': 'Pokaż pliki na serwerze',
+  'shell.files.close': 'Zamknij panel plików',
+  'shell.files.locate': 'Pokaż bieżący katalog terminala',
+  'shell.files.hidden_show': 'Pokaż ukryte pliki',
+  'shell.files.hidden_hide': 'Ukryj ukryte pliki',
+  'shell.files.loading': 'Wczytywanie...',
+  'shell.files.empty': 'Pusty katalog',
+  'shell.files.more': { one: 'i {n} inna pozycja', few: 'i {n} inne pozycje', many: 'i {n} innych pozycji', other: 'i {n} innych pozycji' },
+  'shell.files.upload_here': 'Wyślij pliki tutaj...',
+  'shell.files.refresh': 'Odśwież',
+  'shell.files.copy_path': 'Kopiuj ścieżkę',
+  'shell.files.copied': 'Skopiowano ścieżkę.',
+  'shell.files.current': 'Bieżący katalog terminala',
+  'shell.files.cwd_unknown': 'Nie udało się ustalić katalogu terminala, pokazano katalog domowy.',
+  'shell.files.link': 'dowiązanie',
+
   // Pulpit zdalny
   'shell.rdp.desktop': 'Zdalny pulpit',
   'shell.rdp.grip': 'Przeciągnij, aby przesunąć panel. Dwukrotne kliknięcie przywraca miejsce domyślne.',

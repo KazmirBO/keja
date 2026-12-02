@@ -1,0 +1,107 @@
+// Drzewo plików na serwerze (panel boczny terminala SSH): ścieżki, kolejność pozycji, spłaszczenie
+// rozwiniętych katalogów do listy wierszy i odczyt katalogu z sekwencji OSC 7. Bez stanu: stan trzyma
+// `RemoteFiles.svelte`.
+
+import { compareText } from './tree';
+
+export type EntryKind = 'dir' | 'file' | 'link_dir' | 'link' | 'other';
+
+export interface RemoteEntry {
+  name: string;
+  kind: EntryKind;
+  size: number | null;
+}
+
+export interface RemoteList {
+  path: string;
+  entries: RemoteEntry[];
+  more: number;
+}
+
+/** Stan wczytania jednego katalogu (klucz: ścieżka, pod którą go rozwinięto). */
+export type DirState =
+  | { status: 'loading' }
+  | { status: 'ok'; entries: RemoteEntry[]; more: number }
+  | { status: 'error'; error: string };
+
+export type Row =
+  | { type: 'entry'; path: string; name: string; depth: number; kind: EntryKind; size: number | null; expanded: boolean }
+  | { type: 'loading' | 'error' | 'more' | 'empty'; path: string; depth: number; text?: string; count?: number };
+
+export const ROOT = '/';
+
+export function isDir(kind: EntryKind): boolean {
+  return kind === 'dir' || kind === 'link_dir';
+}
+
+/** Katalogi od korzenia do `path` włącznie: `/a/b` daje `/`, `/a`, `/a/b`. */
+export function ancestors(path: string): string[] {
+  const parts = path.split('/').filter(Boolean);
+  const out = [ROOT];
+  let cur = '';
+  for (const p of parts) {
+    cur += `/${p}`;
+    out.push(cur);
+  }
+  return out;
+}
+
+export function childPath(parent: string, name: string): string {
+  return parent === ROOT ? `/${name}` : `${parent}/${name}`;
+}
+
+export function parentPath(path: string): string {
+  const i = path.lastIndexOf('/');
+  return i <= 0 ? ROOT : path.slice(0, i);
+}
+
+/** Najpierw katalogi (także dowiązania do katalogów), potem reszta; w grupie według nazwy. */
+export function sortEntries(entries: RemoteEntry[]): RemoteEntry[] {
+  return [...entries].sort((a, b) => Number(isDir(b.kind)) - Number(isDir(a.kind)) || compareText(a.name, b.name));
+}
+
+/** Lista wierszy do pokazania: korzeń i rozwinięte katalogi w głąb, z wierszami stanu. */
+export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHidden: boolean): Row[] {
+  const out: Row[] = [];
+  const walk = (path: string, depth: number) => {
+    const state = dirs.get(path);
+    if (!state || state.status === 'loading') {
+      out.push({ type: 'loading', path, depth });
+      return;
+    }
+    if (state.status === 'error') {
+      out.push({ type: 'error', path, depth, text: state.error });
+      return;
+    }
+    const shown = sortEntries(state.entries.filter((e) => showHidden || !e.name.startsWith('.')));
+    if (!shown.length && !state.more) out.push({ type: 'empty', path, depth });
+    for (const e of shown) {
+      const p = childPath(path, e.name);
+      const open = isDir(e.kind) && expanded.has(p);
+      out.push({ type: 'entry', path: p, name: e.name, depth, kind: e.kind, size: e.size, expanded: open });
+      if (open) walk(p, depth + 1);
+    }
+    if (state.more) out.push({ type: 'more', path, depth, count: state.more });
+  };
+  out.push({ type: 'entry', path: ROOT, name: ROOT, depth: 0, kind: 'dir', size: null, expanded: expanded.has(ROOT) });
+  if (expanded.has(ROOT)) walk(ROOT, 1);
+  return out;
+}
+
+/**
+ * Katalog z sekwencji OSC 7 (`file://host/ścieżka`, ścieżka zakodowana jak w adresie URL), którą
+ * część powłok wysyła po każdej zmianie katalogu. `null` dla innej treści.
+ */
+export function decodeOsc7(data: string): string | null {
+  const m = /^file:\/\/[^/]*(\/.*)$/.exec(data);
+  if (!m) return null;
+  let path: string;
+  try {
+    path = decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+  // Znaki sterujące w ścieżce oznaczają uszkodzoną albo podstawioną sekwencję.
+  if ([...path].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return null;
+  return path.length > 1 ? path.replace(/\/+$/, '') : path;
+}

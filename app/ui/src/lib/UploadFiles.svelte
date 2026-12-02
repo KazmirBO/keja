@@ -9,7 +9,11 @@
 
   // Wysyłanie plików do sesji SSH: okno katalogu docelowego, pytanie o istniejący plik i pasek
   // postępu nad terminalem (bez okna modalnego, żeby w trakcie dało się dalej pisać).
-  let { sessionId, hostId, hostName }: { sessionId: string | null; hostId: Id; hostName: string } = $props();
+  let { sessionId, hostId, hostName, ondone }: {
+    sessionId: string | null; hostId: Id; hostName: string;
+    /** Po wysyłce, w której trafił na serwer co najmniej jeden plik (katalog jak go wpisano). */
+    ondone?: (dir: string) => void;
+  } = $props();
 
   /** Ile nazw plików pokazuje okno przed dopiskiem "i n innych". */
   const SHOWN = 5;
@@ -22,17 +26,23 @@
   let current: string | null = null;
   let destroyed = false;
 
-  /** Otwiera systemowe okno wyboru plików (musi być wywołane w obsłudze kliknięcia). */
-  export function pick() {
+  /** Katalog podany przy wyborze plików z panelu plików (zamiast ostatniego dla hosta). */
+  let pickedDir: string | null = null;
+
+  /** Otwiera systemowe okno wyboru plików (musi być wywołane w obsłudze kliknięcia). `dir` ustawia
+   * katalog docelowy w oknie wysyłania. */
+  export function pick(dir: string | null = null) {
     if (!ready()) return;
+    pickedDir = dir;
     picker.value = '';
     picker.click();
   }
 
-  /** Zaczyna wysyłanie wybranych albo upuszczonych plików: najpierw pyta o katalog docelowy. */
-  export function start(files: File[]) {
+  /** Zaczyna wysyłanie wybranych albo upuszczonych plików: najpierw pyta o katalog docelowy
+   * (podpowiedź: `dir`, inaczej ostatni katalog dla hosta, inaczej katalog domowy). */
+  export function start(files: File[], dir: string | null = null) {
     if (!files.length || !ready()) return;
-    const remembered = lastDir(hostId);
+    const remembered = dir ?? lastDir(hostId);
     plan = { files, dir: remembered ?? '', loading: remembered === null, error: '', invalid: false };
     if (remembered !== null) return;
     const id = sessionId!;
@@ -59,7 +69,8 @@
   }
 
   function picked() {
-    start([...(picker.files ?? [])]);
+    start([...(picker.files ?? [])], pickedDir);
+    pickedDir = null;
   }
 
   async function send() {
@@ -104,6 +115,7 @@
       if (result.skipped) parts.push(tn('shell.upload.skipped', result.skipped));
       notify(parts.join(' '));
     }
+    if (result.sent) ondone?.(dir);
   }
 
   function answer(c: Conflict) {

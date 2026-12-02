@@ -35,7 +35,7 @@ pub struct Pending {
 
 pub type Uploads = Mutex<HashMap<Uuid, Arc<Pending>>>;
 
-fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
+pub(crate) fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
     state
         .sessions
         .lock()
@@ -46,7 +46,7 @@ fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
 }
 
 /// Kanał SFTP sesji: otwierany przy pierwszym użyciu i zapamiętywany w `Live`.
-async fn sftp(state: &AppState, id: Uuid) -> Result<Arc<ssh::Sftp>, String> {
+pub(crate) async fn sftp(state: &AppState, id: Uuid) -> Result<Arc<ssh::Sftp>, String> {
     let live = live(state, id)?;
     live.sftp
         .get_or_try_init(|| async { live.session.open_sftp().await.map(Arc::new) })
@@ -59,7 +59,7 @@ async fn sftp(state: &AppState, id: Uuid) -> Result<Arc<ssh::Sftp>, String> {
 }
 
 /// Komunikat błędu dla interfejsu (zdanie zaczyna się wielką literą).
-fn message(e: &ssh::Error) -> String {
+pub(crate) fn message(e: &ssh::Error) -> String {
     match e {
         ssh::Error::FileExists(name) => format!("{EXISTS}{name}"),
         e => {
