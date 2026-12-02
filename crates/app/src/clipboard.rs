@@ -385,6 +385,42 @@ fn write_item(c: &mut arboard::Clipboard, item: Item) -> Result<(), arboard::Err
     }
 }
 
+/// Dane ze zdalnego schowka gotowe do wstawienia do schowka lokalnego.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ready {
+    Item(Item),
+    /// Pliki pobrane z serwera (ścieżki w katalogu pobierania sesji).
+    Files(Vec<PathBuf>),
+}
+
+/// Co czeka na powrót fokusu.
+enum Pending {
+    /// Zmiana zdalnego schowka, której jeszcze nie pobrano.
+    Changed(Vec<ClipKind>, bool),
+    /// Dane pobrane, gdy okno sesji nie miało już fokusu.
+    Ready(Ready),
+}
+
+/// Co zrobić po powrocie fokusu (`ClipSync::take_pending`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resume {
+    /// Pobrać odłożoną zmianę zdalną.
+    Fetch(Fetch),
+    /// Wstawić gotowe dane.
+    Put(Ready),
+}
+
+/// Los danych, które przyszły ze zdalnego schowka (`ClipSync::arrived`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Arrived {
+    /// Okno ma fokus: wstawić teraz.
+    Apply(Ready),
+    /// Brak fokusu: dane czekają na jego powrót.
+    Held,
+    /// Brak fokusu, a czeka już nowsza zmiana zdalna: dane przepadają.
+    Superseded,
+}
+
 /// Stan synchronizacji schowka jednej sesji.
 pub struct ClipSync {
     /// Czy okno sesji ma fokus: tylko wtedy ogłaszamy zmiany lokalnego schowka i przyjmujemy zdalne.
@@ -395,11 +431,10 @@ pub struct ClipSync {
     /// Migawka z chwili ostatniego ogłoszenia: serwer dostaje dane tylko z niej, nigdy z bieżącego
     /// schowka, więc nie odczyta niczego, co skopiowano później w innym programie.
     announced: Mutex<Option<Snapshot>>,
-    /// Zmiana zdalnego schowka, która przyszła bez fokusu; pobieramy ją po powrocie fokusu.
-    pending_remote: Mutex<Option<(Vec<ClipKind>, bool)>>,
-    /// Ostatnia zmiana zdalnego schowka (z fokusem albo bez): do ponownego pobrania, gdy dane
-    /// przyszły już po utracie fokusu (`defer_if_unfocused`).
-    last_remote: Mutex<Option<(Vec<ClipKind>, bool)>>,
+    /// Zmiana zdalnego schowka albo gotowe dane z niej, które przyszły bez fokusu; czekają na
+    /// powrót fokusu (`take_pending`). Pod tą blokadą sprawdzamy też `watching`, żeby odłożenie nie
+    /// minęło się z powrotem fokusu.
+    pending: Mutex<Option<Pending>>,
     pub remote: Mutex<RemoteAssembler>,
     download_root: PathBuf,
     counter: AtomicU32,
@@ -411,8 +446,7 @@ impl ClipSync {
             watching: AtomicBool::new(false),
             last: Mutex::default(),
             announced: Mutex::new(None),
-            pending_remote: Mutex::new(None),
-            last_remote: Mutex::new(None),
+            pending: Mutex::new(None),
             remote: Mutex::default(),
             download_root,
             counter: AtomicU32::new(0),
@@ -427,7 +461,7 @@ impl ClipSync {
         let msg = snap.announcement();
         *self.announced.lock().expect("clip") = Some(snap);
         if msg.is_some() {
-            *self.pending_remote.lock().expect("clip") = None;
+            *self.pending.lock().expect("clip") = None;
         }
         msg
     }
@@ -451,37 +485,51 @@ impl ClipSync {
         ToWorker::ClipData { kind, data }
     }
 
-    /// Zdalny schowek się zmienił. Z fokusem zwraca, co pobrać; bez fokusu odkłada zmianę.
+    /// Zdalny schowek się zmienił. Z fokusem zwraca, co pobrać; bez fokusu odkłada zmianę (także
+    /// zamiast gotowych danych odłożonych wcześniej: nowsza zmiana wygrywa).
     pub fn on_remote(&self, kinds: Vec<ClipKind>, files: bool) -> Option<Fetch> {
-        *self.last_remote.lock().expect("clip") = Some((kinds.clone(), files));
+        let mut pending = self.pending.lock().expect("clip");
         if self.watching.load(Ordering::Relaxed) {
-            *self.pending_remote.lock().expect("clip") = None;
+            *pending = None;
             self.remote.lock().expect("clip").on_remote(&kinds, files)
         } else {
-            *self.pending_remote.lock().expect("clip") = Some((kinds, files));
+            *pending = Some(Pending::Changed(kinds, files));
             None
         }
     }
 
-    /// Po powrocie fokusu: pobranie odłożonej zmiany zdalnej, jeśli jest.
-    pub fn take_pending(&self) -> Option<Fetch> {
-        let (kinds, files) = self.pending_remote.lock().expect("clip").take()?;
-        self.remote.lock().expect("clip").on_remote(&kinds, files)
+    /// Po powrocie fokusu: odłożona zmiana zdalna do pobrania albo gotowe dane do wstawienia.
+    pub fn take_pending(&self) -> Option<Resume> {
+        let mut pending = self.pending.lock().expect("clip");
+        // Fokus mógł zniknąć w międzyczasie: wtedy wszystko czeka dalej.
+        if !self.watching.load(Ordering::Relaxed) {
+            return None;
+        }
+        match pending.take()? {
+            Pending::Changed(kinds, files) => self
+                .remote
+                .lock()
+                .expect("clip")
+                .on_remote(&kinds, files)
+                .map(Resume::Fetch),
+            Pending::Ready(ready) => Some(Resume::Put(ready)),
+        }
     }
 
     /// Dane ze zdalnego schowka przyszły (pobrane na prośbę wysłaną z fokusem). Bez fokusu nie
     /// trafiają do schowka lokalnego, bo podmieniłyby schowek używany w innym programie (serwer może
-    /// odpowiedzieć dowolnie później): zmiana zdalna zostaje odłożona i pobrana ponownie po powrocie
-    /// fokusu, chyba że w międzyczasie odłożono nowszą. Zwraca, czy dane trzeba pominąć.
-    pub fn defer_if_unfocused(&self) -> bool {
+    /// odpowiedzieć dowolnie później): czekają gotowe na powrót fokusu, bez ponownego pobierania.
+    /// Odłożona w międzyczasie nowsza zmiana zdalna wygrywa i wtedy te dane przepadają.
+    pub fn arrived(&self, ready: Ready) -> Arrived {
+        let mut pending = self.pending.lock().expect("clip");
         if self.watching.load(Ordering::Relaxed) {
-            return false;
+            return Arrived::Apply(ready);
         }
-        let mut pending = self.pending_remote.lock().expect("clip");
-        if pending.is_none() {
-            *pending = self.last_remote.lock().expect("clip").clone();
+        if matches!(*pending, Some(Pending::Changed(..))) {
+            return Arrived::Superseded;
         }
-        true
+        *pending = Some(Pending::Ready(ready));
+        Arrived::Held
     }
 
     /// Ustawia element ze zdalnego schowka i zapamiętuje odcisk, żeby go nie odesłać (blokujące).
@@ -772,8 +820,12 @@ mod tests {
     fn remote_change_without_focus_waits_for_focus() {
         let sync = ClipSync::new(std::env::temp_dir().join("mrm-clip-pending"));
         assert_eq!(sync.on_remote(vec![ClipKind::Text], false), None);
+        assert_eq!(sync.take_pending(), None, "bez fokusu nic nie rusza");
         sync.watching.store(true, Ordering::Relaxed);
-        assert_eq!(sync.take_pending(), Some(Fetch::Kind(ClipKind::Text)));
+        assert_eq!(
+            sync.take_pending(),
+            Some(Resume::Fetch(Fetch::Kind(ClipKind::Text)))
+        );
         assert_eq!(
             sync.take_pending(),
             None,
@@ -787,26 +839,48 @@ mod tests {
     }
 
     #[test]
-    fn remote_data_arriving_without_focus_is_fetched_again_on_focus() {
+    fn data_arriving_without_focus_is_put_on_focus_without_a_new_fetch() {
         let sync = ClipSync::new(std::env::temp_dir().join("mrm-clip-late"));
         sync.watching.store(true, Ordering::Relaxed);
         assert_eq!(
             sync.on_remote(vec![ClipKind::Text], false),
             Some(Fetch::Kind(ClipKind::Text))
         );
-        // Z fokusem dane idą do schowka.
-        assert!(!sync.defer_if_unfocused());
-        // Użytkownik przeszedł do innego programu, zanim serwer odpowiedział: dane czekają.
+        // Z fokusem dane idą do schowka od razu.
+        let item = || Ready::Item(Item::Text("zdalny".into()));
+        assert_eq!(sync.arrived(item()), Arrived::Apply(item()));
+        // Użytkownik przeszedł do innego programu, zanim serwer odpowiedział: dane czekają gotowe.
         sync.watching.store(false, Ordering::Relaxed);
-        assert!(sync.defer_if_unfocused());
+        assert_eq!(sync.arrived(item()), Arrived::Held);
+        assert_eq!(sync.take_pending(), None, "bez fokusu dane czekają dalej");
         sync.watching.store(true, Ordering::Relaxed);
-        assert_eq!(sync.take_pending(), Some(Fetch::Kind(ClipKind::Text)));
-        // Nowsza zmiana odłożona bez fokusu wygrywa ze spóźnioną odpowiedzią na starszą.
+        assert_eq!(sync.take_pending(), Some(Resume::Put(item())));
+        assert_eq!(sync.take_pending(), None, "wstawiane są raz");
+
+        // Pliki tak samo: po powrocie fokusu wstawiane są pobrane ścieżki, bez nowego `Fetch`.
+        let files = || Ready::Files(vec![PathBuf::from("/tmp/clip/0/a.txt")]);
         sync.watching.store(false, Ordering::Relaxed);
+        assert_eq!(sync.arrived(files()), Arrived::Held);
+        sync.watching.store(true, Ordering::Relaxed);
+        assert_eq!(sync.take_pending(), Some(Resume::Put(files())));
+    }
+
+    #[test]
+    fn newer_remote_change_wins_with_late_data() {
+        let sync = ClipSync::new(std::env::temp_dir().join("mrm-clip-newer"));
+        // Gotowe dane czekają, a potem bez fokusu przychodzi nowsza zmiana: pobieramy nowszą.
+        assert_eq!(
+            sync.arrived(Ready::Item(Item::Text("stary".into()))),
+            Arrived::Held
+        );
         assert_eq!(sync.on_remote(vec![ClipKind::Image], true), None);
-        assert!(sync.defer_if_unfocused());
+        // Spóźniona odpowiedź na starszą zmianę nie zastępuje odłożonej nowszej.
+        assert_eq!(
+            sync.arrived(Ready::Item(Item::Text("spóźniony".into()))),
+            Arrived::Superseded
+        );
         sync.watching.store(true, Ordering::Relaxed);
-        assert_eq!(sync.take_pending(), Some(Fetch::Files));
+        assert_eq!(sync.take_pending(), Some(Resume::Fetch(Fetch::Files)));
     }
 
     #[test]
