@@ -207,12 +207,40 @@ pub fn valid_term(term: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
 }
 
-/// Algorytmy dla starych serwerów (np. AIX ze starym OpenSSH): zestaw domyślny, a po nim wymiana
+/// Wymiana kluczy: domyślna lista `russh` uzupełniona o ECDH na krzywych NIST
+/// (`ecdh-sha2-nistp256`, `-nistp384`, `-nistp521`), w tym samym miejscu co w OpenSSH, czyli zaraz
+/// po `curve25519`. Część serwerów (urządzenia sieciowe, systemy w trybie FIPS) oferuje tylko je.
+/// To nie są słabe algorytmy, więc nie wymagają opcji starszych algorytmów; serwer, który zna
+/// `curve25519`, nadal wybierze `curve25519`.
+fn kex_order() -> Vec<russh::kex::Name> {
+    let mut kex = russh::Preferred::DEFAULT.kex.to_vec();
+    let ecdh = [
+        russh::kex::ECDH_SHA2_NISTP256,
+        russh::kex::ECDH_SHA2_NISTP384,
+        russh::kex::ECDH_SHA2_NISTP521,
+    ];
+    let at = kex
+        .iter()
+        .rposition(|k| *k == russh::kex::CURVE25519 || *k == russh::kex::CURVE25519_PRE_RFC_8731)
+        .map_or(0, |i| i + 1);
+    kex.splice(at..at, ecdh);
+    kex
+}
+
+/// Algorytmy dla zwykłych połączeń: domyślne `russh` z wymianą kluczy z `kex_order`.
+fn modern_preferred() -> russh::Preferred {
+    russh::Preferred {
+        kex: kex_order().into(),
+        ..russh::Preferred::DEFAULT
+    }
+}
+
+/// Algorytmy dla starych serwerów (np. AIX ze starym OpenSSH): zestaw zwykły, a po nim wymiana
 /// kluczy oparta na SHA-1, szyfry CBC i `hmac-sha1`. Starsze są na końcu listy, więc serwer, który
 /// zna nowe, nadal je wybierze. Te algorytmy są słabsze, dlatego wymagają włączenia dla hosta.
 fn legacy_preferred() -> russh::Preferred {
     let default = russh::Preferred::DEFAULT;
-    let mut kex = default.kex.to_vec();
+    let mut kex = kex_order();
     kex.extend([
         russh::kex::DH_G14_SHA1,
         russh::kex::DH_GEX_SHA1,
@@ -242,7 +270,7 @@ fn config(legacy: bool, keepalive: Option<Duration>) -> Arc<client::Config> {
         preferred: if legacy {
             legacy_preferred()
         } else {
-            russh::Preferred::DEFAULT
+            modern_preferred()
         },
         ..Default::default()
     })
@@ -785,6 +813,29 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ecdh_follows_curve25519_and_precedes_dh_groups() {
+        let order = kex_order();
+        let names: Vec<&str> = order.iter().map(|k| k.as_ref()).collect();
+        let pos = |n: &str| names.iter().position(|x| *x == n).unwrap();
+        assert!(pos("curve25519-sha256@libssh.org") < pos("ecdh-sha2-nistp256"));
+        assert!(pos("ecdh-sha2-nistp256") < pos("ecdh-sha2-nistp384"));
+        assert!(pos("ecdh-sha2-nistp384") < pos("ecdh-sha2-nistp521"));
+        assert!(pos("ecdh-sha2-nistp521") < pos("diffie-hellman-group-exchange-sha256"));
+        // Pierwsza zostaje wymiana kluczy odporna na komputery kwantowe.
+        assert_eq!(names[0], "mlkem768x25519-sha256");
+        // Opcja starszych algorytmów zachowuje ECDH i dopisuje SHA-1 na końcu.
+        let legacy = legacy_preferred();
+        let legacy: Vec<&str> = legacy.kex.iter().map(|k| k.as_ref()).collect();
+        assert!(legacy.contains(&"ecdh-sha2-nistp384"));
+        assert!(
+            legacy.iter().position(|x| *x == "ecdh-sha2-nistp256")
+                < legacy
+                    .iter()
+                    .position(|x| *x == "diffie-hellman-group1-sha1")
+        );
+    }
 
     #[test]
     fn keepalive_goes_into_config() {
