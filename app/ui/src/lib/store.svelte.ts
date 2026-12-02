@@ -110,10 +110,11 @@ export async function init() {
  */
 async function checkUpdates() {
   try {
-    if (!(await api.getLocalConfig()).check_updates) return;
+    const config = await api.getLocalConfig();
+    if (!config.check_updates) return;
     const { getVersion } = await import('@tauri-apps/api/app');
     const current = await getVersion();
-    const found = await checkForUpdate(current);
+    const found = await checkForUpdate(current, fetch, 10_000, config.prerelease_updates);
     if (!found) return;
     ui.update = found;
     notify(t('shell.update.available', { version: found, current }));

@@ -605,8 +605,9 @@ const handlers: Record<string, Handler> = {
   },
   get_diagnostics: () => [...diag],
   clear_diagnostics: () => { diag.length = 0; },
-  get_local_config: () => ({ log_sessions: logSessions, rdp_clipboard: true, logs_dir: '/home/użytkownik/.local/share/dev.multiremotemanager.app/logs', backup_count: backupCount, check_updates: checkUpdates, language: uiLanguage }),
+  get_local_config: () => ({ log_sessions: logSessions, rdp_clipboard: true, logs_dir: '/home/użytkownik/.local/share/dev.multiremotemanager.app/logs', backup_count: backupCount, check_updates: checkUpdates, prerelease_updates: prereleaseUpdates, language: uiLanguage }),
   set_check_updates: ({ enabled }) => { checkUpdates = enabled; },
+  set_prerelease_updates: ({ enabled }) => { prereleaseUpdates = enabled; },
   set_language: ({ language }) => {
     if (language !== 'pl' && language !== 'en') throw 'Nieznany język interfejsu.';
     uiLanguage = language;
@@ -653,6 +654,7 @@ let logSessions = false;
 let backupCount = 5;
 // `?update=1` włącza w atrapie sprawdzanie nowej wersji (odpowiedź GitHuba podstawia test).
 let checkUpdates = params.has('update');
+let prereleaseUpdates = params.has('rc');
 const diag: string[] = [`${Math.floor(Date.now() / 1000)} odblokowano plik z hostami (atrapa)`];
 const syncView = () => ({ folder: syncFolder, status: syncFolder ? syncStatus : null, error: null });
 

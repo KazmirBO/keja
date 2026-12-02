@@ -152,6 +152,7 @@ fn main() {
             maintenance::set_log_sessions,
             maintenance::set_rdp_clipboard,
             maintenance::set_check_updates,
+            maintenance::set_prerelease_updates,
             maintenance::set_language,
             maintenance::open_releases_page,
             maintenance::resolve_link,

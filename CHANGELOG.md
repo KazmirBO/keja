@@ -4,12 +4,13 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 
 ## 0.1.2-rc5 - 2026-12-02
 
-Wydanie wstępne, piąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Wygodniejszy import hostów i wyraźniejszy komunikat o zajętym skrócie; sprawdzone w atrapie interfejsu, ale jeszcze nie w działającym programie.
+Wydanie wstępne, piąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Wygodniejszy import hostów, wyraźniejszy komunikat o zajętym skrócie oraz ręczne sprawdzanie aktualizacji z opcją wydań wstępnych; sprawdzone w atrapie interfejsu, ale jeszcze nie w działającym programie.
 
 ### Zmiany
 
 - Import hostów w osobnym oknie: po wybraniu pliku (Ustawienia, Import i eksport, "Importuj z pliku...") otwiera się okno, które najpierw pyta o hasło pliku (Enter przechodzi dalej), a potem pokazuje zawartość, wybór importowanych danych i przycisk importu. Lista CSV nie ma hasła, więc od razu pokazuje podgląd.
 - Zajęty skrót klawiszowy: komunikat pojawia się w ramce pod edytowanym wierszem (a nie pod całą listą), akcja, która ma już ten skrót, jest obramowana, a przycisk "Pokaż" przewija do niej.
+- Aktualizacje: przycisk "Sprawdź aktualizacje" w Ustawieniach (Narzędzia) od razu mówi, czy jest nowsza wersja, a gdy jest, pokazuje przycisk strony wydań. Nowe ustawienie "Informuj także o wydaniach wstępnych (rc)" pozwala dostawać informację o wersjach rc także przy wersji stabilnej (dotąd dostawał ją tylko ktoś, kto już używa wersji rc).
 
 ### Pakiety
 
