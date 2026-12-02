@@ -544,7 +544,7 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
     }
     if !matches!(
         settings.terminal_scheme.as_str(),
-        "domyslny" | "szary" | "kontrast"
+        "domyslny" | "szary" | "kontrast" | "kolorowy"
     ) {
         return Err("Nieznany schemat terminala.".into());
     }
@@ -646,6 +646,7 @@ mod tests {
             ..Settings::default()
         };
         assert!(validate_settings(&unknown_scheme).is_err());
+        assert!(with(|s| s.terminal_scheme = "kolorowy".into()).is_ok());
     }
 
     #[tokio::test]

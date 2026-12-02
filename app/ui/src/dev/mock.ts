@@ -343,7 +343,9 @@ const handlers: Record<string, Handler> = {
     }
     const id = crypto.randomUUID();
     sessions.set(id, send);
-    setTimeout(() => send(text(`Połączono z ${host.address} (atrapa)\r\n$ `)), 50);
+    // Próbka 16 kolorów ANSI do oglądania schematów terminala.
+    const sample = [...Array(16).keys()].map((i) => `\x1b[${i < 8 ? 30 + i : 82 + i}m${i < 10 ? ' ' : ''}${i}\x1b[0m`).join(' ');
+    setTimeout(() => send(text(`Połączono z ${host.address} (atrapa)\r\nkolory: ${sample}\r\n\x1b[1;32mgit:\x1b[0m \x1b[31m- usunięte\x1b[0m \x1b[32m+ dodane\x1b[0m \x1b[34mkatalog/\x1b[0m \x1b[36mdowiązanie\x1b[0m\r\n$ `)), 50);
     return id;
   },
   connect_rdp: async ({ onEvent, hostId, password }) => {
