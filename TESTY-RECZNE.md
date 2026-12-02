@@ -150,6 +150,11 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Przechwytywanie klawiszy RDP w panelu: Linux na Waylandzie i hak na Windows. Alt+Tab trafia do pulpitu tylko wtedy, gdy panel RDP ma fokus; po kliknięciu w panel terminala klawisze wracają do aplikacji i do terminala.
 - [ ] Skróty podziału przypisane w Ustawieniach (następny i poprzedni panel, powiększenie, zakończenie podziału) działają z terminala i z sesji RDP poza trybem przechwytywania.
 - [ ] Blokada pliku w podziale (przycisk, skrót, zasobnik, automatyczna): sesje się zamykają, a po odblokowaniu jest zwykły widok bez paneli i bez pustych miejsc.
+- [ ] Przełączenie skrótem (następna i poprzednia karta, następny panel, numer karty, podział ze skrótu, duplikat karty RDP) z terminala albo z połączonego pulpitu RDP na panel RDP w stanie łączenia albo błędu: obramowanie przechodzi na panel RDP, a wpisany tekst, wklejanie i Enter nie trafiają do poprzedniego panelu (fokus wraca na stronę). Poprzedni pulpit RDP przestaje ogłaszać schowek.
+- [ ] Ponowne łączenie sesji RDP w pełnym ekranie (menu karty albo nakładka po zerwaniu połączenia): okno wychodzi z pełnego ekranu, a układ paneli wraca (pasek stanu bez "jeden powiększony").
+- [ ] Wąski panel (granica przy minimum, okno 640 x 480): panel plików na serwerze, nakładka stanu sesji i paski transferów nie wychodzą na sąsiedni panel; bez podziału panel plików ma jak dotąd 300 px.
+- [ ] Obramowanie panelu z fokusem widać w motywie ciemnym i jasnym nad jasnym (zmaksymalizowany Notatnik albo Eksplorator) i nad ciemnym (tapeta, pasek zadań) pulpitem RDP.
+- [ ] Uchwyt granicy leży w szczelinie między panelami: kliknięcie przy brzegu pulpitu RDP (pasek przewijania zdalnej aplikacji) i w pasek przewijania terminala trafia do sesji, a nie do uchwytu.
 
 ## Ustawienia
 

@@ -4,7 +4,7 @@ const userActivity = vi.fn(async () => {});
 vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }));
 
 const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, reportActivity, setTabLive, onLocked, requestPassword, ui,
-  selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen } = await import('./store.svelte');
+  selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
 const { panes } = await import('./split');
 
 function host(id: string) {
@@ -286,6 +286,51 @@ describe('podział ekranu', () => {
     expect(zoomForFullscreen(a)).toBe(true);
     expect(ui.activeTab).toBe(a);
     expect(zoomForFullscreen(a)).toBe(false);
+  });
+
+  it('koniec pełnego ekranu przywraca układ', () => {
+    const [a, b] = tabs('a', 'b');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    expect(zoomForFullscreen(a)).toBe(true);
+    endFullscreenZoom();
+    expect(ui.zoomed).toBe(false);
+    expect(panes(ui.layout)).toEqual([a, b]);
+    expect(ui.activeTab).toBe(a);
+  });
+
+  it('przy powiększeniu wybór karty i następny panel zmieniają powiększony panel', () => {
+    const [a, b, c] = tabs('a', 'b', 'c');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    toggleZoom();
+    cyclePane(1);
+    expect(ui.activeTab).toBe(a);
+    expect(ui.zoomed).toBe(true);
+    selectTab(b);
+    expect(ui.activeTab).toBe(b);
+    expect(ui.zoomed).toBe(true);
+    // Karta spoza układu zajmuje panel z fokusem, powiększenie zostaje.
+    selectTab(c);
+    expect(panes(ui.layout)).toEqual([a, c]);
+    expect(ui.zoomed).toBe(true);
+  });
+
+  it('duplikat bez miejsca na nowy panel trafia do panelu z fokusem', () => {
+    const [a, b] = tabs('a', 'b');
+    selectTab(a);
+    splitWith('row', { width: 600, height: 900 }, b);
+    openHost(host('a'), { tab: a, stage: { width: 600, height: 900 } });
+    const copy = ui.tabs[2].id;
+    expect(panes(ui.layout)).toEqual([a, copy]);
+    expect(ui.activeTab).toBe(copy);
+  });
+
+  it('podział bez otwartych kart: brak karty, a nie błąd karty', () => {
+    expect(splitWith('row', STAGE)).toBe('no_tab');
+    expect(canSplitWith('row', STAGE, 'x')).toBe(false);
+    expect(splitErrorText('no_tab')).toBe('Brak innej karty do pokazania w nowym panelu.');
+    expect(splitErrorText('limit')).toBe('Najwięcej 4 panele naraz.');
   });
 
   it('upuszczenie karty: krawędź dzieli, środek podmienia, własny panel nic nie robi', () => {

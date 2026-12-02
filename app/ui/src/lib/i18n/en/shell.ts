@@ -34,18 +34,18 @@ export const shell = {
   'shell.app.tab_close_others': 'Close others',
   'shell.app.tab_close_all': 'Close all',
 
-  // Split view
+  // Podział ekranu
   'shell.split.right': 'Split right',
   'shell.split.down': 'Split down',
   'shell.split.remove': 'Remove from split',
   'shell.split.end': 'End split',
   'shell.split.pane': 'Pane {n}',
-  'shell.split.border': 'Pane border',
+  'shell.split.border': 'Border between panes {a} and {b}',
   'shell.split.status': 'Panes: {n}',
   'shell.split.status_zoomed': 'Panes: {n}, one maximized',
   'shell.split.drop_here': 'Show here',
   'shell.split.drop_new': 'New pane',
-  'shell.split.limit': 'At most 4 panes at once.',
+  'shell.split.limit': { one: 'At most {n} pane at once.', other: 'At most {n} panes at once.' },
   'shell.split.too_small': 'Not enough room for a new pane.',
   'shell.split.unavailable': 'This tab cannot be shown here.',
   'shell.split.no_tab': 'No other tab to show in a new pane.',

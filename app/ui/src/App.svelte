@@ -19,9 +19,10 @@
   import { allowedWithModal, binding, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
   import { edgeScrollSpeed } from './lib/tree';
-  import { RATIO_STEP, dropResult, handles, panes, placement, ratioRange, rectStyle, rects, zoneAt, zonePreview, type Dir, type Handle, type Rect, type SplitError, type Zone } from './lib/split';
+  import SplitOverlay from './lib/SplitOverlay.svelte';
+  import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
-  import { answerCloseTabs, applyTheme, canSplitWith, cyclePane, dropTab, endSplit, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, resizeSplit, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
+  import { answerCloseTabs, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -238,126 +239,17 @@
   const stageSize = $derived({ width: stageW, height: stageH });
   const paneRects = $derived(rects(ui.layout));
   const paneList = $derived(panes(ui.layout));
-  const splitHandles = $derived(ui.layout && !ui.zoomed ? handles(ui.layout) : []);
-  const focusRect = $derived(ui.layout && !ui.zoomed && ui.activeTab ? paneRects.get(ui.activeTab) ?? null : null);
 
   /** Podział z menu karty albo ze skrótu; odmowę zgłasza powiadomienie. */
   function splitAction(dir: Dir, tab?: string) {
     const e = splitWith(dir, stageSize, tab);
-    if (e) notify(e === 'no_tab' ? t('shell.split.no_tab') : splitErrorText(e));
+    if (e) notify(splitErrorText(e));
   }
 
-  /** Położenie uchwytu granicy: pas 8 px na linii podziału, w obrębie dzielonego obszaru. */
-  function dividerStyle(h: Handle, ratio: number): string {
-    const pct = (v: number) => `${+(v * 100).toFixed(4)}%`;
-    return h.dir === 'row'
-      ? `left: calc(${pct(h.rect.x + h.rect.w * ratio)} - 4px); top: ${pct(h.rect.y)}; width: 8px; height: ${pct(h.rect.h)};`
-      : `top: calc(${pct(h.rect.y + h.rect.h * ratio)} - 4px); left: ${pct(h.rect.x)}; height: 8px; width: ${pct(h.rect.w)};`;
-  }
-
-  // Przeciąganie granicy myszą. Proporcja zmienia się dopiero po puszczeniu przycisku (do tego czasu
-  // widać tylko linię podglądu), żeby terminale nie wysyłały serwerom zmiany rozmiaru w każdej klatce.
-  let resizing = $state<{ path: string; pointer: number; ratio: number } | null>(null);
-
-  function dividerDown(e: PointerEvent, h: Handle) {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    resizing = { path: h.path, pointer: e.pointerId, ratio: h.ratio };
-  }
-
-  function dividerMove(e: PointerEvent, h: Handle) {
-    if (!resizing || resizing.pointer !== e.pointerId || resizing.path !== h.path || !stageEl || !ui.layout) return;
-    const s = stageEl.getBoundingClientRect();
-    const raw = h.dir === 'row'
-      ? (e.clientX - s.left - h.rect.x * s.width) / (h.rect.w * s.width)
-      : (e.clientY - s.top - h.rect.y * s.height) / (h.rect.h * s.height);
-    const range = ratioRange(ui.layout, h.path, stageSize);
-    if (!range || !Number.isFinite(raw)) return;
-    resizing.ratio = Math.min(range.hi, Math.max(range.lo, raw));
-  }
-
-  function dividerUp(e: PointerEvent) {
-    if (!resizing || resizing.pointer !== e.pointerId) return;
-    resizeSplit(resizing.path, resizing.ratio, stageSize);
-    resizing = null;
-  }
-
-  /** Strzałki na uchwycie przesuwają granicę o `RATIO_STEP`. */
-  function dividerKey(e: KeyboardEvent, h: Handle) {
-    const keys = h.dir === 'row' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
-    const k = keys.indexOf(e.key);
-    if (k < 0) return;
-    e.preventDefault();
-    resizeSplit(h.path, h.ratio + (k === 0 ? -RATIO_STEP : RATIO_STEP), stageSize);
-  }
-
-  /** Zakres proporcji uchwytu w procentach (atrybuty ARIA). */
-  function dividerRange(h: Handle): { lo: number; hi: number } {
-    const r = ui.layout ? ratioRange(ui.layout, h.path, stageSize) : null;
-    return { lo: Math.round((r?.lo ?? 0) * 100), hi: Math.round((r?.hi ?? 1) * 100) };
-  }
-
-  // Przeciąganie karty na obszar sesji: warstwa stref pojawia się tylko w czasie przeciągania karty
-  // i przyjmuje upuszczenie zamiast terminala albo kanwy RDP. Pliki przeciągane z systemu tej warstwy
-  // nie włączają, więc wysyłanie plików przeciągnięciem na terminal działa jak dotąd.
+  // Przeciąganie karty na obszar sesji: warstwa stref (`SplitOverlay`) pojawia się tylko w czasie
+  // przeciągania karty i przyjmuje upuszczenie zamiast terminala albo kanwy RDP.
   let stageDrag = $state(false);
   let stageDragTimer: ReturnType<typeof setTimeout> | undefined;
-  let dropHint = $state<{ rect: Rect; error: SplitError | null; zone: Zone } | null>(null);
-
-  /** Panel pod wskaźnikiem i strefa w nim; przy powiększeniu jedynym celem jest panel z fokusem. */
-  function dropTarget(e: DragEvent): { target: string; rect: Rect; zone: Zone } | null {
-    if (!stageEl || !ui.activeTab) return null;
-    const s = stageEl.getBoundingClientRect();
-    if (!s.width || !s.height) return null;
-    const x = (e.clientX - s.left) / s.width;
-    const y = (e.clientY - s.top) / s.height;
-    let target: string | null = null;
-    let rect: Rect = { x: 0, y: 0, w: 1, h: 1 };
-    if (!ui.layout || ui.zoomed) target = ui.activeTab;
-    else {
-      for (const [id, r] of paneRects) {
-        if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
-          target = id;
-          rect = r;
-          break;
-        }
-      }
-    }
-    if (!target) return null;
-    const px = { left: s.left + rect.x * s.width, top: s.top + rect.y * s.height, width: rect.w * s.width, height: rect.h * s.height };
-    return { target, rect, zone: zoneAt(e.clientX, e.clientY, px) };
-  }
-
-  function zonesOver(e: DragEvent) {
-    if (!dragTab) return;
-    // Obsłużone tutaj, więc ochrona upuszczeń w oknie (`dropGuard.ts`) zdarzenia nie rusza.
-    e.preventDefault();
-    e.stopPropagation();
-    const at = dropTarget(e);
-    const r = at ? dropResult(ui.layout, ui.activeTab, at.target, at.zone, dragTab, stageSize) : null;
-    const error = r && 'error' in r ? r.error : null;
-    // Karta nad własnym panelem: bez podglądu, upuszczenie nic nie robi.
-    dropHint = at && r && error !== 'same' && error !== 'missing' ? { rect: zonePreview(at.rect, at.zone), error, zone: at.zone } : null;
-    if (e.dataTransfer) e.dataTransfer.dropEffect = dropHint && !error ? 'move' : 'none';
-  }
-
-  function zonesLeave(e: DragEvent) {
-    const to = e.relatedTarget;
-    if (!(to instanceof Node) || !(e.currentTarget as HTMLElement).contains(to)) dropHint = null;
-  }
-
-  function zonesDrop(e: DragEvent) {
-    if (!dragTab) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const at = dropTarget(e);
-    if (at) {
-      const err = dropTab(at.target, at.zone, dragTab, stageSize);
-      if (err === 'limit' || err === 'small') notify(splitErrorText(err));
-    }
-    tabDragEnd();
-  }
 
   // Przeciąganie kart na pasku. Własny typ danych sprawia, że drzewo hostów nie bierze karty za hosta.
   const TAB_DRAG = 'application/x-mrm-tab';
@@ -383,7 +275,6 @@
     tabScrollSpeed = 0;
     clearTimeout(stageDragTimer);
     stageDrag = false;
-    dropHint = null;
   }
 
   /** Karta, nad którą jest wskaźnik: lewa połowa oznacza wstawienie przed nią, prawa za nią. */
@@ -490,7 +381,8 @@
             onmousedown={tabMiddleDown} onauxclick={(e) => tabMiddleClick(e, tb.id)}>
             <button role="tab" aria-selected={ui.activeTab === tb.id} title={tb.title} onclick={() => selectTab(tb.id)}>
               <span class="badge {tb.protocol}">{tb.protocol.toUpperCase()}</span>
-              {#if paneNo > 0}<span class="pane-mark mono" title={t('shell.split.pane', { n: paneNo })}>{paneNo}</span>{/if}
+              <!-- Sam numer w nazwie przycisku byłby dla czytnika ekranu niejasny, więc czyta on opis ukryty wizualnie. -->
+              {#if paneNo > 0}<span class="pane-mark mono" aria-hidden="true" title={t('shell.split.pane', { n: paneNo })}>{paneNo}</span><span class="sr-only">{t('shell.split.pane', { n: paneNo })}</span>{/if}
               <span class="tab-title">{tb.title}</span>
             </button>
             <button class="icon-btn x" aria-label={t('shell.app.close_tab_named', { title: tb.title })} onclick={() => requestCloseTabs([tb.id])}><Icon name="close" size={14} /></button>
@@ -508,38 +400,13 @@
           {@const at = placement(ui.layout, ui.zoomed, ui.activeTab, t.id, paneRects)}
           {#key t.generation}
             {#if t.protocol === 'rdp'}
-              <RdpView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={rectStyle(at.rect)} />
+              <RdpView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {:else}
-              <Terminal tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={rectStyle(at.rect)} />
+              <Terminal tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {/if}
           {/key}
         {/each}
-        {#if focusRect}
-          <!-- Panel z fokusem: wyraźne obramowanie (jasność i grubość, nie kolor). -->
-          <div class="pane-focus" style={rectStyle(focusRect)} aria-hidden="true"></div>
-        {/if}
-        {#each splitHandles as h (h.path)}
-          {@const range = dividerRange(h)}
-          <!-- Uchwyt z fokusem to w ARIA kontrolka (separator z wartością), Svelte uznaje go za element statyczny. -->
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-          <div class="divider {h.dir}" class:moving={resizing?.path === h.path} role="separator" tabindex="0"
-            aria-orientation={h.dir === 'row' ? 'vertical' : 'horizontal'} aria-label={t('shell.split.border')}
-            aria-valuenow={Math.round(h.ratio * 100)} aria-valuemin={range.lo} aria-valuemax={range.hi}
-            style={dividerStyle(h, resizing?.path === h.path ? resizing.ratio : h.ratio)}
-            onpointerdown={(e) => dividerDown(e, h)} onpointermove={(e) => dividerMove(e, h)}
-            onpointerup={dividerUp} onpointercancel={() => (resizing = null)} onlostpointercapture={() => (resizing = null)}
-            onkeydown={(e) => dividerKey(e, h)}
-          ></div>
-        {/each}
-        {#if stageDrag}
-          <div class="drop-zones" role="presentation" ondragenter={zonesOver} ondragover={zonesOver} ondragleave={zonesLeave} ondrop={zonesDrop}>
-            {#if dropHint}
-              <div class="drop-hint" class:blocked={dropHint.error !== null} style={rectStyle(dropHint.rect)}>
-                <span>{dropHint.error ? splitErrorText(dropHint.error) : dropHint.zone === 'center' ? t('shell.split.drop_here') : t('shell.split.drop_new')}</span>
-              </div>
-            {/if}
-          </div>
-        {/if}
+        <SplitOverlay stage={stageEl} {stageSize} {dragTab} zones={stageDrag} onDropped={tabDragEnd} />
         {#if ui.tabs.length === 0}
           <div class="welcome muted">
             <Icon name="terminal" size={28} />
@@ -683,27 +550,9 @@
   /* Numer panelu, w którym widać kartę: obrys jak odznaka RDP (kształt, nie kolor). */
   .pane-mark { flex-shrink: 0; font-size: 11px; line-height: 1; padding: 2px 4px; border: 1px solid var(--border-strong); border-radius: var(--radius-badge); color: var(--text-muted); }
   .tab.active .pane-mark { color: var(--text); border-color: var(--text); }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .add { position: sticky; right: 0; flex-shrink: 0; display: flex; align-items: center; padding: 0 6px; background: var(--panel); }
   .stage { flex: 1; position: relative; background: var(--terminal); min-height: 0; }
-  /* Warstwy podziału nad widokami sesji, ale pod oknami modalnymi (z-index 50) i powiadomieniami.
-     Widoki (`.wrap`) nie mają własnego z-index, więc te warstwy leżą nad ich zawartością. */
-  .pane-focus { position: absolute; z-index: 4; pointer-events: none; box-shadow: inset 0 0 0 2px var(--accent); }
-  .divider { position: absolute; z-index: 5; touch-action: none; }
-  .divider.row { cursor: col-resize; }
-  .divider.column { cursor: row-resize; }
-  /* Linia granicy w środku pasa uchwytu; w trakcie przeciągania i z fokusem jest grubsza i jaśniejsza. */
-  .divider::after { content: ''; position: absolute; background: var(--border-strong); }
-  .divider.row::after { top: 0; bottom: 0; left: 3px; width: 2px; }
-  .divider.column::after { left: 0; right: 0; top: 3px; height: 2px; }
-  .divider:hover::after, .divider.moving::after, .divider:focus-visible::after { background: var(--text); }
-  .divider.row:focus-visible::after, .divider.row.moving::after { left: 2px; width: 4px; }
-  .divider.column:focus-visible::after, .divider.column.moving::after { top: 2px; height: 4px; }
-  .divider:focus { outline: none; }
-  .drop-zones { position: absolute; inset: 0; z-index: 6; }
-  /* Podgląd miejsca karty: obrys ciągły i przyciemnienie, a strefa niedostępna obrys przerywany i opis. */
-  .drop-hint { position: absolute; pointer-events: none; display: grid; place-items: center; box-sizing: border-box; border: 2px solid var(--text); border-radius: var(--radius-control); background: color-mix(in srgb, var(--panel) 55%, transparent); }
-  .drop-hint.blocked { border-style: dashed; border-color: var(--text-muted); background: color-mix(in srgb, var(--terminal) 40%, transparent); }
-  .drop-hint span { padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--panel); }
   .welcome { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; text-align: center; padding: 16px; }
   .welcome p { margin: 0; }
   kbd { font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-badge); padding: 1px 5px; background: var(--surface); }

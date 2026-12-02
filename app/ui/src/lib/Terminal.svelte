@@ -15,6 +15,7 @@
   import { droppedFiles, hasFiles } from './upload';
   import { decodeOsc7 } from './remoteTree';
   import { sanitizePaste } from './paste';
+  import { releaseFocusInside } from './focus';
   import { t } from './i18n/index.svelte';
 
   // `visible`: widok jest pokazany (bez podziału ekranu tylko karta z fokusem), `active`: ma fokus.
@@ -22,6 +23,7 @@
   let { tabId, hostId, visible, active, place = '' }: { tabId: string; hostId: Id; visible: boolean; active: boolean; place?: string } = $props();
 
   let el: HTMLDivElement;
+  let wrap: HTMLDivElement;
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
   let term: Terminal | undefined;
@@ -36,8 +38,10 @@
   let downloader = $state<ReturnType<typeof DownloadFiles>>();
   /** Katalog zgłoszony przez powłokę sekwencją OSC 7 (część powłok robi to po każdej zmianie). */
   let oscCwd = $state<string | null>(null);
-  /** Szerokość panelu plików; o tyle zwęża się terminal. */
-  const FILES_W = 300;
+  /** Szerokość panelu plików (o tyle zwęża się terminal): 300 px, ale w wąskim panelu podziału ekranu
+   * najwyżej szerokość widoku bez 8 px, żeby panel plików nie wychodził na sąsiedni panel. Procent
+   * w `width` i `right` liczy się od tej samej szerokości `.wrap`. */
+  const FILES_W = 'min(300px, calc(100% - 8px))';
   const hostName = $derived(hostById(hostId)?.name ?? '');
   let stopOpts = () => {};
   // Opcje zależne od ustawień, hosta i katalogów; zmiana działa też w otwartych kartach.
@@ -59,6 +63,13 @@
   // razem z `active` i wtedy wszystko robi efekt powyżej.
   $effect(() => {
     if (visible && !untrack(() => active)) queueMicrotask(refit);
+  });
+
+  // Utrata fokusu panelu: widok oddaje fokus DOM (`focus.ts`). Bez podziału zrobiłoby to ukrycie
+  // widoku, ale w podziale widok zostaje widoczny i bez tego pisanie trafiałoby do tej sesji.
+  // Pole w oknie modalnym (np. wysyłka plików) zachowuje fokus.
+  $effect(() => {
+    if (!active) untrack(() => !modalOpen() && releaseFocusInside(wrap, document.activeElement as HTMLElement | null));
   });
 
   $effect(() => {
@@ -291,11 +302,11 @@
 
 <!-- Kliknięcie albo fokus w panelu podziału przenosi na niego fokus (`focusPane` bez podziału nic nie robi). -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="wrap" class:hidden={!visible} style={place} ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}
+<div class="wrap" class:hidden={!visible} style={place} style:--files-w={FILES_W} bind:this={wrap} ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}
   onpointerdowncapture={() => focusPane(tabId)} onfocusin={() => visible && focusPane(tabId)}>
-  <div class="term" bind:this={el} style:right={filesOpen ? `${FILES_W}px` : '0'}></div>
+  <div class="term" bind:this={el} style:right={filesOpen ? 'var(--files-w)' : '0'}></div>
   <!-- Paski postępu wysyłki i pobierania, jeden nad drugim, obok panelu plików. -->
-  <div class="transfers" style:right={`${(filesOpen ? FILES_W : 0) + 16}px`}>
+  <div class="transfers" style:right={filesOpen ? 'calc(var(--files-w) + 16px)' : '16px'}>
     <DownloadFiles bind:this={downloader} sessionId={status === 'connected' ? sessionId : null} {hostName} />
     <UploadFiles
       bind:this={uploader} sessionId={status === 'connected' ? sessionId : null} {hostId} {hostName}
@@ -338,7 +349,9 @@
 </div>
 
 <style>
-  .wrap { position: absolute; inset: 0; background: var(--terminal); }
+  /* `overflow: hidden`: treść (panel plików, nakładka) nie wychodzi na sąsiedni panel podziału ekranu.
+     Nie tworzy kontekstu warstw, więc okna modalne (`position: fixed`) nie są przez to przycinane. */
+  .wrap { position: absolute; inset: 0; background: var(--terminal); overflow: hidden; }
   .wrap.hidden { visibility: hidden; pointer-events: none; }
   /* Własny kontekst warstw: xterm układa swoje warstwy przez `z-index` (kanwy renderera WebGL, pasek
      przewijania) i bez tego lądowały one nad nakładką stanu sesji, przechwytując kliknięcia w jej przyciski. */
@@ -350,7 +363,7 @@
   .files-btn { position: absolute; top: 6px; right: 18px; z-index: 2; opacity: 0.45; background: var(--panel); border-color: var(--border); }
   .files-btn:hover, .files-btn:focus-visible { opacity: 1; }
   .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--terminal) 80%, transparent); }
-  .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 460px; text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
+  .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(460px, calc(100% - 66px)); text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
   .card p { margin: 0; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
   /* Nakładka przeciągania nie przechwytuje zdarzeń: zostają przy `.wrap`, więc nie miga przy
