@@ -73,6 +73,19 @@ pub(crate) fn message(e: &ssh::Error) -> String {
     }
 }
 
+/// Opis błędu do dziennika diagnostycznego, bez nazw plików, ścieżek i tekstów serwera.
+fn log_text(e: &ssh::Error) -> &'static str {
+    match e {
+        ssh::Error::FileExists(_) => "plik już istnieje",
+        ssh::Error::InvalidFileName => "niepoprawna nazwa pliku",
+        ssh::Error::NotADirectory(_) => "katalog docelowy nie istnieje",
+        ssh::Error::SftpUnavailable => "serwer nie udostępnia SFTP",
+        ssh::Error::Timeout(_) => "przekroczony czas oczekiwania",
+        ssh::Error::Protocol(_) => "błąd protokołu SSH",
+        _ => "błąd SFTP",
+    }
+}
+
 fn pending(state: &AppState, upload: Uuid) -> Result<Arc<Pending>, String> {
     state
         .uploads
@@ -201,16 +214,21 @@ pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> R
         let mut guard = p.upload.lock().await;
         let up = guard.as_mut().ok_or("Wysyłka została przerwana.")?;
         if up.written() + data.len() as u64 > p.size {
-            Err("Plik zmienił się w trakcie wysyłania (jest dłuższy niż na początku).".to_string())
+            Err((
+                "Plik zmienił się w trakcie wysyłania (jest dłuższy niż na początku).".to_string(),
+                "plik dłuższy niż na początku",
+            ))
         } else {
-            up.write(data).await.map_err(|e| message(&e))
+            up.write(data)
+                .await
+                .map_err(|e| (message(&e), log_text(&e)))
         }
     };
-    if let Err(e) = &res {
-        state.log(format!("SFTP: {}: wysyłka przerwana: {e}", p.host));
+    if let Err((_, log)) = &res {
+        state.log(format!("SFTP: {}: wysyłka przerwana: {log}", p.host));
         abort(&state, key).await;
     }
-    res
+    res.map_err(|(m, _)| m)
 }
 
 /// Kończy wysyłkę: czeka na zapis wszystkich danych i nadaje plikowi właściwą nazwę.
@@ -243,7 +261,11 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
             Ok(())
         }
         Err(e) => {
-            state.log(format!("SFTP: {}: wysyłka nieudana: {e}", p.host));
+            state.log(format!(
+                "SFTP: {}: wysyłka nieudana: {}",
+                p.host,
+                log_text(&e)
+            ));
             Err(message(&e))
         }
     }

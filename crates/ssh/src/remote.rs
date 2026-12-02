@@ -1,16 +1,19 @@
 //! Odczyt stanu serwera dla panelu plików: bieżący katalog powłoki (osobny kanał exec ze stałym
 //! poleceniem) i zawartość katalogu przez SFTP.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use russh::ChannelMsg;
 use russh_sftp::protocol::FileType;
 
-use crate::sftp::{Sftp, describe, is_no_such_file};
+use crate::sftp::{Sftp, describe, is_no_such_file, join};
 use crate::{Error, Result, Session};
 
 /// Najwięcej pozycji katalogu zwracanych do interfejsu; reszta jest tylko liczona.
 pub const MAX_ENTRIES: usize = 5000;
+/// Najwięcej pozycji katalogu czytanych z serwera (zwracanych i liczonych); dalej odczyt się kończy.
+const MAX_LIST_SCAN: usize = 100_000;
 /// Najwięcej dowiązań symbolicznych w jednym katalogu, dla których sprawdzamy, czy wskazują katalog
 /// (każde to osobne zapytanie do serwera).
 const MAX_LINK_CHECKS: usize = 200;
@@ -124,7 +127,10 @@ fn kind_of(t: FileType) -> EntryKind {
 
 impl Sftp {
     /// Zawartość katalogu `path` (ścieżka jak w `remote_dir`, rozwiązywana przez serwer).
-    /// Dowiązania do katalogów są rozpoznawane (do `MAX_LINK_CHECKS` na katalog).
+    /// Dowiązania do katalogów są rozpoznawane (do `MAX_LINK_CHECKS` na katalog). Nazwy, których
+    /// nie da się pokazać jako osobnej pozycji (pusta, z `/`, powtórzona, np. dwie nazwy spoza UTF-8
+    /// zamienione na ten sam tekst), są pomijane i liczone w `more`. Czytanie kończy się po
+    /// `MAX_LIST_SCAN` pozycjach, więc przy bardzo dużym katalogu `more` jest dolną granicą.
     pub async fn list(&self, path: &str) -> Result<Listing> {
         let requested =
             crate::sftp::remote_dir(path).ok_or(Error::NotADirectory(path.trim().to_string()))?;
@@ -135,32 +141,40 @@ impl Sftp {
         };
         // OpenSSH rozwiązuje także ścieżkę do nieistniejącego katalogu, więc jego brak wychodzi
         // dopiero tutaj.
-        let dir = match self.inner.read_dir(path.as_str()).await {
+        let read = match self
+            .read_dir_limited(path.as_str(), MAX_ENTRIES, MAX_LIST_SCAN)
+            .await
+        {
             Ok(d) => d,
             Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(path)),
             Err(e) => return Err(Error::Sftp(format!("odczyt katalogu: {}", describe(&e)))),
         };
         let mut entries = Vec::new();
-        let mut more = 0;
+        let mut more = read.extra + read.bad;
+        let mut names = HashSet::new();
         let mut checks = 0;
-        for e in dir {
-            if entries.len() >= MAX_ENTRIES {
+        for item in read.items {
+            if !names.insert(item.name.clone()) {
                 more += 1;
                 continue;
             }
-            let name = e.file_name();
-            let meta = e.metadata();
-            let mut kind = kind_of(e.file_type());
+            let mut kind = kind_of(item.attrs.file_type());
             if kind == EntryKind::Link && checks < MAX_LINK_CHECKS {
                 checks += 1;
-                if let Ok(target) = self.inner.metadata(e.path()).await
+                if let Ok(target) = self.inner.metadata(join(&path, &item.name)).await
                     && target.is_dir()
                 {
                     kind = EntryKind::LinkDir;
                 }
             }
-            let size = (kind == EntryKind::File).then_some(meta.size).flatten();
-            entries.push(Entry { name, kind, size });
+            let size = (kind == EntryKind::File)
+                .then_some(item.attrs.size)
+                .flatten();
+            entries.push(Entry {
+                name: item.name,
+                kind,
+                size,
+            });
         }
         Ok(Listing {
             path,

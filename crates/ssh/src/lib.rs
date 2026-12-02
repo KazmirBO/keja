@@ -20,7 +20,7 @@ pub use keys::{KeyError, KeyInfo, MAX_KEY_TEXT, SecretKey, import_key, parse_key
 mod fetch;
 pub use fetch::{
     FetchError, FetchOutcome, MAX_FETCH_DEPTH, MAX_FETCH_ITEMS, RemoteFile, Tree, TreeItem,
-    TreeKind, fetch_to, local_name, path_taken, unique_path,
+    TreeKind, fetch_to, local_name, path_taken, remove_partial_downloads, unique_path,
 };
 mod remote;
 pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
@@ -63,7 +63,9 @@ pub enum Error {
     SftpUnavailable,
     #[error("plik {0} już istnieje")]
     FileExists(String),
-    #[error("niepoprawna nazwa pliku")]
+    #[error(
+        "niepoprawna nazwa pliku (niedozwolone są znaki / i \\, znaki sterujące oraz nazwy . i ..)"
+    )]
     InvalidFileName,
     #[error("katalog docelowy {0} nie istnieje albo nie jest katalogiem")]
     NotADirectory(String),

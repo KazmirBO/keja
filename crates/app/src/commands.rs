@@ -253,6 +253,8 @@ pub async fn request_quit(app: tauri::AppHandle) {
             .is_some_and(|u| u.doc.settings.confirm_quit);
     if !confirm || state.quit_pending.swap(true, Ordering::SeqCst) {
         close_all_sessions(&state).await;
+        // `app.exit` nie czeka na zadania pobierania: ich pliki tymczasowe usuwamy sami.
+        ssh::remove_partial_downloads();
         app.exit(0);
         return;
     }
@@ -276,6 +278,8 @@ pub async fn answer_quit(
 ) -> Result<(), String> {
     if quit {
         close_all_sessions(&state).await;
+        // `app.exit` nie czeka na zadania pobierania: ich pliki tymczasowe usuwamy sami.
+        ssh::remove_partial_downloads();
         app.exit(0);
     } else {
         state

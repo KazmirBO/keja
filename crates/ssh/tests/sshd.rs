@@ -1152,6 +1152,22 @@ async fn sftp_uploads_overwrites_and_aborts() {
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o750);
 
+    // Plik tymczasowy nadpisania pliku 0600 nie jest w trakcie wysyłki czytelny dla innych.
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut up = sftp.begin_upload(&dir, "plik.bin", true).await.unwrap();
+    up.write(b"tajne").await.unwrap();
+    let temp = leftovers(&out);
+    assert_eq!(temp.len(), 1, "{temp:?}");
+    let mode = std::fs::metadata(out.join(&temp[0]))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+    up.finish().await.unwrap();
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    upload(&sftp, &dir, "plik.bin", true, b"nowa tresc").await;
+
     // Przerwana wysyłka nie zostawia pliku tymczasowego ani nie rusza pliku docelowego.
     let mut up = sftp.begin_upload(&dir, "plik.bin", true).await.unwrap();
     up.write(b"czesc").await.unwrap();
