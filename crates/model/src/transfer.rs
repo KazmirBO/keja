@@ -11,11 +11,11 @@
 //! i bastionów usuwa. Wartości pól zależne od innych modułów (typ terminala, klucz SSH) sprawdza
 //! warstwa aplikacji przed wywołaniem `import`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, Fields, Folder, Host, Id, TrustedKey};
+use crate::{Document, Fields, Folder, Host, Id, Protocol, TrustedKey};
 
 /// Wersja formatu pakietu.
 pub const FORMAT: u32 = 1;
@@ -27,6 +27,10 @@ pub const MAX_TRUSTED: usize = 50_000;
 pub const MAX_NAME: usize = 1024;
 /// Najdłuższa notatka hosta (w bajtach).
 pub const MAX_NOTES: usize = 64 * 1024;
+/// Najwięcej poziomów katalogów nad importowanym katalogiem (on sam się liczy). Głębokie łańcuchy
+/// z pliku wydłużałyby każde rozwinięcie dziedziczenia (`resolve` idzie po rodzicach), także
+/// sprawdzanie bastionów po imporcie pod blokadą dokumentu.
+pub const MAX_DEPTH: usize = 32;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -42,6 +46,8 @@ pub enum Error {
     BadName,
     #[error("import utworzyłby cykl katalogów")]
     FolderCycle,
+    #[error("katalogi byłyby zagnieżdżone głębiej niż {MAX_DEPTH} poziomy")]
+    TooDeep,
 }
 
 /// Kategorie danych wybierane przy eksporcie i imporcie. Nazwy, adresy, protokół i struktura
@@ -353,21 +359,55 @@ pub struct Summary {
     pub folders_existing: usize,
     pub hosts_new: usize,
     pub hosts_existing: usize,
-    /// Zaufane klucze, których dokument jeszcze nie ma (bez kolidujących).
+    /// Zaufane klucze, których dokument jeszcze nie ma, dla adresów, których jeszcze nie zna.
     pub trusted_new: usize,
 }
 
-/// Czy klucz z pakietu koliduje z zapamiętanym: ten sam host, port i algorytm, inny odcisk.
-fn conflicts(doc: &Document, key: &TrustedKey) -> bool {
-    doc.trusted(key.protocol, &key.host, key.port)
-        .iter()
-        .any(|k| k.algorithm == key.algorithm && k.fingerprint != key.fingerprint)
+/// Co import zrobi z zaufanymi kluczami pakietu.
+struct TrustPlan<'a> {
+    /// Klucze do dodania, w kolejności z pakietu.
+    add: Vec<&'a TrustedKey>,
+    /// Klucze pominięte, bo dokument zna już ten adres pod innym kluczem.
+    conflicts: usize,
 }
 
-fn known(doc: &Document, key: &TrustedKey) -> bool {
-    doc.trusted(key.protocol, &key.host, key.port)
-        .iter()
-        .any(|k| k.algorithm == key.algorithm && k.fingerprint == key.fingerprint)
+/// Dzieli zaufane klucze pakietu na znane (pomijane), nowe i kolidujące. Klucz koliduje, gdy dla
+/// tego samego protokołu, hosta i portu dokument (albo wcześniejszy klucz z pakietu) ma już
+/// jakikolwiek inny klucz, także innego algorytmu: przy łączeniu zgoda na klucz zależy tylko od
+/// algorytmu i odcisku (`previous_key`), a serwer pod podmienionym adresem może zaproponować inny
+/// algorytm niż zapamiętany. Plik nie może więc dodać zaufania do adresu, który użytkownik już zna;
+/// na nowy klucz takiego hosta program zapyta przy łączeniu. Indeks zamiast `Document::trusted`,
+/// bo klucz po kluczu dawałoby to czas kwadratowy.
+fn plan_trusted<'a>(doc: &Document, pkg: &'a Package) -> TrustPlan<'a> {
+    type Addr = (Protocol, String, u16);
+    let addr = |k: &TrustedKey| -> Addr { (k.protocol, k.host.to_ascii_lowercase(), k.port) };
+    let mut index: HashMap<Addr, Vec<(&str, &str)>> = HashMap::new();
+    for k in &doc.trusted_keys {
+        index
+            .entry(addr(k))
+            .or_default()
+            .push((k.algorithm.as_str(), k.fingerprint.as_str()));
+    }
+    let mut plan = TrustPlan {
+        add: Vec::new(),
+        conflicts: 0,
+    };
+    for k in &pkg.trusted_keys {
+        let have = index.entry(addr(k)).or_default();
+        if have
+            .iter()
+            .any(|(a, f)| *a == k.algorithm && *f == k.fingerprint)
+        {
+            continue;
+        }
+        if have.is_empty() {
+            have.push((k.algorithm.as_str(), k.fingerprint.as_str()));
+            plan.add.push(k);
+        } else {
+            plan.conflicts += 1;
+        }
+    }
+    plan
 }
 
 pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
@@ -382,10 +422,7 @@ pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
         .filter(|h| doc.tree.host(h.id).is_some())
         .count();
     let trusted_new = if pkg.parts.trusted_keys {
-        pkg.trusted_keys
-            .iter()
-            .filter(|k| !known(doc, k) && !conflicts(doc, k))
-            .count()
+        plan_trusted(doc, pkg).add.len()
     } else {
         0
     };
@@ -419,10 +456,46 @@ pub struct Report {
     /// Istniejące elementy pominięte albo niezmienione przez aktualizację.
     pub unchanged: usize,
     pub trusted_added: usize,
-    /// Zaufane klucze pominięte, bo dokument ma dla tego hosta inny odcisk.
+    /// Zaufane klucze pominięte, bo dokument ma dla tego adresu inny klucz.
     pub trusted_conflicts: usize,
     /// Odwołania do bastionów, których nie ma ani w pakiecie, ani w dokumencie.
     pub jumps_dropped: usize,
+    /// Zaktualizowane hosty, którym plik zmienił adres albo protokół i którym dlatego usunięto
+    /// lokalne hasło, klucz SSH albo ścieżkę klucza (nie wzięte z pliku).
+    pub secrets_cleared: usize,
+}
+
+/// Głębokość każdego katalogu (najwyższy poziom to 1) w czasie liniowym: każdy katalog jest
+/// odwiedzany raz, a wędrówka w górę kończy się na katalogu o znanej już głębokości. Rodzic,
+/// którego nie ma w dokumencie, oznacza najwyższy poziom (jak w `Tree::folder`).
+fn folder_depths(doc: &Document) -> Result<HashMap<Id, usize>, Error> {
+    let parent: HashMap<Id, Option<Id>> =
+        doc.tree.folders.iter().map(|f| (f.id, f.parent)).collect();
+    let mut depth: HashMap<Id, usize> = HashMap::with_capacity(parent.len());
+    for f in &doc.tree.folders {
+        let mut path = Vec::new();
+        let mut on_path = HashSet::new();
+        let mut cur = Some(f.id);
+        let mut base = 0;
+        while let Some(id) = cur {
+            if let Some(&d) = depth.get(&id) {
+                base = d;
+                break;
+            }
+            let Some(&up) = parent.get(&id) else {
+                break;
+            };
+            if !on_path.insert(id) {
+                return Err(Error::FolderCycle);
+            }
+            path.push(id);
+            cur = up;
+        }
+        for (i, id) in path.iter().rev().enumerate() {
+            depth.insert(*id, base + i + 1);
+        }
+    }
+    Ok(depth)
 }
 
 /// Scala pakiet z dokumentem. Nowe elementy są dodawane z identyfikatorami z pakietu, istniejące
@@ -445,9 +518,26 @@ pub fn import(
     let place =
         |id: Option<Id>| id.filter(|p| pkg_folders.contains(p) || local_folders.contains(p));
 
+    // Położenie po identyfikatorze; wyszukiwanie liniowe element po elemencie dawałoby czas
+    // kwadratowy przy dużym pakiecie.
+    let mut folder_at: HashMap<Id, usize> = doc
+        .tree
+        .folders
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.id, i))
+        .collect();
+    let mut host_at: HashMap<Id, usize> = doc
+        .tree
+        .hosts
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.id, i))
+        .collect();
+
     for f in &pkg.folders {
         let parent = place(f.parent);
-        match doc.tree.folders.iter_mut().find(|l| l.id == f.id) {
+        match folder_at.get(&f.id).map(|&i| &mut doc.tree.folders[i]) {
             Some(local) => {
                 if existing == Existing::Skip {
                     report.unchanged += 1;
@@ -466,6 +556,7 @@ pub fn import(
                 }
             }
             None => {
+                folder_at.insert(f.id, doc.tree.folders.len());
                 doc.tree.folders.push(Folder {
                     id: f.id,
                     name: f.name.trim().to_owned(),
@@ -479,21 +570,38 @@ pub fn import(
 
     for h in &pkg.hosts {
         let folder = place(h.folder);
-        match doc.tree.hosts.iter_mut().find(|l| l.id == h.id) {
+        match host_at.get(&h.id).map(|&i| &mut doc.tree.hosts[i]) {
             Some(local) => {
                 if existing == Existing::Skip {
                     report.unchanged += 1;
                     continue;
                 }
                 let before = local.clone();
+                let address = h.address.trim();
+                // Hasło, klucz i ścieżka klucza należały do starego adresu. Plik, który zmienia
+                // adres albo protokół hosta, nie może skierować ich na inny serwer, więc
+                // lokalne wartości tych kategorii przepadają (wartości z pliku, jeśli wybrane,
+                // zostają).
+                let mut base = local.fields.clone();
+                if !local.address.eq_ignore_ascii_case(address) || local.protocol != h.protocol {
+                    let cleared = (!parts.passwords && base.password.is_some())
+                        || (!parts.ssh_keys && base.ssh_key.is_some())
+                        || (!parts.key_paths && base.ssh_key_path.is_some());
+                    if cleared {
+                        report.secrets_cleared += 1;
+                    }
+                    base.password = None;
+                    base.ssh_key = None;
+                    base.ssh_key_path = None;
+                }
                 local.name = h.name.trim().to_owned();
-                local.address = h.address.trim().to_owned();
+                local.address = address.to_owned();
                 local.protocol = h.protocol;
                 local.folder = folder;
                 if parts.notes {
                     local.notes = h.notes.clone();
                 }
-                local.fields = mix(&local.fields, &h.fields, parts);
+                local.fields = mix(&base, &h.fields, parts);
                 if *local == before {
                     report.unchanged += 1;
                 } else {
@@ -501,6 +609,7 @@ pub fn import(
                 }
             }
             None => {
+                host_at.insert(h.id, doc.tree.hosts.len());
                 doc.tree.hosts.push(Host {
                     id: h.id,
                     name: h.name.trim().to_owned(),
@@ -521,15 +630,15 @@ pub fn import(
     }
 
     // Cykl mógł przyjść w samym pakiecie albo powstać z połączenia jego struktury z lokalną.
-    for f in &doc.tree.folders {
-        let mut seen = HashSet::from([f.id]);
-        let mut cur = f.parent;
-        while let Some(p) = cur {
-            if !seen.insert(p) {
-                return Err(Error::FolderCycle);
-            }
-            cur = doc.tree.folder(p).and_then(|x| x.parent);
-        }
+    // Głębokość liczy się po scaleniu, ale ogranicza tylko katalogi z pakietu: istniejące
+    // lokalne drzewo nie blokuje importu.
+    let depths = folder_depths(doc)?;
+    if pkg
+        .folders
+        .iter()
+        .any(|f| depths.get(&f.id).is_some_and(|&d| d > MAX_DEPTH))
+    {
+        return Err(Error::TooDeep);
     }
 
     // Bastion, którego nie ma po scaleniu, znika z elementów pochodzących z pakietu.
@@ -559,17 +668,11 @@ pub fn import(
     }
 
     if parts.trusted_keys {
-        for k in &pkg.trusted_keys {
-            if known(doc, k) {
-                continue;
-            }
-            if conflicts(doc, k) {
-                report.trusted_conflicts += 1;
-                continue;
-            }
-            doc.trusted_keys.push(k.clone());
-            report.trusted_added += 1;
-        }
+        let plan = plan_trusted(doc, pkg);
+        report.trusted_conflicts = plan.conflicts;
+        report.trusted_added = plan.add.len();
+        let add: Vec<TrustedKey> = plan.add.into_iter().cloned().collect();
+        doc.trusted_keys.extend(add);
     }
     Ok(report)
 }
@@ -1016,6 +1119,182 @@ mod tests {
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
         assert_eq!((r.trusted_added, r.trusted_conflicts), (0, 1));
         assert_eq!(doc.trusted_keys.len(), 2);
+    }
+
+    #[test]
+    fn known_address_gets_no_key_of_another_algorithm_from_the_file() {
+        let s = sample();
+        let mut doc = s.doc.clone();
+        // Plik niesie klucz RSA dla adresu, który lokalnie ma zaufany klucz ed25519, oraz dwa
+        // różne klucze dla nowego adresu (drugi to już kolizja z pierwszym).
+        let key = |host: &str, alg: &str, fp: &str| TrustedKey {
+            protocol: Protocol::Ssh,
+            host: host.into(),
+            port: 2222,
+            algorithm: alg.into(),
+            fingerprint: fp.into(),
+        };
+        let pkg = Package {
+            format: FORMAT,
+            parts: Parts::ALL,
+            root: None,
+            folders: Vec::new(),
+            hosts: Vec::new(),
+            trusted_keys: vec![
+                key("10.0.0.5", "ssh-rsa", "SHA256:obcy"),
+                key("10.0.0.5", "ssh-ed25519", "SHA256:db"),
+                key("nowy.example", "ssh-ed25519", "SHA256:n1"),
+                key("NOWY.example", "ssh-rsa", "SHA256:n2"),
+            ],
+        };
+        assert_eq!(summarize(&doc, &pkg).trusted_new, 1);
+        let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
+        assert_eq!((r.trusted_added, r.trusted_conflicts), (1, 2));
+        let known = doc.trusted(Protocol::Ssh, "10.0.0.5", 2222);
+        assert_eq!(known.len(), 1);
+        assert_eq!(known[0].fingerprint, "SHA256:db");
+        let new = doc.trusted(Protocol::Ssh, "nowy.example", 2222);
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].fingerprint, "SHA256:n1");
+        // Inny port to inny adres.
+        let mut other_port = pkg.clone();
+        other_port.trusted_keys = vec![TrustedKey {
+            port: 22,
+            ..key("10.0.0.5", "ssh-rsa", "SHA256:obcy")
+        }];
+        let r = import(&mut doc, &other_port, Parts::ALL, Existing::Skip).unwrap();
+        assert_eq!((r.trusted_added, r.trusted_conflicts), (1, 0));
+    }
+
+    #[test]
+    fn update_with_new_address_drops_local_secrets_not_taken_from_file() {
+        let s = sample();
+        let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+        let db = pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.address = "obcy.example".into();
+        db.fields.password = Some("z-pliku".into());
+        // Bez haseł, kluczy i ścieżek z pliku: lokalne znikają razem ze starym adresem, reszta
+        // (użytkownik, port, polecenie) zostaje.
+        let mut doc = s.doc.clone();
+        let r = import(&mut doc, &pkg, Parts::default(), Existing::Update).unwrap();
+        assert_eq!(r.secrets_cleared, 1);
+        let h = host(&doc, s.db);
+        assert_eq!(h.address, "obcy.example");
+        assert_eq!(h.fields.password, None);
+        assert_eq!(h.fields.ssh_key, None);
+        assert_eq!(h.fields.ssh_key_path, None);
+        assert_eq!(h.fields.username.as_deref(), Some("postgres"));
+        assert_eq!(h.fields.ssh_login_command.as_deref(), Some("sudo -i"));
+        // Hasło wybrane z pliku zostaje to z pliku.
+        let mut doc = s.doc.clone();
+        let parts = Parts {
+            passwords: true,
+            ..Default::default()
+        };
+        import(&mut doc, &pkg, parts, Existing::Update).unwrap();
+        assert_eq!(host(&doc, s.db).fields.password.as_deref(), Some("z-pliku"));
+        // Ten sam adres (inna wielkość liter) niczego nie usuwa.
+        let mut same = export(&s.doc, None, Parts::ALL).unwrap();
+        let db = same.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.address = "10.0.0.5".into();
+        let mut doc = s.doc.clone();
+        let r = import(&mut doc, &same, Parts::default(), Existing::Update).unwrap();
+        assert_eq!(r.secrets_cleared, 0);
+        assert_eq!(host(&doc, s.db).fields.password.as_deref(), Some("tajne"));
+        // Zmiana protokołu też liczy się jako inny serwer.
+        let mut rdp = same.clone();
+        rdp.hosts
+            .iter_mut()
+            .find(|h| h.id == s.db)
+            .unwrap()
+            .protocol = Protocol::Rdp;
+        let mut doc = s.doc.clone();
+        let r = import(&mut doc, &rdp, Parts::default(), Existing::Update).unwrap();
+        assert_eq!(r.secrets_cleared, 1);
+        assert_eq!(host(&doc, s.db).fields.password, None);
+    }
+
+    /// Łańcuch `n` katalogów (każdy w poprzednim), dodany pod `top`.
+    fn chain(n: usize, top: Option<Id>) -> Vec<Folder> {
+        let mut parent = top;
+        (0..n)
+            .map(|i| {
+                let id = Id::new_v4();
+                let f = Folder {
+                    id,
+                    name: format!("k{i}"),
+                    parent,
+                    fields: Fields::default(),
+                };
+                parent = Some(id);
+                f
+            })
+            .collect()
+    }
+
+    fn package_of(folders: Vec<Folder>) -> Package {
+        Package {
+            format: FORMAT,
+            parts: Parts::default(),
+            root: None,
+            folders,
+            hosts: Vec::new(),
+            trusted_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn folder_depth_is_limited_after_merge() {
+        let mut doc = Document::default();
+        import(
+            &mut doc,
+            &package_of(chain(MAX_DEPTH, None)),
+            Parts::default(),
+            Existing::Skip,
+        )
+        .unwrap();
+        assert_eq!(doc.tree.folders.len(), MAX_DEPTH);
+        // Jeden poziom więcej pod istniejącym najgłębszym katalogiem przekracza granicę.
+        let deepest = doc.tree.folders.last().unwrap().id;
+        let mut more = doc.clone();
+        assert_eq!(
+            import(
+                &mut more,
+                &package_of(chain(1, Some(deepest))),
+                Parts::default(),
+                Existing::Skip
+            )
+            .err(),
+            Some(Error::TooDeep)
+        );
+        // Bardzo długi łańcuch (do limitu elementów) jest odrzucany szybko, a nie po minutach.
+        let start = std::time::Instant::now();
+        let mut doc = Document::default();
+        assert_eq!(
+            import(
+                &mut doc,
+                &package_of(chain(MAX_ITEMS, None)),
+                Parts::default(),
+                Existing::Skip
+            )
+            .err(),
+            Some(Error::TooDeep)
+        );
+        // Długi łańcuch zamknięty w cykl też.
+        let mut cyc = chain(MAX_ITEMS, None);
+        let last = cyc.last().unwrap().id;
+        cyc[0].parent = Some(last);
+        assert_eq!(
+            import(
+                &mut Document::default(),
+                &package_of(cyc),
+                Parts::default(),
+                Existing::Skip
+            )
+            .err(),
+            Some(Error::FolderCycle)
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
