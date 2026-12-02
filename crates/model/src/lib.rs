@@ -464,7 +464,7 @@ pub struct Settings {
     /// "dark", "light" albo "system".
     pub theme: String,
     pub terminal_font_size: u8,
-    /// Domyślny schemat terminala ("domyslny", "szary" albo "kontrast").
+    /// Domyślny schemat terminala ("domyslny", "szary", "kontrast" albo "kolorowy").
     #[serde(default = "default_terminal_scheme")]
     pub terminal_scheme: String,
     /// Nadpisane skróty: id akcji -> kombinacja, np. "quick_connect" -> "Ctrl+K".

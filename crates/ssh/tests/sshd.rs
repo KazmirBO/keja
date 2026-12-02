@@ -1428,3 +1428,30 @@ async fn sftp_fetches_trees_to_local_disk() {
     assert_eq!(temp_leftovers(&out), Vec::<PathBuf>::new());
     session.disconnect().await;
 }
+
+/// Serwer, który zna tylko ECDH na krzywych NIST (np. urządzenie sieciowe albo system w trybie
+/// FIPS): dotąd połączenie kończyło się "No common Kex algorithm".
+#[tokio::test]
+async fn connects_to_server_with_nist_ecdh_only() {
+    for kex in [
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+    ] {
+        let option = format!("KexAlgorithms={kex}");
+        let Some(env) = setup_with(&[option.as_str()]) else {
+            return eprintln!("pominięto: brak sshd/ssh-agent");
+        };
+        for legacy in [false, true] {
+            let (verifier, _) = accept_all();
+            let h = Hop {
+                legacy,
+                ..hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])
+            };
+            let session = Session::connect(&[h], verifier)
+                .await
+                .unwrap_or_else(|e| panic!("{kex}, starsze algorytmy {legacy}: {e}"));
+            session.disconnect().await;
+        }
+    }
+}

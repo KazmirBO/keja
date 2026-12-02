@@ -63,10 +63,12 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Kolejność prób: klucz z pliku z hostami, plik klucza, agent, zapisane hasło, pytanie o hasło.
 - [ ] Typ terminala (np. `vt100`) dociera do serwera (`echo $TERM`).
 - [ ] Starsze algorytmy SSH: połączenie ze starym serwerem (np. AIX) udaje się tylko z włączonym polem.
+- [ ] Serwer oferujący tylko `ecdh-sha2-nistp256` albo `-nistp384` (np. urządzenie sieciowe): połączenie bez opcji starszych algorytmów.
 - [ ] Polecenie po zalogowaniu wykonuje się po otwarciu powłoki.
 - [ ] Terminal: polskie znaki, kolory, zmiana rozmiaru okna, przewijanie historii, duże wyjście (np. `cat` dużego pliku) bez zawieszenia.
 - [ ] Opcje terminala: krój i rozmiar czcionki (także ustawiony dla hosta), kształt i miganie kursora, kopiowanie po zaznaczeniu, wklejanie prawym przyciskiem.
 - [ ] Renderer WebGL: terminal rysuje się poprawnie w oknie programu na obu systemach.
+- [ ] Schemat "Kolorowy": `ls --color`, `git diff` i `vim` z podświetlaniem są czytelne w motywie ciemnym i jasnym; zmiana schematu działa w otwartej karcie.
 - [ ] Podtrzymywanie połączenia: bezczynna sesja nie zrywa się po kilkunastu minutach.
 - [ ] Dziennik sesji: po włączeniu powstaje plik z wyjściem serwera.
 - [ ] Zerwanie połączenia (np. wyłączenie sieci) daje czytelny stan karty, a "Połącz ponownie" działa.

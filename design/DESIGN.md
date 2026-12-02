@@ -77,7 +77,7 @@ Ikona programu: `app-icon.svg` (jasne tło) i `app-icon-light.svg`. Ikony zasobn
 | Stany sesji, Stany agenta SSH, Monit o hasło | Łączenie, błędy, brak agenta |
 | Szybkie łączenie, Połączenie z linku | Ctrl+Shift+K i linki ssh:// rdp:// |
 | Skróty klawiszowe, Edycja skrótu | Ściągawka i edycja |
-| Schematy terminala | Trzy schematy w skali szarości |
+| Schematy terminala | Trzy schematy w skali szarości i kolorowy (od 2.12.2026, decyzja użytkownika: barwa tylko w treści terminala, interfejs zostaje bez barwy) |
 | Powiadomienia, Start i aktualizacja, O programie, Dziennik diagnostyczny | Elementy pomocnicze |
 | Ikona i elementy systemowe, Biblioteka ikon, Stany komponentów | Ikony, zasobnik, komponenty |
 
