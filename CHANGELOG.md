@@ -2,6 +2,20 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.2-rc7 - 2026-12-02
+
+Wydanie wstępne, siódmy kandydat do wersji 0.1.2: pakiety są niepodpisane. Logowanie SSH do urządzeń, które przyjmują tylko hasło, i dokładniejszy komunikat o nieudanym logowaniu; sprawdzone testami, ale jeszcze nie na prawdziwym switchu.
+
+### Zmiany
+
+- SSH: przed logowaniem program pyta serwer, jakie metody przyjmuje (jak OpenSSH), i pomija pozostałe. Switche, które przyjmują samo hasło i rozłączają po kilku nieudanych próbach, dostają od razu hasło zamiast najpierw kluczy z agenta.
+- SSH: nieudane logowanie podaje nazwę użytkownika, metody, które przyjmuje serwer, i metody, których próbował program (w komunikacie i w dzienniku diagnostycznym; bez haseł i kluczy).
+
+### Pakiety
+
+- `keja_0.1.2-rc7_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc7_amd64.deb` - pakiet dla Debiana i Ubuntu.
+
 ## 0.1.2-rc6 - 2026-12-02
 
 Wydanie wstępne, szósty kandydat do wersji 0.1.2: pakiety są niepodpisane. Połączenia z serwerami SSH, które znają tylko ECDH na krzywych NIST, i kolorowy schemat terminala; sprawdzone testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
