@@ -2,6 +2,12 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## Niewydane
+
+### Zmiany
+
+- SSH: wymiana kluczy `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384` i `ecdh-sha2-nistp521`. Połączenie z serwerem, który oferuje tylko je (np. urządzenia sieciowe, systemy w trybie FIPS), kończyło się błędem "No common Kex algorithm". Algorytmy stoją w tym samym miejscu co w OpenSSH, zaraz po `curve25519`, więc serwer, który zna `curve25519`, nadal go wybierze. Nie trzeba włączać opcji starszych algorytmów.
+
 ## 0.1.2-rc5 - 2026-12-02
 
 Wydanie wstępne, piąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Wygodniejszy import hostów, wyraźniejszy komunikat o zajętym skrócie oraz ręczne sprawdzanie aktualizacji z opcją wydań wstępnych; sprawdzone w atrapie interfejsu, ale jeszcze nie w działającym programie.
