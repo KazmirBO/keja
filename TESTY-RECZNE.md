@@ -64,6 +64,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Typ terminala (np. `vt100`) dociera do serwera (`echo $TERM`).
 - [ ] Starsze algorytmy SSH: połączenie ze starym serwerem (np. AIX) udaje się tylko z włączonym polem.
 - [ ] Serwer oferujący tylko `ecdh-sha2-nistp256` albo `-nistp384` (np. urządzenie sieciowe): połączenie bez opcji starszych algorytmów.
+- [ ] Switch przyjmujący tylko hasło, przy agencie SSH z kluczami: logowanie hasłem się udaje; złe hasło daje komunikat z nazwą użytkownika i metodami serwera.
 - [ ] Polecenie po zalogowaniu wykonuje się po otwarciu powłoki.
 - [ ] Terminal: polskie znaki, kolory, zmiana rozmiaru okna, przewijanie historii, duże wyjście (np. `cat` dużego pliku) bez zawieszenia.
 - [ ] Opcje terminala: krój i rozmiar czcionki (także ustawiony dla hosta), kształt i miganie kursora, kopiowanie po zaznaczeniu, wklejanie prawym przyciskiem.

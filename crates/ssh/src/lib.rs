@@ -38,8 +38,14 @@ pub enum Error {
     AgentUnavailable(String),
     #[error("agent SSH nie ma żadnych kluczy")]
     NoIdentities,
-    #[error("uwierzytelnianie nie powiodło się")]
-    AuthFailed,
+    /// Żadna metoda nie zadziałała. Pola służą diagnozie (dziennik, komunikat): nazwa użytkownika,
+    /// metody, które przyjmuje serwer, i metody, których próbował program. Bez haseł i kluczy.
+    #[error("{}", auth_failed_text(.user, .offered, .tried))]
+    AuthFailed {
+        user: String,
+        offered: String,
+        tried: String,
+    },
     #[error("klucz hosta {0} został odrzucony")]
     HostKeyRejected(String),
     #[error("błąd protokołu SSH: {0}")]
@@ -67,6 +73,30 @@ impl From<russh::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+fn auth_failed_text(user: &str, offered: &str, tried: &str) -> String {
+    if tried.is_empty() {
+        format!(
+            "uwierzytelnianie nie powiodło się: serwer przyjmuje tylko {offered}, a dla użytkownika {user} nie ma pasującej metody"
+        )
+    } else {
+        format!(
+            "uwierzytelnianie nie powiodło się (użytkownik {user}; serwer przyjmuje: {offered}; próbowano: {tried})"
+        )
+    }
+}
+
+/// Nazwy metod z listy serwera, np. "password, publickey"; pusta lista daje "nieznane".
+fn method_names(methods: &russh::MethodSet) -> String {
+    if methods.is_empty() {
+        return "nieznane".into();
+    }
+    methods
+        .iter()
+        .map(<&'static str>::from)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 #[derive(Clone)]
 pub enum Auth {
@@ -140,9 +170,14 @@ pub fn valid_login_command(cmd: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthUsed {
     StoredKey(KeyInfo),
-    KeyFile { path: String, info: KeyInfo },
+    KeyFile {
+        path: String,
+        info: KeyInfo,
+    },
     Agent(KeyInfo),
     Password,
+    /// Serwer wpuścił bez uwierzytelniania (metoda "none").
+    None,
 }
 
 /// Informacje o kluczu hosta pokazywane przy decyzji o zaufaniu.
@@ -446,13 +481,33 @@ async fn authenticate<H: client::Handler>(
         rsa: None,
         legacy: hop.legacy,
     };
+    // Najpierw pytamy serwer, jakie metody przyjmuje (żądanie "none", jak OpenSSH), i pomijamy
+    // pozostałe. Urządzenia sieciowe często przyjmują samo hasło i rozłączają już po kilku nieudanych
+    // próbach, więc klucze z agenta wysłane przed hasłem wyczerpywały limit, zanim hasło dotarło.
+    // Pusta lista (serwer jej nie podał) oznacza: próbujemy wszystkiego jak dotąd.
+    let offered = match handle.authenticate_none(hop.username.clone()).await? {
+        russh::client::AuthResult::Success => return Ok(AuthUsed::None),
+        russh::client::AuthResult::Failure {
+            remaining_methods, ..
+        } => remaining_methods,
+    };
+    let allows = |kind: russh::MethodKind| offered.is_empty() || offered.contains(&kind);
+    let mut tried: Vec<&str> = Vec::new();
     let mut skipped: Option<Error> = None;
     for (i, method) in hop.methods.iter().enumerate() {
         if att.used >= MAX_AUTH_ATTEMPTS {
             break;
         }
+        let kind = match method {
+            Auth::Password(_) => russh::MethodKind::Password,
+            _ => russh::MethodKind::PublicKey,
+        };
+        if !allows(kind) {
+            continue;
+        }
         match method {
             Auth::Password(p) => {
+                tried.push("hasło");
                 att.used += 1;
                 if handle
                     .authenticate_password(hop.username.clone(), p.as_str())
@@ -463,6 +518,10 @@ async fn authenticate<H: client::Handler>(
                 }
             }
             Auth::Key { key, origin } => {
+                tried.push(match origin {
+                    KeyOrigin::Stored => "klucz z pliku z hostami",
+                    KeyOrigin::File(_) => "plik klucza",
+                });
                 let hash = if key.0.algorithm().is_rsa() {
                     rsa_hash(handle, &mut att.rsa, att.legacy).await?
                 } else {
@@ -502,7 +561,7 @@ async fn authenticate<H: client::Handler>(
                 };
                 match try_agent(handle, &hop.username, socket, asking, budget, &mut att).await {
                     Ok(Some(info)) => return Ok(AuthUsed::Agent(info)),
-                    Ok(None) => {}
+                    Ok(None) => tried.push("agent SSH"),
                     Err(e @ (Error::AgentUnavailable(_) | Error::NoIdentities))
                         if hop.methods.len() > 1 =>
                     {
@@ -517,7 +576,14 @@ async fn authenticate<H: client::Handler>(
     // czytelniejszy niż ogólne "uwierzytelnianie nie powiodło się".
     match skipped {
         Some(e) if att.used == 0 && hop.methods.iter().all(Auth::is_agent) => Err(e),
-        _ => Err(Error::AuthFailed),
+        _ => {
+            tried.dedup();
+            Err(Error::AuthFailed {
+                user: hop.username.clone(),
+                offered: method_names(&offered),
+                tried: tried.join(", "),
+            })
+        }
     }
 }
 
