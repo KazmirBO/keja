@@ -17,6 +17,11 @@ use zeroize::Zeroizing;
 
 mod keys;
 pub use keys::{KeyError, KeyInfo, MAX_KEY_TEXT, SecretKey, import_key, parse_key, read_key_file};
+mod fetch;
+pub use fetch::{
+    FetchError, FetchOutcome, MAX_FETCH_DEPTH, MAX_FETCH_ITEMS, RemoteFile, Tree, TreeItem,
+    TreeKind, fetch_to, local_name, path_taken, unique_path,
+};
 mod remote;
 pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
 mod sftp;

@@ -31,7 +31,7 @@ keygrab = { path = "../keygrab" }
 fido = { path = "../fido" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 tauri-plugin-single-instance = "2"

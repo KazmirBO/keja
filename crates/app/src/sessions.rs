@@ -652,6 +652,7 @@ pub async fn connect_ssh(
             .expect("flow")
             .remove(&id);
         crate::upload::drop_session_uploads(&app3.state::<AppState>(), id);
+        crate::download::drop_session_downloads(&app3.state::<AppState>(), id);
         let live = app3
             .state::<AppState>()
             .sessions
@@ -731,6 +732,7 @@ pub async fn ssh_close(state: State<'_, AppState>, id: Uuid) -> Result<(), Strin
     }
     state.ssh_flow.lock().expect("flow").remove(&id);
     crate::upload::drop_session_uploads(&state, id);
+    crate::download::drop_session_downloads(&state, id);
     Ok(())
 }
 

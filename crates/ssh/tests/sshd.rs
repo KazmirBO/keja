@@ -217,13 +217,11 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
     }
     std::fs::write(&authorized, lines).unwrap();
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut guard = Guard(Vec::new());
-    guard.0.push(
+    // Port wybrany przez chwilowe gniazdo może w tym czasie dostać inny test (testy biegną
+    // równolegle, każdy z własnym sshd). Wtedy nasz sshd od razu kończy pracę, a sprawdzenie
+    // gotowości łączyłoby się z serwerem sąsiedniego testu, który potem znika. Dlatego sshd musi
+    // żyć także chwilę po udanym połączeniu; inaczej próbujemy z nowym portem.
+    let start = |port: u16| {
         Command::new(&sshd)
             .arg("-D")
             .args(["-f", "/dev/null", "-p"])
@@ -252,17 +250,42 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .ok()?,
-    );
+            .ok()
+    };
+    let mut guard = Guard(Vec::new());
+    let mut port = 0;
     let mut ready = false;
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            ready = true;
+    for _ in 0..5 {
+        port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut child = start(port)?;
+        let mut alive = true;
+        for _ in 0..50 {
+            if child.try_wait().ok().flatten().is_some() {
+                alive = false;
+                break;
+            }
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                std::thread::sleep(Duration::from_millis(200));
+                alive = child.try_wait().ok().flatten().is_none();
+                ready = alive;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if ready {
+            guard.0.push(child);
             break;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        if alive {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
     }
-    assert!(ready, "sshd nie wystartował na porcie {port}");
+    assert!(ready, "sshd nie wystartował (ostatni port {port})");
     let good_agent = start_agent(&dir, "good", &[good], &mut guard, &add, &agent);
     let bad_agent = start_agent(&dir, "bad", &[bad], &mut guard, &add, &agent);
     let many_bad_agent = start_agent(&dir, "many_bad", &bads, &mut guard, &add, &agent);
@@ -1233,5 +1256,175 @@ async fn sftp_lists_directories_with_links() {
         .err()
         .unwrap();
     assert!(matches!(err, Error::NotADirectory(_)), "{err:?}");
+    session.disconnect().await;
+}
+
+#[tokio::test]
+async fn sftp_scans_trees_and_reads_files() {
+    use ssh::TreeKind;
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let root = env.dir.join("pobierz");
+    std::fs::create_dir_all(root.join("sub/glebiej")).unwrap();
+    std::fs::write(root.join("a.txt"), b"abc").unwrap();
+    let big: Vec<u8> = (0..700_000u32).map(|i| (i % 253) as u8).collect();
+    std::fs::write(root.join("sub/b.bin"), &big).unwrap();
+    std::os::unix::fs::symlink(root.join("a.txt"), root.join("do-pliku")).unwrap();
+    std::os::unix::fs::symlink(&env.dir, root.join("sub/do-katalogu")).unwrap();
+    run(Command::new("mkfifo").arg(root.join("potok")));
+    std::os::unix::fs::symlink(&root, env.dir.join("skrot")).unwrap();
+    let sftp = session.open_sftp().await.unwrap();
+
+    let tree = sftp.scan(&root.display().to_string()).await.unwrap();
+    assert_eq!(tree.kind, TreeKind::Dir);
+    assert_eq!(tree.name, "pobierz");
+    assert_eq!((tree.files, tree.dirs), (2, 2));
+    assert_eq!(
+        (tree.skipped_links, tree.skipped_other, tree.unreadable),
+        (2, 1, 0)
+    );
+    assert_eq!(tree.size, 3 + big.len() as u64);
+    // Katalog nadrzędny zawsze przed swoją zawartością.
+    let pos = |rel: &[&str]| tree.items.iter().position(|i| i.rel == rel).unwrap();
+    assert!(pos(&["sub"]) < pos(&["sub", "b.bin"]));
+    assert!(pos(&["sub"]) < pos(&["sub", "glebiej"]));
+
+    // Odczyt pliku w porcjach.
+    let item = &tree.items[pos(&["sub", "b.bin"])];
+    let mut f = sftp.open_read(&tree.remote_path(item)).await.unwrap();
+    let mut got = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).await.unwrap();
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(got, big);
+
+    // Pojedynczy plik i dowiązanie wskazane wprost (rozwiązywane, nazwa jak w ścieżce).
+    let file = sftp
+        .scan(&root.join("a.txt").display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        (file.kind, file.size, file.items.len()),
+        (TreeKind::File, 3, 0)
+    );
+    let link = sftp
+        .scan(&env.dir.join("skrot").display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        (link.name.as_str(), link.kind, link.files),
+        ("skrot", TreeKind::Dir, 2)
+    );
+    assert!(
+        sftp.scan(&root.join("brak").display().to_string())
+            .await
+            .is_err()
+    );
+    assert!(sftp.scan("wzgledna").await.is_err());
+    session.disconnect().await;
+}
+
+/// Pliki tymczasowe pobierania, które zostały gdziekolwiek w drzewie.
+fn temp_leftovers(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(temp_leftovers(&p));
+        } else if p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".keja-")
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn sftp_fetches_trees_to_local_disk() {
+    use std::sync::atomic::AtomicBool;
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let src = env.dir.join("zrodlo");
+    std::fs::create_dir_all(src.join("sub/pusty")).unwrap();
+    let big: Vec<u8> = (0..900_000u32).map(|i| (i % 241) as u8).collect();
+    std::fs::write(src.join("sub/duzy.bin"), &big).unwrap();
+    std::fs::write(src.join("a:b.txt"), b"dwukropek").unwrap();
+    std::fs::write(src.join("a_b.txt"), b"podkreslnik").unwrap();
+    std::os::unix::fs::symlink(src.join("a_b.txt"), src.join("link")).unwrap();
+    let out = env.dir.join("lokalnie");
+    std::fs::create_dir(&out).unwrap();
+    let sftp = session.open_sftp().await.unwrap();
+    let never = AtomicBool::new(false);
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let r2 = reports.clone();
+    let progress = move |bytes: u64, files: usize| r2.lock().unwrap().push((bytes, files));
+
+    // Katalog z regułami nazw Windows: dwukropek staje się podkreślnikiem, a kolizja dostaje " (1)".
+    let tree = sftp.scan(&src.display().to_string()).await.unwrap();
+    let target = out.join("zrodlo");
+    let done = ssh::fetch_to(&sftp, &tree, &target, &never, &progress, true)
+        .await
+        .unwrap();
+    assert_eq!((done.files, done.unreadable, done.cancelled), (3, 0, false));
+    assert_eq!(done.bytes, big.len() as u64 + 9 + 11);
+    // Jedna albo dwie zmiany: zależnie od kolejności z serwera kolizję dostaje jeden albo drugi plik.
+    assert!((1..=2).contains(&done.renamed), "{done:?}");
+    assert_eq!(std::fs::read(target.join("sub/duzy.bin")).unwrap(), big);
+    assert!(target.join("sub/pusty").is_dir());
+    assert!(!target.join("link").exists());
+    let mut names: Vec<String> = ["a_b.txt", "a_b (1).txt"]
+        .iter()
+        .map(|n| String::from_utf8(std::fs::read(target.join(n)).unwrap()).unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["dwukropek", "podkreslnik"]);
+    assert_eq!(
+        reports.lock().unwrap().last().copied(),
+        Some((done.bytes, 3))
+    );
+
+    // Pojedynczy plik; zajęty cel daje błąd i niczego nie rusza.
+    let file = sftp
+        .scan(&src.join("sub/duzy.bin").display().to_string())
+        .await
+        .unwrap();
+    let one = out.join("jeden.bin");
+    ssh::fetch_to(&sftp, &file, &one, &never, &progress, false)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&one).unwrap(), big);
+    let err = ssh::fetch_to(&sftp, &file, &one, &never, &progress, false)
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("już istnieje"), "{}", err.message);
+    assert_eq!(std::fs::read(&one).unwrap(), big);
+
+    // Przerwanie: plik tymczasowy już powstał i musi zniknąć, a cel nie powstaje. Katalog powstaje
+    // pusty (pliki skopiowane przed przerwaniem zostałyby w nim).
+    let stop = AtomicBool::new(true);
+    let part = out.join("przerwany.bin");
+    let done = ssh::fetch_to(&sftp, &file, &part, &stop, &progress, false)
+        .await
+        .unwrap();
+    assert!(done.cancelled && done.files == 0, "{done:?}");
+    assert!(!part.exists());
+    let part_dir = out.join("przerwany");
+    let done = ssh::fetch_to(&sftp, &tree, &part_dir, &stop, &progress, false)
+        .await
+        .unwrap();
+    assert!(done.cancelled && done.files == 0, "{done:?}");
+    assert_eq!(std::fs::read_dir(&part_dir).unwrap().count(), 0);
+    assert_eq!(temp_leftovers(&out), Vec::<PathBuf>::new());
     session.disconnect().await;
 }

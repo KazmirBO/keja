@@ -5,14 +5,14 @@
   import { api } from './api';
   import { notify } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
-  import { ancestors, isDir, parentPath, ROOT, rows, type DirState, type Row } from './remoteTree';
+  import { ancestors, isDir, parentPath, ROOT, rows, type DirState, type EntryKind, type Row } from './remoteTree';
   import { droppedFiles, formatSize, hasFiles } from './upload';
 
   // Panel plików na serwerze: drzewo od `/` rozwinięte do bieżącego katalogu terminala. Katalogi
   // wczytują się dopiero przy rozwinięciu (SFTP). Panel tylko czyta; upuszczenie plików na katalog
   // albo "Wyślij pliki tutaj..." przekazuje wysyłkę do `UploadFiles` przez `onupload` i `onpick`.
   let {
-    sessionId, cwdHint, onclose, onupload, onpick,
+    sessionId, cwdHint, onclose, onupload, onpick, ondownload,
   }: {
     sessionId: string | null;
     /** Katalog zgłoszony przez powłokę sekwencją OSC 7 (gdy powłoka to robi). */
@@ -20,6 +20,8 @@
     onclose: () => void;
     onupload: (files: File[], dir: string) => void;
     onpick: (dir: string) => void;
+    /** Pobranie pliku albo katalogu na dysk lokalny. */
+    ondownload: (path: string) => void;
   } = $props();
 
   const dirs = new SvelteMap<string, DirState>();
@@ -29,7 +31,7 @@
   let focused = $state<string>(ROOT);
   let locating = $state(false);
   let dropTarget = $state<string | null>(null);
-  let menu = $state<{ x: number; y: number; path: string; dir: boolean } | null>(null);
+  let menu = $state<{ x: number; y: number; path: string; dir: boolean; kind: EntryKind } | null>(null);
 
   const list = $derived(rows(dirs, expanded, showHidden));
   const entries = $derived(list.filter((r): r is Extract<Row, { type: 'entry' }> => r.type === 'entry'));
@@ -108,7 +110,7 @@
       case 'End': if (entries.length) focusRow(entries[entries.length - 1].path); break;
       case 'ContextMenu': {
         const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        openMenu(rect.left + 24, rect.bottom, r.path, dir);
+        openMenu(rect.left + 24, rect.bottom, r.path, r.kind);
         break;
       }
       case 'Escape': onclose(); break;
@@ -118,8 +120,8 @@
     e.stopPropagation();
   }
 
-  function openMenu(x: number, y: number, path: string, dir: boolean) {
-    menu = { x: Math.min(x, innerWidth - 220), y: Math.min(y, innerHeight - 140), path, dir };
+  function openMenu(x: number, y: number, path: string, kind: EntryKind) {
+    menu = { x: Math.min(x, innerWidth - 220), y: Math.min(y, innerHeight - 180), path, dir: isDir(kind), kind };
   }
 
   function copyPath(path: string) {
@@ -195,7 +197,7 @@
           title={r.kind === 'link' || r.kind === 'link_dir' ? `${r.name} (${t('shell.files.link')})` : r.name}
           onclick={() => { focused = r.path; if (dir) toggle(r.path); }}
           onkeydown={(e) => keydown(e, r)}
-          oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); focused = r.path; openMenu(e.clientX, e.clientY, r.path, dir); }}
+          oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); focused = r.path; openMenu(e.clientX, e.clientY, r.path, r.kind); }}
           ondragenter={(e) => dragOver(e, targetOf(r))} ondragover={(e) => dragOver(e, targetOf(r))} ondrop={(e) => drop(e, targetOf(r))}
         >
           <span class="chev">{#if dir}<Icon name={r.expanded ? 'chevron-down' : 'chevron-right'} size={12} />{/if}</span>
@@ -220,6 +222,7 @@
 {#if menu}
   {@const m = menu}
   <div class="menu" role="menu" style="left:{m.x}px; top:{m.y}px">
+    <button role="menuitem" disabled={!sessionId || m.kind === 'other'} onclick={() => ondownload(m.path)}><Icon name="download" /> {t('shell.download.menu')}</button>
     <button role="menuitem" disabled={!sessionId} onclick={() => onpick(m.dir ? m.path : parentPath(m.path))}><Icon name="upload" /> {t('shell.files.upload_here')}</button>
     {#if m.dir}
       <button role="menuitem" onclick={() => { expanded.add(m.path); void load(m.path, true); }}><Icon name="refresh" /> {t('shell.files.refresh')}</button>
