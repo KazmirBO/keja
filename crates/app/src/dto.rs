@@ -138,6 +138,15 @@ pub fn valid_key_path(p: &str) -> bool {
         || drive
 }
 
+/// Ścieżka sieciowa albo ścieżka urządzenia Windows: zaczyna się od dwóch separatorów
+/// (`\\serwer\udział`, `//serwer/udział`, `\\?\UNC\...`, `\\.\...`, także mieszanych).
+/// Na Windows samo sprawdzenie takiej ścieżki łączy się z obcym serwerem i uwierzytelnia
+/// poświadczeniami zalogowanego użytkownika (NTLM), więc ścieżki z pliku importu ich nie mogą mieć.
+pub fn is_network_path(p: &str) -> bool {
+    let mut c = p.chars();
+    matches!((c.next(), c.next()), (Some('/' | '\\'), Some('/' | '\\')))
+}
+
 impl FieldsIo {
     pub fn view(f: &Fields) -> Self {
         Self {
@@ -520,6 +529,30 @@ mod tests {
         }
         for bad in ["id_ed25519", ".ssh/id", "~id", "C:id", "", "/home/ja/\nid"] {
             assert!(!valid_key_path(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn network_paths_are_recognised_in_every_spelling() {
+        for net in [
+            "\\\\serwer\\udzial\\id",
+            "//serwer/udzial/id",
+            "\\/serwer/id",
+            "/\\serwer\\id",
+            "\\\\?\\UNC\\serwer\\id",
+            "\\\\.\\pipe\\x",
+        ] {
+            assert!(is_network_path(net), "{net}");
+        }
+        for local in [
+            "~/.ssh/id",
+            "/home/ja/.ssh/id",
+            "C:\\Users\\ja\\id",
+            "c:/Users/ja/id",
+            "/",
+            "",
+        ] {
+            assert!(!is_network_path(local), "{local}");
         }
     }
 

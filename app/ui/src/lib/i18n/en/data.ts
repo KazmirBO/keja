@@ -48,8 +48,9 @@ export const data = {
   'data.transfer.report_updated': 'Updated {hosts} and {folders}.',
   'data.transfer.report_unchanged': 'Unchanged: {n}.',
   'data.transfer.report_trusted_added': 'Trusted keys added: {n}.',
-  'data.transfer.report_trusted_conflicts': 'Trusted keys skipped: {n} (you have a different fingerprint for these hosts).',
+  'data.transfer.report_trusted_conflicts': 'Trusted keys skipped: {n} (you already trust a different key for these hosts).',
   'data.transfer.report_jumps_dropped': 'Removed references to bastions that are not in the list: {n}.',
+  'data.transfer.report_secrets_cleared': 'Hosts whose address or protocol the file changed: {n}. Their saved passwords and keys were removed so they do not reach another server.',
   'data.transfer.report_nothing': 'The file did not change anything.',
 
   'data.panel.immediate_note': 'Actions in this category take effect immediately; the Save button does not apply to them.',

@@ -15,7 +15,9 @@ use tauri::{Manager, State};
 use vault::KdfParams;
 use zeroize::Zeroizing;
 
-use crate::dto::{COMMAND_ERROR, FONT_ERROR, PATH_ERROR, TERM_ERROR, valid_key_path};
+use crate::dto::{
+    COMMAND_ERROR, FONT_ERROR, PATH_ERROR, TERM_ERROR, is_network_path, valid_key_path,
+};
 use crate::state::AppState;
 
 /// Największy przyjmowany plik importu. Frontend przekazuje bajty jako tablicę JSON, więc limit
@@ -198,8 +200,10 @@ fn non_empty(v: &mut Option<String>) {
 
 /// Doprowadza pola z pliku do postaci, jaką zapisałby formularz, i odrzuca wartości, których
 /// formularz by nie przyjął. Dane klucza SSH (algorytm, odcisk) wylicza z samego klucza: plik
-/// mógłby podać cudzy odcisk przy innym kluczu.
-fn clean_fields(f: &mut Fields) -> Result<(), String> {
+/// mógłby podać cudzy odcisk przy innym kluczu. Ścieżkę klucza wskazującą udział sieciowy usuwa
+/// (zwraca wtedy `true`): na Windows łączenie z hostem otworzyłoby ją i wysłało skrót NTLM
+/// użytkownika do serwera wybranego przez autora pliku. Wpisaną ręcznie formularz nadal przyjmuje.
+fn clean_fields(f: &mut Fields) -> Result<bool, String> {
     non_empty(&mut f.username);
     non_empty(&mut f.domain);
     non_empty(&mut f.terminal_scheme);
@@ -215,6 +219,10 @@ fn clean_fields(f: &mut Fields) -> Result<(), String> {
         if !valid_key_path(p) {
             return Err(PATH_ERROR.into());
         }
+    }
+    let network = f.ssh_key_path.as_deref().is_some_and(is_network_path);
+    if network {
+        f.ssh_key_path = None;
     }
     if let Some(t) = &mut f.ssh_term {
         *t = t.trim().to_owned();
@@ -243,19 +251,25 @@ fn clean_fields(f: &mut Fields) -> Result<(), String> {
             fingerprint: info.fingerprint,
         });
     }
-    Ok(())
+    Ok(network)
 }
 
-fn clean(pkg: &mut Package) -> Result<(), String> {
+/// Sprawdza pola całego pakietu; zwraca liczbę usuniętych ścieżek sieciowych.
+fn clean(pkg: &mut Package) -> Result<usize, String> {
+    let mut network = 0;
     for f in &mut pkg.folders {
-        clean_fields(&mut f.fields)
-            .map_err(|e| format!("Plik zawiera nieprawidłowe dane katalogu {}: {e}", f.name))?;
+        network +=
+            usize::from(clean_fields(&mut f.fields).map_err(|e| {
+                format!("Plik zawiera nieprawidłowe dane katalogu {}: {e}", f.name)
+            })?);
     }
     for h in &mut pkg.hosts {
-        clean_fields(&mut h.fields)
-            .map_err(|e| format!("Plik zawiera nieprawidłowe dane hosta {}: {e}", h.name))?;
+        network += usize::from(
+            clean_fields(&mut h.fields)
+                .map_err(|e| format!("Plik zawiera nieprawidłowe dane hosta {}: {e}", h.name))?,
+        );
     }
-    Ok(())
+    Ok(network)
 }
 
 fn import_err(e: transfer::Error) -> String {
@@ -283,16 +297,21 @@ fn csv_package(data: &[u8]) -> Result<Package, String> {
 }
 
 /// Odszyfrowuje (plik eksportu) albo czyta (CSV) i sprawdza plik importu. Komunikaty nie zawierają
-/// treści pliku (błąd odczytu struktury mógłby przytoczyć wartość pola).
-fn open_package(data: &[u8], password: &str, format: FileFormat) -> Result<Package, String> {
+/// treści pliku (błąd odczytu struktury mógłby przytoczyć wartość pola). Zwraca też liczbę
+/// usuniętych ścieżek kluczy do udziałów sieciowych.
+fn open_package(
+    data: &[u8],
+    password: &str,
+    format: FileFormat,
+) -> Result<(Package, usize), String> {
     if data.len() > MAX_IMPORT_FILE {
         return Err("Plik jest za duży na plik importu hostów (limit 4 MiB).".into());
     }
     if format == FileFormat::Csv {
         let mut pkg = csv_package(data)?;
         transfer::check(&pkg).map_err(import_err)?;
-        clean(&mut pkg)?;
-        return Ok(pkg);
+        let network = clean(&mut pkg)?;
+        return Ok((pkg, network));
     }
     let mut pkg: Package = vault::open_export(data, password).map_err(|e| match e {
         vault::Error::NotExport if vault::looks_like_vault(data) => {
@@ -310,15 +329,15 @@ fn open_package(data: &[u8], password: &str, format: FileFormat) -> Result<Packa
         other => format!("Nie można odczytać pliku eksportu: {other}."),
     })?;
     transfer::check(&pkg).map_err(import_err)?;
-    clean(&mut pkg)?;
-    Ok(pkg)
+    let network = clean(&mut pkg)?;
+    Ok((pkg, network))
 }
 
 async fn open_blocking(
     data: Vec<u8>,
     password: Zeroizing<String>,
     format: FileFormat,
-) -> Result<Package, String> {
+) -> Result<(Package, usize), String> {
     tokio::task::spawn_blocking(move || open_package(&data, &password, format))
         .await
         .map_err(blocking_err)?
@@ -330,7 +349,7 @@ async fn preview_as(
     password: Zeroizing<String>,
     format: FileFormat,
 ) -> Result<Summary, String> {
-    let pkg = open_blocking(data, password, format).await?;
+    let (pkg, _) = open_blocking(data, password, format).await?;
     state.read(|doc| Ok(transfer::summarize(doc, &pkg))).await
 }
 
@@ -359,7 +378,7 @@ async fn import_as(
     parts: Parts,
     existing: Existing,
 ) -> Result<Report, String> {
-    let pkg = open_blocking(data, password, format).await?;
+    let (pkg, network_paths) = open_blocking(data, password, format).await?;
     let report = state
         .mutate(|doc| {
             let before = doc.tree.clone();
@@ -378,6 +397,17 @@ async fn import_as(
         report.folders_updated,
         report.trusted_added
     ));
+    if report.secrets_cleared > 0 {
+        state.log(format!(
+            "import: plik zmienił adres albo protokół {} hostów, ich lokalne hasła i klucze usunięto",
+            report.secrets_cleared
+        ));
+    }
+    if network_paths > 0 && parts.key_paths && pkg.parts.key_paths {
+        state.log(format!(
+            "import: pominięto ścieżki kluczy wskazujące udział sieciowy: {network_paths}"
+        ));
+    }
     Ok(report)
 }
 
@@ -834,6 +864,61 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn network_key_paths_from_file_are_dropped() {
+        let d = dir("unc");
+        let (doc, prod, _, db) = sample();
+        let state = state_with(&d, Document::default()).await;
+        let mut pkg = transfer::export(&doc, None, Parts::ALL).unwrap();
+        pkg.folders
+            .iter_mut()
+            .find(|f| f.id == prod)
+            .unwrap()
+            .fields
+            .ssh_key_path = Some("//atakujacy.example/k/id".into());
+        pkg.hosts
+            .iter_mut()
+            .find(|h| h.id == db)
+            .unwrap()
+            .fields
+            .ssh_key_path = Some("\\\\atakujacy.example\\k\\id".into());
+        let bastion = pkg.hosts.iter_mut().find(|h| h.name == "bastion").unwrap();
+        bastion.fields.ssh_key_path = Some("~/.ssh/id_bastion".into());
+        let bastion = bastion.id;
+        import_from(
+            &state,
+            sealed(&pkg),
+            pass("haslo-pliku"),
+            Parts::ALL,
+            Existing::Skip,
+        )
+        .await
+        .unwrap();
+        state
+            .read(|doc| {
+                assert_eq!(doc.tree.folder(prod).unwrap().fields.ssh_key_path, None);
+                let h = &doc.tree.host(db).unwrap().fields;
+                assert_eq!(h.ssh_key_path, None);
+                // Reszta pól hosta i zwykłe ścieżki zostają.
+                assert_eq!(h.password.as_deref(), Some("sekret-bazy"));
+                assert_eq!(
+                    doc.tree
+                        .host(bastion)
+                        .unwrap()
+                        .fields
+                        .ssh_key_path
+                        .as_deref(),
+                    Some("~/.ssh/id_bastion")
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let diag = state.diag.lock().unwrap();
+        assert!(diag.iter().any(|e| e.contains("udział sieciowy: 2")));
+        assert!(!diag.iter().any(|e| e.contains("atakujacy")));
     }
 
     #[tokio::test]

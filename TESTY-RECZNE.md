@@ -168,6 +168,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Okno importu nad ustawieniami: fokus w polu hasła, Enter przechodzi dalej, Tab nie ucieka do okna ustawień, Esc zamyka tylko okno importu.
 - [ ] Import listy CSV (kolumny `nazwa`, `adres`, `protokol`, `katalog`): bez pytania o hasło, hosty trafiają do katalogów z listy; ponowny import odświeżonej listy z "Zaktualizuj" nie dubluje hostów.
 - [ ] Windows: komenda PowerShell z README zapisuje listę komputerów z jednostki Active Directory do CSV, który program importuje.
+- [ ] Windows: import pliku `.mrmx` z hostem, którego ścieżka klucza to `\\serwer\udział\id`, przy zaznaczonych ścieżkach kluczy: host nie ma ścieżki klucza, a łączenie z nim nie otwiera połączenia SMB (np. brak wpisu w `net use` ani ruchu na port 445 do tego serwera).
+- [ ] Import z "Zaktualizuj" pliku, w którym zapisany host ma inny adres: wynik importu mówi o usuniętych hasłach i kluczach, a host pyta o hasło przy łączeniu.
 
 ## Linki
 
