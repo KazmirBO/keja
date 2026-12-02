@@ -38,7 +38,9 @@
       e.stopPropagation();
       onclose();
     } else if (e.key === 'Tab') {
-      // Pułapka fokusu wewnątrz okna.
+      // Pułapka fokusu wewnątrz okna. Zdarzenie nie idzie dalej: okno otwarte nad innym oknem
+      // (np. import nad ustawieniami) leży w jego drzewie i obie pułapki przesuwałyby fokus.
+      e.stopPropagation();
       // Pomijamy wyłączone elementy, ukryte panele i elementy poza kolejnością Tab (tabindex < 0).
       const items = [...dialog.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex="0"]')].filter(
         (el) => !el.hasAttribute('disabled') && el.tabIndex >= 0 && !el.closest('[hidden]'),

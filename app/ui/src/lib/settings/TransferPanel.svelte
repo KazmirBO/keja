@@ -2,11 +2,12 @@
   import { onMount } from 'svelte';
   import { api, type Id } from '../api';
   import Icon from '../Icon.svelte';
+  import ImportDialog from './ImportDialog.svelte';
   import { t } from '../i18n/index.svelte';
   import { notify, refresh, ui } from '../store.svelte';
   import {
-    MAX_IMPORT_FILE, PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat, reportText, summaryText,
-    type ImportFormat, type ImportSummary, type Parts,
+    MAX_IMPORT_FILE, PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat,
+    type ImportFormat, type Parts,
   } from '../transfer';
 
   /** Katalog wybrany z menu drzewa hostów; bez niego eksport obejmuje całą listę. */
@@ -50,24 +51,10 @@
   }
 
   // ---------- import ----------
+  // Po wybraniu pliku import prowadzi osobne okno (`ImportDialog`): hasło, podgląd, wynik.
   let picker = $state<HTMLInputElement>();
-  let fileName = $state('');
-  // Zaszyfrowane bajty pliku; treść odszyfrowuje wyłącznie backend.
-  let fileData: Uint8Array | null = null;
-  let hasFile = $state(false);
-  // Lista CSV jest jawna i nie ma hasła; plik eksportu wymaga hasła pliku.
-  let format = $state<ImportFormat>('mrmx');
-  let importPw = $state('');
-  let summary = $state<ImportSummary | null>(null);
-  let importParts = $state<Parts>(defaultParts());
-  let existing = $state<'skip' | 'update'>('skip');
+  let importFile = $state<{ name: string; data: Uint8Array; format: ImportFormat } | null>(null);
   let importError = $state('');
-  let importDone = $state('');
-  let importing = $state(false);
-
-  const existingCount = $derived(summary ? summary.hosts_existing + summary.folders_existing : 0);
-  const available = $derived(summary ? PARTS.filter((p) => summary!.parts[p.id]) : []);
-  const needsTrust = $derived(available.some((p) => p.trust));
 
   async function pick(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
@@ -75,61 +62,15 @@
     input.value = '';
     if (!file) return;
     importError = '';
-    importDone = '';
-    summary = null;
-    fileData = null;
-    hasFile = false;
-    fileName = file.name;
-    format = importFormat(file.name);
-    importPw = '';
     if (file.size > MAX_IMPORT_FILE) {
       importError = t('data.transfer_panel.file_too_large');
       return;
     }
     try {
-      fileData = new Uint8Array(await file.arrayBuffer());
-      hasFile = true;
+      // Zaszyfrowane bajty pliku; treść odszyfrowuje wyłącznie backend.
+      importFile = { name: file.name, data: new Uint8Array(await file.arrayBuffer()), format: importFormat(file.name) };
     } catch (err) {
       importError = t('data.transfer_panel.file_unreadable', { error: String(err) });
-    }
-  }
-
-  async function check() {
-    if (!fileData || (format === 'mrmx' && !importPw)) return;
-    importError = '';
-    importDone = '';
-    summary = null;
-    importing = true;
-    try {
-      const s = await api.importPreview(fileData, importPw, format);
-      importParts = defaultParts(s.parts);
-      existing = 'skip';
-      summary = s;
-    } catch (e) {
-      importError = String(e);
-    } finally {
-      importing = false;
-    }
-  }
-
-  async function doImport() {
-    if (!fileData || !summary) return;
-    importError = '';
-    importing = true;
-    try {
-      const report = await api.importHosts(fileData, importPw, format, $state.snapshot(importParts), existing);
-      importDone = reportText(report);
-      summary = null;
-      fileData = null;
-      hasFile = false;
-      fileName = '';
-      importPw = '';
-      await refresh();
-      notify(t('data.transfer_panel.import_notify'));
-    } catch (e) {
-      importError = String(e);
-    } finally {
-      importing = false;
     }
   }
 
@@ -187,77 +128,28 @@
 
 <h3 class="section-title">{t('data.transfer_panel.import')}</h3>
 <div class="field">
-  <label for="tr-file">{t('data.transfer_panel.import_file')}</label>
+  <span class="label">{t('data.transfer_panel.import_file')}</span>
   <div class="row">
-    <button id="tr-file" type="button" class="btn" disabled={importing} onclick={() => picker?.click()}>{t('data.transfer_panel.pick_file')}</button>
-    <span class="file mono" class:muted={!fileName}>{fileName || t('data.transfer_panel.no_file')}</span>
+    <button id="tr-file" type="button" class="btn" onclick={() => picker?.click()}><Icon name="download" /> {t('data.import_dialog.open')}</button>
   </div>
   <input bind:this={picker} type="file" accept=".mrmx,.csv" hidden onchange={pick} />
   <span class="hint muted">{t('data.transfer_panel.import_hint')}</span>
 </div>
-{#if hasFile && format === 'csv'}
-  <div class="actions csv-check">
-    <button type="button" class="btn" disabled={importing} onclick={check}>{t('data.transfer_panel.check_file')}</button>
-  </div>
-{:else if hasFile}
-  <div class="field">
-    <label for="tr-ipw">{t('data.transfer_panel.file_password')}</label>
-    <div class="row">
-      <input id="tr-ipw" type="password" bind:value={importPw} autocomplete="off" onkeydown={onEnter(check)} />
-      <button type="button" class="btn" disabled={importing || !importPw} onclick={check}>{t('data.transfer_panel.check_file')}</button>
-    </div>
-  </div>
-{/if}
-{#if summary}
-  <div class="state" role="status">
-    <Icon name="info" size={20} />
-    <span>{summaryText(summary)}</span>
-  </div>
-  {#if available.length}
-    <fieldset class="parts">
-      <legend>{t('data.transfer_panel.import_parts')}</legend>
-      {#each available as p (p.id)}
-        <label class="check"><input type="checkbox" bind:checked={importParts[p.id]} /><span>{p.label}</span></label>
-      {/each}
-      {#if needsTrust}
-        <p class="form-note">
-          {t('data.transfer_panel.trust_warning')}
-        </p>
-      {/if}
-    </fieldset>
-  {:else}
-    <p class="form-note">{t('data.transfer_panel.only_structure')}</p>
-  {/if}
-  {#if existingCount}
-    <fieldset class="parts">
-      <legend>{t('data.transfer_panel.existing', { n: existingCount })}</legend>
-      <label class="check"><input type="radio" name="tr-existing" value="skip" bind:group={existing} /><span>{t('data.transfer_panel.existing_skip')}</span></label>
-      <label class="check">
-        <input type="radio" name="tr-existing" value="update" bind:group={existing} />
-        <span>{t('data.transfer_panel.existing_update')}</span>
-      </label>
-    </fieldset>
-  {/if}
-  <div class="actions">
-    <button type="button" class="btn primary" disabled={importing} onclick={doImport}><Icon name="download" /> {t('data.transfer_panel.import_button')}</button>
-  </div>
-{/if}
-{#if importDone}<div class="result" role="status"><Icon name="check-circle" size={14} /> <span>{importDone}</span></div>{/if}
 {#if importError}<div class="error" role="alert"><Icon name="alert" size={14} /> <span>{importError}</span></div>{/if}
+{#if importFile}
+  <ImportDialog name={importFile.name} data={importFile.data} format={importFile.format} onclose={() => (importFile = null)} />
+{/if}
 
 <style>
   .note { font-size: 12px; margin: 0 0 16px; }
   .section-title.first { margin-top: 0; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .row { display: flex; gap: 8px; align-items: center; }
-  .row input { flex: 1; min-width: 0; }
-  .file { font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
   .parts { border: 1px solid var(--border); border-radius: var(--radius-control); margin: 0 0 14px; padding: 10px 12px 0; min-width: 0; }
   .parts legend { font-size: 12px; color: var(--text-muted); padding: 0 4px; }
   .parts .check { margin-bottom: 10px; }
   .state { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 12px; margin-bottom: 14px; font-size: 13px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; }
-  .csv-check { margin-bottom: 14px; }
   .result, .error { margin-top: 12px; font-size: 13px; display: flex; gap: 6px; align-items: flex-start; overflow-wrap: anywhere; }
   .result :global(svg), .error :global(svg) { flex: none; margin-top: 2px; }
   @media (max-width: 700px) { .two { grid-template-columns: 1fr; } }
