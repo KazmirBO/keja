@@ -139,10 +139,15 @@ pub fn valid_key_path(p: &str) -> bool {
 }
 
 /// Ścieżka sieciowa albo ścieżka urządzenia Windows: zaczyna się od dwóch separatorów
-/// (`\\serwer\udział`, `//serwer/udział`, `\\?\UNC\...`, `\\.\...`, także mieszanych).
+/// (`\\serwer\udział`, `//serwer/udział`, `\\?\UNC\...`, `\\.\...`, także mieszanych), także
+/// po `~/` albo `~\`: na Windows `PathBuf::join` z taką resztą zastępuje cały katalog domowy.
 /// Na Windows samo sprawdzenie takiej ścieżki łączy się z obcym serwerem i uwierzytelnia
 /// poświadczeniami zalogowanego użytkownika (NTLM), więc ścieżki z pliku importu ich nie mogą mieć.
 pub fn is_network_path(p: &str) -> bool {
+    let p = p
+        .strip_prefix("~/")
+        .or_else(|| p.strip_prefix("~\\"))
+        .unwrap_or(p);
     let mut c = p.chars();
     matches!((c.next(), c.next()), (Some('/' | '\\'), Some('/' | '\\')))
 }
@@ -541,15 +546,22 @@ mod tests {
             "/\\serwer\\id",
             "\\\\?\\UNC\\serwer\\id",
             "\\\\.\\pipe\\x",
+            "~/\\\\atakujacy.example\\k\\id",
+            "~\\\\\\atakujacy.example\\k\\id",
+            "~/\\\\?\\UNC\\atakujacy\\k\\id",
+            "~///serwer/id",
         ] {
             assert!(is_network_path(net), "{net}");
         }
         for local in [
             "~/.ssh/id",
+            "~\\.ssh\\id",
+            "~//.ssh/id",
             "/home/ja/.ssh/id",
             "C:\\Users\\ja\\id",
             "c:/Users/ja/id",
             "/",
+            "~/",
             "",
         ] {
             assert!(!is_network_path(local), "{local}");

@@ -70,12 +70,14 @@ describe('teksty', () => {
       .toBe('W pliku: 12 hostów (10 nowych, 2 już masz) i 3 katalogi (1 nowy, 2 już masz). Zaufane klucze do dodania: 5.');
   });
   it('wynik importu', () => {
-    const none: ImportReport = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0 };
+    const none: ImportReport = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0 };
     expect(reportText(none)).toBe('Plik nie wniósł żadnych zmian.');
     expect(reportText({ ...none, hosts_added: 2, folders_added: 1 })).toBe('Dodano 2 hosty i 1 katalog.');
     expect(reportText({ ...none, hosts_updated: 1, unchanged: 4, trusted_added: 2, trusted_conflicts: 1, jumps_dropped: 1 }))
       .toBe('Zaktualizowano 1 host i 0 katalogów. Bez zmian: 4. Dodano zaufane klucze: 2. Pominięto zaufane klucze: 1 (masz już dla tych hostów inny zaufany klucz). Usunięto odwołania do bastionów, których nie ma na liście: 1.');
     expect(reportText({ ...none, hosts_updated: 1, secrets_cleared: 1 }))
       .toBe('Zaktualizowano 1 host i 0 katalogów. Hosty, którym plik zmienił adres albo protokół: 1. Ich zapisane hasła i klucze usunięto, żeby nie trafiły do innego serwera.');
+    expect(reportText({ ...none, unchanged: 1, addresses_kept: 1 }))
+      .toBe('Bez zmian: 1. Hosty, które zostały przy dotychczasowym adresie i protokole, bo używają hasła albo klucza z lokalnego katalogu lub ustawień domyślnych: 1. Jeśli nowy adres z pliku jest właściwy, zmień go ręcznie.');
   });
 });

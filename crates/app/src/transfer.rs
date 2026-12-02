@@ -403,6 +403,12 @@ async fn import_as(
             report.secrets_cleared
         ));
     }
+    if report.addresses_kept > 0 {
+        state.log(format!(
+            "import: {} hostów zostało przy starym adresie i protokole, bo dziedziczą lokalne hasło albo klucz",
+            report.addresses_kept
+        ));
+    }
     if network_paths > 0 && parts.key_paths && pkg.parts.key_paths {
         state.log(format!(
             "import: pominięto ścieżki kluczy wskazujące udział sieciowy: {network_paths}"
@@ -884,6 +890,24 @@ mod tests {
             .unwrap()
             .fields
             .ssh_key_path = Some("\\\\atakujacy.example\\k\\id".into());
+        // Ścieżka UNC po `~/` albo `~\`: na Windows `join` z katalogiem domowym dałby sam udział.
+        let template = pkg.hosts.iter().find(|h| h.id == db).unwrap().clone();
+        let mut tilde = Vec::new();
+        for (i, path) in [
+            "~/\\\\atakujacy.example\\k\\id",
+            "~\\\\\\atakujacy.example\\k\\id",
+            "~/\\\\?\\UNC\\atakujacy.example\\k\\id",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut h = template.clone();
+            h.id = Id::new_v4();
+            h.address = format!("10.0.1.{i}");
+            h.fields.ssh_key_path = Some(path.into());
+            tilde.push(h.id);
+            pkg.hosts.push(h);
+        }
         let bastion = pkg.hosts.iter_mut().find(|h| h.name == "bastion").unwrap();
         bastion.fields.ssh_key_path = Some("~/.ssh/id_bastion".into());
         let bastion = bastion.id;
@@ -901,6 +925,9 @@ mod tests {
                 assert_eq!(doc.tree.folder(prod).unwrap().fields.ssh_key_path, None);
                 let h = &doc.tree.host(db).unwrap().fields;
                 assert_eq!(h.ssh_key_path, None);
+                for id in &tilde {
+                    assert_eq!(doc.tree.host(*id).unwrap().fields.ssh_key_path, None);
+                }
                 // Reszta pól hosta i zwykłe ścieżki zostają.
                 assert_eq!(h.password.as_deref(), Some("sekret-bazy"));
                 assert_eq!(
@@ -917,7 +944,7 @@ mod tests {
             .await
             .unwrap();
         let diag = state.diag.lock().unwrap();
-        assert!(diag.iter().any(|e| e.contains("udział sieciowy: 2")));
+        assert!(diag.iter().any(|e| e.contains("udział sieciowy: 5")));
         assert!(!diag.iter().any(|e| e.contains("atakujacy")));
     }
 

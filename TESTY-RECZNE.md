@@ -170,6 +170,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Windows: komenda PowerShell z README zapisuje listę komputerów z jednostki Active Directory do CSV, który program importuje.
 - [ ] Windows: import pliku `.mrmx` z hostem, którego ścieżka klucza to `\\serwer\udział\id`, przy zaznaczonych ścieżkach kluczy: host nie ma ścieżki klucza, a łączenie z nim nie otwiera połączenia SMB (np. brak wpisu w `net use` ani ruchu na port 445 do tego serwera).
 - [ ] Import z "Zaktualizuj" pliku, w którym zapisany host ma inny adres: wynik importu mówi o usuniętych hasłach i kluczach, a host pyta o hasło przy łączeniu.
+- [ ] To samo dla hosta w katalogu z zapisanym hasłem (hasło tylko na katalogu, import bez haseł z pliku): wynik importu mówi, że host został przy dotychczasowym adresie, a host ma nadal stary adres.
+- [ ] Windows: import pliku z hostem, którego ścieżka klucza to `~/\\serwer\udział\id`: host nie ma ścieżki klucza i łączenie nie otwiera połączenia SMB.
+- [ ] Eksport z zaufanymi kluczami hosta, który ma zapamiętane dwa klucze (np. RSA i Ed25519), i import do pustego pliku: oba klucze są w zaufanych, a pierwsze połączenie nie pyta o klucz.
 
 ## Linki
 
