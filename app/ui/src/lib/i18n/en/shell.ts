@@ -173,6 +173,24 @@ export const shell = {
   'shell.upload.drop': 'Drop files to upload them to {host}',
   'shell.upload.folders_skipped': 'Folders cannot be uploaded yet, skipped: {n}.',
 
+  // Panel plików na serwerze
+  'shell.files.title': 'Files on the server',
+  'shell.files.open': 'Show files on the server',
+  'shell.files.close': 'Close the file panel',
+  'shell.files.locate': "Show the terminal's current folder",
+  'shell.files.hidden_show': 'Show hidden files',
+  'shell.files.hidden_hide': 'Hide hidden files',
+  'shell.files.loading': 'Loading...',
+  'shell.files.empty': 'Empty folder',
+  'shell.files.more': { one: 'and {n} more item', other: 'and {n} more items' },
+  'shell.files.upload_here': 'Upload files here...',
+  'shell.files.refresh': 'Refresh',
+  'shell.files.copy_path': 'Copy path',
+  'shell.files.copied': 'Path copied.',
+  'shell.files.current': "Terminal's current folder",
+  'shell.files.cwd_unknown': "Could not determine the terminal's folder; showing the home folder.",
+  'shell.files.link': 'link',
+
   // Pulpit zdalny
   'shell.rdp.desktop': 'Remote desktop',
   'shell.rdp.grip': 'Drag to move the panel. Double-click to restore the default position.',

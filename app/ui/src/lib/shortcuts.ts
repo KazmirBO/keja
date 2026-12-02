@@ -29,6 +29,8 @@ export const ACTIONS: ActionDef[] = [
   { id: 'move_tab_left', get label() { return t('settings.action.move_tab_left'); }, default: '' },
   { id: 'move_tab_right', get label() { return t('settings.action.move_tab_right'); }, default: '' },
   { id: 'focus_search', get label() { return t('settings.action.focus_search'); }, default: '' },
+  // Działa tylko w aktywnej karcie SSH.
+  { id: 'toggle_files', get label() { return t('settings.action.toggle_files'); }, default: '' },
   ...Array.from({ length: 9 }, (_, i) => ({ id: `tab_${i + 1}`, get label() { return t('settings.action.goto_tab', { n: i + 1 }); }, default: '' })),
 ];
 

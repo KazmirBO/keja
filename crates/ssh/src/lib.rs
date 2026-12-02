@@ -17,6 +17,8 @@ use zeroize::Zeroizing;
 
 mod keys;
 pub use keys::{KeyError, KeyInfo, MAX_KEY_TEXT, SecretKey, import_key, parse_key, read_key_file};
+mod remote;
+pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
 mod sftp;
 pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, valid_file_name};
 

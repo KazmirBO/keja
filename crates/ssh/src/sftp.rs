@@ -71,7 +71,7 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 /// Czytelny opis błędu SFTP (kody stanu po polsku, z komunikatem serwera, gdy go podał).
-fn describe(e: &SftpErr) -> String {
+pub(crate) fn describe(e: &SftpErr) -> String {
     match e {
         SftpErr::Status(s) => {
             let what = match s.status_code {
@@ -97,7 +97,7 @@ fn sftp_err(what: &str, e: SftpErr) -> Error {
     Error::Sftp(format!("{what}: {}", describe(&e)))
 }
 
-fn is_no_such_file(e: &SftpErr) -> bool {
+pub(crate) fn is_no_such_file(e: &SftpErr) -> bool {
     matches!(e, SftpErr::Status(s) if s.status_code == StatusCode::NoSuchFile)
 }
 
@@ -117,7 +117,7 @@ fn temp_name() -> String {
 
 /// Sesja SFTP w kanale połączenia. Kanał zamyka się razem z połączeniem.
 pub struct Sftp {
-    inner: Arc<SftpSession>,
+    pub(crate) inner: Arc<SftpSession>,
 }
 
 impl Session {

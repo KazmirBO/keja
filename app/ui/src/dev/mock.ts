@@ -128,8 +128,13 @@ function nextIndexSender(callbackId: number) {
 }
 
 const sessions = new Map<string, (m: unknown) => void>();
-const remoteDirs = new Set(['/', '/home', '/home/atrapa', '/tmp']);
-const remoteFiles = new Map<string, number>([['/home/atrapa/notatki.txt', 12]]);
+const remoteDirs = new Set(['/', '/home', '/home/atrapa', '/tmp', '/etc', '/etc/ssh', '/var', '/var/log', '/root', '/home/atrapa/projekty', '/home/atrapa/projekty/keja', '/home/atrapa/.config']);
+const remoteFiles = new Map<string, number>([
+  ['/home/atrapa/notatki.txt', 12], ['/home/atrapa/.bashrc', 3771], ['/etc/hostname', 7], ['/etc/ssh/sshd_config', 3254],
+  ['/var/log/syslog', 5_242_880], ['/home/atrapa/projekty/plan.md', 2048], ['/home/atrapa/projekty/keja/README.md', 9000],
+]);
+// Dowiązania: do katalogu i do pliku.
+const remoteLinks = new Map<string, string>([['/home/atrapa/logi', '/var/log'], ['/home/atrapa/host', '/etc/hostname']]);
 const uploads = new Map<string, { path: string; size: number; written: number }>();
 /** Wpisywana linia w sesji SSH atrapy; `exit` kończy sesję jak prawdziwa powłoka. */
 const typed = new Map<string, string>();
@@ -409,6 +414,28 @@ const handlers: Record<string, Handler> = {
     diag.push(`${Math.floor(Date.now() / 1000)} SFTP: atrapa: wysłano plik (${u.size} B)`);
   },
   upload_cancel: ({ upload }) => { uploads.delete(upload); },
+  // Panel plików: `?cwd=none` udaje serwer, który nie zdradza katalogu powłoki.
+  remote_cwd: ({ id }) => {
+    if (!sessions.has(id)) throw 'Sesja już nie istnieje.';
+    return new URLSearchParams(location.search).get('cwd') === 'none' ? null : '/home/atrapa/projekty';
+  },
+  remote_list: async ({ id, path }) => {
+    if (!sessions.has(id)) throw 'Sesja już nie istnieje.';
+    if (new URLSearchParams(location.search).get('sftp') === 'none') throw 'Serwer nie udostępnia SFTP (brak podsystemu sftp)';
+    await new Promise((r) => setTimeout(r, 80));
+    const p = String(path).replace(/^~(?=\/|$)/, '/home/atrapa').replace(/(.)\/+$/, '$1');
+    const real = remoteLinks.get(p) ?? p;
+    if (real === '/root') throw 'SFTP: odczyt katalogu: brak uprawnień';
+    if (!remoteDirs.has(real)) throw `Katalog docelowy ${p} nie istnieje albo nie jest katalogiem`;
+    const prefix = real === '/' ? '/' : `${real}/`;
+    const direct = (q: string) => q.startsWith(prefix) && q !== real && !q.slice(prefix.length).includes('/');
+    const entries = [
+      ...[...remoteDirs].filter(direct).map((q) => ({ name: q.slice(prefix.length), kind: 'dir', size: null })),
+      ...[...remoteFiles].filter(([q]) => direct(q)).map(([q, size]) => ({ name: q.slice(prefix.length), kind: 'file', size })),
+      ...[...remoteLinks].filter(([q]) => direct(q)).map(([q, to]) => ({ name: q.slice(prefix.length), kind: remoteDirs.has(to) ? 'link_dir' : 'link', size: null })),
+    ];
+    return { path: real, entries, more: real === '/var/log' ? 1234 : 0 };
+  },
   sync_status: () => syncView(),
   sync_set_folder: ({ folder }) => { syncFolder = folder; syncStatus = 'brak_pliku'; return syncView(); },
   sync_run: ({ keep }) => {

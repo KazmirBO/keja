@@ -75,6 +75,10 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Wysyłanie plików: duży plik (np. 1 GiB) idzie z rozsądną szybkością, pasek postępu się przesuwa, terminal w tym czasie odpowiada, a przerwanie nie zostawia na serwerze pliku `.keja-*.part`.
 - [ ] Wysyłanie plików przez bastion i do serwera bez SFTP (czytelny komunikat zamiast wysyłki).
 - [ ] Upuszczenie pliku na rozłączoną kartę albo poza terminal nie otwiera pliku w oknie programu zamiast interfejsu.
+- [ ] Panel plików: przycisk w rogu terminala i "Pliki na serwerze" w menu karty otwierają panel, terminal się zwęża i serwer dostaje nowy rozmiar (`stty size`); zamknięcie przywraca szerokość.
+- [ ] Panel plików: po `cd` w terminalu przycisk "Pokaż bieżący katalog terminala" rozwija drzewo do nowego katalogu; tak samo w podpowłoce, po `sudo -i` (katalog powłoki użytkownika) i w powłoce fish albo zsh. Serwer z innym systemem niż Linux pokazuje katalog domowy z powiadomieniem.
+- [ ] Panel plików: katalog bez uprawnień pokazuje błąd w drzewie, dowiązanie do katalogu się rozwija, duży katalog (np. `/usr/bin`) wczytuje się w rozsądnym czasie.
+- [ ] Panel plików: upuszczenie plików z menedżera plików na katalog w drzewie wysyła je tam (Linux i Windows), a katalog odświeża się po wysyłce.
 
 ## RDP
 
