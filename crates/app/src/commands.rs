@@ -338,10 +338,11 @@ pub async fn change_password(
     if keyed && !tokio::task::block_in_place(|| u.vault.check_password(&old)).map_err(vault_err)? {
         return Err(vault_err(vault::Error::Decrypt));
     }
-    let pre = state.sync_pre();
+    let pre = state.sync_pre().await;
     // Argon2 (ok. 64 MiB) liczy się długo: `block_in_place` nie zatrzymuje innych zadań tokio.
     tokio::task::block_in_place(|| u.vault.change_password(&new, &u.doc)).map_err(vault_err)?;
-    state.sync_post(pre);
+    drop(guard);
+    state.sync_post(pre).await;
     state.log("zmieniono hasło główne");
     Ok(())
 }

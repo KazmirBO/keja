@@ -7,7 +7,8 @@ use model::{Document, Id};
 use serde::Serialize;
 use tauri::State;
 
-use crate::state::AppState;
+use crate::config::MAX_BACKUPS;
+use crate::state::{AppState, FOLDER_TIMEOUT};
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -40,7 +41,20 @@ fn status_name(s: sync::Status) -> &'static str {
     }
 }
 
-fn sync_view(state: &AppState) -> SyncView {
+/// Zeruje znacznik trwającego sprawdzania, gdy operacja się skończy (także paniką).
+struct CheckDone(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CheckDone {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Stan synchronizacji do pokazania. Odczyt folderu biegnie poza środowiskiem async i z limitem
+/// czasu (`AppState::folder_io`); gdy poprzednie sprawdzenie jeszcze trwa (folder nie odpowiada),
+/// nie zaczyna kolejnego, tylko zgłasza błąd.
+async fn sync_view(state: &AppState) -> SyncView {
+    use std::sync::atomic::Ordering;
     let (folder, base) = {
         let c = state.config.lock().expect("config");
         (c.sync_folder.clone(), c.sync_base.clone())
@@ -52,9 +66,22 @@ fn sync_view(state: &AppState) -> SyncView {
             error: None,
         };
     };
-    let (status, error) = match sync::status(&state.path, &folder, base.as_deref()) {
+    let res = if state.sync_checking.swap(true, Ordering::SeqCst) {
+        Err("Folder synchronizacji nie odpowiada.".to_string())
+    } else {
+        let done = CheckDone(state.sync_checking.clone());
+        let (path, dir) = (state.path.clone(), folder.clone());
+        state
+            .folder_io(FOLDER_TIMEOUT, move || {
+                let _done = done;
+                sync::status(&path, &dir, base.as_deref())
+            })
+            .await
+            .and_then(|r| r.map_err(err))
+    };
+    let (status, error) = match res {
         Ok(s) => (Some(status_name(s)), None),
-        Err(e) => (None, Some(e.to_string())),
+        Err(e) => (None, Some(e)),
     };
     SyncView {
         folder: Some(folder.display().to_string()),
@@ -65,7 +92,7 @@ fn sync_view(state: &AppState) -> SyncView {
 
 #[tauri::command]
 pub async fn sync_status(state: State<'_, AppState>) -> Result<SyncView, String> {
-    Ok(sync_view(&state))
+    Ok(sync_view(&state).await)
 }
 
 #[tauri::command]
@@ -77,19 +104,27 @@ pub async fn sync_set_folder(
         .map(|f| f.trim().to_owned())
         .filter(|f| !f.is_empty())
         .map(PathBuf::from);
-    if let Some(f) = &folder
-        && !f.is_dir()
-    {
-        return Err(format!("Folder nie istnieje: {}", f.display()));
+    if let Some(f) = &folder {
+        // Ścieżka względna zależałaby od katalogu, z którego uruchomiono program.
+        if !f.is_absolute() {
+            return Err("Ścieżka folderu musi być bezwzględna.".into());
+        }
+        let dir = f.clone();
+        if !state
+            .folder_io(FOLDER_TIMEOUT, move || dir.is_dir())
+            .await?
+        {
+            return Err(format!("Folder nie istnieje: {}", f.display()));
+        }
     }
     {
         let mut c = state.config.lock().expect("config");
         c.sync_folder = folder;
         c.sync_base = None;
     }
-    state.save_config();
+    state.save_config()?;
     state.log("synchronizacja: zmieniono folder");
-    Ok(sync_view(&state))
+    Ok(sync_view(&state).await)
 }
 
 /// Wynik `sync_pull_locked`.
@@ -108,44 +143,71 @@ fn pulls(st: sync::Status, keep: Option<sync::Keep>) -> bool {
 }
 
 /// Właściwa synchronizacja na `AppState`, bez `AppHandle` (dzięki temu da się ją testować).
-/// Zdalny plik, który nie jest poprawnym plikiem MRMV, nie jest pobierany (błąd, lokalny plik
-/// i konfiguracja bez zmian); poprawny plik z innym hasłem jest legalny. Po pobraniu klucz
-/// znika z pamięci pod tą samą blokadą dokumentu, co operacja na pliku (współbieżny `mutate`
-/// nie nadpisze pobranego pliku starym dokumentem), potem anulowane są pytania o zaufanie.
-/// Zamknięcie sesji i zdarzenie `vault-locked` robi wywołujący przez `lock_all`.
+/// Zdalny plik jest czytany raz, poza blokadą dokumentu i z limitem czasu, a stan, kontrola
+/// i pobranie używają tych samych bajtów (plik zmieniany w trakcie nie podmieni sprawdzonej
+/// wersji). Zdalny plik, który nie jest poprawnym plikiem MRMV, nie jest pobierany (błąd, lokalny
+/// plik i konfiguracja bez zmian); poprawny plik z innym hasłem jest legalny. Po pobraniu klucz
+/// znika z pamięci pod tą samą blokadą dokumentu, co zapis pliku (współbieżny `mutate` nie
+/// nadpisze pobranego pliku starym dokumentem), potem anulowane są pytania o zaufanie. Wysyłka
+/// do folderu biegnie już bez blokady dokumentu. Zamknięcie sesji i zdarzenie `vault-locked`
+/// robi wywołujący przez `lock_all`.
 async fn sync_pull_locked(
     state: &AppState,
     folder: &std::path::Path,
     base: Option<&str>,
     keep: Option<sync::Keep>,
 ) -> Result<SyncOutcome, String> {
-    // Blokada dokumentu na czas operacji na pliku, żeby zapis z interfejsu się nie wtrącił.
+    let dir = folder.to_owned();
+    let remote = state
+        .folder_io(FOLDER_TIMEOUT, move || sync::read_remote(&dir))
+        .await?
+        .map_err(err)?;
+    let remote_hash = remote.as_deref().map(sync::hash_bytes);
+    // Blokada dokumentu na czas odczytu i podmiany lokalnego pliku, żeby zapis z interfejsu
+    // się nie wtrącił. Lokalny plik leży w katalogu danych, nie w folderze synchronizacji.
     let mut guard = state.inner.lock().await;
-    let planned = sync::status(&state.path, folder, base).map_err(err)?;
-    if pulls(planned, keep) {
-        let remote = sync::remote_path(folder);
-        // Kontrola strukturalna, a gdy plik ma ten sam klucz co odblokowany sejf (ta sama sól
-        // i parametry KDF), także pełne uwierzytelnienie: plik obcięty w szyfrogramie odpada.
-        let checked = vault::validate_file(&remote).and_then(|()| match guard.as_ref() {
-            Some(u) => u.vault.verify_file(&remote).map(|_| ()),
-            None => Ok(()),
-        });
-        if let Err(e) = checked {
-            state.log(format!("synchronizacja: odmowa pobrania, zdalny plik: {e}"));
-            return Err(format!(
-                "Zdalny plik nie wygląda na poprawny plik z hostami ({e}). Nie pobrano go, lokalny plik zostaje bez zmian."
-            ));
+    let local = sync::read_capped(&state.path).map_err(err)?;
+    let local_hash = local.as_deref().map(sync::hash_bytes);
+    let status = sync::classify(local_hash.as_deref(), remote_hash.as_deref(), base);
+    let (new_base, pulled) = match (status, keep) {
+        (sync::Status::InSync, _) => (local_hash, false),
+        (sync::Status::Conflict, None) => {
+            return Err("Konflikt: wybierz, którą wersję zachować.".to_string());
         }
-    }
-    let (status, new_base) = sync::sync(&state.path, folder, base, keep).map_err(|e| match e {
-        sync::Error::Conflict => "Konflikt: wybierz, którą wersję zachować.".to_string(),
-        other => other.to_string(),
-    })?;
-    let pulled = pulls(status, keep);
-    if pulled {
-        *guard = None;
-    }
-    drop(guard);
+        (st, k) if pulls(st, k) => {
+            let data = remote
+                .as_deref()
+                .ok_or_else(|| sync::Error::RemoteMissing.to_string())?;
+            // Kontrola strukturalna, a gdy plik ma ten sam klucz co odblokowany sejf (ta sama sól
+            // i parametry KDF), także pełne uwierzytelnienie: plik obcięty w szyfrogramie odpada.
+            let checked = vault::validate_bytes(data).and_then(|()| match guard.as_ref() {
+                Some(u) => u.vault.verify_bytes(data).map(|_| ()),
+                None => Ok(()),
+            });
+            if let Err(e) = checked {
+                state.log(format!("synchronizacja: odmowa pobrania, zdalny plik: {e}"));
+                return Err(format!(
+                    "Zdalny plik nie wygląda na poprawny plik z hostami ({e}). Nie pobrano go, lokalny plik zostaje bez zmian."
+                ));
+            }
+            let hash = sync::pull_bytes(&state.path, local.as_deref(), data, base).map_err(err)?;
+            *guard = None;
+            (Some(hash), true)
+        }
+        _ => {
+            let data = local.ok_or_else(|| sync::Error::LocalMissing.to_string())?;
+            drop(guard);
+            let dir = folder.to_owned();
+            let base = base.map(str::to_owned);
+            let hash = state
+                .folder_io(FOLDER_TIMEOUT, move || {
+                    sync::push_bytes(&data, &dir, base.as_deref(), remote_hash.as_deref())
+                })
+                .await?
+                .map_err(err)?;
+            (Some(hash), false)
+        }
+    };
     if pulled {
         state.cancel_trust();
         state.log(
@@ -196,7 +258,8 @@ pub async fn sync_run(
         same
     };
     if same_folder {
-        state.save_config();
+        // Błąd zapisu jest już w dzienniku; utracona baza daje najwyżej ostrożny konflikt.
+        let _ = state.save_config();
     } else {
         state.log("synchronizacja: folder zmieniono w trakcie, bazy nie zapisano");
     }
@@ -210,7 +273,7 @@ pub async fn sync_run(
         }
     ));
     Ok(SyncRun {
-        view: sync_view(&state),
+        view: sync_view(&state).await,
         locked: out.pulled,
     })
 }
@@ -228,18 +291,24 @@ pub struct SyncDiff {
 /// Wynik nazywa różnice bez wartości pól, więc hasła i klucze nie trafiają do interfejsu;
 /// komunikaty błędów nie przytaczają treści pliku.
 async fn sync_diff_for(state: &AppState, folder: &std::path::Path) -> Result<SyncDiff, String> {
-    let remote = sync::remote_path(folder);
+    if state.inner.lock().await.is_none() {
+        return Err("Plik z hostami jest zablokowany".into());
+    }
+    // Odczyt folderu poza blokadą dokumentu i z limitem czasu.
+    let dir = folder.to_owned();
+    let remote = state
+        .folder_io(FOLDER_TIMEOUT, move || sync::read_remote(&dir))
+        .await?
+        .map_err(err)?
+        .ok_or("W folderze synchronizacji nie ma jeszcze pliku z hostami.")?;
     // Blokada dokumentu na czas porównania, żeby porównywać spójną wersję lokalną.
     let guard = state.inner.lock().await;
     let u = guard.as_ref().ok_or("Plik z hostami jest zablokowany")?;
-    if !remote.is_file() {
-        return Err("W folderze synchronizacji nie ma jeszcze pliku z hostami.".into());
-    }
-    vault::validate_file(&remote)
+    vault::validate_bytes(&remote)
         .map_err(|e| format!("Plik w folderze nie wygląda na poprawny plik z hostami ({e})."))?;
     let other = u
         .vault
-        .read_file::<Document>(&remote)
+        .read_bytes::<Document>(&remote)
         .map_err(|e| match e {
             vault::Error::Decrypt => {
                 "Plik w folderze jest uszkodzony: nie przechodzi uwierzytelnienia.".to_string()
@@ -287,7 +356,7 @@ pub struct BackupInfo {
 #[tauri::command]
 pub async fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>, String> {
     let mut out = Vec::new();
-    for n in 1..=20 {
+    for n in 1..=MAX_BACKUPS {
         let p = vault::backup_file(&state.path, n);
         let Ok(meta) = std::fs::metadata(&p) else {
             continue;
@@ -357,7 +426,7 @@ pub async fn restore_backup(
 
 /// Przywraca kopię nr `n`; wspólna część komendy i testów.
 pub(crate) async fn restore_in(state: &AppState, n: usize, password: String) -> Result<(), String> {
-    if !(1..=20).contains(&n) {
+    if !(1..=MAX_BACKUPS).contains(&n) {
         return Err("Nieprawidłowy numer kopii.".into());
     }
     let doc = read_backup(state, n, password).await?;
@@ -444,11 +513,14 @@ fn local_config(state: &AppState) -> LocalConfig {
 /// kopii o numerach powyżej nowego limitu (do 20).
 #[tauri::command]
 pub async fn set_backup_count(state: State<'_, AppState>, count: usize) -> Result<(), String> {
-    if !(1..=20).contains(&count) {
-        return Err("Liczba kopii zapasowych musi być liczbą od 1 do 20.".into());
+    if !(1..=MAX_BACKUPS).contains(&count) {
+        return Err(format!(
+            "Liczba kopii zapasowych musi być liczbą od 1 do {MAX_BACKUPS}."
+        ));
     }
     state.config.lock().expect("config").backup_count = count;
-    state.save_config();
+    // Bez zapisu w config.json nie usuwamy kopii: po ponownym uruchomieniu wróciłby stary limit.
+    state.save_config()?;
     if let Some(u) = state.inner.lock().await.as_mut() {
         u.vault.set_backup_count(count);
     }
@@ -457,9 +529,9 @@ pub async fn set_backup_count(state: State<'_, AppState>, count: usize) -> Resul
     Ok(())
 }
 
-/// Usuwa `.bak{n}` dla n w (count+1)..=20; zwraca liczbę usuniętych.
+/// Usuwa `.bak{n}` dla n w (count+1)..=MAX_BACKUPS; zwraca liczbę usuniętych.
 fn prune_backups(path: &std::path::Path, count: usize) -> usize {
-    ((count + 1)..=20)
+    ((count + 1)..=MAX_BACKUPS)
         .filter(|&n| std::fs::remove_file(vault::backup_file(path, n)).is_ok())
         .count()
 }
@@ -467,16 +539,14 @@ fn prune_backups(path: &std::path::Path, count: usize) -> usize {
 #[tauri::command]
 pub async fn set_log_sessions(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     state.config.lock().expect("config").log_sessions = enabled;
-    state.save_config();
-    Ok(())
+    state.save_config()
 }
 
 /// Włącza albo wyłącza sprawdzanie nowej wersji przy starcie (pytanie do GitHuba wysyła interfejs).
 #[tauri::command]
 pub async fn set_check_updates(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     state.config.lock().expect("config").check_updates = enabled;
-    state.save_config();
-    Ok(())
+    state.save_config()
 }
 
 /// Włącza albo wyłącza informowanie o wydaniach wstępnych (rc) przy wersji stabilnej.
@@ -486,8 +556,7 @@ pub async fn set_prerelease_updates(
     enabled: bool,
 ) -> Result<(), String> {
     state.config.lock().expect("config").prerelease_updates = enabled;
-    state.save_config();
-    Ok(())
+    state.save_config()
 }
 
 /// Zapisuje język interfejsu dla tej maszyny. Dotyczy tylko stałych tekstów interfejsu:
@@ -499,8 +568,7 @@ pub async fn set_language(state: State<'_, AppState>, language: String) -> Resul
         return Err("Nieznany język interfejsu.".into());
     }
     state.config.lock().expect("config").language = language;
-    state.save_config();
-    Ok(())
+    state.save_config()
 }
 
 /// Strona wydań programu. Stała: komenda otwierająca przeglądarkę nie przyjmuje adresu z interfejsu.
@@ -545,7 +613,8 @@ pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub async fn set_rdp_clipboard(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     state.config.lock().expect("config").rdp_clipboard = enabled;
-    state.save_config();
+    // Wyłączenie działa od razu także wtedy, gdy nie udało się go zapisać na później.
+    let saved = state.save_config();
     if !enabled {
         crate::rdp_sessions::clipboard_disabled(&state);
     }
@@ -554,7 +623,7 @@ pub async fn set_rdp_clipboard(state: State<'_, AppState>, enabled: bool) -> Res
     } else {
         "schowek RDP wyłączony"
     });
-    Ok(())
+    saved
 }
 
 // ---------- linki ----------
@@ -914,5 +983,46 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!sync::pre_pull_copy(&path).exists());
         assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
+    }
+
+    #[tokio::test]
+    async fn local_change_is_pushed_without_locking() {
+        let (path, remote) = dirs("push");
+        let (state, _rx) = unlocked(path.clone()).await;
+        let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
+        state
+            .mutate(|d| d.tree.add_folder("Nowy", None).map(|_| ()).map_err(err))
+            .await
+            .unwrap();
+        let out = sync_pull_locked(&state, &remote, base.as_deref(), None)
+            .await
+            .unwrap();
+        assert_eq!(out.status, sync::Status::LocalChanged);
+        assert!(!out.pulled);
+        assert_eq!(out.new_base, sync::file_hash(&path).unwrap());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            std::fs::read(sync::remote_path(&remote)).unwrap()
+        );
+        assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
+    }
+
+    #[tokio::test]
+    async fn oversized_remote_is_refused_and_local_file_is_untouched() {
+        let (path, remote) = dirs("toolarge");
+        let (state, _rx) = unlocked(path.clone()).await;
+        let before = std::fs::read(&path).unwrap();
+        let f = std::fs::File::create(sync::remote_path(&remote)).unwrap();
+        f.set_len(sync::MAX_FILE + 1).unwrap();
+        drop(f);
+        let err = sync_pull_locked(&state, &remote, None, Some(sync::Keep::Remote))
+            .await
+            .err()
+            .expect("odmowa");
+        assert!(err.contains("za duży"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(state.inner.lock().await.is_some());
+        let e = sync_diff_for(&state, &remote).await.err().unwrap();
+        assert!(e.contains("za duży"), "{e}");
     }
 }

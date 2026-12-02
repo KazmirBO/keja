@@ -36,6 +36,12 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 - Schowek RDP: pliki ze zdalnego schowka leżą w katalogu dostępnym tylko dla właściciela (Linux: 0700, pliki 0600).
 - Schowek RDP: ogłoszenie skopiowanego katalogu z wieloma plikami (np. na wolnym udziale sieciowym) nie wstrzymuje już obrazu i wejścia sesji.
 - RDP (Windows): wyłączenie przechwytywania klawiszy z zewnątrz (kliknięcie poza pulpitem, okno modalne, inna karta, Win+L) zwalnia w zdalnej sesji klawisze, które zostały w niej wciśnięte, np. Win po zablokowaniu komputera.
+- Synchronizacja: folder, który przestał odpowiadać (np. udział NFS, sshfs albo SMB po utracie sieci), nie zawiesza już programu: zapis hosta czeka na niego najwyżej kilka sekund i zapisuje plik bez wysyłki, blokada pliku (także automatyczna) i zamknięcie programu działają, a okno synchronizacji pokazuje "Folder synchronizacji nie odpowiada".
+- Synchronizacja: plik w folderze większy niż 64 MiB (obcy albo uszkodzony) jest odrzucany przed odczytem zamiast zajmować całą pamięć przy każdym sprawdzeniu stanu.
+- Synchronizacja: pobranie zapisuje dokładnie tę wersję pliku z folderu, którą sprawdził program; plik zmieniany w tej samej chwili przez inną maszynę nie podmieni jej już wersją obciętą. Wysyłka nie nadpisuje pliku, który zmienił się w folderze po decyzji, tylko prosi o ponowienie.
+- Synchronizacja: folder trzeba podać jako ścieżkę bezwzględną. Ścieżka względna wskazywała inny folder zależnie od tego, skąd uruchomiono program; taka ścieżka w `config.json` jest pomijana z wpisem w dzienniku diagnostycznym.
+- Ustawienia: liczba kopii zapasowych spoza zakresu 1-20 wpisana ręcznie w `config.json` jest przycinana przy uruchomieniu (wcześniej np. bardzo duża liczba zawieszała każdy zapis).
+- Ustawienia: błąd zapisu `config.json` (np. pełny dysk) jest zgłaszany przy zmianie ustawień tej maszyny (folder synchronizacji, język, kopie zapasowe, dziennik sesji, schowek RDP, sprawdzanie wersji) zamiast cichego sukcesu, po którym zmiana znikała przy ponownym uruchomieniu.
 
 ## 0.1.2-rc7 - 2026-12-02
 

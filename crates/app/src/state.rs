@@ -31,6 +31,25 @@ pub struct TrustAnswer {
 
 const DIAG_LIMIT: usize = 500;
 
+/// Limit czasu operacji na folderze synchronizacji. Folder bywa udziałem sieciowym (NFS, sshfs,
+/// SMB), który po utracie sieci potrafi zawiesić odczyt na zawsze; operacja biegnie wtedy dalej
+/// w wątku blokującym, ale komenda wraca z błędem i nie trzyma niczego, na co czeka blokada pliku.
+/// W testach limity są krótsze, żeby test zawieszonego folderu nie trwał kilkunastu sekund.
+#[cfg(not(test))]
+pub const FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+pub const FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Krótszy limit dla sprawdzenia przed zapisem (`sync_pre`): to jedyna operacja na folderze
+/// wykonywana pod blokadą dokumentu, więc tyle najdłużej czeka na nią blokada pliku.
+#[cfg(not(test))]
+const PRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const PRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Folder i wspólny skrót obu stron sprzed zapisu (wynik `sync_pre`).
+pub type SyncPre = Option<(PathBuf, String)>;
+
 /// Bieżący czas w sekundach epoki UNIX (0, gdy zegar jest przed epoką).
 pub(crate) fn unix_secs() -> u64 {
     std::time::SystemTime::now()
@@ -86,6 +105,12 @@ pub struct AppState {
     pub quit_pending: AtomicBool,
     /// Chwila ostatniej aktywności użytkownika (automatyczna blokada).
     pub activity: Mutex<crate::idle::Activity>,
+    /// Jedna operacja na folderze synchronizacji naraz (`folder_io`). Trzymana w wątku blokującym,
+    /// nigdy w zadaniu async, więc zawieszony folder nie blokuje środowiska tokio.
+    pub sync_io: Arc<Mutex<()>>,
+    /// Sprawdzanie stanu folderu (`sync_status`) jeszcze trwa: kolejne wywołanie co 30 s nie dokłada
+    /// następnego wątku czekającego na zawieszony folder.
+    pub sync_checking: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -119,6 +144,8 @@ impl AppState {
             locks: AtomicU64::new(0),
             quit_pending: AtomicBool::new(false),
             activity: Mutex::new(crate::idle::Activity::now()),
+            sync_io: Arc::new(Mutex::new(())),
+            sync_checking: Arc::new(AtomicBool::new(false)),
         };
         if let Some(w) = warning {
             state.log(w);
@@ -146,37 +173,86 @@ impl AppState {
         d.push_back(format!("{secs} {}", msg.as_ref()));
     }
 
-    pub fn save_config(&self) {
+    /// Zapisuje `config.json`. Błąd trafia do dziennika i do wyniku: komenda ustawień zgłasza go
+    /// użytkownikowi, a zapis w tle (baza synchronizacji) tylko go loguje.
+    pub fn save_config(&self) -> Result<(), String> {
         let _serial = self.config_save.lock().expect("config_save");
         let cfg = self.config.lock().expect("config").clone();
-        if let Err(e) = cfg.save(&self.data_dir.join("config.json")) {
+        cfg.save(&self.data_dir.join("config.json")).map_err(|e| {
             self.log(format!("nie udało się zapisać konfiguracji: {e}"));
+            format!("Nie udało się zapisać konfiguracji: {e}")
+        })
+    }
+
+    /// Wykonuje `f` (operację na folderze synchronizacji) w wątku blokującym, po jednej naraz
+    /// (`sync_io`), i czeka na wynik najwyżej `limit`. Po upływie czasu zwraca błąd, a operacja
+    /// kończy się sama, gdy folder odpowie.
+    pub async fn folder_io<T, F>(&self, limit: std::time::Duration, f: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let io = self.sync_io.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let _one = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            f()
+        });
+        match tokio::time::timeout(limit, task).await {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => Err(format!("Błąd operacji na folderze synchronizacji: {e}")),
+            Err(_) => Err("Folder synchronizacji nie odpowiada.".into()),
         }
     }
 
     /// Przed zapisem: czy plik jest zsynchronizowany, więc po zapisie można go wysłać automatycznie.
     /// Zwraca folder i wspólny skrót obu stron. To on jest bazą dla wysyłki po zapisie, a nie
     /// `sync_base` z konfiguracji, które bywa puste albo nieaktualne (ustawienie folderu je zeruje),
-    /// przez co zwykły zapis wyglądałby jak konflikt i wysyłka cicho by ustała.
-    pub fn sync_pre(&self) -> Option<(PathBuf, String)> {
+    /// przez co zwykły zapis wyglądałby jak konflikt i wysyłka cicho by ustała. Wywołujący trzyma
+    /// blokadę dokumentu, więc folder, który nie odpowiada w `PRE_TIMEOUT`, oznacza brak wysyłki.
+    pub async fn sync_pre(&self) -> SyncPre {
         let folder = self.config.lock().expect("config").sync_folder.clone()?;
-        if !folder.is_dir() {
-            return None;
+        let path = self.path.clone();
+        let dir = folder.clone();
+        let res = self
+            .folder_io(PRE_TIMEOUT, move || {
+                if !dir.is_dir() {
+                    return None;
+                }
+                let local = sync::file_hash(&path).ok()??;
+                let remote = sync::file_hash(&sync::remote_path(&dir)).ok()??;
+                (local == remote).then_some(local)
+            })
+            .await;
+        match res {
+            Ok(hash) => hash.map(|h| (folder, h)),
+            Err(e) => {
+                self.log(format!(
+                    "synchronizacja: pominięto automatyczną wysyłkę: {e}"
+                ));
+                None
+            }
         }
-        let local = sync::file_hash(&self.path).ok()??;
-        let remote = sync::file_hash(&sync::remote_path(&folder)).ok()??;
-        (local == remote).then_some((folder, local))
     }
 
     /// Po zapisie: wysyła plik, jeśli przed zapisem był zsynchronizowany. Stan sprawdzamy ponownie,
     /// bo w trakcie zapisu zdalny plik mógł się zmienić (np. Syncthing dostarczył wersję z innej
     /// maszyny); wtedy nie wysyłamy, a użytkownik zobaczy konflikt w oknie synchronizacji.
-    /// Błąd trafia tylko do dziennika.
-    pub fn sync_post(&self, pre: Option<(PathBuf, String)>) {
+    /// Wywołuje się ją po zwolnieniu blokady dokumentu. Błąd trafia tylko do dziennika.
+    pub async fn sync_post(&self, pre: SyncPre) {
         let Some((folder, base)) = pre else { return };
-        match sync::status(&self.path, &folder, Some(&base)) {
-            Ok(sync::Status::LocalChanged) => {}
-            Ok(st) => {
+        let path = self.path.clone();
+        let dir = folder.clone();
+        let res = self
+            .folder_io(FOLDER_TIMEOUT, move || {
+                match sync::status(&path, &dir, Some(&base))? {
+                    sync::Status::LocalChanged => sync::push(&path, &dir, Some(&base)).map(Ok),
+                    st => Ok(Err(st)),
+                }
+            })
+            .await;
+        let hash = match res.and_then(|r| r.map_err(|e| e.to_string())) {
+            Ok(Ok(hash)) => hash,
+            Ok(Err(st)) => {
                 self.log(format!(
                     "synchronizacja: pominięto automatyczną wysyłkę, stan po zapisie: {st:?}"
                 ));
@@ -188,29 +264,21 @@ impl AppState {
                 ));
                 return;
             }
-        }
-        match sync::push(&self.path, &folder, Some(&base)) {
-            Ok(hash) => {
-                let same = {
-                    let mut c = self.config.lock().expect("config");
-                    let same = c.sync_folder.as_deref() == Some(folder.as_path());
-                    if same {
-                        c.sync_base = Some(hash);
-                    }
-                    same
-                };
-                if same {
-                    self.save_config();
-                    self.log("synchronizacja: plik wysłany automatycznie");
-                } else {
-                    self.log(
-                        "synchronizacja: folder zmieniono w trakcie wysyłki, bazy nie zapisano",
-                    );
-                }
+        };
+        let same = {
+            let mut c = self.config.lock().expect("config");
+            let same = c.sync_folder.as_deref() == Some(folder.as_path());
+            if same {
+                c.sync_base = Some(hash);
             }
-            Err(e) => self.log(format!(
-                "synchronizacja: automatyczna wysyłka nie powiodła się: {e}"
-            )),
+            same
+        };
+        if same {
+            // Błąd zapisu jest już w dzienniku; utracona baza daje najwyżej ostrożny konflikt.
+            let _ = self.save_config();
+            self.log("synchronizacja: plik wysłany automatycznie");
+        } else {
+            self.log("synchronizacja: folder zmieniono w trakcie wysyłki, bazy nie zapisano");
         }
     }
 
@@ -228,7 +296,7 @@ impl AppState {
         if next == u.doc {
             return Ok(out);
         }
-        let pre = self.sync_pre();
+        let pre = self.sync_pre().await;
         // Dokument z dodatkowym składnikiem jest zapisywany w wersji 2 formatu, której starszy
         // program nie otworzy (inaczej pominąłby ten wymóg i zgubił go przy zapisie).
         let was_protected = u.vault.protected();
@@ -238,7 +306,9 @@ impl AppState {
             return Err(e.to_string());
         }
         u.doc = next;
-        self.sync_post(pre);
+        // Wysyłka biegnie już bez blokady dokumentu: zawieszony folder nie wstrzymuje blokady pliku.
+        drop(guard);
+        self.sync_post(pre).await;
         Ok(out)
     }
 
@@ -419,12 +489,12 @@ mod tests {
             c.sync_folder = Some(remote.clone());
             c.sync_base = base.clone();
         }
-        let pre = state.sync_pre();
+        let pre = state.sync_pre().await;
         assert!(pre.is_some());
         // Zapis lokalny i jednocześnie nowa wersja z innej maszyny.
         std::fs::write(&state.path, b"lokalny zapis").unwrap();
         std::fs::write(sync::remote_path(&remote), b"z innej maszyny").unwrap();
-        state.sync_post(pre);
+        state.sync_post(pre).await;
         assert_eq!(
             std::fs::read(sync::remote_path(&remote)).unwrap(),
             b"z innej maszyny"
@@ -441,6 +511,58 @@ mod tests {
             })
             .count();
         assert_eq!(konflikty, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hung_sync_folder_does_not_hold_the_document_lock() {
+        let state = unlocked("autosync-hung").await;
+        let remote = state.data_dir.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        let (_, base) = sync::sync(&state.path, &remote, None, None).unwrap();
+        {
+            let mut c = state.config.lock().unwrap();
+            c.sync_folder = Some(remote.clone());
+            c.sync_base = base;
+        }
+        // Zawieszony folder: operacja na nim trzyma `sync_io` i nie wraca.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (held, is_held) = std::sync::mpsc::channel::<()>();
+        let io = state.sync_io.clone();
+        let hang = std::thread::spawn(move || {
+            let _g = io.lock().unwrap();
+            held.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        is_held.recv().unwrap();
+        // Sprawdzenie przed zapisem czeka najwyżej `PRE_TIMEOUT`, a zapis się udaje (bez wysyłki).
+        let started = std::time::Instant::now();
+        state
+            .mutate(|d| {
+                d.tree
+                    .add_folder("A", None)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        assert!(started.elapsed() < PRE_TIMEOUT + std::time::Duration::from_secs(2));
+        assert_eq!(state.read(|d| Ok(d.tree.folders.len())).await.unwrap(), 1);
+        // Wysyłka nie potrzebuje blokady dokumentu i kończy się po `FOLDER_TIMEOUT`, nawet gdy
+        // blokadę trzyma ktoś inny.
+        let doc_lock = state.inner.lock().await;
+        let started = std::time::Instant::now();
+        let hash = sync::file_hash(&state.path).unwrap().unwrap();
+        state.sync_post(Some((remote.clone(), hash))).await;
+        assert!(started.elapsed() < FOLDER_TIMEOUT + std::time::Duration::from_secs(2));
+        drop(doc_lock);
+        let diag = state.diag.lock().unwrap().clone();
+        assert_eq!(
+            diag.iter().filter(|l| l.contains("nie odpowiada")).count(),
+            2,
+            "{diag:?}"
+        );
+        release.send(()).unwrap();
+        hang.join().unwrap();
     }
 
     #[tokio::test]

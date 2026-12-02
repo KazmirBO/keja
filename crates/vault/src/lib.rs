@@ -840,8 +840,12 @@ impl Vault {
     /// błąd; inna sól (zmiana hasła głównego gdzie indziej) daje `OtherKey` bez błędu, bo nie ma
     /// czym sprawdzić. Odszyfrowana treść jest zerowana i nie opuszcza funkcji.
     pub fn verify_file(&self, path: &Path) -> Result<Verified> {
-        let data = fs::read(path)?;
-        let h = parse_header(&data)?;
+        self.verify_bytes(&fs::read(path)?)
+    }
+
+    /// `verify_file` dla treści pliku już przeczytanej do pamięci.
+    pub fn verify_bytes(&self, data: &[u8]) -> Result<Verified> {
+        let h = parse_header(data)?;
         // Inna lista kluczy sprzętowych to inny klucz danych, czyli też inny klucz treści.
         if h.salt != self.salt || h.keys != self.keys {
             return Ok(Verified::OtherKey);
@@ -867,12 +871,16 @@ impl Vault {
     /// `Some(dokument)`, a uszkodzenie albo inne parametry KDF dają błąd, jak w `verify_file`.
     /// Inna sól (hasło główne zmienione gdzie indziej) daje `None`, bo nie ma czym odszyfrować.
     pub fn read_file<T: DeserializeOwned>(&self, path: &Path) -> Result<Option<T>> {
-        let data = fs::read(path)?;
-        let h = parse_header(&data)?;
+        self.read_bytes(&fs::read(path)?)
+    }
+
+    /// `read_file` dla treści pliku już przeczytanej do pamięci.
+    pub fn read_bytes<T: DeserializeOwned>(&self, data: &[u8]) -> Result<Option<T>> {
+        let h = parse_header(data)?;
         if h.salt != self.salt || h.keys != self.keys {
             return Ok(None);
         }
-        decrypt(&self.key, &data, &h).map(Some)
+        decrypt(&self.key, data, &h).map(Some)
     }
 
     /// Czy plik jest zapisywany w wersji 2 formatu.
@@ -972,8 +980,12 @@ impl Vault {
 /// kompletny nagłówek z parametrami KDF w dozwolonych granicach (górnych i dolnych) i szyfrogram co najmniej
 /// długości znacznika uwierzytelnienia. Nie sprawdza, czy hasło pasuje.
 pub fn validate_file(path: &Path) -> Result<()> {
-    let data = fs::read(path)?;
-    parse_header(&data).map(|_| ())
+    validate_bytes(&fs::read(path)?)
+}
+
+/// `validate_file` dla treści pliku już przeczytanej do pamięci.
+pub fn validate_bytes(data: &[u8]) -> Result<()> {
+    parse_header(data).map(|_| ())
 }
 
 /// Odczytany nagłówek pliku.
