@@ -2,6 +2,12 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## Niewydane
+
+### Zmiany
+
+- Podział ekranu sesji: do 4 sesji SSH i RDP widocznych naraz. Panel dzieli się w prawo albo w dół z menu karty (prawy przycisk na karcie: "Podziel w prawo", "Podziel w dół", "Usuń z podziału", "Zakończ podział") albo przeciągnięciem karty na krawędź widoku; upuszczenie karty na środek panelu pokazuje ją w tym panelu. Granice paneli przesuwa się myszą albo strzałkami na uchwycie. Panel z fokusem ma obramowanie, a karty widoczne w panelach mają na pasku numer panelu. Kliknięcie karty spoza układu pokazuje ją w panelu z fokusem, a zamknięcie sesji w panelu oddaje jego miejsce sąsiadowi. Pełny ekran RDP w panelu najpierw powiększa panel na cały widok. Nowe akcje w Ustawieniach (Skróty): podział w prawo i w dół, następny i poprzedni panel, powiększenie panelu i zakończenie podziału, domyślnie bez klawiszy. Układ nie jest zapisywany: znika przy blokadzie pliku. Bez podziału program działa jak dotąd.
+
 ## 0.1.2-rc8 - 2026-12-02
 
 Wydanie wstępne, ósmy kandydat do wersji 0.1.2: pakiety są niepodpisane. Poprawki po audycie stabilności i bezpieczeństwa (wrogi serwer SSH, SFTP i RDP, wklejanie do terminala, synchronizacja, import, plik z hostami), nowsza biblioteka `russh` oraz pakiet deb dla starszych systemów; połączenie ze switchem po zmianie `russh` jeszcze niesprawdzone.
