@@ -2,11 +2,18 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
-## Niewydane
+## 0.1.2-rc4 - 2026-12-02
+
+Wydanie wstępne, czwarty kandydat do wersji 0.1.2: pakiety są niepodpisane. Pobieranie plików i katalogów z serwera SSH; sprawdzone testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
 
 ### Zmiany
 
 - Pobieranie plików i całych katalogów z serwera SSH: "Pobierz..." w menu pliku albo katalogu w panelu plików na serwerze. Okno pokazuje, co zostanie pobrane (liczba plików, rozmiar, pominięte dowiązania), i ścieżkę zapisu, domyślnie w folderze pobranych plików. Nic na dysku nie jest nadpisywane: gdy nazwa jest zajęta, program proponuje wolną, np. `raport (1).pdf`. Postęp i przycisk przerwania widać nad terminalem. Dowiązania symboliczne wewnątrz katalogu są pomijane, a nazwy niedozwolone w Windows są zamieniane na bezpieczne. Limit jednego pobrania to 20000 elementów.
+
+### Pakiety
+
+- `keja_0.1.2-rc4_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc4_amd64.deb` - pakiet dla Debiana i Ubuntu.
 
 ## 0.1.2-rc3 - 2026-12-02
 
