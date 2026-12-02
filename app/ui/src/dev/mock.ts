@@ -135,6 +135,9 @@ const remoteFiles = new Map<string, number>([
 ]);
 // Dowiązania: do katalogu i do pliku.
 const remoteLinks = new Map<string, string>([['/home/atrapa/logi', '/var/log'], ['/home/atrapa/host', '/etc/hostname']]);
+// Pobieranie: przygotowane drzewa i "zajęte" ścieżki lokalne (do sprawdzenia odmowy nadpisania).
+const downloads = new Map<string, { name: string; size: number; files: number; cancelled: boolean; started: boolean }>();
+const localTaken = new Set(['/home/ja/Pobrane/notatki.txt']);
 const uploads = new Map<string, { path: string; size: number; written: number }>();
 /** Wpisywana linia w sesji SSH atrapy; `exit` kończy sesję jak prawdziwa powłoka. */
 const typed = new Map<string, string>();
@@ -418,6 +421,65 @@ const handlers: Record<string, Handler> = {
   remote_cwd: ({ id }) => {
     if (!sessions.has(id)) throw 'Sesja już nie istnieje.';
     return new URLSearchParams(location.search).get('cwd') === 'none' ? null : '/home/atrapa/projekty';
+  },
+  download_prepare: async ({ id, path }) => {
+    if (!sessions.has(id)) throw 'Sesja już nie istnieje.';
+    await new Promise((r) => setTimeout(r, 150));
+    const p = remoteLinks.get(path) ?? String(path);
+    const name = String(path).split('/').pop() || 'katalog-glowny';
+    const unique = (base: string) => {
+      let c = base;
+      for (let n = 1; localTaken.has(c); n++) c = base.replace(/(\.[^./]+)?$/, ` (${n})$1`);
+      return c;
+    };
+    const token = crypto.randomUUID();
+    if (remoteFiles.has(p)) {
+      downloads.set(token, { name, size: remoteFiles.get(p)!, files: 1, cancelled: false, started: false });
+      return { token, name, kind: 'file', files: 1, dirs: 0, size: remoteFiles.get(p), skipped_links: 0, skipped_other: 0, unreadable: 0, default_path: unique(`/home/ja/Pobrane/${name}`) };
+    }
+    if (!remoteDirs.has(p)) throw `SFTP: ${path}: nie ma takiego pliku ani katalogu`;
+    const inside = (q: string) => p === '/' || q.startsWith(`${p}/`);
+    const files = [...remoteFiles].filter(([q]) => inside(q));
+    const size = files.reduce((n, [, s]) => n + s, 0);
+    const dirs = [...remoteDirs].filter((q) => q !== p && inside(q)).length;
+    const links = [...remoteLinks.keys()].filter(inside).length;
+    downloads.set(token, { name, size, files: files.length, cancelled: false, started: false });
+    return { token, name, kind: 'dir', files: files.length, dirs, size, skipped_links: links, skipped_other: 0, unreadable: 0, default_path: unique(`/home/ja/Pobrane/${name}`) };
+  },
+  download_start: ({ token, target, onEvent }) => {
+    const d = downloads.get(token);
+    if (!d) throw 'Pobieranie zostało przerwane.';
+    const path = String(target).trim();
+    if (!path.startsWith('/')) throw 'Ścieżka zapisu musi być pełną ścieżką z nazwą pliku albo katalogu.';
+    if (localTaken.has(path)) throw `${path} już istnieje. Podaj inną nazwę; program niczego nie nadpisuje.`;
+    d.started = true;
+    const send = nextIndexSender(onEvent.id);
+    let step = 0;
+    const steps = 8;
+    const tick = () => {
+      if (d.cancelled) {
+        downloads.delete(token);
+        send({ t: 'done', path, files: Math.floor((d.files * step) / steps), renamed: 0, unreadable: 0, cancelled: true });
+        return;
+      }
+      step++;
+      if (step >= steps) {
+        downloads.delete(token);
+        localTaken.add(path);
+        send({ t: 'done', path, files: d.files, renamed: 0, unreadable: 0, cancelled: false });
+        diag.push(`${Math.floor(Date.now() / 1000)} SFTP: atrapa: ${d.files} plików (${d.size} B), pobrano`);
+        return;
+      }
+      send({ t: 'progress', bytes: Math.floor((d.size * step) / steps), files: Math.floor((d.files * step) / steps) });
+      setTimeout(tick, 150);
+    };
+    setTimeout(tick, 100);
+  },
+  download_cancel: ({ token }) => {
+    const d = downloads.get(token);
+    if (!d) return;
+    d.cancelled = true;
+    if (!d.started) downloads.delete(token);
   },
   remote_list: async ({ id, path }) => {
     if (!sessions.has(id)) throw 'Sesja już nie istnieje.';

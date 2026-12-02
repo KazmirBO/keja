@@ -217,8 +217,9 @@
   .names li { display: flex; gap: 6px; align-items: center; min-width: 0; font-size: 13px; }
   .names li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .question { margin: 0; overflow-wrap: anywhere; }
+  /* Miejsce wyznacza kontener postępu w `Terminal.svelte` (wysyłka i pobieranie jeden nad drugim). */
   .progress {
-    position: absolute; right: 16px; bottom: 16px; width: min(360px, calc(100% - 32px)); z-index: 2;
+    width: min(360px, 100%);
     padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
     background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window);
   }
