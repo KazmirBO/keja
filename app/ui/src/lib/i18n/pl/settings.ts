@@ -151,4 +151,5 @@ export const settings = {
   'settings.scheme.default': 'Domyślny',
   'settings.scheme.gray': 'Skala szarości',
   'settings.scheme.contrast': 'Wysoki kontrast',
+  'settings.scheme.color': 'Kolorowy',
 };
