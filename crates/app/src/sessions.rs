@@ -634,9 +634,10 @@ pub async fn connect_ssh(
     if locked || state.reloads.load(Ordering::SeqCst) != reloads {
         state.ssh_flow.lock().expect("flow").remove(&id);
         let l = state.sessions.lock().expect("sessions").remove(&id);
-        if let Some(l) = l {
-            let _ = l.shell.close().await;
-            l.session.disconnect().await;
+        if let Some(l) = l
+            && let Some(msg) = close_live(l, Vec::new()).await
+        {
+            state.log(msg);
         }
         return Err(interrupted_message(locked).into());
     }
@@ -669,8 +670,20 @@ pub async fn connect_ssh(
         None
     };
     tokio::spawn(async move {
+        let alive = || {
+            app3.state::<AppState>()
+                .sessions
+                .lock()
+                .expect("sessions")
+                .contains_key(&id)
+        };
         let mut events = Batcher::new(rx);
         while let Some(ev) = events.next().await {
+            // Sesja wyjęta z mapy (zamknięcie karty, blokada pliku) nie wysyła już niczego do
+            // interfejsu, także gdy jej zamykanie czeka jeszcze na sieć.
+            if !alive() {
+                break;
+            }
             let mut counted = false;
             let body = match ev {
                 ShellEvent::Data(d) => {
@@ -699,17 +712,8 @@ pub async fn connect_ssh(
             // Po przekroczeniu okna przestajemy odbierać zdarzenia z crate'a `ssh`: jego kolejka
             // się zapełnia i czytnik kanału staje, a z nim odbiór z sieci. Koniec sesji (zamknięcie
             // karty, blokada pliku) przerywa czekanie.
-            if counted {
-                let alive = || {
-                    app3.state::<AppState>()
-                        .sessions
-                        .lock()
-                        .expect("sessions")
-                        .contains_key(&id)
-                };
-                if !flow.wait(alive).await {
-                    break;
-                }
+            if counted && !flow.wait(alive).await {
+                break;
             }
         }
         app3.state::<AppState>()
@@ -717,7 +721,7 @@ pub async fn connect_ssh(
             .lock()
             .expect("flow")
             .remove(&id);
-        crate::upload::drop_session_uploads(&app3.state::<AppState>(), id);
+        let uploads = crate::upload::take_session_uploads(&app3.state::<AppState>(), Some(id));
         crate::download::drop_session_downloads(&app3.state::<AppState>(), id);
         let live = app3
             .state::<AppState>()
@@ -725,6 +729,8 @@ pub async fn connect_ssh(
             .lock()
             .expect("sessions")
             .remove(&id);
+        // Wysyłki przerywamy przed rozłączeniem, żeby pliki tymczasowe zniknęły z serwera.
+        crate::upload::abort_pending(uploads).await;
         if let Some(live) = live {
             live.session.disconnect().await;
         }
@@ -793,16 +799,47 @@ pub fn ssh_resize(
         .map_err(|e| e.to_string())
 }
 
+/// Najdłuższe zamykanie powłoki i rozłączanie sesji SSH. Oba tylko wstawiają komunikat do kolejki
+/// połączenia, ale gdy serwer przestał odbierać dane, kolejka stoi pełna i czekanie nie miałoby końca.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Zamyka sesję SSH wyjętą już z mapy: najpierw przerywa jej wysyłki (`uploads`), żeby pliki
+/// tymczasowe zniknęły z serwera, potem zamyka powłokę i rozłącza. Każdy krok ma limit czasu, więc
+/// zawieszone połączenie nie zatrzymuje blokady pliku ani zamknięcia karty; po jego upływie uchwyt
+/// jest porzucany, a połączenie kończy się, gdy zwolni go pętla russh. Zwraca wpis do dziennika
+/// diagnostycznego, gdy limit czasu minął.
+pub(crate) async fn close_live(
+    live: Arc<Live>,
+    uploads: Vec<Arc<crate::upload::Pending>>,
+) -> Option<String> {
+    crate::upload::abort_pending(uploads).await;
+    let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
+        let _ = live.shell.close().await;
+        live.session.disconnect().await;
+    })
+    .await;
+    closed.is_err().then(|| {
+        format!(
+            "SSH: {}: serwer nie odebrał zamknięcia w czasie, połączenie porzucono",
+            live.name
+        )
+    })
+}
+
 #[tauri::command]
 pub async fn ssh_close(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
     let l = state.sessions.lock().expect("sessions").remove(&id);
-    if let Some(l) = l {
-        let _ = l.shell.close().await;
-        l.session.disconnect().await;
-    }
     state.ssh_flow.lock().expect("flow").remove(&id);
-    crate::upload::drop_session_uploads(&state, id);
+    let uploads = crate::upload::take_session_uploads(&state, Some(id));
     crate::download::drop_session_downloads(&state, id);
+    match l {
+        Some(l) => {
+            if let Some(msg) = close_live(l, uploads).await {
+                state.log(msg);
+            }
+        }
+        None => crate::upload::abort_pending(uploads).await,
+    }
     Ok(())
 }
 
