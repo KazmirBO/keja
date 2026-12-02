@@ -30,6 +30,18 @@ export type Row =
 
 export const ROOT = '/';
 
+/** Znaki sterujące (C0, DEL, C1) i znaki sterujące kierunkiem tekstu (bidi). */
+const HIDDEN = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Nazwa albo ścieżka z serwera do wyświetlenia: niewidoczne znaki sterujące i znaki zmieniające
+ * kierunek tekstu (np. U+202E, który pokazałby `fakturaexe.pdf` zamiast `faktura...fdp.exe`) stają
+ * się widocznym zapisem `\u202E`. Tylko do pokazania; operacje używają prawdziwej ścieżki.
+ */
+export function displayName(name: string): string {
+  return name.replace(HIDDEN, (c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
+}
+
 export function isDir(kind: EntryKind): boolean {
   return kind === 'dir' || kind === 'link_dir';
 }

@@ -5,8 +5,9 @@
   import { api } from './api';
   import { notify } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
-  import { ancestors, isDir, parentPath, ROOT, rows, type DirState, type EntryKind, type Row } from './remoteTree';
+  import { ancestors, displayName, isDir, parentPath, ROOT, rows, type DirState, type EntryKind, type Row } from './remoteTree';
   import { droppedFiles, formatSize, hasFiles } from './upload';
+  import { hasControl } from './paste';
 
   // Panel plików na serwerze: drzewo od `/` rozwinięte do bieżącego katalogu terminala. Katalogi
   // wczytują się dopiero przy rozwinięciu (SFTP). Panel tylko czyta; upuszczenie plików na katalog
@@ -125,6 +126,12 @@
   }
 
   function copyPath(path: string) {
+    // Nazwy z serwera mogą mieć znaki sterujące (koniec wiersza, ESC), których nie widać w panelu,
+    // a po wklejeniu do terminala wykonałyby polecenie.
+    if (hasControl(path)) {
+      notify(t('shell.files.copy_control'), true);
+      return;
+    }
     navigator.clipboard?.writeText(path).then(() => notify(t('shell.files.copied')), () => {});
   }
 
@@ -183,7 +190,7 @@
     </button>
   </header>
   {#if current}
-    <div class="cwd mono" title={current}><span>{current}</span></div>
+    <div class="cwd mono" title={displayName(current)}><span>{displayName(current)}</span></div>
   {/if}
   <div class="tree" role="tree" aria-label={t('shell.files.title')}>
     {#each list as r (`${r.type}:${r.path}`)}
@@ -194,7 +201,7 @@
           aria-level={r.depth + 1} aria-expanded={dir ? r.expanded : undefined} aria-selected={r.path === current}
           class="row" class:current={r.path === current} class:drop={dir && dropTarget === r.path}
           style="padding-left:{6 + r.depth * 14}px"
-          title={r.kind === 'link' || r.kind === 'link_dir' ? `${r.name} (${t('shell.files.link')})` : r.name}
+          title={r.kind === 'link' || r.kind === 'link_dir' ? `${displayName(r.name)} (${t('shell.files.link')})` : displayName(r.name)}
           onclick={() => { focused = r.path; if (dir) toggle(r.path); }}
           onkeydown={(e) => keydown(e, r)}
           oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); focused = r.path; openMenu(e.clientX, e.clientY, r.path, r.kind); }}
@@ -202,7 +209,7 @@
         >
           <span class="chev">{#if dir}<Icon name={r.expanded ? 'chevron-down' : 'chevron-right'} size={12} />{/if}</span>
           <Icon name={dir ? (r.expanded ? 'folder-open' : 'folder') : r.kind === 'link' ? 'link' : 'file-text'} size={14} />
-          <span class="name">{r.name}</span>
+          <span class="name">{displayName(r.name)}</span>
           {#if r.kind === 'link_dir'}<Icon name="link" size={12} />{/if}
           {#if r.path === current}<span class="tag" aria-label={t('shell.files.current')} title={t('shell.files.current')}><Icon name="terminal" size={12} /></span>{/if}
           {#if r.size !== null}<span class="size muted">{formatSize(r.size, dateLocale())}</span>{/if}

@@ -29,6 +29,18 @@ fn link_in(args: impl IntoIterator<Item = String>) -> Option<String> {
     })
 }
 
+/// Czy okno może przejść pod `url`: tylko strona aplikacji (`tauri://localhost`, na Windows
+/// `http(s)://tauri.localhost`, a bez wbudowanego frontendu serwer `devUrl`) albo pusta strona.
+/// Obca strona w oknie programu wyglądałaby jak jego interfejs, a każde przejście zamyka sesje.
+fn app_page(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" if url.host_str() == Some("tauri.localhost") => true,
+        "about" => url.path() == "blank",
+        _ => dev_url.is_some_and(|d| d.origin() == url.origin()),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         // Wyłącza rejestrację surowego wejścia (Raw Input) myszy i klawiatury, którą biblioteka okna
@@ -54,6 +66,27 @@ fn main() {
                 let _ = app.emit("open-link", ());
             }
         }))
+        // Obrona w głąb przed upuszczonym plikiem albo linkiem (frontend ma własną blokadę w
+        // `dropGuard.ts`): żadne okno nie przechodzi poza stronę aplikacji.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("nawigacja")
+                .on_navigation(|webview, url| {
+                    use tauri::Manager;
+                    let config = webview.config();
+                    let dev_url = if tauri::is_dev() {
+                        config.build.dev_url.as_ref()
+                    } else {
+                        None
+                    };
+                    let ok = app_page(url, dev_url);
+                    if !ok && let Some(state) = webview.try_state::<state::AppState>() {
+                        // Bez adresu: mógłby zawierać ścieżkę albo nazwę pliku.
+                        state.log("Zablokowano przejście okna na adres spoza aplikacji.");
+                    }
+                    ok
+                })
+                .build(),
+        )
         .setup(|app| {
             use tauri::Manager;
             let dir = app.path().app_data_dir()?;
@@ -171,4 +204,42 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("błąd uruchamiania aplikacji");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> tauri::Url {
+        tauri::Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn app_pages() {
+        let dev = url("http://localhost:1420");
+        for ok in [
+            "tauri://localhost",
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/assets/x.js",
+            "about:blank",
+        ] {
+            assert!(app_page(&url(ok), None), "{ok}");
+        }
+        assert!(app_page(
+            &url("http://localhost:1420/mock.html"),
+            Some(&dev)
+        ));
+        for bad in [
+            "file:///home/x/raport.pdf",
+            "https://example.com/",
+            "http://localhost:1420/",
+            "tauri://example.com/",
+            "http://tauri.localhost.example.com/",
+            "about:srcdoc",
+        ] {
+            assert!(!app_page(&url(bad), None), "{bad}");
+        }
+        assert!(!app_page(&url("http://localhost:8080/"), Some(&dev)));
+    }
 }

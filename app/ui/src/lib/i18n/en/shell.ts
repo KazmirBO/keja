@@ -11,6 +11,7 @@ export const shell = {
   // Główne okno
   'shell.app.loading': 'Loading...',
   'shell.app.link_waiting': 'The link is waiting for the file to be unlocked.',
+  'shell.app.link_after_dialog': 'The link will open after the current window is closed.',
   'shell.app.sessions': 'Sessions',
   'shell.app.close_tab_named': 'Close tab {title}',
   'shell.app.welcome_with_key': 'Double-click a host in the sidebar or press {key} to connect.',
@@ -187,6 +188,7 @@ export const shell = {
   'shell.files.refresh': 'Refresh',
   'shell.files.copy_path': 'Copy path',
   'shell.files.copied': 'Path copied.',
+  'shell.files.copy_control': 'The path contains invisible control characters, so it was not copied.',
   'shell.files.current': "Terminal's current folder",
   'shell.files.cwd_unknown': "Could not determine the terminal's folder; showing the home folder.",
   'shell.files.link': 'link',
