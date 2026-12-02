@@ -169,11 +169,14 @@ async fn failed_login_names_user_and_methods() {
             user,
             offered,
             tried,
+            password_possible,
+            dropped,
         } => {
             assert_eq!(
                 (user.as_str(), offered.as_str(), tried.as_str()),
                 (USER, "password", "hasło")
             );
+            assert!(*password_possible && !*dropped);
         }
         other => panic!("{other:?}"),
     }
@@ -200,4 +203,5 @@ async fn failed_login_names_user_and_methods() {
         err.to_string().contains("serwer przyjmuje tylko password"),
         "{err}"
     );
+    assert!(err.password_may_help());
 }

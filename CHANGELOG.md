@@ -2,6 +2,68 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.2-rc8 - 2026-12-02
+
+Wydanie wstępne, ósmy kandydat do wersji 0.1.2: pakiety są niepodpisane. Poprawki po audycie stabilności i bezpieczeństwa (wrogi serwer SSH, SFTP i RDP, wklejanie do terminala, synchronizacja, import, plik z hostami), nowsza biblioteka `russh` oraz pakiet deb dla starszych systemów; połączenie ze switchem po zmianie `russh` jeszcze niesprawdzone.
+
+### Zmiany
+
+- Pakiet deb: budowany na Ubuntu 22.04 i deklaruje wymagane `libc6 (>= 2.35)` oraz `libudev1`. Wcześniej pakiet z wydania wymagał glibc 2.38 bez deklaracji, więc na Debianie 12 i Ubuntu 22.04 instalował się, ale program nie startował. Pakiet rpm deklaruje `libudev.so.1`.
+- Windows: proces RDP ma wbudowane środowisko Visual C++ (jak sama aplikacja), więc połączenia RDP działają na czystym Windows bez pakietu "Microsoft Visual C++ Redistributable".
+- Wydanie na GitHubie ma plik `SHA256SUMS` z sumami pakietów i atestację pochodzenia; pobrany plik sprawdza `sha256sum -c --ignore-missing SHA256SUMS` albo `gh attestation verify <plik> --repo KazmirBO/keja`.
+- SSH: biblioteka `russh` 0.65.4 (z `rsa` 0.10.0) zamiast 0.64.1; nowsza wersja sprawdza, czy podpis klucza hosta używa wynegocjowanego algorytmu (jak OpenSSH), i przyjmuje podpisy ECDSA z nadmiarowymi zerami (np. urządzenia Huawei). Zależności `url`, `cookie` i `curve25519-dalek` podniesione do wersji z poprawkami opublikowanych porad bezpieczeństwa.
+- Terminal: wklejany tekst (prawy przycisk, skrót, środkowy przycisk) traci ESC i pozostałe znaki sterujące poza tabulacją i końcem wiersza. Tekst ze schowka zdalnego pulpitu albo ścieżka z nazw z serwera nie mogą już zakończyć trybu bracketed paste przed czasem i wykonać polecenia w powłoce.
+- Panel plików: "Kopiuj ścieżkę" odmawia ścieżki z niewidocznymi znakami sterującymi (np. końcem wiersza w nazwie pliku), a nazwy ze znakami sterującymi i znakami kierunku tekstu (np. U+202E, który pokazuje `fakturaexe.pdf` zamiast `faktura...fdp.exe`) panel i okno pobierania pokazują jako widoczny zapis `\u202E`. Pobrany plik ma w miejscu takiego znaku `_`.
+- Upuszczenie pliku albo linku poza miejscami, które je przyjmują (np. na pulpit RDP albo ekran odblokowania), nic nie robi. Wcześniej okno programu otwierało upuszczony plik albo stronę zamiast interfejsu, a wszystkie sesje się zamykały. Dodatkowo okno nie przechodzi pod żaden adres spoza aplikacji.
+- Link `ssh://` albo `rdp://` przekazany przy otwartym oknie (formularz hosta, ustawienia, import) nie zamyka już tego okna razem z niezapisanymi zmianami albo jednorazowo pokazanymi kodami zapasowymi; otwiera się po jego zamknięciu.
+- SSH: program odrzuca kanały, które próbuje otworzyć serwer (przekierowania, X11, agent). Wcześniej każdy taki kanał zostawał w pamięci do końca połączenia, więc wrogi serwer mógł zająć nimi pamięć całego programu.
+- SSH: serwer zalewający terminal drobnymi pakietami albo powtarzanym kodem wyjścia nie zatyka już okna programu: wyjście idzie do interfejsu w większych porcjach, a kod wyjścia tylko raz.
+- SSH: serwer, który po zalogowaniu nie otwiera powłoki, kończy próbę błędem po limicie czasu łączenia (30 s) zamiast wiecznego "Łączenie...".
+- SSH: dane z klawiatury czekające na serwer, który ich nie odbiera, mają limit (8 MiB); po jego przekroczeniu kolejne są odrzucane, a dziennik diagnostyczny dostaje jeden wpis.
+- SSH: akceptacja zmienionego klucza hosta z zapamiętaniem usuwa wszystkie stare klucze tego hosta, także klucz innego algorytmu (np. stary RSA po przejściu na Ed25519).
+- SSH: serwer, który rozłącza po kilku odrzuconych kluczach (niski `MaxAuthTries`), daje komunikat o nieudanym logowaniu i pytanie o hasło zamiast błędu protokołu "Could not reach the event loop".
+- SSH: serwery przyjmujące hasło tylko metodą keyboard-interactive (częste w urządzeniach sieciowych) dostają hasło tą metodą; serwer, który hasła nie przyjmuje wcale, nie wywołuje już bezużytecznego pytania o hasło.
+- SSH: certyfikaty OpenSSH z agenta (np. krótkotrwałe certyfikaty z firmowego CA) działają przy logowaniu; próbowane są po zwykłych kluczach agenta.
+- Blokada pliku (także automatyczna), przeładowanie interfejsu i zamknięcie karty nie zawieszają się już na serwerze SSH, który przestał odbierać dane: sesje zamykają się równolegle, każda z limitem czasu, a pozostałe sesje i ekran blokady nie czekają na zawieszoną.
+- Wysyłanie plików: blokada pliku, przeładowanie interfejsu, zamknięcie karty, koniec sesji i zakończenie programu przerywają trwające wysyłki przed rozłączeniem, więc w katalogu docelowym nie zostaje ukryty plik `.keja-*.part`.
+- Blokada pliku w trakcie odblokowania (np. "Zablokuj" w zasobniku tuż po wpisaniu hasła, w czasie czekania na klucz sprzętowy albo kod) przerywa odblokowanie; wcześniej plik mógł zostać odblokowany mimo blokady.
+- Panel plików i pobieranie: katalogi są czytane z limitem w osobnym kanale SFTP, więc serwer, który nigdy nie kończy listy katalogu, nie zajmie już całej pamięci programu. Powtórzone nazwy (np. dwa pliki z nazwami w ISO-8859-2, które po zamianie na tekst wyglądają tak samo), nazwy puste i z `/` są pomijane i liczone w dopisku "i N innych pozycji" zamiast zatrzymywać odświeżanie panelu.
+- Panel plików: katalog zgłoszony sekwencją OSC 7 jest przyjmowany tylko jako zwykła ścieżka bez `.` i `..`, najwyżej 64 poziomy; wyświetlony w terminalu plik z podstawioną sekwencją nie zawiesza już panelu setkami odczytów.
+- Pobieranie: plik, który serwer przysyła znacznie większy, niż podał przy przeglądzie, przerywa pobieranie zamiast zapełniać dysk; przycisk przerwania działa od razu także wtedy, gdy serwer przestał odpowiadać (wcześniej czekał do minuty i kończył się komunikatem o błędzie); plik, który powstał lokalnie w trakcie pobierania, nigdy nie jest zastępowany; ukryte pliki `.keja-*.part` znikają także po zakończeniu programu w trakcie pobierania; dopisek " (1)" przy bardzo długiej nazwie skraca ją zamiast przerywać pobieranie; na Windows nazwy `COM¹`, `LPT¹`, `CONIN$` i podobne dostają `_` na początku.
+- Wysyłanie plików: nadpisywany plik o zawężonych uprawnieniach (np. 0600) nie jest w trakcie wysyłki czytelny dla innych użytkowników serwera; nazwa pliku z `\` jest odrzucana (na serwerze Windows byłaby ścieżką poza katalogiem docelowym).
+- Dziennik diagnostyczny przy nieudanym wysyłaniu albo pobieraniu zapisuje tylko etap i rodzaj błędu, bez lokalnych ścieżek i nazw plików z serwera.
+- RDP: proces sesji kończy się sam najwyżej 5 s po zamknięciu sesji albo programu, także gdy serwer przeciąga łączenie albo reaktywację; wcześniej po zakończeniu programu w takiej chwili zostawał w tle.
+- RDP: serwer, który w kółko przełącza kształt kursora, nie zamraża już programu: kształt kursora zmienia się najwyżej 20 razy na sekundę (liczy się ostatni).
+- Schowek RDP: serwer dostaje odpowiedź na jedną prośbę o dane naraz (kolejne do czasu odpowiedzi dostają odmowę), więc zalewanie prośbami nie wstrzymuje już odblokowania pliku, łączenia SSH ani innych sesji.
+- Schowek RDP: dane i pliki ze zdalnego schowka, które przyszły po przejściu do innego programu, nie podmieniają już schowka lokalnego: program pokazuje powiadomienie, a pobrane dane trafiają do schowka po powrocie do sesji, bez ponownego pobierania (chyba że w międzyczasie skopiowano coś nowego lokalnie albo w sesji). Odpowiedź serwera spóźniona o ponad 2 minuty jest pomijana.
+- Schowek RDP: wynik zmiany fokusu sesji nie może się już wyprzedzić z poprzednim (wcześniej szybkie przejście focus i blur mogło zostawić ogłaszanie lokalnego schowka włączone bez fokusu).
+- Schowek RDP: powiadomienie "Skopiowano do schowka elementy ze zdalnej sesji" pojawia się dopiero po wstawieniu plików; gdy schowek systemowy odmówi, program mówi o tym, a przyczyna trafia do dziennika diagnostycznego.
+- Schowek RDP: zniekształcony komunikat schowka od serwera jest pomijany z wpisem w dzienniku zamiast kończyć sesję; serwer nie dostaje już ścieżki lokalnego katalogu tymczasowego (na Windows z nazwą konta).
+- Schowek RDP: pliki ze zdalnego schowka leżą w katalogu dostępnym tylko dla właściciela (Linux: 0700, pliki 0600).
+- Schowek RDP: ogłoszenie skopiowanego katalogu z wieloma plikami (np. na wolnym udziale sieciowym) nie wstrzymuje już obrazu i wejścia sesji.
+- RDP (Windows): wyłączenie przechwytywania klawiszy z zewnątrz (kliknięcie poza pulpitem, okno modalne, inna karta, Win+L) zwalnia w zdalnej sesji klawisze, które zostały w niej wciśnięte, np. Win po zablokowaniu komputera.
+- Synchronizacja: folder, który przestał odpowiadać (np. udział NFS, sshfs albo SMB po utracie sieci), nie zawiesza już programu: zapis hosta czeka na niego najwyżej kilka sekund i zapisuje plik bez wysyłki, blokada pliku (także automatyczna) i zamknięcie programu działają, a okno synchronizacji pokazuje "Folder synchronizacji nie odpowiada".
+- Synchronizacja: plik w folderze większy niż 64 MiB (obcy albo uszkodzony) jest odrzucany przed odczytem zamiast zajmować całą pamięć przy każdym sprawdzeniu stanu.
+- Synchronizacja: pobranie zapisuje dokładnie tę wersję pliku z folderu, którą sprawdził program; plik zmieniany w tej samej chwili przez inną maszynę nie podmieni jej już wersją obciętą. Wysyłka nie nadpisuje pliku, który zmienił się w folderze po decyzji, tylko prosi o ponowienie.
+- Synchronizacja: folder trzeba podać jako ścieżkę bezwzględną. Ścieżka względna wskazywała inny folder zależnie od tego, skąd uruchomiono program; taka ścieżka w `config.json` jest pomijana z wpisem w dzienniku diagnostycznym.
+- Ustawienia: liczba kopii zapasowych spoza zakresu 1-20 wpisana ręcznie w `config.json` jest przycinana przy uruchomieniu (wcześniej np. bardzo duża liczba zawieszała każdy zapis).
+- Synchronizacja: pobranie odmawia pliku z folderu, który nie wymaga klucza sprzętowego albo kodów jednorazowych chroniących plik na tym komputerze (np. podrzuconej starszej wersji sprzed ich dodania, która otwierałaby się samym hasłem). Celowo zdjęty na innym komputerze składnik trzeba najpierw zdjąć także tutaj, a potem wybrać wersję zdalną.
+- Synchronizacja: plik z folderu sprzed dodania klucza sprzętowego (ta sama sól) jest przed pobraniem w pełni uwierzytelniany; uszkodzony w środku nie zastępuje już pliku lokalnego.
+- Kopie zapasowe: nieudane zapisy (np. plik chwilowo zajęty przez antywirus albo klienta chmury na Windows) nie wypychają już starszych kopii `.bakN`; wcześniej każda kolejna próba kasowała najstarszą kopię.
+- Ekran odblokowania: gdy pliku z hostami nie ma, a obok leżą jego kopie zapasowe, albo gdy plik jest uszkodzony (nie ma struktury pliku z hostami), program proponuje przywrócenie najnowszej kopii; uszkodzony plik zostaje obok z końcówką `.uszkodzony-<czas>`. Plik zapisany przez nowszą wersję programu nie jest uznawany za uszkodzony i nie dostaje takiej propozycji. Błąd odblokowania (złe hasło albo uszkodzony plik) podaje też ścieżkę najnowszej kopii zapasowej.
+- Plik z hostami: klucz w obiekcie szyfru oraz stan Argon2, HKDF i HMAC są zerowane w pamięci przy zwalnianiu (cecha `zeroize` bibliotek kryptograficznych); pliki większe niż 64 MiB są odrzucane przed odczytem.
+- Ustawienia: błąd zapisu `config.json` (np. pełny dysk) jest zgłaszany przy zmianie ustawień tej maszyny (folder synchronizacji, język, kopie zapasowe, dziennik sesji, schowek RDP, sprawdzanie wersji) zamiast cichego sukcesu, po którym zmiana znikała przy ponownym uruchomieniu.
+- Import: zaufany klucz z pliku nie trafia już do hosta, dla którego masz zaufany klucz innego algorytmu (np. RSA z pliku przy zapamiętanym Ed25519); wcześniej taki klucz przechodził jako nowy i połączenie z podstawionym serwerem RSA nie pytało o klucz. Pominięcie liczy się w wyniku importu jako "inny zaufany klucz". Dla hosta, którego jeszcze nie znasz, plik przenosi wszystkie jego klucze (np. RSA i Ed25519), więc import własnego eksportu na nowym komputerze nie gubi żadnego z nich.
+- Import: host, któremu plik przy "Zaktualizuj" zmienia adres albo protokół, traci zapisane lokalnie hasło, klucz SSH i ścieżkę klucza (chyba że te dane bierzesz z pliku), żeby nie poszły do innego serwera; wynik importu podaje liczbę takich hostów. Host, który dziedziczy hasło, klucz albo ścieżkę klucza z lokalnego katalogu albo z ustawień domyślnych, zostaje przy dotychczasowym adresie i protokole (pozostałe zmiany z pliku wchodzą), a wynik importu podaje, ilu hostów to dotyczy.
+- Import: ścieżki kluczy wskazujące udział sieciowy (`\\serwer\udział`, `//serwer/udział`, także po `~/`, np. `~/\\serwer\udział`) są pomijane; na Windows samo łączenie z hostem wysłałoby do takiego serwera skrót hasła konta Windows (NTLM). Ścieżkę sieciową wpisaną ręcznie w formularzu program nadal przyjmuje.
+- Import: plik z katalogami zagnieżdżonymi głębiej niż 32 poziomy jest odrzucany, a długi łańcuch katalogów albo cykl jest wykrywany od razu; wcześniej taki plik blokował program na wiele minut. Lista CSV z bardzo głęboką ścieżką katalogu albo z ponad 20000 hostów i katalogów kończy się błędem od razu, zamiast zająć gigabajty pamięci.
+
+### Pakiety
+
+- `keja_0.1.2-rc8_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc8_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.2-rc7 - 2026-12-02
 
 Wydanie wstępne, siódmy kandydat do wersji 0.1.2: pakiety są niepodpisane. Logowanie SSH do urządzeń, które przyjmują tylko hasło, i dokładniejszy komunikat o nieudanym logowaniu; sprawdzone testami, ale jeszcze nie na prawdziwym switchu.

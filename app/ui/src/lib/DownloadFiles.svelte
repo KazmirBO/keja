@@ -6,6 +6,7 @@
   import { notify } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
   import { formatSize } from './upload';
+  import { displayName } from './remoteTree';
 
   // Pobieranie pliku albo katalogu z serwera: przegląd, okno ze ścieżką zapisu i pasek postępu nad
   // terminalem. Kopiuje backend (`download.rs`); tu jest tylko sterowanie i postęp.
@@ -19,7 +20,8 @@
   } | null>(null);
   let seq = 0;
 
-  const lastPart = (path: string) => path.replace(/\/+$/, '').split('/').pop() || '/';
+  // Nazwa tylko do pokazania (okno, postęp, powiadomienia), z widocznymi znakami sterującymi.
+  const lastPart = (path: string) => displayName(path.replace(/\/+$/, '').split('/').pop() || '/');
 
   /** Zaczyna pobieranie ścieżki z serwera: najpierw przegląd, potem okno ze ścieżką zapisu. */
   export function start(path: string) {
@@ -111,9 +113,9 @@
       {@const i = p.info}
       <p class="summary">
         {#if i.kind === 'file'}
-          {t('shell.download.summary_file', { name: i.name, size: formatSize(i.size, dateLocale()) })}
+          {t('shell.download.summary_file', { name: displayName(i.name), size: formatSize(i.size, dateLocale()) })}
         {:else}
-          {tn('shell.download.summary_dir', i.files, { name: i.name, size: formatSize(i.size, dateLocale()) })}
+          {tn('shell.download.summary_dir', i.files, { name: displayName(i.name), size: formatSize(i.size, dateLocale()) })}
         {/if}
       </p>
       {#if i.dirs || i.skipped_links || i.skipped_other || i.unreadable}

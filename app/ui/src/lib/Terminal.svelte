@@ -14,6 +14,7 @@
   import DownloadFiles from './DownloadFiles.svelte';
   import { droppedFiles, hasFiles } from './upload';
   import { decodeOsc7 } from './remoteTree';
+  import { sanitizePaste } from './paste';
   import { t } from './i18n/index.svelte';
 
   let { tabId, hostId, active }: { tabId: string; hostId: Id; active: boolean } = $props();
@@ -188,15 +189,27 @@
       api
         .readClipboardText()
         .then((text) => {
-          if (text) term?.paste(text);
+          const clean = text ? sanitizePaste(text) : '';
+          if (clean) term?.paste(clean);
         })
         .catch((err) => notify(String(err), true));
     };
+    // Zwykłe wklejanie (skrót, środkowy przycisk) przejmujemy przed xterm, żeby oczyścić tekst
+    // ze znaków sterujących tak samo jak przy wklejaniu prawym przyciskiem.
+    const onPaste = (e: ClipboardEvent) => {
+      if (!e.clipboardData) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const clean = sanitizePaste(e.clipboardData.getData('text/plain'));
+      if (clean) term?.paste(clean);
+    };
     el.addEventListener('mouseup', onMouseUp);
     el.addEventListener('contextmenu', onContext, true);
+    el.addEventListener('paste', onPaste, true);
     stopOpts = () => {
       el.removeEventListener('mouseup', onMouseUp);
       el.removeEventListener('contextmenu', onContext, true);
+      el.removeEventListener('paste', onPaste, true);
     };
 
     const observer = new ResizeObserver(() => refit());

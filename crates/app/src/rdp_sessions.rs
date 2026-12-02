@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crate::clipboard::{ClipSync, Outcome};
+use crate::clipboard::{Arrived, ClipSync, Outcome, Ready, Resume};
 use crate::flow::{Flow, RDP_WINDOW};
 use crate::sessions::ask_trust;
 use crate::state::AppState;
@@ -113,11 +113,17 @@ pub async fn connect_rdp(
     let sync = Arc::new(ClipSync::new(
         state.data_dir.join("clip").join(id.to_string()),
     ));
+    let clip = SessionClip {
+        sync: sync.clone(),
+        app: app.clone(),
+        host: host.clone(),
+        on_event: on_event.clone(),
+    };
     state
         .rdp_clip
         .lock()
         .expect("clip")
-        .insert(id, sync.clone());
+        .insert(id, clip.clone());
     let flow = Arc::new(Flow::new(RDP_WINDOW));
     state
         .rdp_flow
@@ -259,10 +265,8 @@ pub async fn connect_rdp(
                 Event::Clip { kind, data } => {
                     let outcome = sync.remote.lock().expect("clip").on_blob(kind, data);
                     match outcome {
-                        Outcome::Set(item) => {
-                            let sync = sync.clone();
-                            tauri::async_runtime::spawn_blocking(move || sync.apply(item));
-                        }
+                        // Bez fokusu dane czekają na jego powrót (patrz `ClipSync::arrived`).
+                        Outcome::Set(item) => clip.arrived(Ready::Item(item)),
                         Outcome::Fetch(kind) => {
                             let _ = client.send(&ToWorker::ClipFetch { kind });
                         }
@@ -278,19 +282,22 @@ pub async fn connect_rdp(
                     }
                 }
                 Event::Worker(FromWorker::ClipFilesDone { paths }) => {
-                    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-                    let count = paths.len();
-                    let sync = sync.clone();
-                    tauri::async_runtime::spawn_blocking(move || sync.apply_files(paths));
-                    let msg = format!(
-                        r#"{{"t":"notice","message":"Skopiowano do schowka elementy ze zdalnej sesji ({count})."}}"#
-                    );
-                    let _ = on_event.send(InvokeResponseBody::Json(msg));
+                    clip.arrived(Ready::Files(paths.into_iter().map(PathBuf::from).collect()));
                 }
                 Event::Worker(FromWorker::ClipRequest { kind }) => {
-                    let (sync, client) = (sync.clone(), client.clone());
+                    // Proces przekazuje najwyżej jedną prośbę naraz, a zadanie sprawdza, czy sesja
+                    // jeszcze trwa, zanim przeliczy dane (obraz do DIB).
+                    let (sync, client, app) = (sync.clone(), client.clone(), app.clone());
                     tauri::async_runtime::spawn_blocking(move || {
-                        let _ = client.send(&sync.answer(kind));
+                        let alive = app
+                            .state::<AppState>()
+                            .rdp_clip
+                            .lock()
+                            .expect("clip")
+                            .contains_key(&id);
+                        if alive {
+                            let _ = client.send(&sync.answer(kind));
+                        }
                     });
                 }
                 Event::Worker(other) => {
@@ -321,6 +328,78 @@ pub async fn connect_rdp(
         st.keys.release_for(id);
     });
     Ok(id)
+}
+
+/// Schowek sesji: stan synchronizacji oraz droga do dziennika diagnostycznego i do powiadomień w
+/// widoku sesji (potrzebna także komendzie fokusu, która wstawia dane odłożone bez fokusu).
+#[derive(Clone)]
+pub struct SessionClip {
+    pub sync: Arc<ClipSync>,
+    app: AppHandle,
+    host: String,
+    on_event: Channel<InvokeResponseBody>,
+}
+
+impl SessionClip {
+    fn log(&self, e: &str) {
+        self.app
+            .state::<AppState>()
+            .log(format!("RDP {}: schowek: {e}", self.host));
+    }
+
+    fn notice(&self, message: &str) {
+        let msg = serde_json::json!({ "t": "notice", "message": message });
+        let _ = self
+            .on_event
+            .send(InvokeResponseBody::Json(msg.to_string()));
+    }
+
+    /// Dane ze zdalnego schowka przyszły: z fokusem trafiają do schowka lokalnego (w tle), bez fokusu
+    /// czekają gotowe na jego powrót, a użytkownik dostaje o tym powiadomienie.
+    fn arrived(&self, ready: Ready) {
+        let files = match &ready {
+            Ready::Files(paths) => Some(paths.len()),
+            Ready::Item(_) => None,
+        };
+        match self.sync.arrived(ready) {
+            Arrived::Apply(ready) => {
+                let clip = self.clone();
+                tauri::async_runtime::spawn_blocking(move || clip.put(ready));
+            }
+            Arrived::Held => self.notice(&match files {
+                Some(count) => format!(
+                    "Pobrano elementy ze schowka zdalnej sesji ({count}). Trafią do schowka po powrocie do okna sesji."
+                ),
+                None => "Dane ze schowka zdalnej sesji trafią do schowka po powrocie do okna sesji."
+                    .to_string(),
+            }),
+            Arrived::Superseded => {}
+        }
+    }
+
+    /// Wstawia gotowe dane do schowka lokalnego (blokujące, woła się z `spawn_blocking`).
+    fn put(&self, ready: Ready) {
+        match ready {
+            Ready::Item(item) => {
+                if let Err(e) = self.sync.apply(item) {
+                    self.log(&e);
+                }
+            }
+            // Powiadomienie dopiero po wstawieniu: wcześniej szło także wtedy, gdy schowek
+            // systemowy odmówił, a w schowku zostawała stara zawartość.
+            Ready::Files(paths) => {
+                let count = paths.len();
+                let message = match self.sync.apply_files(paths) {
+                    Ok(()) => format!("Skopiowano do schowka elementy ze zdalnej sesji ({count})."),
+                    Err(e) => {
+                        self.log(&e);
+                        "Nie udało się wstawić do schowka elementów ze zdalnej sesji.".to_string()
+                    }
+                };
+                self.notice(&message);
+            }
+        }
+    }
 }
 
 /// Przekierowanie czytników kart: wyłączone, dopóki żaden poziom go nie ustawi.
@@ -423,34 +502,47 @@ pub async fn rdp_close(state: State<'_, AppState>, id: Uuid) -> Result<(), Strin
 }
 
 /// Fokus okna sesji włącza (albo wyłącza) ogłaszanie zmian lokalnego schowka serwerowi.
+///
+/// Komenda jest celowo synchroniczna (jak `rdp_send`): Tauri wykonuje takie komendy po kolei, a
+/// komendy `async` jako osobne zadania, więc szybkie focus i blur mogłyby się zamienić miejscami i
+/// zostawić `watching` włączone bez fokusu (wtedy serwer dostawałby zmiany schowka z innych
+/// programów). Odczyt schowka idzie w tle.
 #[tauri::command]
-pub async fn rdp_clipboard_focus(
+pub fn rdp_clipboard_focus(
     state: State<'_, AppState>,
     id: Uuid,
     focused: bool,
 ) -> Result<(), String> {
     let client = client(&state, id)?;
-    let sync = state
+    let clip = state
         .rdp_clip
         .lock()
         .expect("clip")
         .get(&id)
         .cloned()
         .ok_or("Sesja już nie istnieje.")?;
-    sync.watching.store(focused, Ordering::Relaxed);
+    clip.sync.watching.store(focused, Ordering::Relaxed);
     if focused && state.config.lock().expect("config").rdp_clipboard {
-        // Zmiana lokalna z czasu bez fokusu jest ogłaszana; jeśli jej nie ma, pobieramy odłożoną
-        // zmianę zdalną. Ogłoszenie nie jest wymuszane, żeby nie nadpisać zdalnego schowka starą
-        // lokalną zawartością.
-        let msg = tauri::async_runtime::spawn_blocking(move || {
-            sync.local_announcement()
-                .or_else(|| sync.take_pending().map(|f| f.command()))
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        if let Some(msg) = msg {
-            client.send(&msg).map_err(|e| e.to_string())?;
-        }
+        // Zmiana lokalna z czasu bez fokusu jest ogłaszana i wygrywa z odłożoną zdalną; jeśli jej nie
+        // ma, wstawiamy dane pobrane bez fokusu albo pobieramy odłożoną zmianę zdalną. Ogłoszenie nie
+        // jest wymuszane, żeby nie nadpisać zdalnego schowka starą lokalną zawartością.
+        tauri::async_runtime::spawn_blocking(move || {
+            // Fokus mógł zniknąć, zanim zadanie ruszyło.
+            if !clip.sync.watching.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(msg) = clip.sync.local_announcement() {
+                let _ = client.send(&msg);
+                return;
+            }
+            match clip.sync.take_pending() {
+                Some(Resume::Fetch(f)) => {
+                    let _ = client.send(&f.command());
+                }
+                Some(Resume::Put(ready)) => clip.put(ready),
+                None => {}
+            }
+        });
     }
     Ok(())
 }
@@ -475,7 +567,7 @@ pub fn clipboard_disabled(state: &AppState) {
         .lock()
         .expect("clip")
         .iter()
-        .map(|(id, c)| (*id, c.clone()))
+        .map(|(id, c)| (*id, c.sync.clone()))
         .collect();
     for (id, clip) in clips {
         clip.forget_announced();

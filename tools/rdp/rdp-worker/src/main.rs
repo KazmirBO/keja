@@ -8,7 +8,6 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
-use ironrdp::cliprdr::{Client, Cliprdr};
 use ironrdp::connector::connection_activation::{
     ConnectionActivationFactory, ConnectionActivationState,
 };
@@ -48,6 +47,9 @@ mod webauthn;
 type Framed = ironrdp_blocking::Framed<Tls>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Po końcu stdin (aplikacja zamknęła sesję albo zniknęła) proces ma tyle czasu na łagodne
+/// zakończenie sesji, zanim zakończy się sam.
+const ORPHAN_EXIT: Duration = Duration::from_secs(5);
 /// Okres odpytywania pętli głównej: tyle najdłużej czeka odczyt z sieci, zanim pętla zajrzy do poleceń
 /// aplikacji (mysz, klawisze, schowek). Przy 15 ms wejście z interfejsu czekało na tę pętlę nawet
 /// 15 ms, co było widać jako opóźnienie kursora i pisania; 5 ms zostawia pętli pomijalny koszt
@@ -139,10 +141,14 @@ fn main() {
                     }
                 }
                 Ok(Some(Message::Image(_) | Message::Pointer(_))) => {}
-                // Koniec strumienia albo błąd: aplikacja zniknęła, kończymy sesję.
+                // Koniec strumienia albo błąd: aplikacja zniknęła, kończymy sesję. Fazy łączenia
+                // i reaktywacji nie czytają poleceń, a serwer przysyłający co chwilę bajt trzymałby je
+                // bez końca, więc po `ORPHAN_EXIT` proces kończy się sam (aplikacja mogła zakończyć
+                // się bez zamykania sesji i nikt inny go nie zabije).
                 Ok(None) | Err(_) => {
                     let _ = tx.send(ToWorker::Close);
-                    break;
+                    std::thread::sleep(ORPHAN_EXIT);
+                    std::process::exit(0);
                 }
             }
         }
@@ -171,7 +177,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         None
     };
     let (clip_tx, clip_rx) = mpsc::channel::<clip::ClipEvent>();
-    let mut clip = clip::ClipState::new();
+    let mut clip = clip::ClipState::with_events(clip_tx.clone());
     // Przekierowanie kluczy bezpieczeństwa: kanał powstaje tylko dla hostów z włączonym ustawieniem
     // i tylko tam, gdzie jest wykonawca operacji (Windows). Bez niego sesja działa jak dotąd.
     let (webauthn_tx, webauthn_rx) = mpsc::channel::<webauthn::Reply>();
@@ -247,8 +253,9 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
 
     let mut input = Database::new();
     let mut dirty = Dirty::new(w, h);
-    // Ostatni stan wskaźnika czeka tu do wysyłki obrazu (`flush_all`), więc kształty nie wymagają
-    // kontroli przepływu: serwer nie wymusi więcej niż jednej ramki wskaźnika na `FLUSH_EVERY`.
+    // Ostatni stan wskaźnika czeka tu do wysyłki obrazu (`flush_all`), a `PointerState` wysyła go
+    // najwyżej raz na `POINTER_GAP`, więc kształty nie wymagają kontroli przepływu: serwer nie
+    // wymusi więcej niż jednej ramki wskaźnika na ten odstęp, choć `flush_all` biegnie nawet co `POLL`.
     let mut pointer = PointerState::new();
     // Czy biblioteka ma dekodować kształty wskaźnika. Po pierwszym błędzie dekodowania kształtu
     // wyłączamy je do końca sesji (także po reaktywacji), a lokalny kursor zostaje domyślny.
@@ -654,14 +661,21 @@ enum PointerOut {
     Frame(Pointer),
 }
 
+/// Najkrótszy odstęp między wysyłkami stanu wskaźnika do aplikacji (najwyżej 20 zmian na sekundę).
+const POINTER_GAP: Duration = Duration::from_millis(50);
+
 /// Pamięta tylko ostatni stan wskaźnika i ostatnio wysłany. Wrogi serwer może kilkubajtowymi PDU
-/// (kształt z pamięci podręcznej) wymuszać duże ramki, a wskaźnik nie podlega kontroli przepływu,
-/// więc wysyłka idzie najwyżej raz na wysyłkę obrazu. Daje to też pomijanie `PointerHidden`, które
-/// biblioteka zgłasza tuż przed kształtem z pamięci podręcznej (krok pośredni): liczy się stan
-/// końcowy, a kursor nie mruga.
+/// (kształt z pamięci podręcznej, np. na przemian dwa indeksy) wymuszać duże ramki, a wskaźnik nie
+/// podlega kontroli przepływu, więc wysyłka idzie najwyżej raz na wysyłkę obrazu i najwyżej raz na
+/// `POINTER_GAP`: `flush_all` biegnie po każdej ciszy dłuższej niż `POLL`, więc sam warunek wysyłki
+/// obrazu dopuszczałby ok. 200 ramek na sekundę. Stan zmieniony w odstępie krótszym czeka na
+/// kolejną wysyłkę, a liczy się stan końcowy. Daje to też pomijanie `PointerHidden`, które
+/// biblioteka zgłasza tuż przed kształtem z pamięci podręcznej (krok pośredni): kursor nie mruga.
 struct PointerState {
     wanted: Option<PointerShape>,
     sent: Option<PointerShape>,
+    /// Chwila ostatniej wysyłki.
+    sent_at: Option<Instant>,
 }
 
 impl PointerState {
@@ -669,6 +683,7 @@ impl PointerState {
         Self {
             wanted: None,
             sent: None,
+            sent_at: None,
         }
     }
 
@@ -681,18 +696,27 @@ impl PointerState {
         });
     }
 
-    /// Stan do wysłania teraz, jeśli różni się od ostatnio wysłanego.
-    fn take_due(&mut self) -> Option<PointerOut> {
-        let wanted = self.wanted.take()?;
-        if self.sent.as_ref() == Some(&wanted) {
+    /// Stan do wysłania w chwili `now`, jeśli różni się od ostatnio wysłanego i od poprzedniej
+    /// wysyłki minęło co najmniej `POINTER_GAP` (inaczej stan czeka na kolejne wywołanie).
+    fn take_due(&mut self, now: Instant) -> Option<PointerOut> {
+        if self.sent.is_some() && self.sent == self.wanted {
+            self.wanted = None;
             return None;
         }
+        if self
+            .sent_at
+            .is_some_and(|at| now.saturating_duration_since(at) < POINTER_GAP)
+        {
+            return None;
+        }
+        let wanted = self.wanted.take()?;
         let out = match &wanted {
             PointerShape::Default => PointerOut::Default,
             PointerShape::Hidden => PointerOut::Hidden,
             PointerShape::Bitmap(p) => pointer_out(p),
         };
         self.sent = Some(wanted);
+        self.sent_at = Some(now);
         Some(out)
     }
 }
@@ -709,7 +733,7 @@ fn pointer_out(p: &DecodedPointer) -> PointerOut {
 
 /// Wysyła do aplikacji ostatni stan wskaźnika, jeśli się zmienił.
 fn flush_pointer(pointer: &mut PointerState) {
-    match pointer.take_due() {
+    match pointer.take_due(Instant::now()) {
         Some(PointerOut::Default) => emit(&FromWorker::PointerDefault),
         Some(PointerOut::Hidden) => emit(&FromWorker::PointerHidden),
         Some(PointerOut::Frame(frame)) => emit_pointer(&frame),
@@ -1149,10 +1173,7 @@ fn connect(
     }
     let mut connector = connector::ClientConnector::new(config.clone(), client_addr)
         .with_static_channel(dynamic)
-        .with_static_channel(Cliprdr::<Client>::new(Box::new(clip::ClipBackend {
-            tx: clip_tx,
-            tmp: std::env::temp_dir().to_string_lossy().into_owned(),
-        })));
+        .with_static_channel(clip::ClipChannel::new(clip::ClipBackend { tx: clip_tx }));
     if let Some((cards, sound)) = smartcard {
         connector = connector
             .with_static_channel(sound)
@@ -1526,20 +1547,60 @@ mod tests {
         }
     }
 
+    /// Wysyłka w najwcześniejszej chwili, na którą pozwala `POINTER_GAP`.
+    fn due(st: &mut PointerState) -> Option<PointerOut> {
+        let at = st.sent_at.map_or_else(Instant::now, |t| t + POINTER_GAP);
+        st.take_due(at)
+    }
+
+    #[test]
+    fn alternating_cached_shapes_send_at_most_one_frame_per_gap() {
+        // Serwer przełącza na przemian dwa kształty z pamięci podręcznej (różne `Arc`) częściej niż
+        // `POINTER_GAP`, a pętla woła wysyłkę co `POLL`: w jednym odstępie wychodzi jedna ramka.
+        let (a, b) = (shape(128, 128), shape(128, 128));
+        let mut st = PointerState::new();
+        let start = Instant::now();
+        let (mut frames, mut i, mut t) = (0, 0, start);
+        while t < start + POINTER_GAP * 10 {
+            st.set(if i % 2 == 0 { a.clone() } else { b.clone() });
+            i += 1;
+            if matches!(st.take_due(t), Some(PointerOut::Frame(_))) {
+                frames += 1;
+            }
+            t += POLL;
+        }
+        assert!(frames <= 10, "{frames}");
+        assert!(frames >= 5, "{frames}");
+        // Stan zmieniony w odstępie czeka i wychodzi po jego upływie (liczy się stan końcowy).
+        let mut st = PointerState::new();
+        st.set(a.clone());
+        assert_eq!(kind(&st.take_due(start)), "ksztalt");
+        st.set(b.clone());
+        assert_eq!(kind(&st.take_due(start + POLL)), "nic");
+        st.set(PointerShape::Hidden);
+        assert_eq!(kind(&st.take_due(start + POLL * 2)), "nic");
+        assert_eq!(kind(&st.take_due(start + POINTER_GAP)), "ukryty");
+        // Powrót do wysłanego stanu w odstępie nie wysyła niczego.
+        st.set(b);
+        st.set(PointerShape::Hidden);
+        assert_eq!(kind(&st.take_due(start + POINTER_GAP + POLL)), "nic");
+        assert_eq!(kind(&st.take_due(start + POINTER_GAP * 3)), "nic");
+    }
+
     #[test]
     fn pointer_series_between_flushes_sends_only_the_last_state() {
         let mut st = PointerState::new();
-        assert_eq!(kind(&st.take_due()), "nic");
+        assert_eq!(kind(&due(&mut st)), "nic");
         st.set(PointerShape::Hidden);
         st.set(shape(2, 2));
         st.set(PointerShape::Default);
         st.set(PointerShape::Hidden);
-        assert_eq!(kind(&st.take_due()), "ukryty");
-        assert_eq!(kind(&st.take_due()), "nic");
+        assert_eq!(kind(&due(&mut st)), "ukryty");
+        assert_eq!(kind(&due(&mut st)), "nic");
         // Ukrycie tuż przed kształtem z pamięci podręcznej daje sam kształt.
         st.set(PointerShape::Hidden);
         st.set(shape(2, 2));
-        assert_eq!(kind(&st.take_due()), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "ksztalt");
     }
 
     #[test]
@@ -1547,16 +1608,16 @@ mod tests {
         let mut st = PointerState::new();
         let a = shape(4, 4);
         st.set(a.clone());
-        assert_eq!(kind(&st.take_due()), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "ksztalt");
         st.set(a.clone());
-        assert_eq!(kind(&st.take_due()), "nic");
+        assert_eq!(kind(&due(&mut st)), "nic");
         // Ukrycie tuż przed tym samym kształtem (kształt z pamięci podręcznej) też nic nie wysyła.
         st.set(PointerShape::Hidden);
         st.set(a.clone());
-        assert_eq!(kind(&st.take_due()), "nic");
+        assert_eq!(kind(&due(&mut st)), "nic");
         // Inny kształt o tej samej treści to osobny `Arc` i jest wysyłany.
         st.set(shape(4, 4));
-        assert_eq!(kind(&st.take_due()), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "ksztalt");
     }
 
     #[test]
@@ -1564,35 +1625,35 @@ mod tests {
         let mut st = PointerState::new();
         let a = shape(4, 4);
         st.set(a.clone());
-        assert_eq!(kind(&st.take_due()), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "ksztalt");
         st.set(PointerShape::Hidden);
-        assert_eq!(kind(&st.take_due()), "ukryty");
+        assert_eq!(kind(&due(&mut st)), "ukryty");
         st.set(a);
-        assert_eq!(kind(&st.take_due()), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "ksztalt");
     }
 
     #[test]
     fn reactivation_default_overrides_hidden_or_shape() {
         let mut st = PointerState::new();
         st.set(PointerShape::Hidden);
-        assert_eq!(kind(&st.take_due()), "ukryty");
+        assert_eq!(kind(&due(&mut st)), "ukryty");
         st.set(PointerShape::Default);
-        assert_eq!(kind(&st.take_due()), "domyslny");
+        assert_eq!(kind(&due(&mut st)), "domyslny");
         st.set(shape(4, 4));
-        assert_eq!(kind(&st.take_due()), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "ksztalt");
         st.set(PointerShape::Default);
-        assert_eq!(kind(&st.take_due()), "domyslny");
+        assert_eq!(kind(&due(&mut st)), "domyslny");
     }
 
     #[test]
     fn zero_sized_shape_hides_and_bad_shape_falls_back_to_default() {
         let mut st = PointerState::new();
         st.set(PointerShape::Bitmap(Arc::new(decoded(0, 0, 0, (0, 0)))));
-        assert_eq!(kind(&st.take_due()), "ukryty");
+        assert_eq!(kind(&due(&mut st)), "ukryty");
         st.set(PointerShape::Bitmap(Arc::new(decoded(0, 8, 0, (0, 0)))));
-        assert_eq!(kind(&st.take_due()), "nic");
+        assert_eq!(kind(&due(&mut st)), "nic");
         st.set(PointerShape::Bitmap(Arc::new(decoded(8, 8, 3, (0, 0)))));
-        assert_eq!(kind(&st.take_due()), "domyslny");
+        assert_eq!(kind(&due(&mut st)), "domyslny");
     }
 
     #[test]

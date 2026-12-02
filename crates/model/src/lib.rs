@@ -32,7 +32,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     Ssh,
@@ -605,6 +605,18 @@ impl Document {
         });
         self.trusted_keys.push(key);
     }
+
+    /// Zapamiętuje klucz jako jedyny zaufany dla tego hosta i portu (wszystkich algorytmów).
+    /// Używane po akceptacji zmienionego klucza: stary klucz innego algorytmu nie może zostać
+    /// zaufany, bo przedstawiony później przeszedłby weryfikację bez pytania.
+    pub fn trust_only(&mut self, key: TrustedKey) {
+        self.trusted_keys.retain(|k| {
+            !(k.protocol == key.protocol
+                && k.host.eq_ignore_ascii_case(&key.host)
+                && k.port == key.port)
+        });
+        self.trusted_keys.push(key);
+    }
 }
 
 #[cfg(test)]
@@ -789,6 +801,27 @@ mod tests {
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].fingerprint, "SHA256:b");
         assert!(d.trusted(Protocol::Rdp, "srv", 22).is_empty());
+    }
+
+    #[test]
+    fn trust_only_drops_other_algorithms_of_the_same_host() {
+        let mut d = Document::default();
+        let k = |host: &str, port: u16, alg: &str, fp: &str| TrustedKey {
+            protocol: Protocol::Ssh,
+            host: host.into(),
+            port,
+            algorithm: alg.into(),
+            fingerprint: fp.into(),
+        };
+        d.trust(k("srv", 22, "ssh-rsa", "SHA256:old"));
+        d.trust(k("srv", 2222, "ssh-rsa", "SHA256:other-port"));
+        d.trust(k("inny", 22, "ssh-rsa", "SHA256:other-host"));
+        d.trust_only(k("SRV", 22, "ssh-ed25519", "SHA256:new"));
+        let t = d.trusted(Protocol::Ssh, "srv", 22);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].fingerprint, "SHA256:new");
+        assert_eq!(d.trusted(Protocol::Ssh, "srv", 2222).len(), 1);
+        assert_eq!(d.trusted(Protocol::Ssh, "inny", 22).len(), 1);
     }
 
     #[test]

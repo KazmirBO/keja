@@ -869,6 +869,71 @@ async fn attempts_never_exceed_limit() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
+/// Serwer z niskim `MaxAuthTries` zrywa połączenie po odrzuconych kluczach agenta: wynik to
+/// nieudane uwierzytelnianie (program zapyta o hasło), a nie angielski błąd protokołu.
+#[tokio::test]
+async fn server_dropping_after_agent_keys_gives_auth_failure() {
+    let Some(env) = setup_with(&["MaxAuthTries=2"]) else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let err = connect_one(&env, vec![Auth::AgentSocket(env.many_bad_agent.clone())])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::AuthFailed { dropped: true, .. }),
+        "{err:?}"
+    );
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+/// Certyfikat użytkownika z agenta (klucz podpisany przez CA, któremu ufa serwer). Sam klucz nie
+/// jest w `authorized_keys`, więc logowanie działa tylko certyfikatem, próbowanym po zwykłych
+/// kluczach.
+#[tokio::test]
+async fn agent_certificate_authenticates() {
+    let (Some(keygen), Some(agent), Some(add)) =
+        (find("ssh-keygen"), find("ssh-agent"), find("ssh-add"))
+    else {
+        return eprintln!("pominięto: brak ssh-keygen/ssh-agent");
+    };
+    let ca_dir = std::env::temp_dir().join(format!(
+        "mrm-ssh-ca-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    std::fs::create_dir_all(&ca_dir).unwrap();
+    let ca = ca_dir.join("ca");
+    run(Command::new(&keygen)
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&ca));
+    let option = format!("TrustedUserCAKeys={}.pub", ca.display());
+    let Some(env) = setup_with(&[&option]) else {
+        let _ = std::fs::remove_dir_all(&ca_dir);
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let user_key = env.dir.join("cert_user");
+    run(Command::new(&keygen)
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&user_key));
+    run(Command::new(&keygen)
+        .args(["-q", "-s"])
+        .arg(&ca)
+        .args(["-I", "test", "-n", &env.user])
+        .arg(user_key.with_extension("pub")));
+    let mut guard = Guard(Vec::new());
+    // `ssh-add` dodaje sam klucz i certyfikat `cert_user-cert.pub` leżący obok niego.
+    let sock = start_agent(&env.dir, "cert", &[user_key], &mut guard, &add, &agent);
+    let used = connect_one(&env, vec![Auth::AgentSocket(sock)]).await;
+    let _ = std::fs::remove_dir_all(&ca_dir);
+    match used {
+        Ok(AuthUsed::Agent(info)) => {
+            assert!(info.algorithm.contains("certyfikat"), "{info:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
 #[tokio::test]
 async fn empty_methods_are_rejected() {
     let Some(env) = setup() else {
@@ -1086,6 +1151,22 @@ async fn sftp_uploads_overwrites_and_aborts() {
     assert_eq!(std::fs::read(&target).unwrap(), b"nowa tresc");
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o750);
+
+    // Plik tymczasowy nadpisania pliku 0600 nie jest w trakcie wysyłki czytelny dla innych.
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut up = sftp.begin_upload(&dir, "plik.bin", true).await.unwrap();
+    up.write(b"tajne").await.unwrap();
+    let temp = leftovers(&out);
+    assert_eq!(temp.len(), 1, "{temp:?}");
+    let mode = std::fs::metadata(out.join(&temp[0]))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+    up.finish().await.unwrap();
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    upload(&sftp, &dir, "plik.bin", true, b"nowa tresc").await;
 
     // Przerwana wysyłka nie zostawia pliku tymczasowego ani nie rusza pliku docelowego.
     let mut up = sftp.begin_upload(&dir, "plik.bin", true).await.unwrap();

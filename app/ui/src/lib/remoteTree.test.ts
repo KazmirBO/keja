@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ancestors, childPath, decodeOsc7, parentPath, rows, sortEntries, type DirState, type RemoteEntry } from './remoteTree';
+import { ancestors, childPath, decodeOsc7, displayName, parentPath, rows, sortEntries, type DirState, type RemoteEntry } from './remoteTree';
 
 const e = (name: string, kind: RemoteEntry['kind'] = 'file', size: number | null = null): RemoteEntry => ({ name, kind, size });
 
@@ -50,6 +50,14 @@ describe('rows', () => {
     expect(rows(dirs, new Set(), false)).toHaveLength(1);
   });
 
+  it('pomija powtórzone, puste i niemożliwe nazwy (unikalne ścieżki wierszy)', () => {
+    const d = new Map<string, DirState>([
+      ['/', { status: 'ok', entries: [e('a'), e('a', 'dir'), e(''), e('b/c'), e('b', 'dir')], more: 0 }],
+    ]);
+    const paths = rows(d, new Set(['/']), false).map((x) => x.path);
+    expect(paths).toEqual(['/', '/b', '/a']);
+  });
+
   it('pusty katalog ma wiersz informacyjny', () => {
     const d = new Map<string, DirState>([['/', { status: 'ok', entries: [e('.tylko-ukryty')], more: 0 }]]);
     expect(rows(d, new Set(['/']), false).map((x) => x.type)).toEqual(['entry', 'empty']);
@@ -69,5 +77,25 @@ describe('decodeOsc7', () => {
     expect(decodeOsc7('/bez/schematu')).toBeNull();
     expect(decodeOsc7('file://h/a%0Ab')).toBeNull();
     expect(decodeOsc7('file://h/%E0%A4%A')).toBeNull();
+  });
+
+  it('przyjmuje tylko ścieżkę kanoniczną o ograniczonej długości', () => {
+    expect(decodeOsc7('file://h//usr//bin/')).toBe('/usr/bin');
+    expect(decodeOsc7('file://h/usr/bin/./.')).toBeNull();
+    expect(decodeOsc7('file://h/tmp/../etc')).toBeNull();
+    expect(decodeOsc7(`file://h${'/proc/self/root'.repeat(30)}`)).toBeNull();
+    expect(decodeOsc7(`file://h/${'a'.repeat(5000)}`)).toBeNull();
+    expect(decodeOsc7(`file://h${'/a'.repeat(64)}`)).toBe('/a'.repeat(64));
+  });
+});
+
+describe('displayName', () => {
+  it('pokazuje niewidoczne znaki sterujące i znaki kierunku tekstu', () => {
+    expect(displayName('raport.pdf')).toBe('raport.pdf');
+    expect(displayName('zażółć gęślą')).toBe('zażółć gęślą');
+    expect(displayName('faktura\u202efdp.exe')).toBe('faktura\\u202Efdp.exe');
+    expect(displayName('a\u2066b\u2069\u200f')).toBe('a\\u2066b\\u2069\\u200F');
+    expect(displayName('deploy.sh\x1b[201~x\r')).toBe('deploy.sh\\u001B[201~x\\u000D');
+    expect(displayName('/srv/a\nb')).toBe('/srv/a\\u000Ab');
   });
 });

@@ -199,6 +199,7 @@ pub fn expire(state: &AppState) {
 /// Drugi krok odblokowania pliku z kluczem sprzętowym. Błąd `KEY_BAD:` pozwala spróbować
 /// ponownie (inny klucz, PIN), `KEY_EXPIRED:` wraca do hasła głównego.
 pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Result<(), String> {
+    let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
     let _op = state.key_op.lock().await;
     let challenge = {
         let mut slot = state.pending_key.lock().expect("pending_key");
@@ -257,11 +258,16 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
         }
     };
     vault.set_backup_count(state.config.lock().expect("config").backup_count);
+    // Blokada pliku między sprawdzeniem wyzwania a tym miejscem też porzuca wynik.
+    let Some(mut inner) = crate::commands::unlock_guard(state, locks).await else {
+        return Err("KEY_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.".into());
+    };
     if doc.mfa.totp.is_some() {
         crate::mfa::begin_second_step(state, Unlocked { vault, doc });
         return Err(crate::mfa::NEEDS_TOTP.into());
     }
-    *state.inner.lock().await = Some(Unlocked { vault, doc });
+    *inner = Some(Unlocked { vault, doc });
+    drop(inner);
     state.touch_activity();
     state.log("odblokowano plik z hostami (hasło i klucz sprzętowy)");
     Ok(())
@@ -387,15 +393,17 @@ pub(crate) async fn add(
         read_twice(k, &[credential], &salt, pin, &|| progress(3, 3))
     })
     .await?;
-    {
+    let pre = {
         let mut guard = state.inner.lock().await;
         let u = guard.as_mut().ok_or(LOCKED)?;
-        let pre = state.sync_pre();
+        let pre = state.sync_pre().await;
         u.vault
             .add_key(&u.doc, &name, &answer.credential, &salt, &answer.secret)
             .map_err(save_err)?;
-        state.sync_post(pre);
-    }
+        pre
+    };
+    // Wysyłka po zwolnieniu blokady dokumentu, jak w `AppState::mutate`.
+    state.sync_post(pre).await;
     // Porzucone usuwanie liczyło sekrety dla listy kluczy sprzed tej zmiany.
     *state.key_removal.lock().expect("key_removal") = None;
     state.log("dodano klucz sprzętowy do pliku z hostami");
@@ -403,22 +411,20 @@ pub(crate) async fn add(
 }
 
 /// Zapisuje plik bez klucza `target`. Wersja formatu wraca do zwykłej, gdy po usunięciu
-/// ostatniego klucza dokument nie wymaga już żadnego dodatkowego składnika.
+/// ostatniego klucza dokument nie wymaga już żadnego dodatkowego składnika. Wywołujący sprawdza
+/// stan synchronizacji przed zapisem (`sync_pre`) i wysyła plik po zwolnieniu blokady dokumentu.
 fn write_removal(
-    state: &AppState,
     u: &mut Unlocked,
     target: &[u8],
     new_salt: &[u8; vault::KEY_SECRET_LEN],
     remaining: &[(Vec<u8>, [u8; vault::KEY_SECRET_LEN])],
 ) -> Result<(), String> {
-    let pre = state.sync_pre();
     let was_protected = u.vault.protected();
     u.vault.set_protected(!u.doc.mfa.is_empty());
     if let Err(e) = u.vault.remove_key(&u.doc, target, new_salt, remaining) {
         u.vault.set_protected(was_protected);
         return Err(save_err(e));
     }
-    state.sync_post(pre);
     Ok(())
 }
 
@@ -463,8 +469,10 @@ pub(crate) async fn remove(
             return Err("Ten klucz nie pasuje do pliku.".into());
         }
         let unused = Vault::new_key_salt().map_err(|e| e.to_string())?;
-        write_removal(state, u, &target, &unused, &[])?;
+        let pre = state.sync_pre().await;
+        write_removal(u, &target, &unused, &[])?;
         drop(guard);
+        state.sync_post(pre).await;
         *state.key_removal.lock().expect("key_removal") = None;
         state.log("usunięto ostatni klucz sprzętowy: plik otwiera hasło główne");
         return status(state, Some(&key)).await;
@@ -525,13 +533,14 @@ pub(crate) async fn remove(
             if u.vault.key_salt() != Some(salt) {
                 return Err("Lista kluczy zmieniła się w trakcie. Zacznij od nowa.".to_string());
             }
-            write_removal(state, u, &target, &new_salt, &secrets)
+            let pre = state.sync_pre().await;
+            write_removal(u, &target, &new_salt, &secrets).map(|()| pre)
         }
         .await;
         for (_, s) in &mut secrets {
             s.zeroize();
         }
-        written?;
+        state.sync_post(written?).await;
         state.log("usunięto klucz sprzętowy z pliku z hostami");
     }
     status(state, Some(&key)).await

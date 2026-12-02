@@ -4,14 +4,14 @@
 //! Interfejs czyta plik porcjami i przesyła je surowymi bajtami (`upload_chunk`, nagłówek
 //! `x-upload`), czekając na każdą porcję, zanim wyśle następną; nie ma więc potrzeby osobnej kontroli
 //! przepływu. Wysyłka trwa od `upload_start` do `upload_finish` albo `upload_cancel`; koniec sesji,
-//! blokada pliku i przeładowanie interfejsu porzucają rozpoczęte wysyłki (`drop_session_uploads`,
-//! `close_all_sessions`).
+//! blokada pliku i przeładowanie interfejsu przerywają rozpoczęte wysyłki przed rozłączeniem
+//! (`take_session_uploads`, `abort_pending`), żeby na serwerze nie zostały pliki tymczasowe.
 //!
 //! Nazwy plików i ścieżki nie trafiają do dziennika diagnostycznego, tylko host i rozmiar.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
@@ -73,6 +73,19 @@ pub(crate) fn message(e: &ssh::Error) -> String {
     }
 }
 
+/// Opis błędu do dziennika diagnostycznego, bez nazw plików, ścieżek i tekstów serwera.
+fn log_text(e: &ssh::Error) -> &'static str {
+    match e {
+        ssh::Error::FileExists(_) => "plik już istnieje",
+        ssh::Error::InvalidFileName => "niepoprawna nazwa pliku",
+        ssh::Error::NotADirectory(_) => "katalog docelowy nie istnieje",
+        ssh::Error::SftpUnavailable => "serwer nie udostępnia SFTP",
+        ssh::Error::Timeout(_) => "przekroczony czas oczekiwania",
+        ssh::Error::Protocol(_) => "błąd protokołu SSH",
+        _ => "błąd SFTP",
+    }
+}
+
 fn pending(state: &AppState, upload: Uuid) -> Result<Arc<Pending>, String> {
     state
         .uploads
@@ -83,24 +96,60 @@ fn pending(state: &AppState, upload: Uuid) -> Result<Arc<Pending>, String> {
         .ok_or_else(|| "Wysyłka została przerwana.".to_string())
 }
 
-/// Usuwa wysyłkę z mapy i przerywa ją (plik tymczasowy znika z serwera, jeśli połączenie żyje).
+/// Przerywa wysyłkę i usuwa ją z mapy (plik tymczasowy znika z serwera, jeśli połączenie żyje).
+/// Wpis zostaje w mapie do końca przerywania: zamykanie sesji (`take_session_uploads`) czeka wtedy
+/// na blokadę wysyłki i nie rozłącza połączenia, zanim plik tymczasowy zostanie usunięty
+/// (zamknięcie karty wysyła `upload_cancel` i `ssh_close` naraz).
 async fn abort(state: &AppState, upload: Uuid) {
-    let p = state.uploads.lock().expect("uploads").remove(&upload);
-    if let Some(p) = p
-        && let Some(up) = p.upload.lock().await.take()
-    {
-        up.abort().await;
+    let p = state.uploads.lock().expect("uploads").get(&upload).cloned();
+    if let Some(p) = p {
+        let mut guard = p.upload.lock().await;
+        if let Some(up) = guard.take() {
+            up.abort().await;
+        }
+        drop(guard);
+        state.uploads.lock().expect("uploads").remove(&upload);
     }
 }
 
-/// Porzuca wysyłki zamykanej sesji. Pliki tymczasowe zostają na serwerze tylko wtedy, gdy połączenie
-/// zniknęło, zanim zdążyły zostać usunięte.
-pub fn drop_session_uploads(state: &AppState, id: Uuid) {
-    state
-        .uploads
-        .lock()
-        .expect("uploads")
-        .retain(|_, p| p.session != id);
+/// Wyjmuje z mapy wysyłki zamykanej sesji (`None`: wszystkie); przerywa je `abort_pending`.
+pub fn take_session_uploads(state: &AppState, id: Option<Uuid>) -> Vec<Arc<Pending>> {
+    let mut map = state.uploads.lock().expect("uploads");
+    let keys: Vec<Uuid> = map
+        .iter()
+        .filter(|(_, p)| id.is_none_or(|id| p.session == id))
+        .map(|(k, _)| *k)
+        .collect();
+    keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+}
+
+impl Pending {
+    /// Sesja, do której należy wysyłka.
+    pub fn session(&self) -> Uuid {
+        self.session
+    }
+}
+
+/// Najdłuższe przerywanie wysyłek zamykanej sesji. Serwer, który przestał odpowiadać, nie może
+/// zatrzymać blokady pliku ani zamknięcia karty; plik tymczasowy zostaje wtedy na serwerze.
+const ABORT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Przerywa wyjęte wysyłki, zanim sesja zostanie rozłączona, żeby pliki tymczasowe zniknęły
+/// z serwera. Wysyłka przerywana równolegle przez `upload_cancel` trzyma swoją blokadę, więc
+/// czekamy tu na jej koniec.
+pub async fn abort_pending(uploads: Vec<Arc<Pending>>) {
+    if uploads.is_empty() {
+        return;
+    }
+    let _ = tokio::time::timeout(ABORT_TIMEOUT, async {
+        for p in uploads {
+            let up = p.upload.lock().await.take();
+            if let Some(up) = up {
+                up.abort().await;
+            }
+        }
+    })
+    .await;
 }
 
 /// Pełna ścieżka katalogu domowego na serwerze (domyślny katalog docelowy).
@@ -165,16 +214,21 @@ pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> R
         let mut guard = p.upload.lock().await;
         let up = guard.as_mut().ok_or("Wysyłka została przerwana.")?;
         if up.written() + data.len() as u64 > p.size {
-            Err("Plik zmienił się w trakcie wysyłania (jest dłuższy niż na początku).".to_string())
+            Err((
+                "Plik zmienił się w trakcie wysyłania (jest dłuższy niż na początku).".to_string(),
+                "plik dłuższy niż na początku",
+            ))
         } else {
-            up.write(data).await.map_err(|e| message(&e))
+            up.write(data)
+                .await
+                .map_err(|e| (message(&e), log_text(&e)))
         }
     };
-    if let Err(e) = &res {
-        state.log(format!("SFTP: {}: wysyłka przerwana: {e}", p.host));
+    if let Err((_, log)) = &res {
+        state.log(format!("SFTP: {}: wysyłka przerwana: {log}", p.host));
         abort(&state, key).await;
     }
-    res
+    res.map_err(|(m, _)| m)
 }
 
 /// Kończy wysyłkę: czeka na zapis wszystkich danych i nadaje plikowi właściwą nazwę.
@@ -207,7 +261,11 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
             Ok(())
         }
         Err(e) => {
-            state.log(format!("SFTP: {}: wysyłka nieudana: {e}", p.host));
+            state.log(format!(
+                "SFTP: {}: wysyłka nieudana: {}",
+                p.host,
+                log_text(&e)
+            ));
             Err(message(&e))
         }
     }

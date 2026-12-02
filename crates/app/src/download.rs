@@ -241,9 +241,10 @@ pub async fn download_start(
                 }
             }
             Err(e) => {
+                // Do dziennika tylko etap i rodzaj błędu: komunikat zawiera ścieżki i nazwy.
                 state.log(format!(
-                    "SFTP: {}: pobieranie nieudane: {}",
-                    job.host, e.message
+                    "SFTP: {}: pobieranie nieudane ({} plików): {}",
+                    job.host, e.done.files, e.log
                 ));
                 Event::Error {
                     message: e.message,

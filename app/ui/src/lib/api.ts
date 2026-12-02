@@ -136,6 +136,8 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export type SyncStatus = 'brak_pliku' | 'aktualny' | 'lokalne_zmiany' | 'zdalne_zmiany' | 'konflikt';
 export interface SyncView { folder: string | null; status: SyncStatus | null; error: string | null }
 export interface BackupInfo { n: number; modified: number; size: number }
+/** Kopia proponowana na ekranie odblokowania, gdy pliku z hostami nie ma (`missing`) albo jest uszkodzony. */
+export interface BackupRescue { n: number; modified: number; missing: boolean }
 export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean; language: string }
 export interface QuitRequest { sessions: number }
 export interface LinkView {
@@ -187,6 +189,9 @@ export const api = {
   syncDiff: () => call<SyncDiff>('sync_diff'),
   listBackups: () => call<BackupInfo[]>('list_backups'),
   restoreBackup: (n: number, password: string) => call<void>('restore_backup', { n, password }),
+  backupRescue: () => call<BackupRescue | null>('backup_rescue'),
+  /** Zwraca ścieżkę, pod którą zachowano uszkodzony plik (albo `null`, gdy pliku nie było). */
+  rescueBackup: (n: number) => call<string | null>('rescue_backup', { n }),
   getDiagnostics: () => call<string[]>('get_diagnostics'),
   clearDiagnostics: () => call<void>('clear_diagnostics'),
   getLocalConfig: () => call<LocalConfig>('get_local_config'),

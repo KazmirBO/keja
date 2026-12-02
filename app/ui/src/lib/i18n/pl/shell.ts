@@ -11,6 +11,7 @@ export const shell = {
   // Główne okno
   'shell.app.loading': 'Ładowanie...',
   'shell.app.link_waiting': 'Link czeka na odblokowanie pliku.',
+  'shell.app.link_after_dialog': 'Link otworzy się po zamknięciu bieżącego okna.',
   'shell.app.sessions': 'Sesje',
   'shell.app.close_tab_named': 'Zamknij kartę {title}',
   'shell.app.welcome_with_key': 'Kliknij dwukrotnie hosta w panelu albo naciśnij {key}, aby połączyć.',
@@ -189,6 +190,7 @@ export const shell = {
   'shell.files.refresh': 'Odśwież',
   'shell.files.copy_path': 'Kopiuj ścieżkę',
   'shell.files.copied': 'Skopiowano ścieżkę.',
+  'shell.files.copy_control': 'Ścieżka zawiera niewidoczne znaki sterujące, więc nie została skopiowana.',
   'shell.files.current': 'Bieżący katalog terminala',
   'shell.files.cwd_unknown': 'Nie udało się ustalić katalogu terminala, pokazano katalog domowy.',
   'shell.files.link': 'dowiązanie',
