@@ -141,10 +141,21 @@ fn unhook() {
     }
 }
 
-/// Usuwa stan i zwraca jego liczniki; odbiorca jest zwalniany poza blokadą.
+/// Usuwa stan i zwraca jego liczniki; odbiorca jest zwalniany poza blokadą. Klawisze, które hak
+/// przekazał jako wciśnięte, dostają przedtem zwolnienia przez `sink` (`Logic::release_keys`):
+/// bez tego zatrzymanie z zewnątrz (utrata fokusu kanwy, okno modalne, inna sesja) zostawiało je
+/// wciśnięte w zdalnej sesji. Hak jest już zdjęty, więc `sink` nie jest tu wołany z funkcji haka.
 fn clear_state() -> Option<Stats> {
     let taken = STATE.lock().unwrap_or_else(PoisonError::into_inner).take();
-    taken.map(|hooked| hooked.stats)
+    taken.map(|mut hooked| {
+        let Hooked { logic, sink, .. } = &mut hooked;
+        // Panika w odbiorcy nie może przerwać zatrzymania.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let mut emit = |e: Event| sink(e);
+            logic.release_keys(&mut emit);
+        }));
+        hooked.stats
+    })
 }
 
 /// Wątek haka: zakłada hak, zgłasza wynik przez `ready` i odbiera komunikaty do `WM_QUIT`.
