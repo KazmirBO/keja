@@ -186,12 +186,18 @@ impl RemoteAssembler {
 // która je wstawiła (bez menedżera schowka znikały od razu), a na Windows równoległe otwieranie
 // schowka z kilku wątków daje błędy i puste odczyty.
 
+/// Wynik wstawienia danych do schowka systemowego; błąd opisuje przyczynę (bez treści schowka).
+type SetResult = Result<(), String>;
+
 enum Req {
     Snapshot(mpsc::Sender<Snapshot>),
-    Item(Item, mpsc::Sender<()>),
-    Files(Vec<PathBuf>, mpsc::Sender<()>),
+    Item(Item, mpsc::Sender<SetResult>),
+    Files(Vec<PathBuf>, mpsc::Sender<SetResult>),
     Text(mpsc::Sender<Option<String>>),
 }
+
+/// Błąd, gdy nie udało się utworzyć dostępu do schowka systemowego.
+const NO_CLIPBOARD: &str = "brak dostępu do schowka systemowego";
 
 /// Limit czasu odpowiedzi wątku schowka. Brak odpowiedzi to brak wiedzy o schowku, a nie pusty schowek.
 const HOST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -227,12 +233,10 @@ fn handle_req(cb: &mut Option<arboard::Clipboard>, req: Req) {
             let _ = reply.send(Snapshot::default());
         }
         (Req::Item(item, reply), Some(c)) => {
-            write_item(c, item);
-            let _ = reply.send(());
+            let _ = reply.send(write_item(c, item).map_err(|e| e.to_string()));
         }
         (Req::Files(paths, reply), Some(c)) => {
-            let _ = c.set().file_list(&paths);
-            let _ = reply.send(());
+            let _ = reply.send(c.set().file_list(&paths).map_err(|e| e.to_string()));
         }
         (Req::Text(reply), Some(c)) => {
             let _ = reply.send(c.get_text().ok());
@@ -241,7 +245,7 @@ fn handle_req(cb: &mut Option<arboard::Clipboard>, req: Req) {
             let _ = reply.send(None);
         }
         (Req::Item(_, reply) | Req::Files(_, reply), None) => {
-            let _ = reply.send(());
+            let _ = reply.send(Err(NO_CLIPBOARD.into()));
         }
     }
 }
@@ -369,8 +373,8 @@ fn read_snapshot(c: &mut arboard::Clipboard) -> Snapshot {
     }
 }
 
-fn write_item(c: &mut arboard::Clipboard, item: Item) {
-    let _ = match item {
+fn write_item(c: &mut arboard::Clipboard, item: Item) -> Result<(), arboard::Error> {
+    match item {
         Item::Text(t) => c.set_text(t),
         Item::Html { html, alt } => c.set().html(html, alt),
         Item::Image(img) => c.set_image(arboard::ImageData {
@@ -378,7 +382,7 @@ fn write_item(c: &mut arboard::Clipboard, item: Item) {
             height: img.height as usize,
             bytes: img.rgba.into(),
         }),
-    };
+    }
 }
 
 /// Stan synchronizacji schowka jednej sesji.
@@ -393,6 +397,9 @@ pub struct ClipSync {
     announced: Mutex<Option<Snapshot>>,
     /// Zmiana zdalnego schowka, która przyszła bez fokusu; pobieramy ją po powrocie fokusu.
     pending_remote: Mutex<Option<(Vec<ClipKind>, bool)>>,
+    /// Ostatnia zmiana zdalnego schowka (z fokusem albo bez): do ponownego pobrania, gdy dane
+    /// przyszły już po utracie fokusu (`defer_if_unfocused`).
+    last_remote: Mutex<Option<(Vec<ClipKind>, bool)>>,
     pub remote: Mutex<RemoteAssembler>,
     download_root: PathBuf,
     counter: AtomicU32,
@@ -405,6 +412,7 @@ impl ClipSync {
             last: Mutex::default(),
             announced: Mutex::new(None),
             pending_remote: Mutex::new(None),
+            last_remote: Mutex::new(None),
             remote: Mutex::default(),
             download_root,
             counter: AtomicU32::new(0),
@@ -445,6 +453,7 @@ impl ClipSync {
 
     /// Zdalny schowek się zmienił. Z fokusem zwraca, co pobrać; bez fokusu odkłada zmianę.
     pub fn on_remote(&self, kinds: Vec<ClipKind>, files: bool) -> Option<Fetch> {
+        *self.last_remote.lock().expect("clip") = Some((kinds.clone(), files));
         if self.watching.load(Ordering::Relaxed) {
             *self.pending_remote.lock().expect("clip") = None;
             self.remote.lock().expect("clip").on_remote(&kinds, files)
@@ -460,17 +469,47 @@ impl ClipSync {
         self.remote.lock().expect("clip").on_remote(&kinds, files)
     }
 
-    /// Ustawia element ze zdalnego schowka i zapamiętuje odcisk, żeby go nie odesłać (blokujące).
-    pub fn apply(&self, item: Item) {
-        let mut last = self.last.lock().expect("clip");
-        ask(|tx| Req::Item(item, tx));
-        last.applied(snapshot());
+    /// Dane ze zdalnego schowka przyszły (pobrane na prośbę wysłaną z fokusem). Bez fokusu nie
+    /// trafiają do schowka lokalnego, bo podmieniłyby schowek używany w innym programie (serwer może
+    /// odpowiedzieć dowolnie później): zmiana zdalna zostaje odłożona i pobrana ponownie po powrocie
+    /// fokusu, chyba że w międzyczasie odłożono nowszą. Zwraca, czy dane trzeba pominąć.
+    pub fn defer_if_unfocused(&self) -> bool {
+        if self.watching.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut pending = self.pending_remote.lock().expect("clip");
+        if pending.is_none() {
+            *pending = self.last_remote.lock().expect("clip").clone();
+        }
+        true
     }
 
-    pub fn apply_files(&self, paths: Vec<PathBuf>) {
+    /// Ustawia element ze zdalnego schowka i zapamiętuje odcisk, żeby go nie odesłać (blokujące).
+    pub fn apply(&self, item: Item) -> SetResult {
         let mut last = self.last.lock().expect("clip");
-        ask(|tx| Req::Files(paths, tx));
-        last.applied(snapshot());
+        Self::finish_apply(&mut last, ask(|tx| Req::Item(item, tx)))
+    }
+
+    pub fn apply_files(&self, paths: Vec<PathBuf>) -> SetResult {
+        let mut last = self.last.lock().expect("clip");
+        Self::finish_apply(&mut last, ask(|tx| Req::Files(paths, tx)))
+    }
+
+    /// Po próbie wstawienia: odcisk tylko po sukcesie. Bez odpowiedzi wątku schowka (limit czasu)
+    /// dane mogły jeszcze trafić do schowka, więc następny odczyt jest przyjmowany bez ogłaszania,
+    /// żeby nie wróciły do serwera jako echo.
+    fn finish_apply(last: &mut Seen, reply: Option<SetResult>) -> SetResult {
+        match reply {
+            Some(Ok(())) => {
+                last.applied(snapshot());
+                Ok(())
+            }
+            Some(Err(e)) => Err(format!("nie udało się ustawić schowka: {e}")),
+            None => {
+                last.applied(None);
+                Err("schowek systemowy nie odpowiedział".into())
+            }
+        }
     }
 
     /// Nowy katalog na pobierane pliki; poprzedni z tej sesji jest usuwany, żeby nie rosły w nieskończoność.
@@ -745,5 +784,40 @@ mod tests {
             Some(Fetch::Kind(ClipKind::Image)),
             "z fokusem pobieramy od razu"
         );
+    }
+
+    #[test]
+    fn remote_data_arriving_without_focus_is_fetched_again_on_focus() {
+        let sync = ClipSync::new(std::env::temp_dir().join("mrm-clip-late"));
+        sync.watching.store(true, Ordering::Relaxed);
+        assert_eq!(
+            sync.on_remote(vec![ClipKind::Text], false),
+            Some(Fetch::Kind(ClipKind::Text))
+        );
+        // Z fokusem dane idą do schowka.
+        assert!(!sync.defer_if_unfocused());
+        // Użytkownik przeszedł do innego programu, zanim serwer odpowiedział: dane czekają.
+        sync.watching.store(false, Ordering::Relaxed);
+        assert!(sync.defer_if_unfocused());
+        sync.watching.store(true, Ordering::Relaxed);
+        assert_eq!(sync.take_pending(), Some(Fetch::Kind(ClipKind::Text)));
+        // Nowsza zmiana odłożona bez fokusu wygrywa ze spóźnioną odpowiedzią na starszą.
+        sync.watching.store(false, Ordering::Relaxed);
+        assert_eq!(sync.on_remote(vec![ClipKind::Image], true), None);
+        assert!(sync.defer_if_unfocused());
+        sync.watching.store(true, Ordering::Relaxed);
+        assert_eq!(sync.take_pending(), Some(Fetch::Files));
+    }
+
+    #[test]
+    fn failed_set_is_reported_and_does_not_record_a_fingerprint() {
+        let mut last = Seen::default();
+        let err = ClipSync::finish_apply(&mut last, Some(Err("odmowa".into())));
+        assert!(err.unwrap_err().contains("odmowa"));
+        assert_eq!(last.fp, None);
+        assert!(!last.adopt_next);
+        // Brak odpowiedzi wątku: dane mogły jednak trafić do schowka, więc nie wracają jako echo.
+        assert!(ClipSync::finish_apply(&mut last, None).is_err());
+        assert!(last.adopt_next);
     }
 }
