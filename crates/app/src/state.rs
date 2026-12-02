@@ -65,7 +65,7 @@ pub struct AppState {
     pub sessions: Mutex<HashMap<Uuid, Arc<Live>>>,
     pub trust: Mutex<HashMap<Uuid, oneshot::Sender<TrustAnswer>>>,
     pub rdp: Mutex<HashMap<Uuid, rdp::RdpClient>>,
-    pub rdp_clip: Mutex<HashMap<Uuid, Arc<crate::clipboard::ClipSync>>>,
+    pub rdp_clip: Mutex<HashMap<Uuid, crate::rdp_sessions::SessionClip>>,
     /// Kontrola przepływu obrazu sesji RDP (potwierdzenia z interfejsu).
     pub rdp_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
     /// Kontrola przepływu wyjścia terminala sesji SSH (potwierdzenia z interfejsu).
