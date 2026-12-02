@@ -155,7 +155,8 @@ mod tests {
         let p = dir.join("config.json");
         assert_eq!(Config::load(&p), (Config::default(), None));
         let c = Config {
-            sync_folder: Some("/x".into()),
+            // Ścieżka bezwzględna na każdym systemie: na Windows `/x` jest względna i `load` ją pomija.
+            sync_folder: Some(dir.join("folder")),
             sync_base: Some("abc".into()),
             rdp_clipboard: false,
             log_sessions: true,
