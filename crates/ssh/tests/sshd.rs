@@ -217,13 +217,11 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
     }
     std::fs::write(&authorized, lines).unwrap();
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut guard = Guard(Vec::new());
-    guard.0.push(
+    // Port wybrany przez chwilowe gniazdo może w tym czasie dostać inny test (testy biegną
+    // równolegle, każdy z własnym sshd). Wtedy nasz sshd od razu kończy pracę, a sprawdzenie
+    // gotowości łączyłoby się z serwerem sąsiedniego testu, który potem znika. Dlatego sshd musi
+    // żyć także chwilę po udanym połączeniu; inaczej próbujemy z nowym portem.
+    let start = |port: u16| {
         Command::new(&sshd)
             .arg("-D")
             .args(["-f", "/dev/null", "-p"])
@@ -252,17 +250,42 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .ok()?,
-    );
+            .ok()
+    };
+    let mut guard = Guard(Vec::new());
+    let mut port = 0;
     let mut ready = false;
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            ready = true;
+    for _ in 0..5 {
+        port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut child = start(port)?;
+        let mut alive = true;
+        for _ in 0..50 {
+            if child.try_wait().ok().flatten().is_some() {
+                alive = false;
+                break;
+            }
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                std::thread::sleep(Duration::from_millis(200));
+                alive = child.try_wait().ok().flatten().is_none();
+                ready = alive;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if ready {
+            guard.0.push(child);
             break;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        if alive {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
     }
-    assert!(ready, "sshd nie wystartował na porcie {port}");
+    assert!(ready, "sshd nie wystartował (ostatni port {port})");
     let good_agent = start_agent(&dir, "good", &[good], &mut guard, &add, &agent);
     let bad_agent = start_agent(&dir, "bad", &[bad], &mut guard, &add, &agent);
     let many_bad_agent = start_agent(&dir, "many_bad", &bads, &mut guard, &add, &agent);
