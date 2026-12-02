@@ -48,6 +48,9 @@ mod webauthn;
 type Framed = ironrdp_blocking::Framed<Tls>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Po końcu stdin (aplikacja zamknęła sesję albo zniknęła) proces ma tyle czasu na łagodne
+/// zakończenie sesji, zanim zakończy się sam.
+const ORPHAN_EXIT: Duration = Duration::from_secs(5);
 /// Okres odpytywania pętli głównej: tyle najdłużej czeka odczyt z sieci, zanim pętla zajrzy do poleceń
 /// aplikacji (mysz, klawisze, schowek). Przy 15 ms wejście z interfejsu czekało na tę pętlę nawet
 /// 15 ms, co było widać jako opóźnienie kursora i pisania; 5 ms zostawia pętli pomijalny koszt
@@ -139,10 +142,14 @@ fn main() {
                     }
                 }
                 Ok(Some(Message::Image(_) | Message::Pointer(_))) => {}
-                // Koniec strumienia albo błąd: aplikacja zniknęła, kończymy sesję.
+                // Koniec strumienia albo błąd: aplikacja zniknęła, kończymy sesję. Fazy łączenia
+                // i reaktywacji nie czytają poleceń, a serwer przysyłający co chwilę bajt trzymałby je
+                // bez końca, więc po `ORPHAN_EXIT` proces kończy się sam (aplikacja mogła zakończyć
+                // się bez zamykania sesji i nikt inny go nie zabije).
                 Ok(None) | Err(_) => {
                     let _ = tx.send(ToWorker::Close);
-                    break;
+                    std::thread::sleep(ORPHAN_EXIT);
+                    std::process::exit(0);
                 }
             }
         }
