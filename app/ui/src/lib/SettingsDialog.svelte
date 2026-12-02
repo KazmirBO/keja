@@ -19,6 +19,7 @@
   import { binding } from './shortcuts';
   import { applyTheme, notify, refresh, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
+  import { fetchUpdate } from './updateCheck';
 
   let { onclose, initial = 'appearance', exportFolder = null }: {
     onclose: () => void;
@@ -40,6 +41,41 @@
   let tool = $state<'backups' | 'diagnostics' | 'about' | null>(null);
   // Wartości konfiguracji lokalnej z chwili wczytania, żeby zapisywać tylko zmienione przełączniki.
   let localLoaded: LocalConfig | null = null;
+
+  // Ręczne sprawdzenie nowej wersji (przycisk w Narzędziach). Działa także przy wyłączonym
+  // sprawdzaniu po uruchomieniu i bierze bieżący stan pola wydań wstępnych, jeszcze przed zapisem.
+  let updateState = $state<{ busy: boolean; text: string; newer: boolean; error: boolean } | null>(null);
+  let releasesError = $state('');
+
+  async function checkNow() {
+    updateState = { busy: true, text: t('settings.tools.checking'), newer: false, error: false };
+    releasesError = '';
+    let current = '0.0.0';
+    try {
+      const { getVersion } = await import('@tauri-apps/api/app');
+      current = await getVersion();
+    } catch {
+      /* poza Tauri zostaje numer zastępczy */
+    }
+    const r = await fetchUpdate(current, local?.prerelease_updates ?? false);
+    if (r.status === 'newer') {
+      ui.update = r.version;
+      updateState = { busy: false, text: t('settings.tools.update_newer', { version: r.version, current }), newer: true, error: false };
+    } else if (r.status === 'current') {
+      updateState = { busy: false, text: t('settings.tools.update_current', { current }), newer: false, error: false };
+    } else {
+      updateState = { busy: false, text: t('settings.tools.update_error'), newer: false, error: true };
+    }
+  }
+
+  async function openReleases() {
+    releasesError = '';
+    try {
+      await api.openReleasesPage();
+    } catch (e) {
+      releasesError = String(e);
+    }
+  }
 
   const items = $derived<TabItem[]>(CATEGORIES.map((c) => ({ ...c, invalid: c.id === invalid })));
 
@@ -83,6 +119,7 @@
         if (local.rdp_clipboard !== localLoaded.rdp_clipboard) await api.setRdpClipboard(local.rdp_clipboard);
         if (local.backup_count !== localLoaded.backup_count) await api.setBackupCount(local.backup_count);
         if (local.check_updates !== localLoaded.check_updates) await api.setCheckUpdates(local.check_updates);
+        if (local.prerelease_updates !== localLoaded.prerelease_updates) await api.setPrereleaseUpdates(local.prerelease_updates);
       }
       await refresh();
       applyTheme(settings);
@@ -259,7 +296,23 @@
         <input type="checkbox" bind:checked={local.check_updates} />
         <span>{t('settings.tools.check_updates')} <span class="muted">{t('settings.tools.check_updates_note')}</span></span>
       </label>
+      <label class="check">
+        <input type="checkbox" bind:checked={local.prerelease_updates} />
+        <span>{t('settings.tools.prerelease_updates')} <span class="muted">{t('settings.tools.prerelease_updates_note')}</span></span>
+      </label>
       <p class="form-note">{t('settings.tools.updates_note')}</p>
+      <div class="check-now">
+        <button type="button" class="btn compact" disabled={updateState?.busy} onclick={checkNow}><Icon name="refresh" size={14} /> {t('settings.tools.check_now')}</button>
+        {#if updateState}
+          <span class="update-result" role="status">
+            <Icon name={updateState.error ? 'alert' : updateState.newer ? 'download' : 'check-circle'} size={14} /> {updateState.text}
+          </span>
+        {/if}
+      </div>
+      {#if updateState?.newer}
+        <button type="button" class="btn compact" onclick={openReleases}><Icon name="download" size={14} /> {t('shell.about.releases')}</button>
+        {#if releasesError}<p class="form-note" role="alert">{releasesError}</p>{/if}
+      {/if}
     {/if}
   {/if}
 {/snippet}
@@ -268,6 +321,8 @@
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .tools { display: flex; flex-wrap: wrap; gap: 8px; }
   .updates { margin-top: 20px; }
+  .check-now { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 10px; }
+  .update-result { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
   .section-title { margin-top: 8px; }
   @media (max-width: 700px) { .two { grid-template-columns: 1fr; } }
 </style>

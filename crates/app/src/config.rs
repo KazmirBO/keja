@@ -24,6 +24,10 @@ pub struct Config {
     /// Interfejs po uruchomieniu pyta GitHuba o najnowsze wydanie. Domyślnie włączone.
     #[serde(default = "default_true")]
     pub check_updates: bool,
+    /// Sprawdzanie wersji zgłasza także wydania wstępne (rc), choć używana wersja jest stabilna.
+    /// Kto używa wydania wstępnego, i tak dostaje informację o kolejnych. Domyślnie wyłączone.
+    #[serde(default)]
+    pub prerelease_updates: bool,
     /// Język interfejsu na tej maszynie (`pl` albo `en`). Leży tutaj, a nie w zaszyfrowanym pliku,
     /// bo ekran odblokowania musi go znać przed otwarciem pliku, a plik bywa wspólny dla kilku osób.
     #[serde(default = "default_language")]
@@ -54,6 +58,7 @@ impl Default for Config {
             log_sessions: false,
             backup_count: vault::DEFAULT_BACKUPS,
             check_updates: true,
+            prerelease_updates: false,
             language: default_language(),
         }
     }
@@ -127,6 +132,7 @@ mod tests {
             log_sessions: true,
             backup_count: 12,
             check_updates: false,
+            prerelease_updates: true,
             language: "en".into(),
         };
         assert!(

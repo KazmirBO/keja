@@ -136,7 +136,7 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export type SyncStatus = 'brak_pliku' | 'aktualny' | 'lokalne_zmiany' | 'zdalne_zmiany' | 'konflikt';
 export interface SyncView { folder: string | null; status: SyncStatus | null; error: string | null }
 export interface BackupInfo { n: number; modified: number; size: number }
-export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; logs_dir: string; backup_count: number; check_updates: boolean; language: string }
+export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean; language: string }
 export interface QuitRequest { sessions: number }
 export interface LinkView {
   protocol: Protocol; host: string; port: number | null; username: string | null;
@@ -191,6 +191,7 @@ export const api = {
   clearDiagnostics: () => call<void>('clear_diagnostics'),
   getLocalConfig: () => call<LocalConfig>('get_local_config'),
   setCheckUpdates: (enabled: boolean) => call<void>('set_check_updates', { enabled }),
+  setPrereleaseUpdates: (enabled: boolean) => call<void>('set_prerelease_updates', { enabled }),
   /** Zapisuje język interfejsu dla tego komputera (`pl` albo `en`); działa także przy zablokowanym pliku. */
   setLanguage: (language: string) => call<void>('set_language', { language }),
   openReleasesPage: () => call<void>('open_releases_page'),
