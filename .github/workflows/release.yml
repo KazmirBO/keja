@@ -185,9 +185,15 @@ jobs:
             fi
             type="${ref%% *}"
             sha="${ref#* }"
+            # Funkcja działa w podstawieniu "$(...)", gdzie bash wyłącza set -e, więc każdy błąd
+            # trzeba zwrócić jawnie: pusty wynik znaczy "tagu nie ma" i przepuściłby wydanie.
             if [ "$type" = "tag" ]; then
-              sha="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)"
+              sha="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)" || return 1
+            elif [ "$type" != "commit" ]; then
+              echo "Tag $tag wskazuje obiekt typu $type" >&2
+              return 1
             fi
+            test -n "$sha" || return 1
             echo "$sha"
           }
           # GitHub pomija --target, gdy tag już istnieje, więc tag wskazujący inny commit dałby
