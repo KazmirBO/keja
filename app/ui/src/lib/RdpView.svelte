@@ -10,9 +10,11 @@
   import { createSerialQueue, grabActive, grabWanted, keyRoute, parseRelease } from './rdpKeys';
   import { validPointer } from './rdpPointer';
   import { binding, matchAction } from './shortcuts';
-  import { cancelPasswordPrompts, closeTab, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui } from './store.svelte';
+  import { cancelPasswordPrompts, closeTab, focusPane, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
 
-  let { tabId, hostId, active }: { tabId: string; hostId: Id; active: boolean } = $props();
+  // `visible`: widok jest pokazany (bez podziału ekranu tylko karta z fokusem), `active`: ma fokus,
+  // od niego zależy przechwytywanie klawiszy. `place`: położenie w podziale ekranu, pusty tekst to cały obszar.
+  let { tabId, hostId, visible, active, place = '' }: { tabId: string; hostId: Id; visible: boolean; active: boolean; place?: string } = $props();
 
   let wrap: HTMLDivElement;
   let stage: HTMLDivElement;
@@ -137,6 +139,8 @@
   const room = () => ({ width: stage.offsetWidth, height: stage.offsetHeight });
 
   let fullscreen = $state(false);
+  /** Pełny ekran włączył powiększenie panelu w podziale ekranu, więc wyjście ma je wyłączyć. */
+  let zoomedForFullscreen = false;
 
   // Panel z przyciskami da się przesunąć uchwytem, bo w stałym miejscu zasłaniał elementy zdalnego
   // pulpitu. Miejsce jest wspólne dla kart i zapamiętane (`ui.rdpBar`); `drag` to lewy górny róg
@@ -246,13 +250,20 @@
       canvas.style.cursor = '';
     }
   }
+  // W podziale ekranu panel najpierw zajmuje cały obszar sesji (powiększenie), a wyjście z pełnego
+  // ekranu przywraca układ, jeśli to pełny ekran go powiększył.
   async function toggleFullscreen() {
+    if (!fullscreen) zoomedForFullscreen = zoomForFullscreen(tabId);
     try {
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       fullscreen = !fullscreen;
       await getCurrentWindow().setFullscreen(fullscreen);
     } catch {
       fullscreen = false;
+    }
+    if (!fullscreen && zoomedForFullscreen) {
+      zoomedForFullscreen = false;
+      ui.zoomed = false;
     }
   }
 
@@ -385,7 +396,8 @@
   nie stracić fokusu, więc żaden stan się nie zmienił; przejęcie włączamy tu ponownie, jeśli nadal jest chciane. -->
 <svelte:window onblur={releaseAll} onfocus={() => setGrab(grabbing)} />
 
-<div class="wrap" class:hidden={!active} bind:this={wrap}>
+<!-- Kliknięcie w panel podziału przenosi na niego fokus (`focusPane` bez podziału nic nie robi). -->
+<div class="wrap" class:hidden={!visible} style={place} bind:this={wrap} onpointerdowncapture={() => focusPane(tabId)} onfocusin={() => visible && focusPane(tabId)}>
   <div class="stage" bind:this={stage}>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <canvas
