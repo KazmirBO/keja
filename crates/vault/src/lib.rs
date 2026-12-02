@@ -68,6 +68,9 @@ const MAX_T_COST: u32 = 10;
 const MAX_P_COST: u32 = 16;
 /// Domyślna liczba zachowywanych kopii zapasowych.
 pub const DEFAULT_BACKUPS: usize = 5;
+/// Największy plik, który vault czyta do pamięci. Prawdziwy plik z hostami ma kilka-kilkaset KiB;
+/// większy (obcy albo uszkodzony, np. z folderu synchronizacji) jest odrzucany przed odczytem.
+pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -502,6 +505,28 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Czyta cały plik, jeśli nie jest większy niż `MAX_FILE`. Limit pilnuje też sam odczyt (`take`),
+/// bo plik mógł urosnąć między sprawdzeniem rozmiaru a odczytem.
+fn read_limited(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let too_large = || {
+        Error::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "plik jest za duży na plik z hostami (ponad 64 MiB)",
+        ))
+    };
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_FILE {
+        return Err(too_large());
+    }
+    let mut data = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_FILE {
+        return Err(too_large());
+    }
+    Ok(data)
+}
+
 /// Pierwsza połowa zapisu atomowego: plik tymczasowy o unikalnej nazwie w tym samym katalogu
 /// (`create_new`, więc bez podążania za dowiązaniem i bez dzielenia pliku z innym procesem;
 /// na Unix tryb 0600) i `fsync`. Zwraca ścieżkę pliku tymczasowego, który potem trafia na miejsce
@@ -592,7 +617,7 @@ impl Vault {
         password: &str,
     ) -> Result<(Self, T)> {
         let path = path.into();
-        let data = fs::read(&path)?;
+        let data = read_limited(&path)?;
         let h = parse_header(&data)?;
         // Plik z kluczem sprzętowym rozpoznajemy przed KDF: wynik i tak byłby odrzucony.
         if h.keys.is_some() {
@@ -611,7 +636,7 @@ impl Vault {
         password: &str,
     ) -> Result<Opened<T>> {
         let path = path.into();
-        let data = fs::read(&path)?;
+        let data = read_limited(&path)?;
         let h = parse_header(&data)?;
         Self::open_data(path, data, h, password)
     }
@@ -791,7 +816,7 @@ impl Vault {
     /// wymaga tylko hasła. Plik z tą samą listą kluczy co otwarty korzysta z klucza danych
     /// z pamięci, więc nie trzeba dotykać klucza. Plik z inną listą kluczy daje `NeedsKey`.
     pub fn open_sibling<T: DeserializeOwned>(&self, path: &Path, password: &str) -> Result<T> {
-        let data = fs::read(path)?;
+        let data = read_limited(path)?;
         let h = parse_header(&data)?;
         let pass_key = derive_key(password.as_bytes(), &h.salt, h.kdf)?;
         let key = match (&h.keys, &self.keys, &self.data_key) {
@@ -834,24 +859,42 @@ impl Vault {
         &self.path
     }
 
+    /// Klucz treści, którym da się sprawdzić plik o nagłówku `h`, albo `None`, gdy nie ma czym.
+    /// Ta sama sól i ta sama lista kluczy sprzętowych to klucz treści z pamięci. Ta sama sól
+    /// i plik bez kluczy sprzętowych (np. wersja sprzed dodania klucza, która zachowuje sól) to
+    /// klucz z samego hasła, też w pamięci. Inna sól albo inna lista kluczy w pliku: nie ma czym.
+    fn key_for(&self, h: &Header) -> Option<&[u8; 32]> {
+        if h.salt != self.salt {
+            return None;
+        }
+        if h.keys == self.keys {
+            Some(&self.key)
+        } else if h.keys.is_none() {
+            Some(&self.pass_key)
+        } else {
+            None
+        }
+    }
+
     /// Sprawdza inny plik kluczem z pamięci, bez pytania o hasło. Gdy sól i parametry KDF w jego
     /// nagłówku jest taka sama jak w tym sejfie, uwierzytelnia całość (nagłówek z parametrami KDF
     /// jest AAD, więc inne parametry przy tej samej soli to uszkodzenie) i zwraca `SameKey` albo
-    /// błąd; inna sól (zmiana hasła głównego gdzie indziej) daje `OtherKey` bez błędu, bo nie ma
-    /// czym sprawdzić. Odszyfrowana treść jest zerowana i nie opuszcza funkcji.
+    /// błąd; tak samo plik z tą samą solą bez kluczy sprzętowych (sprawdzany kluczem z hasła).
+    /// Inna sól (zmiana hasła głównego gdzie indziej) albo inna lista kluczy sprzętowych daje
+    /// `OtherKey` bez błędu, bo nie ma czym sprawdzić. Odszyfrowana treść jest zerowana i nie
+    /// opuszcza funkcji.
     pub fn verify_file(&self, path: &Path) -> Result<Verified> {
-        self.verify_bytes(&fs::read(path)?)
+        self.verify_bytes(&read_limited(path)?)
     }
 
     /// `verify_file` dla treści pliku już przeczytanej do pamięci.
     pub fn verify_bytes(&self, data: &[u8]) -> Result<Verified> {
         let h = parse_header(data)?;
         // Inna lista kluczy sprzętowych to inny klucz danych, czyli też inny klucz treści.
-        if h.salt != self.salt || h.keys != self.keys {
+        let Some(key) = self.key_for(&h) else {
             return Ok(Verified::OtherKey);
-        }
-        let cipher =
-            XChaCha20Poly1305::new_from_slice(self.key.as_ref()).map_err(|_| Error::Decrypt)?;
+        };
+        let cipher = XChaCha20Poly1305::new_from_slice(key).map_err(|_| Error::Decrypt)?;
         let _plain = Zeroizing::new(
             cipher
                 .decrypt(
@@ -867,20 +910,20 @@ impl Vault {
     }
 
     /// Odszyfrowuje inny plik kluczem z pamięci, bez pytania o hasło (np. plik z folderu
-    /// synchronizacji, żeby pokazać różnice). Ta sama sól to ten sam klucz: wynik to
-    /// `Some(dokument)`, a uszkodzenie albo inne parametry KDF dają błąd, jak w `verify_file`.
-    /// Inna sól (hasło główne zmienione gdzie indziej) daje `None`, bo nie ma czym odszyfrować.
+    /// synchronizacji, żeby pokazać różnice). Klucz wybiera się jak w `verify_file`: wynik to
+    /// `Some(dokument)`, a uszkodzenie albo inne parametry KDF dają błąd. Inna sól (hasło główne
+    /// zmienione gdzie indziej) albo inna lista kluczy daje `None`, bo nie ma czym odszyfrować.
     pub fn read_file<T: DeserializeOwned>(&self, path: &Path) -> Result<Option<T>> {
-        self.read_bytes(&fs::read(path)?)
+        self.read_bytes(&read_limited(path)?)
     }
 
     /// `read_file` dla treści pliku już przeczytanej do pamięci.
     pub fn read_bytes<T: DeserializeOwned>(&self, data: &[u8]) -> Result<Option<T>> {
         let h = parse_header(data)?;
-        if h.salt != self.salt || h.keys != self.keys {
+        let Some(key) = self.key_for(&h) else {
             return Ok(None);
-        }
-        decrypt(&self.key, data, &h).map(Some)
+        };
+        decrypt(key, data, &h).map(Some)
     }
 
     /// Czy plik jest zapisywany w wersji 2 formatu.
@@ -927,9 +970,9 @@ impl Vault {
 
     /// Zapis: szyfrowanie, plik tymczasowy z `fsync`, dopiero potem rotacja kopii i `rename`.
     /// Błąd przed rotacją (szyfrowanie, plik tymczasowy) nie rusza ani pliku, ani kopii `.bakN`.
-    /// Błąd samego `rename` następuje już po rotacji: plik zostaje bez zmian, ale kopie są
-    /// przesunięte, a `.bak1` jest kopią bieżącego pliku, więc powtarzane niepowodzenia
-    /// wypełniają kopie tą samą wersją.
+    /// Błąd samego `rename` następuje już po rotacji: plik zostaje bez zmian, kopie są przesunięte,
+    /// a `.bak1` jest kopią bieżącego pliku. Kolejna próba widzi wtedy w `.bak1` tę samą treść
+    /// i nie rotuje ponownie, więc powtarzane niepowodzenia nie wypychają starszych kopii.
     fn write_state<T: Serialize>(
         &self,
         key: &[u8; 32],
@@ -961,6 +1004,11 @@ impl Vault {
     }
 
     fn rotate_backups(&self) -> io::Result<()> {
+        // Szyfrowanie z losowym nonce daje za każdym razem inne bajty, więc `.bak1` równe
+        // bieżącemu plikowi zostaje tylko po nieudanym `rename` poprzedniego zapisu.
+        if self.newest_backup_is_current()? {
+            return Ok(());
+        }
         let last = backup_path(&self.path, self.backups);
         if last.exists() {
             fs::remove_file(&last)?;
@@ -974,13 +1022,25 @@ impl Vault {
         fs::copy(&self.path, backup_path(&self.path, 1))?;
         Ok(())
     }
+
+    /// Czy `.bak1` ma dokładnie tę samą treść co bieżący plik.
+    fn newest_backup_is_current(&self) -> io::Result<bool> {
+        let bak1 = backup_path(&self.path, 1);
+        let (Ok(a), Ok(b)) = (fs::metadata(&self.path), fs::metadata(&bak1)) else {
+            return Ok(false);
+        };
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        Ok(fs::read(&self.path)? == fs::read(&bak1)?)
+    }
 }
 
 /// Sprawdza bez hasła, że plik ma strukturę pliku MRMV w obsługiwanej wersji: magic, wersję,
 /// kompletny nagłówek z parametrami KDF w dozwolonych granicach (górnych i dolnych) i szyfrogram co najmniej
 /// długości znacznika uwierzytelnienia. Nie sprawdza, czy hasło pasuje.
 pub fn validate_file(path: &Path) -> Result<()> {
-    validate_bytes(&fs::read(path)?)
+    validate_bytes(&read_limited(path)?)
 }
 
 /// `validate_file` dla treści pliku już przeczytanej do pamięci.
@@ -1090,7 +1150,7 @@ fn decrypt<T: DeserializeOwned>(key: &[u8; 32], data: &[u8], header: &Header) ->
 /// Odczyt dokumentu z kopii zapasowej (np. przy przywracaniu) tym samym hasłem. Kopia z kluczem
 /// sprzętowym daje `NeedsKey`; z otwartego pliku czyta ją `Vault::open_sibling`.
 pub fn open_backup<T: DeserializeOwned>(backup: &Path, password: &str) -> Result<T> {
-    let data = fs::read(backup)?;
+    let data = read_limited(backup)?;
     let h = parse_header(&data)?;
     if h.keys.is_some() {
         return Err(Error::NeedsKey);
@@ -1131,6 +1191,64 @@ pub fn looks_like_vault(data: &[u8]) -> bool {
 /// Ścieżka kopii o numerze `n` (1 = najnowsza).
 pub fn backup_file(path: &Path, n: usize) -> PathBuf {
     backup_path(path, n)
+}
+
+/// Składniki otwierania widoczne w nagłówku pliku, bez hasła.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderInfo {
+    /// Plik wymaga klucza sprzętowego (lista kluczy w nagłówku).
+    pub hardware_key: bool,
+    /// Plik ma wersję 2 formatu (klucz sprzętowy albo dodatkowy składnik w dokumencie). Plik
+    /// w wersji 1 zapisuje tylko dokument bez dodatkowego składnika.
+    pub protected: bool,
+}
+
+/// Czyta z nagłówka, jakie składniki są potrzebne do otwarcia pliku (struktura jak w `validate_bytes`).
+pub fn header_info(data: &[u8]) -> Result<HeaderInfo> {
+    let h = parse_header(data)?;
+    Ok(HeaderInfo {
+        hardware_key: h.keys.is_some(),
+        protected: h.version == FORMAT_PROTECTED,
+    })
+}
+
+/// Ustawia kopię nr `n` jako plik główny `path` (gdy pliku nie ma albo jest uszkodzony). Kopia
+/// musi mieć strukturę pliku z hostami i zostaje na miejscu. Istniejący plik główny nie jest
+/// usuwany: dostaje nazwę `<plik>.uszkodzony-<czas>`, którą zwraca funkcja. Kopia trafia na miejsce
+/// przez plik tymczasowy i `rename`, więc przerwana operacja nie zostawia połowy pliku.
+pub fn promote_backup(path: &Path, n: usize) -> Result<Option<PathBuf>> {
+    let data = read_limited(&backup_path(path, n))?;
+    validate_bytes(&data)?;
+    let tmp = write_tmp(path, &data)?;
+    let aside = if path.exists() {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".uszkodzony-{secs}"));
+        let mut aside = PathBuf::from(&name);
+        let mut k = 1;
+        while aside.exists() {
+            let mut next = name.clone();
+            next.push(format!("-{k}"));
+            aside = PathBuf::from(next);
+            k += 1;
+        }
+        if let Err(e) = fs::rename(path, &aside) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Some(aside)
+    } else {
+        None
+    };
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    sync_dir(path);
+    Ok(aside)
 }
 
 #[cfg(test)]
@@ -2002,6 +2120,117 @@ mod tests {
         // Poprawny plik nadal się otwiera.
         write(&good);
         assert_eq!(open_with_key(&p, "haslo", 1, b"cred-a").unwrap().1, doc(1));
+    }
+
+    #[test]
+    fn repeated_rotation_after_failed_rename_keeps_older_backups() {
+        let p = tmp("bak-rename");
+        let mut v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(0)).unwrap();
+        v.set_backup_count(3);
+        v.save(&doc(1)).unwrap();
+        v.save(&doc(2)).unwrap();
+        // Rotacja przed `rename`, który się nie udał (plik zajęty): `.bak1` to kopia bieżącego
+        // pliku. Kolejne próby nie rotują ponownie, więc najstarsza kopia zostaje.
+        for _ in 0..3 {
+            v.rotate_backups().unwrap();
+        }
+        let read = |n| open_backup::<Doc>(&backup_file(&p, n), "x").unwrap();
+        assert_eq!((read(1), read(2), read(3)), (doc(2), doc(1), doc(0)));
+        // Udany zapis po takiej próbie nie dubluje kopii bieżącej wersji.
+        v.save(&doc(3)).unwrap();
+        assert_eq!((read(1), read(2), read(3)), (doc(2), doc(1), doc(0)));
+        // Zwykłe zapisy rotują dalej.
+        v.save(&doc(4)).unwrap();
+        assert_eq!((read(1), read(2), read(3)), (doc(3), doc(2), doc(1)));
+    }
+
+    #[test]
+    fn same_salt_file_without_keys_is_verified_with_password_key() {
+        let p = tmp("bez-kluczy-ta-sama-sol");
+        let mut v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let before = p.dir.join("sprzed-klucza.mrm");
+        fs::copy(&*p, &before).unwrap();
+        let info = header_info(&fs::read(&before).unwrap()).unwrap();
+        assert_eq!(
+            info,
+            HeaderInfo {
+                hardware_key: false,
+                protected: false
+            }
+        );
+        let salt = Vault::new_key_salt().unwrap();
+        v.add_key(
+            &doc(2),
+            "K",
+            b"cred",
+            &salt,
+            &device_secret(1, b"cred", &salt),
+        )
+        .unwrap();
+        assert!(header_info(&fs::read(&p).unwrap()).unwrap().hardware_key);
+        // Wersja sprzed dodania klucza ma tę samą sól: sprawdza ją klucz z hasła.
+        assert_eq!(v.verify_file(&before).unwrap(), Verified::SameKey);
+        assert_eq!(v.read_file::<Doc>(&before).unwrap(), Some(doc(1)));
+        // Uszkodzenie w szyfrogramie takiej wersji jest wykrywane, a nie przepuszczane.
+        let mut broken = fs::read(&before).unwrap();
+        let mid = broken.len() - 20;
+        broken[mid] ^= 1;
+        let bad = p.dir.join("zepsuty.mrm");
+        fs::write(&bad, &broken).unwrap();
+        assert!(matches!(v.verify_file(&bad), Err(Error::Decrypt)));
+        assert!(matches!(v.read_file::<Doc>(&bad), Err(Error::Decrypt)));
+    }
+
+    #[test]
+    fn oversized_file_is_refused_before_reading() {
+        let p = tmp("za-duzy");
+        let v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(0)).unwrap();
+        let big = p.dir.join("duzy.mrm");
+        let f = fs::File::create(&big).unwrap();
+        f.set_len(MAX_FILE + 1).unwrap();
+        drop(f);
+        for e in [
+            validate_file(&big).unwrap_err(),
+            v.verify_file(&big).unwrap_err(),
+            v.read_file::<Doc>(&big).unwrap_err(),
+            open_backup::<Doc>(&big, "x").unwrap_err(),
+        ] {
+            assert!(e.to_string().contains("za duży"), "{e}");
+        }
+    }
+
+    #[test]
+    fn promote_backup_replaces_damaged_or_missing_file_and_keeps_it() {
+        let p = tmp("ratunek");
+        let v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        v.save(&doc(2)).unwrap();
+        drop(v);
+        // Uszkodzony plik główny odchodzi pod własną nazwę, kopia nr 1 zajmuje jego miejsce.
+        fs::write(&*p, b"MRMV zepsuty").unwrap();
+        let aside = promote_backup(&p, 1)
+            .unwrap()
+            .expect("uszkodzony plik zachowany");
+        assert_eq!(fs::read(&aside).unwrap(), b"MRMV zepsuty");
+        assert!(
+            aside
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("hosts.mrm.uszkodzony-")
+        );
+        assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(1));
+        assert!(backup_file(&p, 1).exists(), "kopia zostaje na miejscu");
+        // Brak pliku głównego: kopia wraca bez odkładania czegokolwiek.
+        fs::remove_file(&*p).unwrap();
+        assert_eq!(promote_backup(&p, 1).unwrap(), None);
+        assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(1));
+        // Kopia bez struktury pliku z hostami nie jest przywracana, plik główny zostaje.
+        fs::write(backup_file(&p, 2), b"cos innego").unwrap();
+        let before = fs::read(&*p).unwrap();
+        assert!(matches!(promote_backup(&p, 2), Err(Error::BadMagic)));
+        assert_eq!(fs::read(&*p).unwrap(), before);
+        assert!(promote_backup(&p, 4).is_err(), "nie ma takiej kopii");
+        assert_eq!(leftovers(&p), 0);
     }
 
     #[test]

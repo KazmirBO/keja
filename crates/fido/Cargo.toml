@@ -16,8 +16,9 @@ all = { level = "warn", priority = -1 }
 
 [dependencies]
 getrandom = "0.4.3"
-hmac = "0.13.0"
-sha2 = "0.11.1"
+# Cecha zeroize: stan HMAC liczony z sekretem klucza sprzętowego jest zerowany przy zwalnianiu.
+hmac = { version = "0.13.0", features = ["zeroize"] }
+sha2 = { version = "0.11.1", features = ["zeroize"] }
 thiserror = "2.0.21"
 zeroize = "1.9.1"
 

@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::config::MAX_BACKUPS;
-use crate::state::{AppState, FOLDER_TIMEOUT};
+use crate::state::{AppState, FOLDER_TIMEOUT, Unlocked};
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -142,11 +142,73 @@ fn pulls(st: sync::Status, keep: Option<sync::Keep>) -> bool {
     )
 }
 
+/// Z treści zdalnego pliku do sprawdzenia potrzebny jest tylko dodatkowy składnik; reszta pól
+/// (także nieznanych z nowszej wersji programu) jest pomijana.
+#[derive(serde::Deserialize)]
+struct MfaOnly {
+    #[serde(default)]
+    mfa: model::mfa::Mfa,
+}
+
+/// Czy zdalna wersja zdejmuje składnik otwierania, który chroni plik na tym komputerze: klucz
+/// sprzętowy albo kody jednorazowe. Zwraca komunikat odmowy. Starsza wersja własnego pliku
+/// (sprzed dodania klucza albo włączenia kodów) przechodzi kontrolę uwierzytelnienia, więc bez tego
+/// ktoś z prawem zapisu do folderu i znający hasło mógłby po cichu zdjąć drugi składnik. Celowe
+/// zdjęcie składnika na innym komputerze wymaga więc zdjęcia go także tutaj przed pobraniem.
+/// Składniki lokalne pochodzą z odblokowanego pliku, a gdy plik jest zablokowany, z nagłówka.
+fn removed_factor(
+    local: Option<&[u8]>,
+    remote: &[u8],
+    unlocked: Option<&Unlocked>,
+) -> Option<String> {
+    let Ok(theirs) = vault::header_info(remote) else {
+        // Struktury pliku pilnuje `validate_bytes` przed tą kontrolą.
+        return None;
+    };
+    let ours = local.and_then(|d| vault::header_info(d).ok());
+    let local_key = unlocked.is_some_and(|u| !u.vault.keys().is_empty())
+        || ours.is_some_and(|i| i.hardware_key);
+    // Wersja 2 bez listy kluczy zapisuje tylko plik z dodatkowym składnikiem w dokumencie.
+    let local_codes = unlocked.is_some_and(|u| u.doc.mfa.totp.is_some())
+        || ours.is_some_and(|i| i.protected && !i.hardware_key);
+    if local_key && !theirs.hardware_key {
+        return Some(
+            "Zdalny plik nie wymaga klucza sprzętowego, którym jest chroniony plik na tym komputerze, \
+             więc go nie pobrano (mogłaby to być podrzucona starsza wersja). Jeśli klucz usunięto \
+             celowo na innym komputerze, usuń go także tutaj (Ustawienia) i zsynchronizuj ponownie."
+                .into(),
+        );
+    }
+    if !local_codes {
+        return None;
+    }
+    let codes_gone = if !theirs.protected {
+        // Wersja 1 formatu nie niesie dodatkowego składnika.
+        true
+    } else {
+        // Ten sam klucz treści: sprawdzamy dokument. Inny klucz (inne hasło albo lista kluczy):
+        // nie ma czym, a nagłówek w wersji 2 nie przeczy ochronie.
+        match unlocked.map(|u| u.vault.read_bytes::<MfaOnly>(remote)) {
+            Some(Ok(Some(doc))) => doc.mfa.totp.is_none(),
+            Some(Ok(None)) | None => false,
+            Some(Err(_)) => true,
+        }
+    };
+    codes_gone.then(|| {
+        "Zdalny plik nie wymaga kodów jednorazowych, które chronią plik na tym komputerze, więc go \
+         nie pobrano (mogłaby to być podrzucona starsza wersja). Jeśli kody wyłączono celowo \
+         na innym komputerze, wyłącz je także tutaj (Ustawienia) i zsynchronizuj ponownie."
+            .into()
+    })
+}
+
 /// Właściwa synchronizacja na `AppState`, bez `AppHandle` (dzięki temu da się ją testować).
 /// Zdalny plik jest czytany raz, poza blokadą dokumentu i z limitem czasu, a stan, kontrola
 /// i pobranie używają tych samych bajtów (plik zmieniany w trakcie nie podmieni sprawdzonej
 /// wersji). Zdalny plik, który nie jest poprawnym plikiem MRMV, nie jest pobierany (błąd, lokalny
-/// plik i konfiguracja bez zmian); poprawny plik z innym hasłem jest legalny. Po pobraniu klucz
+/// plik i konfiguracja bez zmian); poprawny plik z innym hasłem jest legalny. Nie jest też pobierany
+/// plik, który zdejmuje klucz sprzętowy albo kody jednorazowe chroniące plik lokalny
+/// (`removed_factor`). Po pobraniu klucz
 /// znika z pamięci pod tą samą blokadą dokumentu, co zapis pliku (współbieżny `mutate` nie
 /// nadpisze pobranego pliku starym dokumentem), potem anulowane są pytania o zaufanie. Wysyłka
 /// do folderu biegnie już bez blokady dokumentu. Zamknięcie sesji i zdarzenie `vault-locked`
@@ -189,6 +251,12 @@ async fn sync_pull_locked(
                 return Err(format!(
                     "Zdalny plik nie wygląda na poprawny plik z hostami ({e}). Nie pobrano go, lokalny plik zostaje bez zmian."
                 ));
+            }
+            if let Some(msg) = removed_factor(local.as_deref(), data, guard.as_ref()) {
+                state.log(
+                    "synchronizacja: odmowa pobrania, zdalny plik zdejmuje składnik otwierania",
+                );
+                return Err(msg);
             }
             let hash = sync::pull_bytes(&state.path, local.as_deref(), data, base).map_err(err)?;
             *guard = None;
@@ -412,6 +480,113 @@ pub(crate) async fn read_backup(
         Err(vault::Error::Decrypt) => Err(bad_password()),
         Err(other) => Err(other.to_string()),
     }
+}
+
+/// Kopia, którą ekran odblokowania proponuje, gdy pliku z hostami nie ma albo nie ma on struktury
+/// pliku z hostami (wtedy nie da się go odblokować, a przywracanie z Ustawień wymaga odblokowania).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct BackupRescue {
+    n: usize,
+    modified: u64,
+    /// `true`: pliku nie ma; `false`: plik jest uszkodzony.
+    missing: bool,
+}
+
+/// Najnowsza kopia o poprawnej strukturze, gdy plik główny nie istnieje albo jest uszkodzony.
+/// Plik o poprawnej strukturze nie dostaje propozycji: błąd odszyfrowania może oznaczać złe hasło,
+/// a ten plik zostałby wtedy niepotrzebnie zastąpiony starszą wersją.
+fn rescue_candidate(path: &std::path::Path) -> Option<BackupRescue> {
+    let missing = match std::fs::symlink_metadata(path) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => return None,
+    };
+    if !missing {
+        match vault::validate_file(path) {
+            Ok(()) => return None,
+            // Błąd odczytu (np. brak uprawnień) to nie uszkodzenie; za duży plik już tak.
+            Err(vault::Error::Io(e)) if e.kind() != std::io::ErrorKind::InvalidData => return None,
+            Err(_) => {}
+        }
+    }
+    (1..=MAX_BACKUPS).find_map(|n| {
+        let file = vault::backup_file(path, n);
+        vault::validate_file(&file).ok()?;
+        let modified = std::fs::metadata(&file)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Some(BackupRescue {
+            n,
+            modified,
+            missing,
+        })
+    })
+}
+
+/// Propozycja kopii dla ekranu odblokowania (`None`, gdy plik jest odblokowany albo nie ma czego
+/// proponować).
+#[tauri::command]
+pub async fn backup_rescue(state: State<'_, AppState>) -> Result<Option<BackupRescue>, String> {
+    backup_rescue_in(&state).await
+}
+
+async fn backup_rescue_in(state: &AppState) -> Result<Option<BackupRescue>, String> {
+    if state.inner.lock().await.is_some() {
+        return Ok(None);
+    }
+    let path = state.path.clone();
+    tokio::task::spawn_blocking(move || rescue_candidate(&path))
+        .await
+        .map_err(err)
+}
+
+/// Ustawia kopię nr `n` jako plik z hostami, gdy pliku nie ma albo jest uszkodzony. Plik zostaje
+/// zablokowany: kopię otwiera hasło (i klucz sprzętowy), które obowiązywały w chwili jej zapisu.
+/// Uszkodzony plik nie jest usuwany, tylko dostaje końcówkę `.uszkodzony-<czas>`; jego ścieżkę
+/// zwraca komenda.
+#[tauri::command]
+pub async fn rescue_backup(state: State<'_, AppState>, n: usize) -> Result<Option<String>, String> {
+    rescue_backup_in(&state, n).await
+}
+
+async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, String> {
+    if !(1..=MAX_BACKUPS).contains(&n) {
+        return Err("Nieprawidłowy numer kopii.".into());
+    }
+    // Blokada dokumentu wyklucza równoczesne odblokowanie i tworzenie pliku.
+    let guard = state.inner.lock().await;
+    if guard.is_some() {
+        return Err("Plik z hostami jest odblokowany; kopie przywraca się w Ustawieniach.".into());
+    }
+    let path = state.path.clone();
+    let aside = tokio::task::spawn_blocking(move || {
+        if rescue_candidate(&path).is_none() {
+            return Err(
+                "Plik z hostami ma poprawną strukturę, więc nie zastąpiono go kopią. Jeśli hasło \
+                 się nie zgadza, kopie przywraca się w Ustawieniach po odblokowaniu."
+                    .to_string(),
+            );
+        }
+        vault::promote_backup(&path, n).map_err(err)
+    })
+    .await
+    .map_err(err)??;
+    // Odłożone kroki odblokowania dotyczą poprzedniej treści pliku.
+    crate::hwkey::clear(state);
+    crate::mfa::clear(state);
+    drop(guard);
+    state.log(format!(
+        "przywrócono kopię nr {n} jako plik z hostami{}",
+        if aside.is_some() {
+            "; uszkodzony plik zachowano pod nazwą z końcówką .uszkodzony"
+        } else {
+            ""
+        }
+    ));
+    Ok(aside.map(|p| p.display().to_string()))
 }
 
 /// Przywraca dokument z kopii. Hasło jest potrzebne, bo kopia mogła powstać przed zmianą hasła głównego.
@@ -752,7 +927,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    use crate::state::Unlocked;
     use tokio::sync::oneshot;
     use uuid::Uuid;
     use vault::{KdfParams, Vault};
@@ -1005,6 +1179,169 @@ mod tests {
             std::fs::read(sync::remote_path(&remote)).unwrap()
         );
         assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
+    }
+
+    /// Rejestruje klucz sprzętowy w odblokowanym pliku (sekret jak z urządzenia, tu stały).
+    async fn add_test_key(state: &AppState) {
+        let mut guard = state.inner.lock().await;
+        let u = guard.as_mut().unwrap();
+        let salt = Vault::new_key_salt().unwrap();
+        u.vault
+            .add_key(&u.doc, "Klucz", b"cred", &salt, &[9; vault::KEY_SECRET_LEN])
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn remote_without_hardware_key_is_not_pulled_until_removed_here() {
+        let (path, remote) = dirs("bez-klucza");
+        let (state, _rx) = unlocked(path.clone()).await;
+        // Wersja sprzed dodania klucza: ta sama sól, samo hasło.
+        let before_key = std::fs::read(&path).unwrap();
+        add_test_key(&state).await;
+        let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
+        let local = std::fs::read(&path).unwrap();
+        std::fs::write(sync::remote_path(&remote), &before_key).unwrap();
+
+        let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
+            .await
+            .err()
+            .expect("odmowa");
+        assert!(err.contains("klucza sprzętowego"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), local);
+        assert!(!sync::pre_pull_copy(&path).exists());
+        assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
+        // Zablokowany plik: składnik widać w nagłówku lokalnego pliku.
+        let saved = state.inner.lock().await.take();
+        let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
+            .await
+            .err()
+            .expect("odmowa bez odblokowania");
+        assert!(err.contains("klucza sprzętowego"), "{err}");
+        *state.inner.lock().await = saved;
+        // Klucz usunięty także tutaj: zdalną wersję można wybrać w konflikcie.
+        {
+            let mut guard = state.inner.lock().await;
+            let u = guard.as_mut().unwrap();
+            let salt = Vault::new_key_salt().unwrap();
+            u.vault.remove_key(&u.doc, b"cred", &salt, &[]).unwrap();
+        }
+        let out = sync_pull_locked(&state, &remote, base.as_deref(), Some(sync::Keep::Remote))
+            .await
+            .unwrap();
+        assert!(out.pulled);
+        assert_eq!(std::fs::read(&path).unwrap(), before_key);
+    }
+
+    #[tokio::test]
+    async fn remote_without_one_time_codes_is_not_pulled() {
+        let (path, remote) = dirs("bez-kodow");
+        let (state, _rx) = unlocked(path.clone()).await;
+        // Wersja sprzed włączenia kodów (wersja 1 formatu, ta sama sól).
+        let before_codes = std::fs::read(&path).unwrap();
+        let totp = model::mfa::Totp::new(vec![7; model::mfa::SECRET_LEN], &[]);
+        state
+            .mutate(|d| {
+                d.mfa.totp = Some(totp);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Wersja 2 tym samym kluczem, ale bez kodów w dokumencie, i zwykła zmiana z kodami.
+        let (stripped, legit) = {
+            let guard = state.inner.lock().await;
+            let u = guard.as_ref().unwrap();
+            let mut plain = u.doc.clone();
+            plain.mfa = model::mfa::Mfa::default();
+            u.vault.save(&plain).unwrap();
+            let stripped = std::fs::read(&path).unwrap();
+            let mut changed = u.doc.clone();
+            changed.tree.add_folder("Zdalny", None).unwrap();
+            u.vault.save(&changed).unwrap();
+            let legit = std::fs::read(&path).unwrap();
+            u.vault.save(&u.doc).unwrap();
+            (stripped, legit)
+        };
+        assert_eq!(stripped[4], vault::FORMAT_PROTECTED);
+        let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
+        let local = std::fs::read(&path).unwrap();
+        for (name, data) in [("wersja 1", &before_codes), ("bez kodów", &stripped)] {
+            std::fs::write(sync::remote_path(&remote), data).unwrap();
+            let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("odmowa: {name}"));
+            assert!(err.contains("kodów jednorazowych"), "{name}: {err}");
+            assert_eq!(std::fs::read(&path).unwrap(), local, "{name}");
+        }
+        // Zdalna zmiana, która zachowuje kody, jest pobierana jak dotąd.
+        std::fs::write(sync::remote_path(&remote), &legit).unwrap();
+        let out = sync_pull_locked(&state, &remote, base.as_deref(), None)
+            .await
+            .unwrap();
+        assert!(out.pulled);
+        assert_eq!(std::fs::read(&path).unwrap(), legit);
+    }
+
+    #[tokio::test]
+    async fn rescue_offers_backup_only_for_missing_or_damaged_file() {
+        let (path, _) = dirs("ratunek");
+        let v = Vault::create(&path, "haslo", KdfParams::FAST_FOR_TESTS, &doc_with("A")).unwrap();
+        v.save(&doc_with("B")).unwrap();
+        drop(v);
+        let state = AppState::new(path.clone());
+        // Plik o poprawnej strukturze: nic do proponowania ani przywracania.
+        assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
+        let e = rescue_backup_in(&state, 1).await.unwrap_err();
+        assert!(e.contains("poprawną strukturę"), "{e}");
+        // Uszkodzony plik: najnowsza kopia, a uszkodzony plik zostaje pod inną nazwą.
+        std::fs::write(&path, b"MRMV").unwrap();
+        let offer = backup_rescue_in(&state).await.unwrap().expect("propozycja");
+        assert_eq!((offer.n, offer.missing), (1, false));
+        let e = rescue_backup_in(&state, 0).await.unwrap_err();
+        assert!(e.contains("numer"), "{e}");
+        let aside = rescue_backup_in(&state, 1)
+            .await
+            .unwrap()
+            .expect("zachowany");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"MRMV");
+        let (_, d): (_, Document) = Vault::open(&path, "haslo").unwrap();
+        assert!(d.tree.folders.iter().any(|f| f.name == "A"));
+        // Brak pliku obok kopii: propozycja z informacją, że pliku nie ma.
+        std::fs::remove_file(&path).unwrap();
+        let offer = backup_rescue_in(&state).await.unwrap().expect("propozycja");
+        assert_eq!((offer.n, offer.missing), (1, true));
+        assert_eq!(rescue_backup_in(&state, 1).await.unwrap(), None);
+        assert!(path.exists());
+        // Odblokowany plik: nic nie jest proponowane ani przywracane.
+        let (vault, doc) = Vault::open::<Document>(&path, "haslo").unwrap();
+        *state.inner.lock().await = Some(Unlocked { vault, doc });
+        assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
+        assert!(rescue_backup_in(&state, 1).await.is_err());
+        // Brak kopii: nic do proponowania.
+        *state.inner.lock().await = None;
+        std::fs::remove_file(&path).unwrap();
+        for n in 1..=MAX_BACKUPS {
+            let _ = std::fs::remove_file(vault::backup_file(&path, n));
+        }
+        assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
+    }
+
+    #[test]
+    fn unlock_error_points_to_newest_backup() {
+        let (path, _) = dirs("komunikat");
+        let msg = crate::commands::unlock_err(vault::Error::Truncated, &path);
+        assert!(!msg.contains("kopia zapasowa"), "{msg}");
+        std::fs::write(vault::backup_file(&path, 2), b"x").unwrap();
+        let msg = crate::commands::unlock_err(vault::Error::Truncated, &path);
+        assert!(
+            msg.contains(&vault::backup_file(&path, 2).display().to_string()),
+            "{msg}"
+        );
+        let msg = crate::commands::unlock_err(vault::Error::Decrypt, &path);
+        assert!(msg.contains("Jeśli hasło jest poprawne"), "{msg}");
+        // Błąd niezwiązany z treścią pliku nie podsuwa kopii.
+        let msg = crate::commands::unlock_err(vault::Error::NeedsKey, &path);
+        assert!(!msg.contains("kopia zapasowa"), "{msg}");
     }
 
     #[tokio::test]

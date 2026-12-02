@@ -548,6 +548,9 @@ const handlers: Record<string, Handler> = {
   },
   list_backups: () => [1, 2, 3].map((n) => ({ n, modified: Math.floor(Date.now() / 1000) - n * 3600, size: 2048 + n * 100 })),
   restore_backup: ({ password: pw }) => { if (pw !== password) throw 'Nieprawidłowe hasło dla tej kopii albo uszkodzona kopia.'; },
+  // Atrapa nie ma kopii obok brakującego ani uszkodzonego pliku.
+  backup_rescue: () => null,
+  rescue_backup: () => { throw 'Nie ma kopii do przywrócenia.'; },
   // Eksport i import: atrapa nie szyfruje. Eksport tylko liczy elementy, a import przyjmuje każdy
   // plik zaczynający się od "MRMX" z hasłem `haslo-pliku` i zwraca stałą paczkę: jeden istniejący
   // host (h2) z nową nazwą oraz nowy katalog z dwoma hostami.

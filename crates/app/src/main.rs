@@ -179,6 +179,8 @@ fn main() {
             maintenance::sync_diff,
             maintenance::list_backups,
             maintenance::restore_backup,
+            maintenance::backup_rescue,
+            maintenance::rescue_backup,
             maintenance::get_diagnostics,
             maintenance::clear_diagnostics,
             maintenance::get_local_config,

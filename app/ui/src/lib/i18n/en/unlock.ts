@@ -21,4 +21,9 @@ export const unlock = {
   'unlock.repeat_password': 'Repeat password',
   'unlock.min_length': 'At least 8 characters.',
   'unlock.create_file': 'Create file',
+  'unlock.rescue.missing': 'The hosts file is missing, but its backups are still there. Instead of creating a new file you can go back to the newest backup. A new file will replace the old backups with its own over time.',
+  'unlock.rescue.damaged': 'The hosts file is damaged and cannot be unlocked. You can replace it with the newest backup; the damaged file stays next to it under another name.',
+  'unlock.rescue.use': 'Restore the backup from {date}',
+  'unlock.rescue.done': 'The backup has been restored. Unlock it with the master password that was in effect when it was saved.',
+  'unlock.rescue.kept': 'The damaged file was kept as: {path}',
 };

@@ -21,4 +21,9 @@ export const unlock = {
   'unlock.repeat_password': 'Powtórz hasło',
   'unlock.min_length': 'Co najmniej 8 znaków.',
   'unlock.create_file': 'Utwórz plik',
+  'unlock.rescue.missing': 'Nie ma pliku z hostami, ale obok leżą jego kopie zapasowe. Zamiast tworzyć nowy plik możesz wrócić do najnowszej kopii. Nowy plik z czasem zastąpi stare kopie swoimi.',
+  'unlock.rescue.damaged': 'Plik z hostami jest uszkodzony i nie da się go odblokować. Możesz zastąpić go najnowszą kopią zapasową, a uszkodzony plik zostanie obok pod inną nazwą.',
+  'unlock.rescue.use': 'Przywróć kopię z {date}',
+  'unlock.rescue.done': 'Przywrócono kopię zapasową. Odblokuj ją hasłem głównym, które obowiązywało w chwili jej zapisu.',
+  'unlock.rescue.kept': 'Uszkodzony plik zachowano jako: {path}',
 };
