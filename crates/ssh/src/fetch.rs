@@ -236,10 +236,19 @@ const RESERVED: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// Znak sterujący kierunkiem tekstu (bidi). Niewidoczny, a przestawia kolejność wyświetlania:
+/// `faktura` + U+202E + `fdp.exe` menedżer plików pokazuje jako `fakturaexe.pdf`.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Nazwa z serwera zamieniona na bezpieczną nazwę lokalną. `None` dla nazw, których nie da się
-/// odtworzyć (pusta, `.`, `..`, z `/`). Znaki sterujące zawsze, a na Windows także `<>:"\|?*`,
-/// stają się `_`; na Windows obcinane są kropki i spacje z końca, a nazwy zastrzeżone dostają `_`
-/// na początku. Długość jest ograniczona do 255 bajtów.
+/// odtworzyć (pusta, `.`, `..`, z `/`). Znaki sterujące (także kierunku tekstu) zawsze, a na
+/// Windows także `<>:"\|?*`, stają się `_`; na Windows obcinane są kropki i spacje z końca,
+/// a nazwy zastrzeżone dostają `_` na początku. Długość jest ograniczona do 255 bajtów.
 pub fn local_name(raw: &str, windows: bool) -> Option<String> {
     if raw.is_empty() || raw == "." || raw == ".." || raw.contains('/') {
         return None;
@@ -248,7 +257,7 @@ pub fn local_name(raw: &str, windows: bool) -> Option<String> {
         .chars()
         .map(|c| {
             let bad_win = matches!(c, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*');
-            if c.is_control() || (windows && bad_win) {
+            if c.is_control() || is_bidi_control(c) || (windows && bad_win) {
                 '_'
             } else {
                 c
@@ -496,6 +505,14 @@ mod tests {
         assert_eq!(local_name("a:b*c", false).as_deref(), Some("a:b*c"));
         assert_eq!(local_name("a:b*c", true).as_deref(), Some("a_b_c"));
         assert_eq!(local_name("z\nnowej", false).as_deref(), Some("z_nowej"));
+        assert_eq!(
+            local_name("faktura\u{202E}fdp.exe", true).as_deref(),
+            Some("faktura_fdp.exe")
+        );
+        assert_eq!(
+            local_name("a\u{2066}b\u{2069}\u{200F}\u{061C}", false).as_deref(),
+            Some("a_b___")
+        );
         assert_eq!(local_name("kropka. ", true).as_deref(), Some("kropka"));
         assert_eq!(local_name("kropka. ", false).as_deref(), Some("kropka. "));
         assert_eq!(local_name("con", true).as_deref(), Some("_con"));

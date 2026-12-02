@@ -77,11 +77,13 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Wysyłanie plików: domyślny katalog to katalog domowy, `~/podkatalog` działa, nieistniejący katalog daje czytelny błąd; istniejący plik: zastąp, zastąp wszystkie, pomiń, przerwij.
 - [ ] Wysyłanie plików: duży plik (np. 1 GiB) idzie z rozsądną szybkością, pasek postępu się przesuwa, terminal w tym czasie odpowiada, a przerwanie nie zostawia na serwerze pliku `.keja-*.part`.
 - [ ] Wysyłanie plików przez bastion i do serwera bez SFTP (czytelny komunikat zamiast wysyłki).
-- [ ] Upuszczenie pliku na rozłączoną kartę albo poza terminal nie otwiera pliku w oknie programu zamiast interfejsu.
+- [ ] Upuszczenie pliku albo linku z przeglądarki na rozłączoną kartę, pulpit RDP, ekran odblokowania, pasek kart albo okno ustawień nic nie robi: okno zostaje, sesje w innych kartach działają (Linux i Windows). Tekst przeciągnięty na pole formularza nadal się wstawia.
+- [ ] Wklejanie do terminala (prawy przycisk, Ctrl+Shift+V, na Linuksie środkowy przycisk) tekstu z ESC, np. skopiowanego z `printf 'echo a\033[201~echo b\n'` w innym terminalu: w bash wkleja się bez ESC i nic nie wykonuje się samo; zwykły tekst wielowierszowy i polskie znaki wklejają się bez zmian.
 - [ ] Panel plików: przycisk w rogu terminala i "Pliki na serwerze" w menu karty otwierają panel, terminal się zwęża i serwer dostaje nowy rozmiar (`stty size`); zamknięcie przywraca szerokość.
 - [ ] Panel plików: po `cd` w terminalu przycisk "Pokaż bieżący katalog terminala" rozwija drzewo do nowego katalogu; tak samo w podpowłoce, po `sudo -i` (katalog powłoki użytkownika) i w powłoce fish albo zsh. Serwer z innym systemem niż Linux pokazuje katalog domowy z powiadomieniem.
 - [ ] Panel plików: katalog bez uprawnień pokazuje błąd w drzewie, dowiązanie do katalogu się rozwija, duży katalog (np. `/usr/bin`) wczytuje się w rozsądnym czasie.
 - [ ] Panel plików: upuszczenie plików z menedżera plików na katalog w drzewie wysyła je tam (Linux i Windows), a katalog odświeża się po wysyłce.
+- [ ] Panel plików: plik o nazwie z U+202E (`touch "$(printf 'faktura\u202efdp.exe')"`) i z końcem wiersza w nazwie: panel i okno pobierania pokazują `\u202E` i `\u000A`, pobrany plik ma w tym miejscu `_`, a "Kopiuj ścieżkę" na pliku z końcem wiersza daje komunikat zamiast kopiowania.
 - [ ] Pobieranie: "Pobierz..." na pliku i na katalogu (z podkatalogami) zapisuje je w folderze Pobrane; zawartość zgadza się z serwerem (np. `sha256sum`). Na obu systemach, także ścieżka Windows z ukośnikami wstecznymi.
 - [ ] Pobieranie: zajęta ścieżka daje błąd w oknie, propozycja wolnej nazwy działa, przerwanie dużego pobierania nie zostawia plików `.keja-*.part`.
 - [ ] Pobieranie na Windows katalogu z nazwami z dwukropkiem albo `con.txt`: pliki powstają pod bezpiecznymi nazwami, a powiadomienie podaje liczbę zmienionych nazw.
@@ -146,4 +148,5 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 
 - [ ] Linux: kliknięcie linku `ssh://` albo `rdp://` w innym programie otwiera host albo formularz nowego hosta; link nigdy nie łączy sam.
 - [ ] Link przekazany przy zablokowanym pliku czeka na odblokowanie.
+- [ ] Link przekazany przy otwartym oknie (formularz hosta, Ustawienia) nie zamyka okna; po jego zamknięciu otwiera się host albo formularz nowego hosta.
 - [ ] Windows: linki nie są rejestrowane (znany brak).

@@ -2,6 +2,15 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## Niewydane
+
+### Zmiany
+
+- Terminal: wklejany tekst (prawy przycisk, skrót, środkowy przycisk) traci ESC i pozostałe znaki sterujące poza tabulacją i końcem wiersza. Tekst ze schowka zdalnego pulpitu albo ścieżka z nazw z serwera nie mogą już zakończyć trybu bracketed paste przed czasem i wykonać polecenia w powłoce.
+- Panel plików: "Kopiuj ścieżkę" odmawia ścieżki z niewidocznymi znakami sterującymi (np. końcem wiersza w nazwie pliku), a nazwy ze znakami sterującymi i znakami kierunku tekstu (np. U+202E, który pokazuje `fakturaexe.pdf` zamiast `faktura...fdp.exe`) panel i okno pobierania pokazują jako widoczny zapis `\u202E`. Pobrany plik ma w miejscu takiego znaku `_`.
+- Upuszczenie pliku albo linku poza miejscami, które je przyjmują (np. na pulpit RDP albo ekran odblokowania), nic nie robi. Wcześniej okno programu otwierało upuszczony plik albo stronę zamiast interfejsu, a wszystkie sesje się zamykały. Dodatkowo okno nie przechodzi pod żaden adres spoza aplikacji.
+- Link `ssh://` albo `rdp://` przekazany przy otwartym oknie (formularz hosta, ustawienia, import) nie zamyka już tego okna razem z niezapisanymi zmianami albo jednorazowo pokazanymi kodami zapasowymi; otwiera się po jego zamknięciu.
+
 ## 0.1.2-rc7 - 2026-12-02
 
 Wydanie wstępne, siódmy kandydat do wersji 0.1.2: pakiety są niepodpisane. Logowanie SSH do urządzeń, które przyjmują tylko hasło, i dokładniejszy komunikat o nieudanym logowaniu; sprawdzone testami, ale jeszcze nie na prawdziwym switchu.
