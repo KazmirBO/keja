@@ -106,6 +106,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Przestawianie kart: przeciąganie na pasku (kreska pokazuje miejsce), pozycje menu "Przesuń w lewo" i "Przesuń w prawo". Sesja po przestawieniu działa dalej.
 - [ ] Pytanie przed zamknięciem karty i przed zamknięciem programu z otwartymi sesjami (po włączeniu w Ustawieniach).
 - [ ] Skróty: zmiana skrótu w Ustawieniach działa; klawisz przypisany do skrótu nie trafia do sesji, a nieprzypisany trafia.
+- [ ] Skróty: zajęta kombinacja daje komunikat w ramce pod edytowanym wierszem, akcja z tym skrótem jest obramowana, a "Pokaż" przewija do niej.
 - [ ] Szybkie łączenie (domyślnie Ctrl+Shift+K) otwiera sesję z wpisanego adresu.
 
 ## Ustawienia
@@ -133,6 +134,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Eksport całej listy i jednego katalogu (z menu katalogu) zapisuje plik pod wskazaną ścieżką; istniejący plik nie jest nadpisywany. Windows: ścieżka z literą dysku.
 - [ ] Eksport bez haseł, import u innej osoby: hasła nie przechodzą, a z zaznaczonymi hasłami przechodzą.
 - [ ] Złe hasło pliku, plik z hostami zamiast pliku eksportu i zwykły plik tekstowy dają czytelne błędy.
+- [ ] Sprawdź aktualizacje (Ustawienia, Narzędzia): w oknie programu odpowiedź z api.github.com przechodzi (polityka treści), wersja stabilna nie widzi rc, po zaznaczeniu wydań wstępnych widzi; bez sieci czytelny błąd.
+- [ ] Okno importu nad ustawieniami: fokus w polu hasła, Enter przechodzi dalej, Tab nie ucieka do okna ustawień, Esc zamyka tylko okno importu.
 - [ ] Import listy CSV (kolumny `nazwa`, `adres`, `protokol`, `katalog`): bez pytania o hasło, hosty trafiają do katalogów z listy; ponowny import odświeżonej listy z "Zaktualizuj" nie dubluje hostów.
 - [ ] Windows: komenda PowerShell z README zapisuje listę komputerów z jednostki Active Directory do CSV, który program importuje.
 

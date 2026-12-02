@@ -401,6 +401,7 @@ pub struct LocalConfig {
     logs_dir: String,
     backup_count: usize,
     check_updates: bool,
+    prerelease_updates: bool,
     language: String,
 }
 
@@ -412,13 +413,14 @@ pub async fn get_local_config(state: State<'_, AppState>) -> Result<LocalConfig,
 fn local_config(state: &AppState) -> LocalConfig {
     // Jedna blokada: dwa `lock()` w jednym wyrażeniu zakleszczały wątek, bo tymczasowa blokada
     // z pierwszego pola żyje do końca całego wyrażenia.
-    let (log_sessions, rdp_clipboard, backup_count, check_updates, language) = {
+    let (log_sessions, rdp_clipboard, backup_count, check_updates, prerelease_updates, language) = {
         let c = state.config.lock().expect("config");
         (
             c.log_sessions,
             c.rdp_clipboard,
             c.backup_count,
             c.check_updates,
+            c.prerelease_updates,
             // Wartość spoza listy (np. wpisana ręcznie w pliku) daje język domyślny.
             crate::config::LANGUAGES
                 .iter()
@@ -432,6 +434,7 @@ fn local_config(state: &AppState) -> LocalConfig {
         rdp_clipboard,
         backup_count,
         check_updates,
+        prerelease_updates,
         language,
         logs_dir: state.data_dir.join("logs").display().to_string(),
     }
@@ -472,6 +475,17 @@ pub async fn set_log_sessions(state: State<'_, AppState>, enabled: bool) -> Resu
 #[tauri::command]
 pub async fn set_check_updates(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     state.config.lock().expect("config").check_updates = enabled;
+    state.save_config();
+    Ok(())
+}
+
+/// Włącza albo wyłącza informowanie o wydaniach wstępnych (rc) przy wersji stabilnej.
+#[tauri::command]
+pub async fn set_prerelease_updates(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state.config.lock().expect("config").prerelease_updates = enabled;
     state.save_config();
     Ok(())
 }

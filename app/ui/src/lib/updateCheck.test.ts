@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkForUpdate, compareVersions, newerVersion, parseVersion, type Release } from './updateCheck';
+import { checkForUpdate, compareVersions, fetchUpdate, newerVersion, parseVersion, type Release } from './updateCheck';
 
 const rel = (tag_name: string, prerelease = false, draft = false): Release => ({ tag_name, prerelease, draft });
 const cmp = (a: string, b: string) => Math.sign(compareVersions(parseVersion(a)!, parseVersion(b)!));
@@ -49,6 +49,10 @@ describe('newerVersion', () => {
   it('pomija szkice, obce tagi i błędne wpisy, a przy nieznanej własnej wersji milczy', () => {
     expect(newerVersion('0.1.0', [rel('v9.9.9', false, true), rel('nightly'), rel('v0.1.0')])).toBeNull();
     expect(newerVersion('0.1.0', [null as unknown as Release, { tag_name: 5 } as unknown as Release, rel('v0.2.0')])).toBe('0.2.0');
+    // Wydania wstępne włączone w ustawieniach: także przy wersji stabilnej.
+    expect(newerVersion('0.1.0', list, true)).toBe('0.1.1-rc2');
+    expect(newerVersion('0.1.1', [...list, rel('v0.1.1'), rel('v0.1.2-rc1', true)], true)).toBe('0.1.2-rc1');
+    expect(newerVersion('0.1.1', [...list, rel('v0.1.1')], true)).toBeNull();
     // Wydanie oznaczone jako zwykłe, ale z przyrostkiem w numerze, też jest wstępne.
     expect(newerVersion('0.1.0', [rel('v0.2.0-rc1')])).toBeNull();
     expect(newerVersion('wersja-rozwojowa', list)).toBeNull();
@@ -65,6 +69,18 @@ describe('checkForUpdate', () => {
     expect(await checkForUpdate('0.1.0', (async () => { throw new Error('brak sieci'); }) as unknown as typeof fetch)).toBeNull();
     expect(await checkForUpdate('0.1.0', answer([rel('v0.2.0')], false))).toBeNull();
     expect(await checkForUpdate('0.1.0', answer({ message: 'rate limit' }))).toBeNull();
+  });
+  it('przekazuje wybór wydań wstępnych', async () => {
+    const body = answer([rel('v0.2.0-rc1', true), rel('v0.1.0')]);
+    expect(await checkForUpdate('0.1.0', body)).toBeNull();
+    expect(await checkForUpdate('0.1.0', body, 10_000, true)).toBe('0.2.0-rc1');
+  });
+  it('fetchUpdate odróżnia brak nowszej wersji od błędu', async () => {
+    expect(await fetchUpdate('0.1.0', false, answer([rel('v0.1.1')]))).toEqual({ status: 'newer', version: '0.1.1' });
+    expect(await fetchUpdate('0.1.1', false, answer([rel('v0.1.1')]))).toEqual({ status: 'current' });
+    expect(await fetchUpdate('0.1.1', false, answer([], false))).toEqual({ status: 'error' });
+    expect(await fetchUpdate('0.1.1', false, answer({ message: 'rate limit' }))).toEqual({ status: 'error' });
+    expect(await fetchUpdate('0.1.1', false, (async () => { throw new Error('x'); }) as unknown as typeof fetch)).toEqual({ status: 'error' });
   });
   it('pyta właściwy adres i przerywa po limicie czasu', async () => {
     let asked = '';

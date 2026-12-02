@@ -37,13 +37,14 @@ export function compareVersions(a: Version, b: Version): number {
 }
 
 /**
- * Najnowsze wydanie nowsze od używanej wersji albo null. Wydania wstępne liczą się tylko dla kogoś,
- * kto sam używa wydania wstępnego; szkice i tagi, które nie są numerem wersji, są pomijane.
+ * Najnowsze wydanie nowsze od używanej wersji albo null. Wydania wstępne liczą się dla kogoś, kto sam
+ * używa wydania wstępnego albo włączył je w ustawieniach (`includePre`); szkice i tagi, które nie są
+ * numerem wersji, są pomijane.
  */
-export function newerVersion(current: string, releases: Release[]): string | null {
+export function newerVersion(current: string, releases: Release[], includePre = false): string | null {
   const mine = parseVersion(current);
   if (!mine) return null;
-  const wantPre = mine.pre.length > 0;
+  const wantPre = includePre || mine.pre.length > 0;
   let best: { text: string; v: Version } | null = null;
   for (const r of releases) {
     if (!r || r.draft || typeof r.tag_name !== 'string') continue;
@@ -56,18 +57,33 @@ export function newerVersion(current: string, releases: Release[]): string | nul
   return best?.text ?? null;
 }
 
-/** Pyta GitHuba o wydania i zwraca numer nowszej wersji albo null. Błąd sieci też daje null. */
-export async function checkForUpdate(current: string, fetchFn: typeof fetch = fetch, timeoutMs = 10_000): Promise<string | null> {
+/** Wynik sprawdzenia: nowsza wersja, brak nowszej albo błąd (sieć, limit zapytań, zła odpowiedź). */
+export type UpdateResult = { status: 'newer'; version: string } | { status: 'current' } | { status: 'error' };
+
+/** Pyta GitHuba o wydania i odróżnia brak nowszej wersji od błędu (do ręcznego sprawdzania). */
+export async function fetchUpdate(
+  current: string, includePre = false, fetchFn: typeof fetch = fetch, timeoutMs = 10_000,
+): Promise<UpdateResult> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const res = await fetchFn(RELEASES_API, { headers: { Accept: 'application/vnd.github+json' }, signal: ctl.signal });
-    if (!res.ok) return null;
+    if (!res.ok) return { status: 'error' };
     const list: unknown = await res.json();
-    return Array.isArray(list) ? newerVersion(current, list as Release[]) : null;
+    if (!Array.isArray(list)) return { status: 'error' };
+    const version = newerVersion(current, list as Release[], includePre);
+    return version ? { status: 'newer', version } : { status: 'current' };
   } catch {
-    return null;
+    return { status: 'error' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Pyta GitHuba o wydania i zwraca numer nowszej wersji albo null. Błąd sieci też daje null. */
+export async function checkForUpdate(
+  current: string, fetchFn: typeof fetch = fetch, timeoutMs = 10_000, includePre = false,
+): Promise<string | null> {
+  const r = await fetchUpdate(current, includePre, fetchFn, timeoutMs);
+  return r.status === 'newer' ? r.version : null;
 }
