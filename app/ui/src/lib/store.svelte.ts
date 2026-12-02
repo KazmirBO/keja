@@ -1,8 +1,8 @@
 import { api, type DocView, type QuitRequest, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
-import { setLanguage, t } from './i18n/index.svelte';
+import { setLanguage, t, tn } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { dropIndex, moveItem } from './tabOrder';
-import { contains, dropResult, neighborPane, nextHiddenTab, normalize, pane, panes, removePane, replacePane, setRatio, splitPane, type Dir, type Layout, type Size, type SplitError, type Zone } from './split';
+import { MAX_PANES, contains, dropResult, neighborPane, nextHiddenTab, normalize, pane, panes, removePane, replacePane, setRatio, splitPane, type Dir, type Layout, type Size, type SplitError, type SplitResult, type Zone } from './split';
 import { checkForUpdate } from './updateCheck';
 import { forgetDirs } from './upload';
 
@@ -208,9 +208,7 @@ export function openHost(h: HostView, beside?: { tab: string; stage: Size }) {
   if (beside && ui.layout && contains(ui.layout, beside.tab)) {
     const r = splitPane(ui.layout, beside.tab, id, 'row', false, beside.stage);
     if ('layout' in r) {
-      setLayout(r.layout);
-      ui.activeTab = id;
-      ui.zoomed = false;
+      applyLayout(r.layout, id);
       return;
     }
   }
@@ -221,17 +219,7 @@ export function closeTab(id: string) {
   const i = ui.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   ui.tabs.splice(i, 1);
-  if (ui.layout && contains(ui.layout, id)) {
-    // Miejsce panelu zajmuje sąsiad; fokus z zamkniętego panelu przechodzi na niego.
-    const r = removePane(ui.layout, id);
-    setLayout(r.layout);
-    if (ui.activeTab === id) {
-      // Powiększenie dotyczyło zamkniętego panelu; sąsiad wraca do układu.
-      ui.zoomed = false;
-      ui.activeTab = r.next ?? panes(ui.layout)[0] ?? ui.tabs[Math.min(i, ui.tabs.length - 1)]?.id ?? null;
-    }
-    return;
-  }
+  if (removeFromLayout(id)) return;
   if (ui.activeTab === id) ui.activeTab = ui.tabs[Math.min(i, ui.tabs.length - 1)]?.id ?? null;
 }
 
@@ -243,6 +231,30 @@ function setLayout(layout: Layout | null) {
   const clean = normalize(layout, ui.tabs.map((t) => t.id));
   ui.layout = clean && clean.kind === 'split' ? clean : null;
   if (!ui.layout) ui.zoomed = false;
+}
+
+/** Nowy układ z fokusem na karcie `focus` (podział, upuszczenie, duplikat); powiększenie się kończy. */
+function applyLayout(layout: Layout, focus: string) {
+  setLayout(layout);
+  ui.activeTab = focus;
+  ui.zoomed = false;
+}
+
+/**
+ * Usuwa panel karty z podziału (zamknięcie karty, "Usuń z podziału"): miejsce zajmuje sąsiad i on
+ * dostaje fokus, jeśli miał go usunięty panel (powiększenie dotyczyło wtedy usuniętego panelu, więc
+ * się kończy). Zwraca `false`, gdy karty nie było w układzie.
+ */
+function removeFromLayout(id: string): boolean {
+  if (!ui.layout || !contains(ui.layout, id)) return false;
+  const r = removePane(ui.layout, id);
+  setLayout(r.layout);
+  if (ui.activeTab === id) {
+    ui.zoomed = false;
+    // Karta była w układzie, więc `removePane` zawsze wskazuje następcę.
+    ui.activeTab = r.next;
+  }
+  return true;
 }
 
 /**
@@ -272,8 +284,28 @@ export function cyclePane(delta: 1 | -1) {
 }
 
 /** Powód odmowy podziału jako tekst dla użytkownika. */
-export function splitErrorText(e: SplitError): string {
-  return e === 'limit' ? t('shell.split.limit') : e === 'small' ? t('shell.split.too_small') : t('shell.split.unavailable');
+export function splitErrorText(e: SplitError | 'no_tab'): string {
+  switch (e) {
+    case 'limit': return tn('shell.split.limit', MAX_PANES);
+    case 'small': return t('shell.split.too_small');
+    case 'no_tab': return t('shell.split.no_tab');
+    default: return t('shell.split.unavailable');
+  }
+}
+
+/**
+ * Wspólna część `splitWith` i `canSplitWith`: nowy panel z kartą `tab` (bez niej następna karta,
+ * której nie widać) obok panelu z fokusem. Bez podziału jedynym panelem jest karta z fokusem.
+ */
+function planSplit(dir: Dir, stage: Size, tab?: string): (SplitResult & { tab?: string }) | { error: 'no_tab' } {
+  const active = ui.activeTab;
+  if (active === null) return { error: 'no_tab' };
+  const base = ui.layout ?? pane(active);
+  const target = contains(base, active) ? active : panes(base)[0];
+  const id = tab ?? nextHiddenTab(ui.tabs.map((x) => x.id), base, active);
+  if (!id) return { error: 'no_tab' };
+  const r = splitPane(base, target, id, dir, false, stage);
+  return 'error' in r ? r : { layout: r.layout, tab: id };
 }
 
 /**
@@ -281,26 +313,15 @@ export function splitErrorText(e: SplitError): string {
  * tworzy pierwszy. Bez `tab` bierze następną kartę, której nie widać. Zwraca błąd albo `null`.
  */
 export function splitWith(dir: Dir, stage: Size, tab?: string): SplitError | 'no_tab' | null {
-  const active = ui.activeTab;
-  if (active === null) return 'missing';
-  const base = ui.layout ?? pane(active);
-  const target = contains(base, active) ? active : panes(base)[0];
-  const id = tab ?? nextHiddenTab(ui.tabs.map((x) => x.id), base, active);
-  if (!id) return 'no_tab';
-  const r = splitPane(base, target, id, dir, false, stage);
+  const r = planSplit(dir, stage, tab);
   if ('error' in r) return r.error;
-  setLayout(r.layout);
-  ui.activeTab = id;
-  ui.zoomed = false;
+  applyLayout(r.layout, r.tab!);
   return null;
 }
 
 /** Czy `splitWith` z tą kartą się uda (do włączenia pozycji menu). */
 export function canSplitWith(dir: Dir, stage: Size, tab: string): boolean {
-  const active = ui.activeTab;
-  if (active === null) return false;
-  const base = ui.layout ?? pane(active);
-  return 'layout' in splitPane(base, contains(base, active) ? active : panes(base)[0], tab, dir, false, stage);
+  return 'layout' in planSplit(dir, stage, tab);
 }
 
 /** Upuszczenie przeciąganej karty na strefę panelu (`split.ts`, `dropResult`). Zwraca błąd albo `null`. */
@@ -308,21 +329,13 @@ export function dropTab(target: string, zone: Zone, tab: string, stage: Size): S
   if (!ui.tabs.some((x) => x.id === tab)) return 'missing';
   const r = dropResult(ui.layout, ui.activeTab, target, zone, tab, stage);
   if ('error' in r) return r.error;
-  setLayout(r.layout);
-  ui.activeTab = r.focus;
-  ui.zoomed = false;
+  applyLayout(r.layout, r.focus);
   return null;
 }
 
 /** Usuwa kartę z podziału (karta zostaje otwarta, ale ukryta); fokus z jej panelu idzie do sąsiada. */
 export function unsplitTab(id: string) {
-  if (!ui.layout || !contains(ui.layout, id)) return;
-  const r = removePane(ui.layout, id);
-  setLayout(r.layout);
-  if (ui.activeTab === id) {
-    ui.zoomed = false;
-    ui.activeTab = r.next ?? panes(ui.layout)[0] ?? null;
-  }
+  removeFromLayout(id);
 }
 
 /** Zmienia proporcję granicy paneli (`split.ts`, `setRatio`: przycina do minimalnego rozmiaru panelu). */
@@ -350,6 +363,14 @@ export function zoomForFullscreen(id: string): boolean {
   ui.activeTab = id;
   ui.zoomed = true;
   return true;
+}
+
+/**
+ * Koniec pełnego ekranu, który włączył powiększenie (`zoomForFullscreen` zwróciło `true`): wyjście
+ * z pełnego ekranu albo zamknięcie widoku w nim (np. ponowne łączenie) przywraca układ.
+ */
+export function endFullscreenZoom() {
+  ui.zoomed = false;
 }
 
 /** Przesuwa kartę o jedno miejsce w lewo (`-1`) albo w prawo (`1`); na skraju nic nie robi. */

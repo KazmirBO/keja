@@ -30,7 +30,18 @@ export const MIN_PANE: Size = { width: 240, height: 160 };
 /** Krok zmiany proporcji strzałką na uchwycie granicy. */
 export const RATIO_STEP = 0.02;
 
+/**
+ * Odstęp między sąsiednimi panelami w pikselach. Mieści pas uchwytu granicy (`dividerStyle`), więc
+ * uchwyt nie zasłania brzegu terminala ani pulpitu RDP. Sprawdzenie `MIN_PANE` liczy rozmiar bez niego.
+ */
+export const PANE_GAP = 8;
+
 const FULL: Rect = { x: 0, y: 0, w: 1, h: 1 };
+
+/** Ułamek obszaru sesji jako procent do stylu. */
+function pct(v: number): string {
+  return `${+(v * 100).toFixed(4)}%`;
+}
 
 export function pane(tab: string): Layout {
   return { kind: 'pane', tab };
@@ -111,6 +122,8 @@ export function removePane(layout: Layout | null, tab: string): { layout: Layout
 export function replacePane(layout: Layout, target: string, tab: string): Layout {
   if (target === tab || !contains(layout, target)) return layout;
   const base = contains(layout, tab) ? removePane(layout, tab).layout : layout;
+  // Nieosiągalne: `removePane` zabiera tylko liście `tab`, a liść `target` (inny niż `tab`) zostaje.
+  // Sprawdzenie zostaje dla typu (`removePane` zwraca `null` dla pustego wyniku).
   if (!base) return layout;
   const walk = (n: Layout): Layout =>
     n.kind === 'pane' ? (n.tab === target ? pane(tab) : n) : { ...n, a: walk(n.a), b: walk(n.b) };
@@ -157,6 +170,7 @@ export function splitPane(
   if (!contains(layout, target)) return { error: 'missing' };
   if (target === tab) return { error: 'same' };
   const base = contains(layout, tab) ? removePane(layout, tab).layout : layout;
+  // Nieosiągalne, jak w `replacePane`: liść `target` zostaje po usunięciu `tab`. Sprawdzenie dla typu.
   if (!base) return { error: 'missing' };
   if (panes(base).length >= MAX_PANES) return { error: 'limit' };
   const walk = (n: Layout): Layout => {
@@ -283,8 +297,78 @@ export function placement(layout: Layout | null, zoomed: boolean, active: string
 /** Styl położenia (procenty obszaru sesji) dla `rect`; pusty tekst oznacza cały obszar. */
 export function rectStyle(rect: Rect | null): string {
   if (!rect) return '';
-  const pct = (v: number) => `${+(v * 100).toFixed(4)}%`;
   return `left: ${pct(rect.x)}; top: ${pct(rect.y)}; width: ${pct(rect.w)}; height: ${pct(rect.h)};`;
+}
+
+const EDGE = 1e-6;
+
+/**
+ * Styl panelu w podziale: jak `rectStyle`, ale krawędzie leżące wewnątrz obszaru sesji są cofnięte
+ * o połowę `gap`, więc między panelami zostaje szczelina na uchwyt granicy. Krawędzie przy brzegu
+ * obszaru zostają na miejscu. Pusty tekst oznacza cały obszar.
+ */
+export function paneStyle(rect: Rect | null, gap = PANE_GAP): string {
+  if (!rect) return '';
+  const half = gap / 2;
+  const l = rect.x > EDGE ? half : 0;
+  const r = rect.x + rect.w < 1 - EDGE ? half : 0;
+  const t = rect.y > EDGE ? half : 0;
+  const b = rect.y + rect.h < 1 - EDGE ? half : 0;
+  const at = (v: number, px: number) => (px ? `calc(${pct(v)} + ${px}px)` : pct(v));
+  const size = (v: number, px: number) => (px ? `calc(${pct(v)} - ${px}px)` : pct(v));
+  return `left: ${at(rect.x, l)}; top: ${at(rect.y, t)}; width: ${size(rect.w, l + r)}; height: ${size(rect.h, t + b)};`;
+}
+
+/** Uchwyt granicy: pas szerokości `gap` wyśrodkowany na linii podziału, czyli dokładnie w szczelinie między panelami. */
+export function dividerStyle(h: Handle, ratio: number, gap = PANE_GAP): string {
+  const half = gap / 2;
+  return h.dir === 'row'
+    ? `left: calc(${pct(h.rect.x + h.rect.w * ratio)} - ${half}px); top: ${pct(h.rect.y)}; width: ${gap}px; height: ${pct(h.rect.h)};`
+    : `top: calc(${pct(h.rect.y + h.rect.h * ratio)} - ${half}px); left: ${pct(h.rect.x)}; height: ${gap}px; width: ${pct(h.rect.w)};`;
+}
+
+/**
+ * Proporcja granicy `h` dla wskaźnika w punkcie `(x, y)` (ułamki obszaru sesji), przycięta do
+ * `ratioRange`. `null`, gdy uchwytu nie ma w układzie albo dzielony obszar nie ma rozmiaru.
+ */
+export function pointerRatio(layout: Layout, h: Handle, x: number, y: number, stage: Size, min: Size = MIN_PANE): number | null {
+  const raw = h.dir === 'row' ? (x - h.rect.x) / h.rect.w : (y - h.rect.y) / h.rect.h;
+  const range = ratioRange(layout, h.path, stage, min);
+  if (!range || !Number.isFinite(raw)) return null;
+  return Math.min(range.hi, Math.max(range.lo, raw));
+}
+
+/**
+ * Numery paneli (od 1, w kolejności `panes`) po obu stronach granicy `h`, np. `1` i `2-3`.
+ * Panele poddrzewa leżą w tej kolejności obok siebie, więc wystarcza zakres. Do opisu uchwytu.
+ */
+export function handleSides(layout: Layout, h: Handle): { a: string; b: string } | null {
+  const at = nodeAt(layout, h.path);
+  if (!at) return null;
+  const all = panes(layout);
+  const side = (n: Layout) => {
+    const list = panes(n).map((tab) => all.indexOf(tab) + 1);
+    const lo = Math.min(...list);
+    const hi = Math.max(...list);
+    return lo === hi ? `${lo}` : `${lo}-${hi}`;
+  };
+  return { a: side(at.node.a), b: side(at.node.b) };
+}
+
+/**
+ * Panel pod punktem `(x, y)` (ułamki obszaru sesji) i jego prostokąt. Bez podziału, przy powiększeniu
+ * i przy karcie z fokusem spoza układu (tak jak w `placement`) jedynym panelem jest karta z fokusem
+ * na całym obszarze. Punkt na granicy należy do pierwszego panelu w kolejności czytania.
+ */
+export function paneAt(
+  layout: Layout | null, zoomed: boolean, active: string | null, x: number, y: number, all = rects(layout),
+): { tab: string; rect: Rect } | null {
+  if (active === null) return null;
+  if (!layout || zoomed || !all.has(active)) return { tab: active, rect: FULL };
+  for (const [tab, r] of all) {
+    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return { tab, rect: r };
+  }
+  return null;
 }
 
 /** Strefa upuszczenia w panelu: krawędź dzieli panel w tę stronę, środek wstawia kartę do panelu. */

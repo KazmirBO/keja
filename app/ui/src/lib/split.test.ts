@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_PANES, MIN_PANE, contains, dropResult, edgeBand, handles, neighborPane, nextHiddenTab, normalize, pane, panes,
-  placement, ratioRange, rectStyle, rects, removePane, replacePane, setRatio, splitPane, zoneAt, zonePreview,
+  PANE_GAP, dividerStyle, handleSides, paneAt, paneStyle, placement, pointerRatio, ratioRange, rectStyle, rects, removePane,
+  replacePane, setRatio, splitPane, zoneAt, zonePreview,
   type Layout,
 } from './split';
 
@@ -326,8 +327,99 @@ describe('nextHiddenTab', () => {
     expect(nextHiddenTab([], null, null)).toBeNull();
     expect(nextHiddenTab(['A'], null, null)).toBe('A');
   });
-  it('MIN_PANE ma rozsądne wartości', () => {
-    expect(MIN_PANE.width).toBeGreaterThan(0);
-    expect(MIN_PANE.height).toBeGreaterThan(0);
+});
+
+describe('MIN_PANE przy najmniejszym oknie', () => {
+  // Okno 640 x 480 z paskiem bocznym zwiniętym do ikon i paskami kart i stanu zostawia ok. 590 x 420.
+  const SMALL = { width: 590, height: 420 };
+  it('mieszczą się dwa panele obok siebie albo jeden nad drugim, ale nie trzy', () => {
+    const two = ok(splitPane(p('A'), 'A', 'B', 'row', false, SMALL));
+    expect(ok(splitPane(p('A'), 'A', 'B', 'column', false, SMALL))).toBeTruthy();
+    expect(splitPane(two, 'B', 'C', 'row', false, SMALL)).toEqual({ error: 'small' });
+  });
+});
+
+describe('dane niespójne', () => {
+  it('normalize obcina drzewo głębsze niż MAX_PANES', () => {
+    let deep: Layout = p('A');
+    for (const id of ['B', 'C', 'D', 'E', 'F']) deep = row(deep, p(id));
+    const out = normalize(deep, ['A', 'B', 'C', 'D', 'E', 'F']);
+    expect(panes(out).length).toBeLessThanOrEqual(MAX_PANES);
+    // Liście poniżej granicy głębokości odpadają, a reszta zostaje spójna.
+    expect(panes(out)).toEqual(['C', 'D', 'E', 'F']);
+  });
+  it('rects i neighborPane przy powtórzonej karcie biorą pierwszy panel', () => {
+    const dup = row(p('A'), row(p('B'), p('A')));
+    expect([...rects(dup).keys()]).toEqual(['A', 'B']);
+    expect(rects(dup).get('A')).toEqual({ x: 0, y: 0, w: 0.5, h: 1 });
+    expect(neighborPane(dup, 'A', 1)).toBe('B');
+    expect(neighborPane(dup, 'B', 1)).toBe('A');
+  });
+  it('zoneAt dla punktu poza prostokątem wskazuje najbliższą krawędź', () => {
+    const r = { left: 100, top: 100, width: 400, height: 400 };
+    expect(zoneAt(50, 300, r)).toBe('left');
+    expect(zoneAt(300, 600, r)).toBe('bottom');
+  });
+});
+
+describe('paneStyle i dividerStyle', () => {
+  it('krawędzie wewnątrz obszaru są cofnięte o pół szczeliny, brzegi zostają', () => {
+    expect(paneStyle({ x: 0, y: 0, w: 0.5, h: 1 })).toBe(`left: 0%; top: 0%; width: calc(50% - ${PANE_GAP / 2}px); height: 100%;`);
+    expect(paneStyle({ x: 0.5, y: 0.5, w: 0.5, h: 0.5 }, 8)).toBe('left: calc(50% + 4px); top: calc(50% + 4px); width: calc(50% - 4px); height: calc(50% - 4px);');
+    expect(paneStyle({ x: 0.25, y: 0, w: 0.5, h: 1 }, 8)).toBe('left: calc(25% + 4px); top: 0%; width: calc(50% - 8px); height: 100%;');
+    expect(paneStyle(null)).toBe('');
+  });
+  it('uchwyt leży dokładnie w szczelinie między panelami', () => {
+    const [h] = handles(row(p('A'), p('B'), 0.25));
+    expect(dividerStyle(h, h.ratio, 8)).toBe('left: calc(25% - 4px); top: 0%; width: 8px; height: 100%;');
+    const [, inner] = handles(row(p('A'), col(p('B'), p('C'))));
+    expect(dividerStyle(inner, 0.5, 8)).toBe('top: calc(50% - 4px); left: 50%; height: 8px; width: 50%;');
+  });
+});
+
+describe('pointerRatio', () => {
+  const l = row(p('A'), col(p('B'), p('C')));
+  const [outer, inner] = handles(l);
+  it('przelicza wskaźnik na proporcję dzielonego obszaru', () => {
+    expect(pointerRatio(l, outer, 0.3, 0.9, BIG)).toBeCloseTo(0.3);
+    // Granica w prawej połowie: y liczy się od jej górnego brzegu, x nie ma znaczenia.
+    expect(pointerRatio(l, inner, 0.1, 0.7, BIG)).toBeCloseTo(0.7);
+  });
+  it('przycina do minimalnego rozmiaru paneli', () => {
+    expect(pointerRatio(l, outer, 0, 0.5, BIG)).toBeCloseTo(MIN_PANE.width / BIG.width);
+    expect(pointerRatio(l, outer, 2, 0.5, BIG)).toBeCloseTo(1 - MIN_PANE.width / BIG.width);
+  });
+  it('zła ścieżka albo obszar bez rozmiaru', () => {
+    expect(pointerRatio(p('A'), outer, 0.5, 0.5, BIG)).toBeNull();
+    expect(pointerRatio(l, { ...outer, rect: { x: 0, y: 0, w: 0, h: 1 } }, 0.5, 0.5, BIG)).toBeNull();
+  });
+});
+
+describe('handleSides', () => {
+  it('numery paneli po obu stronach granicy', () => {
+    const l = row(col(p('A'), p('B')), col(p('C'), p('D')));
+    const hs = handles(l);
+    expect(hs.map((h) => handleSides(l, h))).toEqual([{ a: '1-2', b: '3-4' }, { a: '1', b: '2' }, { a: '3', b: '4' }]);
+    expect(handleSides(p('A'), hs[0])).toBeNull();
+  });
+});
+
+describe('paneAt', () => {
+  const l = row(p('A'), col(p('B'), p('C')));
+  it('panel pod punktem; granica należy do pierwszego panelu', () => {
+    expect(paneAt(l, false, 'A', 0.2, 0.5)).toEqual({ tab: 'A', rect: { x: 0, y: 0, w: 0.5, h: 1 } });
+    expect(paneAt(l, false, 'A', 0.7, 0.8)?.tab).toBe('C');
+    expect(paneAt(l, false, 'A', 0.5, 0.5)?.tab).toBe('A');
+    expect(paneAt(l, false, 'A', 0.75, 0.5)?.tab).toBe('B');
+  });
+  it('bez podziału, przy powiększeniu i z fokusem spoza układu jedynym panelem jest karta z fokusem', () => {
+    const full = { x: 0, y: 0, w: 1, h: 1 };
+    expect(paneAt(null, false, 'X', 0.9, 0.9)).toEqual({ tab: 'X', rect: full });
+    expect(paneAt(l, true, 'B', 0.1, 0.1)).toEqual({ tab: 'B', rect: full });
+    expect(paneAt(l, false, 'X', 0.1, 0.1)).toEqual({ tab: 'X', rect: full });
+    expect(paneAt(l, false, null, 0.1, 0.1)).toBeNull();
+  });
+  it('punkt poza obszarem', () => {
+    expect(paneAt(l, false, 'A', 1.5, 0.5)).toBeNull();
   });
 });
