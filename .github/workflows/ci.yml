@@ -1,5 +1,11 @@
 name: ci
 on: [push, pull_request]
+# Token zadania tylko do odczytu: w CI działa kod setek zależności (build.rs, makra, testy, pakiety npm).
+permissions:
+  contents: read
+# Akcje są przypięte do pełnych SHA (komentarz podaje wersję), a Rust do konkretnej wersji, żeby
+# przesunięty tag albo gałąź akcji nie podmieniły tego, co CI uruchamia. Aktualizacje SHA proponuje
+# Dependabot (.github/dependabot.yml). Te same SHA i wersja Rust są w release.yml.
 jobs:
   rust:
     strategy:
@@ -9,25 +15,28 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           package_json_file: app/ui/package.json
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: Zależności systemowe Tauri (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libudev-dev openssh-server
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libudev-dev openssh-server
       - run: pnpm --dir app/ui install --frozen-lockfile
       - run: pnpm --dir app/ui build
       - run: pnpm --dir app/ui check
       - run: pnpm --dir app/ui test
       - run: cargo fmt --all --check
-      - run: cargo build --manifest-path tools/rdp/Cargo.toml
+      - run: cargo build --locked --manifest-path tools/rdp/Cargo.toml
       # Budowa aplikacji (także clippy i testy workspace) wymaga kopii procesu RDP jako sidecara Tauri;
       # katalog crates/app/binaries jest poza repozytorium. To samo robi scripts/build-release.sh.
       - name: Kopia procesu RDP dla Tauri
@@ -38,7 +47,22 @@ jobs:
           case "$triple" in *windows*) ext=".exe" ;; esac
           mkdir -p crates/app/binaries
           cp "tools/rdp/target/debug/rdp-worker$ext" "crates/app/binaries/keja-rdp-worker-$triple$ext"
-      - run: cargo clippy --manifest-path tools/rdp/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path tools/rdp/Cargo.toml
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --locked --manifest-path tools/rdp/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path tools/rdp/Cargo.toml
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+  # Porady bezpieczeństwa (RustSec) dla obu plików Cargo.lock. Zgłoszenia "unmaintained" i "unsound"
+  # są tylko ostrzeżeniami; błędem jest podatność. Pominięte identyfikatory nie mają poprawki dostępnej
+  # bez nowej wersji IronRDP/sspi (przypinają te wersje dokładnie); opis jest w PROJECT.md.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.1
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit --file Cargo.lock
+      - run: cargo audit --file tools/rdp/Cargo.lock --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2023-0071

@@ -46,10 +46,17 @@
     "category": "Utility",
     "linux": {
       "deb": {
-        "desktopTemplate": "../../packaging/desktop.hbs"
+        "desktopTemplate": "../../packaging/desktop.hbs",
+        "depends": [
+          "libc6 (>= 2.35)",
+          "libudev1"
+        ]
       },
       "rpm": {
-        "desktopTemplate": "../../packaging/desktop.hbs"
+        "desktopTemplate": "../../packaging/desktop.hbs",
+        "depends": [
+          "libudev.so.1()(64bit)"
+        ]
       }
     }
   }

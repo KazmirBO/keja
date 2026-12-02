@@ -15,6 +15,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 
 - [ ] Windows: instalator uruchamia się i instaluje program (SmartScreen ostrzega, bo pakiet jest niepodpisany). Potwierdzone: instalator 0.0.x.
 - [ ] Linux: pakiet deb instaluje się (`sudo apt install ./keja_<wersja>_amd64.deb`), program jest w menu jako Keja i uruchamia się poleceniem `keja`.
+- [ ] Linux: pakiet deb z wydania instaluje się i uruchamia na Debianie 12 albo Ubuntu 22.04 (najstarsze systemy z WebKitGTK 4.1; pakiet budowany na 22.04 wymaga glibc 2.35).
+- [ ] Windows: na czystym systemie bez "Microsoft Visual C++ Redistributable" (np. świeża maszyna wirtualna) łączy się sesja RDP (proces RDP nie wymaga VCRUNTIME140.dll).
+- [ ] Pobrane pliki wydania zgadzają się z `SHA256SUMS` (`sha256sum -c --ignore-missing SHA256SUMS`), a `gh attestation verify <plik> --repo KazmirBO/keja` potwierdza pochodzenie.
 - [ ] Instalacja na starszą wersję zachowuje plik z hostami i ustawienia.
 - [ ] Przejście z "Menedżera sesji" na Keję: po instalacji Keja otwiera dotychczasowy plik z hostami i ma dotychczasowe ustawienia. Windows: stary "Menedżer sesji" odinstalowany ręcznie, bez zaznaczania usuwania danych programu.
 - [ ] Pierwsze uruchomienie: utworzenie pliku z hasłem głównym (za krótkie hasło jest odrzucane).
