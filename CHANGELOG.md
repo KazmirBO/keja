@@ -10,6 +10,14 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 - Panel plików: "Kopiuj ścieżkę" odmawia ścieżki z niewidocznymi znakami sterującymi (np. końcem wiersza w nazwie pliku), a nazwy ze znakami sterującymi i znakami kierunku tekstu (np. U+202E, który pokazuje `fakturaexe.pdf` zamiast `faktura...fdp.exe`) panel i okno pobierania pokazują jako widoczny zapis `\u202E`. Pobrany plik ma w miejscu takiego znaku `_`.
 - Upuszczenie pliku albo linku poza miejscami, które je przyjmują (np. na pulpit RDP albo ekran odblokowania), nic nie robi. Wcześniej okno programu otwierało upuszczony plik albo stronę zamiast interfejsu, a wszystkie sesje się zamykały. Dodatkowo okno nie przechodzi pod żaden adres spoza aplikacji.
 - Link `ssh://` albo `rdp://` przekazany przy otwartym oknie (formularz hosta, ustawienia, import) nie zamyka już tego okna razem z niezapisanymi zmianami albo jednorazowo pokazanymi kodami zapasowymi; otwiera się po jego zamknięciu.
+- SSH: program odrzuca kanały, które próbuje otworzyć serwer (przekierowania, X11, agent). Wcześniej każdy taki kanał zostawał w pamięci do końca połączenia, więc wrogi serwer mógł zająć nimi pamięć całego programu.
+- SSH: serwer zalewający terminal drobnymi pakietami albo powtarzanym kodem wyjścia nie zatyka już okna programu: wyjście idzie do interfejsu w większych porcjach, a kod wyjścia tylko raz.
+- SSH: serwer, który po zalogowaniu nie otwiera powłoki, kończy próbę błędem po limicie czasu łączenia (30 s) zamiast wiecznego "Łączenie...".
+- SSH: dane z klawiatury czekające na serwer, który ich nie odbiera, mają limit (8 MiB); po jego przekroczeniu kolejne są odrzucane, a dziennik diagnostyczny dostaje jeden wpis.
+- SSH: akceptacja zmienionego klucza hosta z zapamiętaniem usuwa wszystkie stare klucze tego hosta, także klucz innego algorytmu (np. stary RSA po przejściu na Ed25519).
+- SSH: serwer, który rozłącza po kilku odrzuconych kluczach (niski `MaxAuthTries`), daje komunikat o nieudanym logowaniu i pytanie o hasło zamiast błędu protokołu "Could not reach the event loop".
+- SSH: serwery przyjmujące hasło tylko metodą keyboard-interactive (częste w urządzeniach sieciowych) dostają hasło tą metodą; serwer, który hasła nie przyjmuje wcale, nie wywołuje już bezużytecznego pytania o hasło.
+- SSH: certyfikaty OpenSSH z agenta (np. krótkotrwałe certyfikaty z firmowego CA) działają przy logowaniu; próbowane są po zwykłych kluczach agenta.
 
 ## 0.1.2-rc7 - 2026-12-02
 

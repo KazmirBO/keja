@@ -65,6 +65,11 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Starsze algorytmy SSH: połączenie ze starym serwerem (np. AIX) udaje się tylko z włączonym polem.
 - [ ] Serwer oferujący tylko `ecdh-sha2-nistp256` albo `-nistp384` (np. urządzenie sieciowe): połączenie bez opcji starszych algorytmów.
 - [ ] Switch przyjmujący tylko hasło, przy agencie SSH z kluczami: logowanie hasłem się udaje; złe hasło daje komunikat z nazwą użytkownika i metodami serwera.
+- [ ] Urządzenie przyjmujące hasło tylko przez keyboard-interactive (np. `PasswordAuthentication no` i `KbdInteractiveAuthentication yes` z PAM w OpenSSH): zapisane albo podane hasło loguje; serwer z samymi kluczami nie pyta o hasło po nieudanym logowaniu.
+- [ ] Serwer z `MaxAuthTries 2` i agent z kilkoma niepasującymi kluczami: komunikat o nieudanym logowaniu ("serwer zerwał połączenie po nieudanych próbach") i pytanie o hasło, które potem działa.
+- [ ] Certyfikat użytkownika w agencie (`ssh-keygen -s ca`, serwer z `TrustedUserCAKeys`): logowanie certyfikatem, dziennik diagnostyczny podaje "(certyfikat)" przy algorytmie.
+- [ ] Zmiana algorytmu klucza hosta (np. serwer z samym RSA, potem z samym Ed25519): ostrzeżenie o zmianie, a po akceptacji z zapamiętaniem lista zaufanych kluczy w ustawieniach ma tylko nowy klucz tego hosta.
+- [ ] Terminal: szybkie drobne wyjście (np. `yes`, `top` z krótkim odstępem, `cat` dużego pliku) wyświetla się płynnie, a echo pisanych znaków nie ma zauważalnego opóźnienia; po `exit` karta pokazuje kod wyjścia.
 - [ ] Polecenie po zalogowaniu wykonuje się po otwarciu powłoki.
 - [ ] Terminal: polskie znaki, kolory, zmiana rozmiaru okna, przewijanie historii, duże wyjście (np. `cat` dużego pliku) bez zawieszenia.
 - [ ] Opcje terminala: krój i rozmiar czcionki (także ustawiony dla hosta), kształt i miganie kursora, kopiowanie po zaznaczeniu, wklejanie prawym przyciskiem.
