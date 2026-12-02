@@ -426,7 +426,7 @@ async fn unknown_key_fails_authentication() {
     .await
     .err()
     .unwrap();
-    assert!(matches!(err, Error::AuthFailed), "{err:?}");
+    assert!(matches!(err, Error::AuthFailed { .. }), "{err:?}");
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
@@ -787,7 +787,7 @@ async fn unknown_key_fails_authentication_with_key() {
     let err = connect_one(&env, vec![env.file_key("bad1", None)])
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::AuthFailed), "{err:?}");
+    assert!(matches!(err, Error::AuthFailed { .. }), "{err:?}");
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
@@ -865,7 +865,7 @@ async fn attempts_never_exceed_limit() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, Error::AuthFailed), "{err:?}");
+    assert!(matches!(err, Error::AuthFailed { .. }), "{err:?}");
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
