@@ -49,6 +49,16 @@ impl KeyInfo {
             fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
         }
     }
+
+    /// Certyfikat OpenSSH z agenta: algorytm z dopiskiem "(certyfikat)" i odcisk klucza
+    /// certyfikowanego.
+    pub(crate) fn of_certificate(cert: &russh::keys::Certificate) -> Self {
+        let key = cert.public_key();
+        KeyInfo {
+            algorithm: format!("{} (certyfikat)", key.algorithm()),
+            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

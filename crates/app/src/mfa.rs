@@ -78,6 +78,7 @@ pub fn expire(state: &AppState) {
 
 /// Drugi krok odblokowania: kod TOTP albo kod zapasowy (ten jest wtedy zużywany).
 pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Result<(), String> {
+    let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
     // Blokada jest zwalniana przed każdym `await`.
     let outcome = {
         let mut slot = state.pending_unlock.lock().expect("pending_unlock");
@@ -122,7 +123,13 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
             return Err(e.into());
         }
     };
-    *state.inner.lock().await = Some(unlocked);
+    // Blokada pliku po wyjęciu odłożonego dokumentu porzuca wynik (`unlock_guard`).
+    let Some(mut inner) = crate::commands::unlock_guard(state, locks).await else {
+        return Err("TOTP_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.".into());
+    };
+    *inner = Some(unlocked);
+    // `mutate` niżej bierze tę samą blokadę.
+    drop(inner);
     if by_recovery {
         // Zużycie kodu zapasowego zmienia dokument, więc idzie zwykłą drogą zapisu. Gdy zapis się
         // nie uda, plik zostaje zablokowany: kod, którego nie dało się zużyć, nie może otwierać.

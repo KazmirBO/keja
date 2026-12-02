@@ -127,8 +127,9 @@ pub fn start(window: isize, release: Option<Combo>, sink: Sink) -> Result<(), Er
     }
 }
 
-/// Wyłącza przechwytywanie; idempotentne. Po powrocie `sink` nie jest już wołany. Zwraca liczniki
-/// zdjętego haka (`None`, gdy żaden hak nie był założony).
+/// Wyłącza przechwytywanie; idempotentne. Przed powrotem wysyła przez `sink` zwolnienia klawiszy,
+/// które hak przekazał jako wciśnięte (bez `Event::Released`); po powrocie `sink` nie jest już
+/// wołany. Zwraca liczniki zdjętego haka (`None`, gdy żaden hak nie był założony).
 pub fn stop() -> Option<Stats> {
     #[cfg(windows)]
     {

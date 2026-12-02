@@ -33,6 +33,8 @@ pub enum Error {
     Row { row: usize, reason: &'static str },
     #[error("plik nie zawiera żadnego hosta")]
     NoHosts,
+    #[error("plik zawiera za dużo hostów i katalogów")]
+    TooMany,
 }
 
 /// Stały identyfikator z rodzaju i klucza (bez rozróżniania wielkości liter).
@@ -153,6 +155,25 @@ fn lower_path(path: &[String]) -> Vec<String> {
     path.iter().map(|p| p.to_lowercase()).collect()
 }
 
+// Komunikat o głębokości podaje granicę wprost (`Error::Row` niesie tekst stały).
+const _: () = assert!(transfer::MAX_DEPTH == 32);
+
+/// Dopisuje do mapy katalogi ze ścieżki, których jeszcze w niej nie ma. Sprawdza prefiksy od
+/// najdłuższego, więc ścieżka znana w całości kosztuje jedno wyszukiwanie, a każdy nowy katalog
+/// jest budowany raz (bez kopiowania wszystkich prefiksów dla każdego wiersza).
+fn add_folders(folders: &mut BTreeMap<Vec<String>, (Vec<String>, Id)>, path: &[String]) {
+    let lower = lower_path(path);
+    let known = (1..=lower.len())
+        .rev()
+        .find(|&d| folders.contains_key(&lower[..d]))
+        .unwrap_or(0);
+    for depth in known + 1..=path.len() {
+        let spelled = path[..depth].to_vec();
+        let id = folder_id(&spelled);
+        folders.insert(lower[..depth].to_vec(), (spelled, id));
+    }
+}
+
 /// Buduje pakiet importu z tekstu CSV.
 pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     if text.len() > MAX_CSV {
@@ -212,10 +233,14 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
             .filter(|p| !p.is_empty())
             .map(str::to_owned)
             .collect();
-        for depth in 1..=path.len() {
-            let spelled = path[..depth].to_vec();
-            let id = folder_id(&spelled);
-            folders.entry(lower_path(&spelled)).or_insert((spelled, id));
+        // Limity sprawdzane przy wierszu, zanim powstaną katalogi: głęboka ścieżka albo ogromna
+        // lista nie może zająć pamięci, zanim `transfer::check` odrzuci pakiet.
+        if path.len() > transfer::MAX_DEPTH {
+            return Err(fail("ścieżka katalogu ma za dużo poziomów (najwyżej 32)"));
+        }
+        add_folders(&mut folders, &path);
+        if folders.len() + hosts.len() >= transfer::MAX_ITEMS {
+            return Err(Error::TooMany);
         }
         hosts.push(Host {
             id: host_id(address),
@@ -497,5 +522,62 @@ mod tests {
                 reason: "brak adresu"
             })
         );
+    }
+
+    #[test]
+    fn deep_folder_path_is_rejected_before_building_folders() {
+        let at_limit = vec!["a"; transfer::MAX_DEPTH].join("/");
+        let p = package_from_csv(&format!(
+            "nazwa,adres,protokol,katalog\nx,x.example,ssh,{at_limit}\n"
+        ))
+        .unwrap();
+        assert_eq!(p.folders.len(), transfer::MAX_DEPTH);
+        assert_eq!(check(&p), Ok(()));
+        // Ścieżka z dziesiątkami tysięcy poziomów kończy się błędem od razu, zamiast budować
+        // kwadratowo wiele prefiksów.
+        let deep = vec!["a"; 50_000].join("/");
+        let err = package_from_csv(&format!(
+            "nazwa,adres,protokol,katalog\nx,x.example,ssh,{deep}\n"
+        ))
+        .err();
+        assert_eq!(
+            err,
+            Some(Error::Row {
+                row: 2,
+                reason: "ścieżka katalogu ma za dużo poziomów (najwyżej 32)"
+            })
+        );
+    }
+
+    #[test]
+    fn too_many_items_stop_the_parse() {
+        let mut text = String::from("nazwa,adres,protokol,katalog\n");
+        for i in 0..transfer::MAX_ITEMS {
+            text.push_str(&format!("h{i},h{i}.example,ssh,k{i}\n"));
+        }
+        assert_eq!(package_from_csv(&text).err(), Some(Error::TooMany));
+        // Na granicy: hosty i katalogi łącznie mieszczą się w limicie importu.
+        let mut text = String::from("nazwa,adres,protokol,katalog\n");
+        for i in 0..transfer::MAX_ITEMS / 2 {
+            text.push_str(&format!("h{i},h{i}.example,ssh,k{i}\n"));
+        }
+        let p = package_from_csv(&text).unwrap();
+        assert_eq!(p.folders.len() + p.hosts.len(), transfer::MAX_ITEMS);
+        assert_eq!(check(&p), Ok(()));
+    }
+
+    #[test]
+    fn shared_prefixes_keep_first_spelling_and_parents() {
+        let p = package_from_csv(
+            "nazwa,adres,protokol,katalog\n\
+             a,a.example,ssh,Serwery/Bazy/Prod\n\
+             b,b.example,ssh,SERWERY/bazy/Test\n\
+             c,c.example,ssh,serwery\n",
+        )
+        .unwrap();
+        let names: Vec<&str> = p.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Serwery", "Bazy", "Prod", "Test"]);
+        assert_eq!(folder(&p, "Test").parent, Some(folder(&p, "Bazy").id));
+        assert_eq!(host(&p, "c").folder, Some(folder(&p, "Serwery").id));
     }
 }

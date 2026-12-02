@@ -15,6 +15,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 
 - [ ] Windows: instalator uruchamia się i instaluje program (SmartScreen ostrzega, bo pakiet jest niepodpisany). Potwierdzone: instalator 0.0.x.
 - [ ] Linux: pakiet deb instaluje się (`sudo apt install ./keja_<wersja>_amd64.deb`), program jest w menu jako Keja i uruchamia się poleceniem `keja`.
+- [ ] Linux: pakiet deb z wydania instaluje się i uruchamia na Debianie 12 albo Ubuntu 22.04 (najstarsze systemy z WebKitGTK 4.1; pakiet budowany na 22.04 wymaga glibc 2.35).
+- [ ] Windows: na czystym systemie bez "Microsoft Visual C++ Redistributable" (np. świeża maszyna wirtualna) łączy się sesja RDP (proces RDP nie wymaga VCRUNTIME140.dll).
+- [ ] Pobrane pliki wydania zgadzają się z `SHA256SUMS` (`sha256sum -c --ignore-missing SHA256SUMS`), a `gh attestation verify <plik> --repo KazmirBO/keja` potwierdza pochodzenie.
 - [ ] Instalacja na starszą wersję zachowuje plik z hostami i ustawienia.
 - [ ] Przejście z "Menedżera sesji" na Keję: po instalacji Keja otwiera dotychczasowy plik z hostami i ma dotychczasowe ustawienia. Windows: stary "Menedżer sesji" odinstalowany ręcznie, bez zaznaczania usuwania danych programu.
 - [ ] Pierwsze uruchomienie: utworzenie pliku z hasłem głównym (za krótkie hasło jest odrzucane).
@@ -42,6 +45,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Klucz razem z kodami jednorazowymi: kolejność to hasło, klucz, kod.
 - [ ] Kopie zapasowe: lista pokazuje kopie, przywrócenie kopii (z jej hasłem) przywraca poprzedni stan.
 - [ ] Liczba kopii zapasowych: po zmniejszeniu starsze kopie znikają z dysku.
+- [ ] Brak pliku przy kopiach: po zmianie nazwy `hosts.mrm` (program zamknięty) ekran startowy proponuje przywrócenie kopii z datą; po przywróceniu plik odblokowuje hasło tej kopii (także z kluczem sprzętowym, jeśli kopia go miała).
+- [ ] Uszkodzony plik: po zastąpieniu `hosts.mrm` kilkoma bajtami (program zamknięty) ekran odblokowania proponuje przywrócenie kopii, a uszkodzony plik zostaje obok jako `hosts.mrm.uszkodzony-<czas>`. Złe hasło przy zdrowym pliku nie daje takiej propozycji, tylko komunikat ze ścieżką najnowszej kopii. Plik zapisany przez nowszą wersję programu (np. po instalacji starszego wydania) też nie daje propozycji, tylko komunikat o nieobsługiwanej wersji.
+- [ ] Windows: plik z hostami otwarty w innym programie bez współdzielenia usuwania (np. podgląd w edytorze binarnym) - kilka nieudanych zapisów hosta, potem zamknięcie tamtego programu i udany zapis: kopie `.bak2` i dalsze nadal zawierają starsze wersje (lista kopii w Ustawieniach pokazuje różne daty).
 
 ## Drzewo hostów
 
@@ -65,6 +71,11 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Starsze algorytmy SSH: połączenie ze starym serwerem (np. AIX) udaje się tylko z włączonym polem.
 - [ ] Serwer oferujący tylko `ecdh-sha2-nistp256` albo `-nistp384` (np. urządzenie sieciowe): połączenie bez opcji starszych algorytmów.
 - [ ] Switch przyjmujący tylko hasło, przy agencie SSH z kluczami: logowanie hasłem się udaje; złe hasło daje komunikat z nazwą użytkownika i metodami serwera.
+- [ ] Urządzenie przyjmujące hasło tylko przez keyboard-interactive (np. `PasswordAuthentication no` i `KbdInteractiveAuthentication yes` z PAM w OpenSSH): zapisane albo podane hasło loguje; serwer z samymi kluczami nie pyta o hasło po nieudanym logowaniu.
+- [ ] Serwer z `MaxAuthTries 2` i agent z kilkoma niepasującymi kluczami: komunikat o nieudanym logowaniu ("serwer zerwał połączenie po nieudanych próbach") i pytanie o hasło, które potem działa.
+- [ ] Certyfikat użytkownika w agencie (`ssh-keygen -s ca`, serwer z `TrustedUserCAKeys`): logowanie certyfikatem, dziennik diagnostyczny podaje "(certyfikat)" przy algorytmie.
+- [ ] Zmiana algorytmu klucza hosta (np. serwer z samym RSA, potem z samym Ed25519): ostrzeżenie o zmianie, a po akceptacji z zapamiętaniem lista zaufanych kluczy w ustawieniach ma tylko nowy klucz tego hosta.
+- [ ] Terminal: szybkie drobne wyjście (np. `yes`, `top` z krótkim odstępem, `cat` dużego pliku) wyświetla się płynnie, a echo pisanych znaków nie ma zauważalnego opóźnienia; po `exit` karta pokazuje kod wyjścia.
 - [ ] Polecenie po zalogowaniu wykonuje się po otwarciu powłoki.
 - [ ] Terminal: polskie znaki, kolory, zmiana rozmiaru okna, przewijanie historii, duże wyjście (np. `cat` dużego pliku) bez zawieszenia.
 - [ ] Opcje terminala: krój i rozmiar czcionki (także ustawiony dla hosta), kształt i miganie kursora, kopiowanie po zaznaczeniu, wklejanie prawym przyciskiem.
@@ -77,13 +88,21 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Wysyłanie plików: domyślny katalog to katalog domowy, `~/podkatalog` działa, nieistniejący katalog daje czytelny błąd; istniejący plik: zastąp, zastąp wszystkie, pomiń, przerwij.
 - [ ] Wysyłanie plików: duży plik (np. 1 GiB) idzie z rozsądną szybkością, pasek postępu się przesuwa, terminal w tym czasie odpowiada, a przerwanie nie zostawia na serwerze pliku `.keja-*.part`.
 - [ ] Wysyłanie plików przez bastion i do serwera bez SFTP (czytelny komunikat zamiast wysyłki).
-- [ ] Upuszczenie pliku na rozłączoną kartę albo poza terminal nie otwiera pliku w oknie programu zamiast interfejsu.
+- [ ] Wysyłanie plików: zamknięcie karty, blokada pliku i zakończenie programu w trakcie wysyłki dużego pliku nie zostawiają na serwerze pliku `.keja-*.part` (`ls -a` w katalogu docelowym).
+- [ ] Blokada pliku przy sesji SSH, której serwer przestał odbierać dane (np. `kill -STOP` procesu `sshd` tej sesji na serwerze testowym, potem wklejenie kilku MB do terminala): ekran blokady pojawia się po kilku sekundach, a pozostałe sesje są zamknięte.
+- [ ] Upuszczenie pliku albo linku z przeglądarki na rozłączoną kartę, pulpit RDP, ekran odblokowania, pasek kart albo okno ustawień nic nie robi: okno zostaje, sesje w innych kartach działają (Linux i Windows). Tekst przeciągnięty na pole formularza nadal się wstawia.
+- [ ] Wklejanie do terminala (prawy przycisk, Ctrl+Shift+V, na Linuksie środkowy przycisk) tekstu z ESC, np. skopiowanego z `printf 'echo a\033[201~echo b\n'` w innym terminalu: w bash wkleja się bez ESC i nic nie wykonuje się samo; zwykły tekst wielowierszowy i polskie znaki wklejają się bez zmian.
 - [ ] Panel plików: przycisk w rogu terminala i "Pliki na serwerze" w menu karty otwierają panel, terminal się zwęża i serwer dostaje nowy rozmiar (`stty size`); zamknięcie przywraca szerokość.
 - [ ] Panel plików: po `cd` w terminalu przycisk "Pokaż bieżący katalog terminala" rozwija drzewo do nowego katalogu; tak samo w podpowłoce, po `sudo -i` (katalog powłoki użytkownika) i w powłoce fish albo zsh. Serwer z innym systemem niż Linux pokazuje katalog domowy z powiadomieniem.
 - [ ] Panel plików: katalog bez uprawnień pokazuje błąd w drzewie, dowiązanie do katalogu się rozwija, duży katalog (np. `/usr/bin`) wczytuje się w rozsądnym czasie.
 - [ ] Panel plików: upuszczenie plików z menedżera plików na katalog w drzewie wysyła je tam (Linux i Windows), a katalog odświeża się po wysyłce.
+- [ ] Panel plików: plik o nazwie z U+202E (`touch "$(printf 'faktura\u202efdp.exe')"`) i z końcem wiersza w nazwie: panel i okno pobierania pokazują `\u202E` i `\u000A`, pobrany plik ma w tym miejscu `_`, a "Kopiuj ścieżkę" na pliku z końcem wiersza daje komunikat zamiast kopiowania.
 - [ ] Pobieranie: "Pobierz..." na pliku i na katalogu (z podkatalogami) zapisuje je w folderze Pobrane; zawartość zgadza się z serwerem (np. `sha256sum`). Na obu systemach, także ścieżka Windows z ukośnikami wstecznymi.
 - [ ] Pobieranie: zajęta ścieżka daje błąd w oknie, propozycja wolnej nazwy działa, przerwanie dużego pobierania nie zostawia plików `.keja-*.part`.
+- [ ] Panel plików i pobieranie na serwerze z `MaxSessions 3` w `sshd_config` (terminal, kanał wysyłania i kanał katalogów): drzewo się wczytuje i pobieranie działa. Przy `MaxSessions 2` wysyłanie działa, a panel pokazuje czytelny błąd o drugim kanale SFTP.
+- [ ] Panel plików: katalog z plikami nazwanymi w ISO-8859-2 (`touch "$(printf 'raport_\xb1.txt')" "$(printf 'raport_\xea.txt')"`) pokazuje jedną pozycję i dopisek "i 1 inna pozycja", a panel dalej się odświeża.
+- [ ] Pobieranie: zakończenie programu z zasobnika w trakcie pobierania dużego pliku nie zostawia w katalogu docelowym pliku `.keja-*.part` (`ls -a`); przerwanie pobierania z serwera zatrzymanego `kill -STOP` (proces `sftp-server` tej sesji) kończy pasek od razu.
+- [ ] Wysyłanie: nadpisanie pliku 0600 (np. `~/.pgpass`) - w trakcie wysyłki dużego pliku `ls -l ~/.keja-*.part` pokazuje `-rw-------`, po końcu plik ma nadal 0600. Windows z OpenSSH jako serwer: wysyłka pliku o nazwie z `\` jest odrzucana komunikatem.
 - [ ] Pobieranie na Windows katalogu z nazwami z dwukropkiem albo `con.txt`: pliki powstają pod bezpiecznymi nazwami, a powiadomienie podaje liczbę zmienionych nazw.
 
 ## RDP
@@ -94,6 +113,13 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Schowek w obie strony: tekst, obraz, plik i katalog. Potwierdzone: 14.11.2026.
 - [ ] Pełny ekran i Ctrl+Alt+Del z paska sesji.
 - [ ] Lokalny kursor: kształt zmienia się nad polem tekstowym i krawędzią okna zdalnego.
+- [ ] Lokalny kursor: animowany kursor oczekiwania (np. przy uruchamianiu programu) nadal się zmienia, a szybkie przesuwanie nad linkami i polami tekstowymi zmienia kształt bez widocznego opóźnienia (kształt idzie najwyżej co 50 ms).
+- [ ] Schowek: skopiować na serwerze duży obraz i od razu przejść do innego programu, zanim dane dotrą: schowek lokalny się nie zmienia, pojawia się powiadomienie, a po powrocie do sesji obraz trafia do schowka od razu (bez ponownego pobierania).
+- [ ] Schowek: skopiować na serwerze duży katalog (kilkaset MiB) i od razu przejść do lokalnego menedżera plików: po zakończeniu pobierania pojawia się powiadomienie, a po powrocie do sesji pliki są w schowku od razu, bez drugiego pobierania (dziennik diagnostyczny pokazuje jedno pobieranie). Jeśli przed powrotem skopiowano coś lokalnie, po powrocie zostaje lokalna zawartość.
+- [ ] Schowek: skopiować lokalnie katalog z kilkoma tysiącami plików (najlepiej z udziału sieciowego) i kliknąć w sesję: obraz i mysz działają w trakcie, a wklejenie na serwerze daje pliki.
+- [ ] Schowek: wklejanie w zdalnym programie, który pyta o kilka formatów po kolei (np. Word, Paint), działa jak wcześniej.
+- [ ] Linux: po skopiowaniu pliku ze zdalnego pulpitu `ls -ld ~/.local/share/dev.multiremotemanager.client/clip` pokazuje `drwx------`, a pliki w środku `-rw-------`.
+- [ ] Windows, przechwytywanie klawiszy w trybie "zawsze": Win+L, odblokowanie, kliknięcie w pulpit i naciśnięcie `e` wpisuje literę zamiast otwierać Eksplorator; to samo po Ctrl+Alt+Del i Esc (litery bez AltGr).
 - [ ] Profil łącza wolny: pulpit bez tapety i animacji.
 - [ ] Przechwytywanie klawiszy: Alt+Tab i klawisz Windows trafiają do zdalnego pulpitu, a Ctrl+Shift+F12 zwalnia klawisze. Potwierdzone: Windows (0.0.4). Linux: tylko Wayland.
 - [ ] Serwer z cudzym albo zmienionym certyfikatem jest odrzucany albo pyta ponownie (kontrola podpisu TLS).
@@ -101,6 +127,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Windows: przekierowanie kluczy bezpieczeństwa (WebAuthn) działa w przeglądarce na zdalnym pulpicie.
 - [ ] Kerberos z prawdziwym KDC.
 - [ ] Długa sesja (godzina pracy) bez zerwania i bez rosnącego zużycia pamięci.
+- [ ] Zakończenie programu przy otwartej sesji RDP (także w trakcie łączenia, zaraz po akceptacji certyfikatu): po kilku sekundach nie ma procesu `keja-rdp-worker` (Linux: `pgrep -f rdp-worker`, Windows: Menedżer zadań).
 
 ## Karty i skróty
 
@@ -129,6 +156,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Windows: synchronizacja przez folder OneDrive z plikami na żądanie działa (stan, wysyłka, pobranie); program odmawia tylko dowiązań, potoków i urządzeń w miejscu pliku.
 - [ ] "Pokaż różnice" przy zmianach lokalnych, zdalnych i w konflikcie pokazuje właściwe hosty i katalogi oraz to, co się w nich zmieniło.
 - [ ] Zmiana hasła głównego na jednym komputerze: drugi po pobraniu wymaga nowego hasła, a "Pokaż różnice" mówi, że porównanie wymaga pobrania.
+- [ ] Folder synchronizacji na udziale sieciowym (NFS albo sshfs), po czym odcięcie sieci do serwera plików: zmiana hosta zapisuje się po kilku sekundach, okno synchronizacji pokazuje "Folder synchronizacji nie odpowiada", a blokada z zasobnika, automatyczna blokada i zamknięcie programu działają. Po powrocie sieci stan wraca do normy, a kolejna zmiana jest wysyłana albo widać "zmiany lokalne".
+- [ ] Plik z kluczem sprzętowym: po wstawieniu do folderu wersji sprzed dodania klucza (np. z historii wersji chmury) "Synchronizuj" odmawia pobrania z komunikatem o kluczu sprzętowym; po usunięciu klucza na drugim komputerze pierwszy też odmawia, dopóki klucza nie usunie się i u niego (wtedy konflikt i wybór wersji zdalnej). To samo z kodami jednorazowymi.
+- [ ] Wpisanie względnej ścieżki folderu (np. `Sync`) daje błąd "Ścieżka folderu musi być bezwzględna."; ścieżka bezwzględna działa jak wcześniej (Linux i Windows, także ścieżka z literą dysku).
 
 ## Import i eksport
 
@@ -141,9 +171,15 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Okno importu nad ustawieniami: fokus w polu hasła, Enter przechodzi dalej, Tab nie ucieka do okna ustawień, Esc zamyka tylko okno importu.
 - [ ] Import listy CSV (kolumny `nazwa`, `adres`, `protokol`, `katalog`): bez pytania o hasło, hosty trafiają do katalogów z listy; ponowny import odświeżonej listy z "Zaktualizuj" nie dubluje hostów.
 - [ ] Windows: komenda PowerShell z README zapisuje listę komputerów z jednostki Active Directory do CSV, który program importuje.
+- [ ] Windows: import pliku `.mrmx` z hostem, którego ścieżka klucza to `\\serwer\udział\id`, przy zaznaczonych ścieżkach kluczy: host nie ma ścieżki klucza, a łączenie z nim nie otwiera połączenia SMB (np. brak wpisu w `net use` ani ruchu na port 445 do tego serwera).
+- [ ] Import z "Zaktualizuj" pliku, w którym zapisany host ma inny adres: wynik importu mówi o usuniętych hasłach i kluczach, a host pyta o hasło przy łączeniu.
+- [ ] To samo dla hosta w katalogu z zapisanym hasłem (hasło tylko na katalogu, import bez haseł z pliku): wynik importu mówi, że host został przy dotychczasowym adresie, a host ma nadal stary adres.
+- [ ] Windows: import pliku z hostem, którego ścieżka klucza to `~/\\serwer\udział\id`: host nie ma ścieżki klucza i łączenie nie otwiera połączenia SMB.
+- [ ] Eksport z zaufanymi kluczami hosta, który ma zapamiętane dwa klucze (np. RSA i Ed25519), i import do pustego pliku: oba klucze są w zaufanych, a pierwsze połączenie nie pyta o klucz.
 
 ## Linki
 
 - [ ] Linux: kliknięcie linku `ssh://` albo `rdp://` w innym programie otwiera host albo formularz nowego hosta; link nigdy nie łączy sam.
 - [ ] Link przekazany przy zablokowanym pliku czeka na odblokowanie.
+- [ ] Link przekazany przy otwartym oknie (formularz hosta, Ustawienia) nie zamyka okna; po jego zamknięciu otwiera się host albo formularz nowego hosta.
 - [ ] Windows: linki nie są rejestrowane (znany brak).

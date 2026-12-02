@@ -17,20 +17,48 @@ fn vault_err(e: vault::Error) -> String {
     }
 }
 
-/// Błąd odblokowania; przy błędzie odszyfrowania, gdy obok pliku leży kopia sprzed ostatniego
-/// pobrania przy synchronizacji, komunikat wskazuje jej pełną ścieżkę.
+/// Błąd odblokowania. Przy błędzie odszyfrowania albo uszkodzonej strukturze pliku komunikat
+/// wskazuje pełne ścieżki kopii, z których da się wrócić: sprzed ostatniego pobrania przy
+/// synchronizacji i najnowszej kopii zapasowej `.bakN` (uszkodzonego pliku nie da się odblokować,
+/// więc przywracanie z Ustawień nie wchodzi w grę).
 pub(crate) fn unlock_err(e: vault::Error, path: &std::path::Path) -> String {
     let decrypt = matches!(e, vault::Error::Decrypt);
-    let msg = vault_err(e);
-    let copy = sync::pre_pull_copy(path);
-    if decrypt && copy.exists() {
-        format!(
-            "{msg} Wersja sprzed ostatniego pobrania przy synchronizacji leży w pliku: {}",
-            copy.display()
-        )
-    } else {
-        msg
+    let damaged = decrypt
+        || matches!(
+            e,
+            vault::Error::Truncated
+                | vault::Error::BadMagic
+                | vault::Error::BadKeys
+                | vault::Error::BadKdfParams
+                | vault::Error::Serde(_)
+        );
+    let mut msg = vault_err(e);
+    if !damaged {
+        return msg;
     }
+    let copy = sync::pre_pull_copy(path);
+    if copy.exists() {
+        msg.push_str(&format!(
+            " Wersja sprzed ostatniego pobrania przy synchronizacji leży w pliku: {}",
+            copy.display()
+        ));
+    }
+    if let Some(backup) = (1..=crate::config::MAX_BACKUPS)
+        .map(|n| vault::backup_file(path, n))
+        .find(|b| b.exists())
+    {
+        // Błąd odszyfrowania to najczęściej pomyłka w haśle, więc kopia jest tylko podpowiedzią.
+        let lead = if decrypt {
+            " Jeśli hasło jest poprawne, plik mógł zostać uszkodzony. "
+        } else {
+            " "
+        };
+        msg.push_str(&format!(
+            "{lead}Najnowsza kopia zapasowa leży w pliku: {} (aby jej użyć, zamknij program i nadaj jej nazwę pliku z hostami).",
+            backup.display()
+        ));
+    }
+    msg
 }
 
 #[tauri::command]
@@ -44,11 +72,29 @@ pub async fn vault_state(state: State<'_, AppState>) -> Result<&'static str, Str
     }
 }
 
+/// Komunikat dla odblokowania (albo utworzenia pliku) przerwanego blokadą pliku.
+pub(crate) const UNLOCK_INTERRUPTED: &str =
+    "Odblokowanie przerwano, bo plik zablokowano w trakcie. Podaj hasło główne ponownie.";
+
+/// Blokada dokumentu na koniec odblokowania rozpoczętego przy liczniku blokad `locks`. `None`,
+/// gdy w trakcie (np. podczas liczenia Argon2 albo czekania na klucz) przyszła blokada pliku:
+/// wynik odblokowania przepada, a plik zostaje zablokowany. Licznik zmienia się pod tą samą
+/// blokadą (`lock_all`), więc odblokowanie, które ją dostanie wcześniej, zostanie przez blokadę
+/// zamknięte, a późniejsze zobaczy nowy licznik.
+pub(crate) async fn unlock_guard(
+    state: &AppState,
+    locks: u64,
+) -> Option<tokio::sync::MutexGuard<'_, Option<Unlocked>>> {
+    let guard = state.inner.lock().await;
+    (state.locks.load(std::sync::atomic::Ordering::SeqCst) == locks).then_some(guard)
+}
+
 #[tauri::command]
 pub async fn create_vault(state: State<'_, AppState>, password: String) -> Result<(), String> {
     if password.chars().count() < 8 {
         return Err("Hasło główne musi mieć co najmniej 8 znaków.".into());
     }
+    let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
     let path = state.path.clone();
     let doc = Document::default();
     let (vault, doc) = tokio::task::spawn_blocking(move || {
@@ -59,7 +105,11 @@ pub async fn create_vault(state: State<'_, AppState>, password: String) -> Resul
     .map_err(vault_err)?;
     let mut vault = vault;
     vault.set_backup_count(state.config.lock().expect("config").backup_count);
-    *state.inner.lock().await = Some(Unlocked { vault, doc });
+    let Some(mut inner) = unlock_guard(&state, locks).await else {
+        return Err(UNLOCK_INTERRUPTED.into());
+    };
+    *inner = Some(Unlocked { vault, doc });
+    drop(inner);
     state.touch_activity();
     Ok(())
 }
@@ -71,11 +121,27 @@ pub(crate) async fn unlock_with(
     password: String,
     key: Option<crate::hwkey::Key>,
 ) -> Result<(), String> {
+    let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
+    unlock_from(state, password, key, locks).await
+}
+
+/// `unlock_with` od zapamiętanego licznika blokad `locks` (osobno dla testów).
+async fn unlock_from(
+    state: &AppState,
+    password: String,
+    key: Option<crate::hwkey::Key>,
+    locks: u64,
+) -> Result<(), String> {
     let path = state.path.clone();
     let opened = tokio::task::spawn_blocking(move || Vault::open_step::<Document>(path, &password))
         .await
         .map_err(err)?
         .map_err(|e| unlock_err(e, &state.path))?;
+    // Wynik (także krok klucza albo kodu) zapisujemy pod blokadą dokumentu i tylko wtedy, gdy
+    // w trakcie liczenia Argon2 nie przyszła blokada pliku.
+    let Some(mut inner) = unlock_guard(state, locks).await else {
+        return Err(UNLOCK_INTERRUPTED.into());
+    };
     let (mut vault, doc) = match opened {
         Opened::Ready(vault, doc) => (vault, doc),
         Opened::NeedsKey(challenge) => {
@@ -98,7 +164,8 @@ pub(crate) async fn unlock_with(
         crate::mfa::begin_second_step(state, Unlocked { vault, doc });
         return Err(crate::mfa::NEEDS_TOTP.into());
     }
-    *state.inner.lock().await = Some(Unlocked { vault, doc });
+    *inner = Some(Unlocked { vault, doc });
+    drop(inner);
     state.touch_activity();
     state.log("odblokowano plik z hostami");
     Ok(())
@@ -125,9 +192,25 @@ pub async fn lock(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(
 /// drzewo i karty.
 pub async fn lock_all(app: &tauri::AppHandle, state: &AppState, log: &str) {
     use tauri::Emitter;
+    lock_document(state).await;
+    close_all_sessions(state).await;
+    state.log(log);
+    let _ = app.emit("vault-locked", ());
+}
+
+/// Pierwsza część `lock_all`: usuwa klucz i odszyfrowany dokument z pamięci, bez zamykania sesji.
+async fn lock_document(state: &AppState) {
     // Kolejność jest celowa: najpierw znika klucz w pamięci, potem anulowane są pytania o zaufanie
     // i zamykane sesje. Połączenie, które skończy się po opróżnieniu map, zobaczy już zablokowany plik.
-    *state.inner.lock().await = None;
+    // Licznik blokad zmienia się pod blokadą dokumentu: odblokowanie w toku porzuci wtedy swój
+    // wynik (`unlock_guard`), zamiast otworzyć plik po tej blokadzie.
+    {
+        let mut inner = state.inner.lock().await;
+        state
+            .locks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *inner = None;
+    }
     // Plik czekający na kod albo na klucz sprzętowy i niedokończone zmiany składników też znikają.
     crate::mfa::clear(state);
     crate::hwkey::clear(state);
@@ -136,29 +219,21 @@ pub async fn lock_all(app: &tauri::AppHandle, state: &AppState, log: &str) {
     state
         .quit_pending
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    close_all_sessions(state).await;
-    state.log(log);
-    let _ = app.emit("vault-locked", ());
 }
 
 /// Anuluje pytania o zaufanie i zamyka wszystkie sesje SSH i RDP, nie ruszając blokady pliku.
 /// Sesje są najpierw wyjmowane z map, a dopiero potem zamykane: pętle sesji kończą się przez brak
-/// wpisu w mapie. Zwraca liczbę zamkniętych sesji.
+/// wpisu w mapie. Sesje SSH zamykają się równolegle i z limitem czasu (`sessions::close_live`), więc
+/// serwer, który przestał odbierać dane, nie zatrzymuje blokady pliku. Zwraca liczbę zamkniętych sesji.
 pub async fn close_all_sessions(state: &AppState) -> usize {
     state.cancel_trust();
     // Przechwytywanie klawiszy należy do sesji RDP: musi zniknąć razem z nimi (na Windows
     // zapomniany hak zatrzymywałby całą klawiaturę, dopóki okno jest na pierwszym planie).
     state.keys.release_all();
-    // Rozpoczęte wysyłki plików giną razem z sesjami.
-    state.uploads.lock().expect("uploads").clear();
+    // Rozpoczęte wysyłki plików giną razem z sesjami: każda sesja przerywa swoje przed rozłączeniem.
+    let mut uploads = crate::upload::take_session_uploads(state, None);
     crate::download::cancel_all(state);
-    let ssh: Vec<_> = state
-        .sessions
-        .lock()
-        .expect("sessions")
-        .drain()
-        .map(|(_, l)| l)
-        .collect();
+    let ssh: Vec<_> = state.sessions.lock().expect("sessions").drain().collect();
     let rdp: Vec<_> = state
         .rdp
         .lock()
@@ -170,15 +245,27 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
     for c in rdp {
         c.close();
     }
-    for l in ssh {
-        let _ = l.shell.close().await;
-        l.session.disconnect().await;
+    let tasks: Vec<_> = ssh
+        .into_iter()
+        .map(|(id, l)| {
+            let (own, rest) = std::mem::take(&mut uploads)
+                .into_iter()
+                .partition(|p| p.session() == id);
+            uploads = rest;
+            tokio::spawn(crate::sessions::close_live(l, own))
+        })
+        .collect();
+    for t in tasks {
+        if let Ok(Some(msg)) = t.await {
+            state.log(msg);
+        }
     }
     count
 }
 
 /// Prośba o zakończenie programu (zamknięcie okna albo "Zakończ" w zasobniku). Bez sesji albo bez
-/// `confirm_quit` kończy od razu. Inaczej pokazuje okno i emituje `quit-requested`; druga prośba,
+/// `confirm_quit` kończy od razu. Przed `app.exit` sesje są zamykane (`close_all_sessions`), bo
+/// `app.exit` kończy proces bez destruktorów: wysyłki zostawiłyby na serwerze pliki tymczasowe. Inaczej pokazuje okno i emituje `quit-requested`; druga prośba,
 /// gdy pytanie czeka na odpowiedź, kończy program bez pytania (interfejs mógł nie odpowiadać).
 pub async fn request_quit(app: tauri::AppHandle) {
     use std::sync::atomic::Ordering;
@@ -193,6 +280,9 @@ pub async fn request_quit(app: tauri::AppHandle) {
             .as_ref()
             .is_some_and(|u| u.doc.settings.confirm_quit);
     if !confirm || state.quit_pending.swap(true, Ordering::SeqCst) {
+        close_all_sessions(&state).await;
+        // `app.exit` nie czeka na zadania pobierania: ich pliki tymczasowe usuwamy sami.
+        ssh::remove_partial_downloads();
         app.exit(0);
         return;
     }
@@ -215,6 +305,9 @@ pub async fn answer_quit(
     quit: bool,
 ) -> Result<(), String> {
     if quit {
+        close_all_sessions(&state).await;
+        // `app.exit` nie czeka na zadania pobierania: ich pliki tymczasowe usuwamy sami.
+        ssh::remove_partial_downloads();
         app.exit(0);
     } else {
         state
@@ -273,10 +366,11 @@ pub async fn change_password(
     if keyed && !tokio::task::block_in_place(|| u.vault.check_password(&old)).map_err(vault_err)? {
         return Err(vault_err(vault::Error::Decrypt));
     }
-    let pre = state.sync_pre();
+    let pre = state.sync_pre().await;
     // Argon2 (ok. 64 MiB) liczy się długo: `block_in_place` nie zatrzymuje innych zadań tokio.
     tokio::task::block_in_place(|| u.vault.change_password(&new, &u.doc)).map_err(vault_err)?;
-    state.sync_post(pre);
+    drop(guard);
+    state.sync_post(pre).await;
     state.log("zmieniono hasło główne");
     Ok(())
 }
@@ -647,6 +741,39 @@ mod tests {
         };
         assert!(validate_settings(&unknown_scheme).is_err());
         assert!(with(|s| s.terminal_scheme = "kolorowy".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn lock_during_unlock_discards_the_result() {
+        use vault::{KdfParams, Vault};
+        let dir = std::env::temp_dir().join(format!("mrm-unlock-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        Vault::create(
+            &path,
+            "haslo-glowne",
+            KdfParams::FAST_FOR_TESTS,
+            &Document::default(),
+        )
+        .unwrap();
+        let state = AppState::new(path);
+        // Odblokowanie zaczęło się przed blokadą pliku, a skończyło po niej.
+        let started = state.locks.load(std::sync::atomic::Ordering::SeqCst);
+        lock_document(&state).await;
+        let e = unlock_from(&state, "haslo-glowne".into(), None, started)
+            .await
+            .unwrap_err();
+        assert_eq!(e, UNLOCK_INTERRUPTED);
+        assert!(state.inner.lock().await.is_none());
+        assert!(state.pending_unlock.lock().unwrap().is_none());
+        assert!(state.pending_key.lock().unwrap().is_none());
+        // Odblokowanie zaczęte po blokadzie działa jak zwykle.
+        unlock_with(&state, "haslo-glowne".into(), None)
+            .await
+            .unwrap();
+        assert!(state.inner.lock().await.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import type { FolderView, HostView, Id, QuitRequest, TrustRequest } from './lib/api';
   import type { SettingsCategory } from './lib/settings/categories';
@@ -43,13 +43,8 @@
     });
     // Kolejne uruchomienie z linkiem: odbieramy go od razu, a przy zablokowanym pliku czeka do odblokowania.
     const unlistenLink = listen('open-link', () => {
-      if (ui.phase === 'unlocked') {
-        void api.takePendingLink().then((url) => {
-          if (url) void openLink(url);
-        });
-      } else {
-        notify(t('shell.app.link_waiting'));
-      }
+      if (ui.phase === 'unlocked') takeLink();
+      else notify(t('shell.app.link_waiting'));
     });
     // Backend pyta o zakończenie programu, gdy są otwarte sesje i włączono `confirm_quit`.
     const unlistenQuit = listen<QuitRequest>('quit-requested', (e) => (ui.quitConfirm = e.payload));
@@ -78,6 +73,39 @@
     if (e.button === 1) e.preventDefault();
   }
 
+  /** Link czeka w backendzie, aż użytkownik zamknie otwarte okno. */
+  let linkWaiting = $state(false);
+
+  /**
+   * Odbiera link czekający w backendzie. Link przychodzi z zewnątrz w dowolnej chwili, więc przy
+   * otwartym oknie (formularz z niezapisanymi zmianami, ustawienia z kodami zapasowymi pokazanymi
+   * jeden raz) zostaje w backendzie do jego zamknięcia, zamiast podmienić okno.
+   */
+  function takeLink() {
+    if (modalOpen()) {
+      if (!linkWaiting) notify(t('shell.app.link_after_dialog'));
+      linkWaiting = true;
+      return;
+    }
+    linkWaiting = false;
+    void api
+      .takePendingLink()
+      .then((url) => {
+        if (url) void openLink(url);
+      })
+      .catch(() => {});
+  }
+
+  // Odłożony link otwiera się po zamknięciu ostatniego okna (okna mają różne źródła, więc sprawdzamy
+  // obecność okna w dokumencie, jak `modalOpen`).
+  $effect(() => {
+    if (!linkWaiting || ui.phase !== 'unlocked') return;
+    const timer = setInterval(() => {
+      if (!modalOpen()) takeLink();
+    }, 500);
+    return () => clearInterval(timer);
+  });
+
   async function openLink(url: string) {
     try {
       const l = await api.resolveLink(url);
@@ -102,18 +130,15 @@
     if (ui.phase !== 'unlocked') {
       dialog = null;
       trustQueue = [];
+      // Odłożony link zostaje w backendzie i otworzy się po odblokowaniu.
+      linkWaiting = false;
     }
   });
 
   // Link z wiersza poleceń czeka na odblokowanie pliku.
   $effect(() => {
     if (ui.phase === 'unlocked') {
-      void api
-        .takePendingLink()
-        .then((url) => {
-          if (url) void openLink(url);
-        })
-        .catch(() => {});
+      untrack(takeLink);
       const timer = setInterval(() => void refreshSync(), 30_000);
       return () => clearInterval(timer);
     }

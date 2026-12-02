@@ -548,6 +548,9 @@ const handlers: Record<string, Handler> = {
   },
   list_backups: () => [1, 2, 3].map((n) => ({ n, modified: Math.floor(Date.now() / 1000) - n * 3600, size: 2048 + n * 100 })),
   restore_backup: ({ password: pw }) => { if (pw !== password) throw 'Nieprawidłowe hasło dla tej kopii albo uszkodzona kopia.'; },
+  // Atrapa nie ma kopii obok brakującego ani uszkodzonego pliku.
+  backup_rescue: () => null,
+  rescue_backup: () => { throw 'Nie ma kopii do przywrócenia.'; },
   // Eksport i import: atrapa nie szyfruje. Eksport tylko liczy elementy, a import przyjmuje każdy
   // plik zaczynający się od "MRMX" z hasłem `haslo-pliku` i zwraca stałą paczkę: jeden istniejący
   // host (h2) z nową nazwą oraz nowy katalog z dwoma hostami.
@@ -585,7 +588,7 @@ const handlers: Record<string, Handler> = {
   import_hosts: ({ data, password: pw, format, parts: chosen, existing }) => {
     openImport(data, pw, format);
     const parts = format === 'csv' ? NO_PARTS : chosen;
-    const report = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0 };
+    const report = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0 };
     if (doc.folders.some((f) => f.id === 'imp-f1')) report.unchanged += 1;
     else { doc.folders.push({ id: 'imp-f1', name: 'Z importu', parent: null, fields: emptyFields() }); report.folders_added += 1; }
     for (const [id, name, address] of [['imp-h1', 'web-01', '10.0.7.11'], ['imp-h2', 'web-02', '10.0.7.12']]) {

@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { api } from './api';
+  import { onMount } from 'svelte';
+  import { api, type BackupRescue } from './api';
   import { afterUnlock, ui } from './store.svelte';
   import Icon from './Icon.svelte';
   import LanguageSelect from './LanguageSelect.svelte';
-  import { t } from './i18n/index.svelte';
+  import { dateLocale, t } from './i18n/index.svelte';
   import { looksLikeCode, pinMode, pinReady, unlockStep, type PinMode, type UnlockStep } from './mfa';
 
   const creating = $derived(ui.phase === 'missing');
@@ -20,6 +21,30 @@
   let code = $state('');
   let pinInput = $state<HTMLInputElement>();
   let codeInput = $state<HTMLInputElement>();
+  // Kopia zapasowa proponowana, gdy pliku nie ma albo jest uszkodzony, i wynik jej przywrócenia.
+  let rescue = $state<BackupRescue | null>(null);
+  let rescued = $state<string[]>([]);
+
+  onMount(() => {
+    api.backupRescue().then((r) => (rescue = r)).catch(() => (rescue = null));
+  });
+
+  async function useBackup() {
+    if (!rescue) return;
+    busy = true;
+    error = '';
+    try {
+      const kept = await api.rescueBackup(rescue.n);
+      rescue = null;
+      rescued = [t('unlock.rescue.done'), ...(kept ? [t('unlock.rescue.kept', { path: kept })] : [])];
+      password = repeat = '';
+      ui.phase = await api.vaultState();
+    } catch (err) {
+      error = String(err);
+    } finally {
+      busy = false;
+    }
+  }
 
   $effect(() => {
     if (step === 'code') codeInput?.focus();
@@ -133,6 +158,20 @@
     <div class="logo"><Icon name={icon} size={28} /></div>
     <h1>{title}</h1>
     <p class="muted">{intro}</p>
+    {#if step === 'password' && rescue}
+      <div class="rescue" role="note">
+        <span>{rescue.missing ? t('unlock.rescue.missing') : t('unlock.rescue.damaged')}</span>
+        <button type="button" class="btn" disabled={busy} onclick={useBackup}>
+          <Icon name="refresh" />
+          {t('unlock.rescue.use', { date: new Date(rescue.modified * 1000).toLocaleString(dateLocale()) })}
+        </button>
+      </div>
+    {/if}
+    {#if step === 'password' && rescued.length}
+      <div class="rescue" role="status">
+        {#each rescued as line (line)}<span>{line}</span>{/each}
+      </div>
+    {/if}
     {#if step === 'key'}
       {#if keyPin === 'app'}
         <div class="field">
@@ -198,5 +237,7 @@
   .lang { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: center; justify-content: flex-end; font-size: 12px; }
   .lang :global(select) { width: auto; }
   /* overflow-wrap: komunikat może zawierać długą ścieżkę pliku bez spacji. */
+  /* Ramka bez koloru: znaczenie niesie obramowanie, jak przy błędzie. overflow-wrap jak niżej. */
+  .rescue { font-size: 13px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; overflow-wrap: anywhere; border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 10px; }
   .error { font-size: 13px; margin-bottom: 14px; display: flex; gap: 6px; align-items: center; overflow-wrap: anywhere; border: 1px solid var(--text); border-radius: var(--radius-control); padding: 8px 10px; }
 </style>
