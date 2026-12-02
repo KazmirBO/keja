@@ -2,7 +2,9 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
-## Niewydane
+## 0.1.2-rc8 - 2026-12-02
+
+Wydanie wstępne, ósmy kandydat do wersji 0.1.2: pakiety są niepodpisane. Poprawki po audycie stabilności i bezpieczeństwa (wrogi serwer SSH, SFTP i RDP, wklejanie do terminala, synchronizacja, import, plik z hostami), nowsza biblioteka `russh` oraz pakiet deb dla starszych systemów; połączenie ze switchem po zmianie `russh` jeszcze niesprawdzone.
 
 ### Zmiany
 
@@ -55,6 +57,12 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 - Import: host, któremu plik przy "Zaktualizuj" zmienia adres albo protokół, traci zapisane lokalnie hasło, klucz SSH i ścieżkę klucza (chyba że te dane bierzesz z pliku), żeby nie poszły do innego serwera; wynik importu podaje liczbę takich hostów. Host, który dziedziczy hasło, klucz albo ścieżkę klucza z lokalnego katalogu albo z ustawień domyślnych, zostaje przy dotychczasowym adresie i protokole (pozostałe zmiany z pliku wchodzą), a wynik importu podaje, ilu hostów to dotyczy.
 - Import: ścieżki kluczy wskazujące udział sieciowy (`\\serwer\udział`, `//serwer/udział`, także po `~/`, np. `~/\\serwer\udział`) są pomijane; na Windows samo łączenie z hostem wysłałoby do takiego serwera skrót hasła konta Windows (NTLM). Ścieżkę sieciową wpisaną ręcznie w formularzu program nadal przyjmuje.
 - Import: plik z katalogami zagnieżdżonymi głębiej niż 32 poziomy jest odrzucany, a długi łańcuch katalogów albo cykl jest wykrywany od razu; wcześniej taki plik blokował program na wiele minut. Lista CSV z bardzo głęboką ścieżką katalogu albo z ponad 20000 hostów i katalogów kończy się błędem od razu, zamiast zająć gigabajty pamięci.
+
+### Pakiety
+
+- `keja_0.1.2-rc8_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc8_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
 
 ## 0.1.2-rc7 - 2026-12-02
 
