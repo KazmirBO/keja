@@ -12,6 +12,7 @@ mod keys;
 mod maintenance;
 mod mfa;
 mod rdp_sessions;
+mod remote_files;
 mod session_log;
 mod sessions;
 mod state;
@@ -133,6 +134,8 @@ fn main() {
             upload::upload_chunk,
             upload::upload_finish,
             upload::upload_cancel,
+            remote_files::remote_cwd,
+            remote_files::remote_list,
             maintenance::sync_status,
             maintenance::sync_set_folder,
             maintenance::sync_run,

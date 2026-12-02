@@ -149,21 +149,28 @@ export function onLocked() {
   forgetDirs();
 }
 
-// Otwieranie wyboru plików do wysłania w karcie SSH. Widok terminala rejestruje swoją funkcję,
-// a menu karty woła ją od razu w obsłudze kliknięcia, bo systemowe okno wyboru pliku otwiera się
-// tylko w odpowiedzi na gest użytkownika.
-const uploadPickers = new Map<string, () => void>();
+// Akcje widoku terminala dostępne z menu karty i ze skrótów. Widok rejestruje swoje funkcje, a menu
+// woła je od razu w obsłudze kliknięcia, bo systemowe okno wyboru pliku otwiera się tylko
+// w odpowiedzi na gest użytkownika.
+export interface TerminalActions {
+  /** Otwiera wybór plików do wysłania. */
+  pickUpload: () => void;
+  /** Otwiera albo zamyka panel plików na serwerze. */
+  toggleFiles: () => void;
+}
 
-/** Rejestruje otwieranie wyboru plików dla karty; zwraca funkcję wyrejestrowania. */
-export function registerUploadPicker(tabId: string, open: () => void): () => void {
-  uploadPickers.set(tabId, open);
+const terminalActions = new Map<string, TerminalActions>();
+
+/** Rejestruje akcje terminala karty; zwraca funkcję wyrejestrowania. */
+export function registerTerminalActions(tabId: string, actions: TerminalActions): () => void {
+  terminalActions.set(tabId, actions);
   return () => {
-    if (uploadPickers.get(tabId) === open) uploadPickers.delete(tabId);
+    if (terminalActions.get(tabId) === actions) terminalActions.delete(tabId);
   };
 }
 
-export function openUploadPicker(tabId: string) {
-  uploadPickers.get(tabId)?.();
+export function terminalAction(tabId: string): TerminalActions | undefined {
+  return terminalActions.get(tabId);
 }
 
 export async function lockVault() {
