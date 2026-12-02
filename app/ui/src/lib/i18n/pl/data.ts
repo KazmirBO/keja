@@ -57,6 +57,7 @@ export const data = {
   'data.transfer.report_trusted_conflicts': 'Pominięto zaufane klucze: {n} (masz już dla tych hostów inny zaufany klucz).',
   'data.transfer.report_jumps_dropped': 'Usunięto odwołania do bastionów, których nie ma na liście: {n}.',
   'data.transfer.report_secrets_cleared': 'Hosty, którym plik zmienił adres albo protokół: {n}. Ich zapisane hasła i klucze usunięto, żeby nie trafiły do innego serwera.',
+  'data.transfer.report_addresses_kept': 'Hosty, które zostały przy dotychczasowym adresie i protokole, bo używają hasła albo klucza z lokalnego katalogu lub ustawień domyślnych: {n}. Jeśli nowy adres z pliku jest właściwy, zmień go ręcznie.',
   'data.transfer.report_nothing': 'Plik nie wniósł żadnych zmian.',
 
   'data.panel.immediate_note': 'Działania w tej kategorii wykonują się od razu, przycisk Zapisz ich nie dotyczy.',

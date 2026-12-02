@@ -23,6 +23,8 @@ export interface ImportReport {
   jumps_dropped: number;
   /** Hosty, którym plik zmienił adres albo protokół, przez co straciły lokalne hasło i klucz. */
   secrets_cleared: number;
+  /** Hosty, którym plik chciał zmienić adres albo protokół, ale dziedziczą lokalne hasło albo klucz. */
+  addresses_kept: number;
 }
 export interface ExportDone { path: string; folders: number; hosts: number; trusted_keys: number }
 
@@ -116,5 +118,6 @@ export function reportText(r: ImportReport): string {
   if (r.trusted_conflicts) out.push(t('data.transfer.report_trusted_conflicts', { n: r.trusted_conflicts }));
   if (r.jumps_dropped) out.push(t('data.transfer.report_jumps_dropped', { n: r.jumps_dropped }));
   if (r.secrets_cleared) out.push(t('data.transfer.report_secrets_cleared', { n: r.secrets_cleared }));
+  if (r.addresses_kept) out.push(t('data.transfer.report_addresses_kept', { n: r.addresses_kept }));
   return out.length ? out.join(' ') : t('data.transfer.report_nothing');
 }

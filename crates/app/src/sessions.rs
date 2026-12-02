@@ -257,10 +257,12 @@ fn keepalive(secs: u16) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs.into()))
 }
 
-/// "~/" i "~\\" (Windows) rozwija przez HOME albo USERPROFILE.
+/// "~/" i "~\\" (Windows) rozwija przez HOME albo USERPROFILE. Separatory na początku reszty są
+/// pomijane: `join` ze ścieżką bezwzględną zastąpiłby katalog domowy, a na Windows ze ścieżką UNC
+/// (`~/\\serwer\udział`) otworzyłby udział sieciowy.
 fn expand_key_path(path: &str) -> Result<std::path::PathBuf, String> {
     let rest = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"));
-    match rest {
+    match rest.map(|r| r.trim_start_matches(['/', '\\'])) {
         Some(rest) => {
             let home = std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
@@ -1113,7 +1115,17 @@ mod tests {
         if let Some(h) = std::env::var_os("HOME") {
             assert_eq!(
                 expand_key_path("~/.ssh/k").unwrap(),
-                std::path::PathBuf::from(h).join(".ssh/k")
+                std::path::PathBuf::from(&h).join(".ssh/k")
+            );
+            // Reszta zaczynająca się od separatora zostaje w katalogu domowym.
+            assert_eq!(
+                expand_key_path("~//etc/k").unwrap(),
+                std::path::PathBuf::from(&h).join("etc/k")
+            );
+            assert!(
+                expand_key_path("~/\\\\serwer\\k\\id")
+                    .unwrap()
+                    .starts_with(&h)
             );
         }
     }
