@@ -232,7 +232,41 @@ export const api = {
   remoteCwd: (id: string) => call<string | null>('remote_cwd', { id }),
   /** Zawartość katalogu na serwerze sesji SSH (SFTP). */
   remoteList: (id: string, path: string) => call<RemoteList>('remote_list', { id, path }),
+  /** Przegląda plik albo katalog na serwerze przed pobraniem. */
+  downloadPrepare: (id: string, path: string) => call<DownloadPlan>('download_prepare', { id, path }),
+  downloadCancel: (token: string) => call<void>('download_cancel', { token }),
 };
+
+/** Wynik przeglądu przed pobraniem (`download_prepare`). */
+export interface DownloadPlan {
+  token: string;
+  name: string;
+  kind: 'file' | 'dir';
+  files: number;
+  dirs: number;
+  size: number;
+  skipped_links: number;
+  skipped_other: number;
+  unreadable: number;
+  default_path: string;
+}
+
+export type DownloadEvent =
+  | { t: 'progress'; bytes: number; files: number }
+  | { t: 'done'; path: string; files: number; renamed: number; unreadable: number; cancelled: boolean }
+  | { t: 'error'; message: string; files: number; path: string };
+
+/** Zaczyna pobieranie: błąd oznacza, że nic nie powstało (np. zajęta ścieżka); dalszy przebieg
+ * przychodzi zdarzeniami. */
+export async function downloadStart(token: string, target: string, onEvent: (e: DownloadEvent) => void): Promise<void> {
+  const channel = new Channel<DownloadEvent>();
+  channel.onmessage = onEvent;
+  try {
+    await invoke<void>('download_start', { token, target, onEvent: channel });
+  } catch (e) {
+    throw typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
+  }
+}
 
 /** Porcja wysyłanego pliku jako surowe bajty; identyfikator wysyłki w nagłówku. */
 export async function uploadChunk(upload: string, data: Uint8Array): Promise<void> {

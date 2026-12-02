@@ -1,0 +1,182 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte';
+  import Modal from './Modal.svelte';
+  import Icon from './Icon.svelte';
+  import { api, downloadStart, type DownloadEvent, type DownloadPlan } from './api';
+  import { notify } from './store.svelte';
+  import { dateLocale, t, tn } from './i18n/index.svelte';
+  import { formatSize } from './upload';
+
+  // Pobieranie pliku albo katalogu z serwera: przegląd, okno ze ścieżką zapisu i pasek postępu nad
+  // terminalem. Kopiuje backend (`download.rs`); tu jest tylko sterowanie i postęp.
+  let { sessionId, hostName }: { sessionId: string | null; hostName: string } = $props();
+
+  let plan = $state<{
+    name: string; loading: boolean; error: string; info: DownloadPlan | null; target: string; formError: string; starting: boolean;
+  } | null>(null);
+  let progress = $state<{
+    token: string; name: string; bytes: number; total: number; files: number; totalFiles: number; started: number; now: number;
+  } | null>(null);
+  let seq = 0;
+
+  const lastPart = (path: string) => path.replace(/\/+$/, '').split('/').pop() || '/';
+
+  /** Zaczyna pobieranie ścieżki z serwera: najpierw przegląd, potem okno ze ścieżką zapisu. */
+  export function start(path: string) {
+    if (!sessionId) {
+      notify(t('shell.upload.not_connected'), true);
+      return;
+    }
+    if (progress) {
+      notify(t('shell.download.busy'), true);
+      return;
+    }
+    const mine = ++seq;
+    plan = { name: lastPart(path), loading: true, error: '', info: null, target: '', formError: '', starting: false };
+    api
+      .downloadPrepare(sessionId, path)
+      .then((info) => {
+        // Okno zamknięte albo otwarte dla innej ścieżki w trakcie przeglądu.
+        if (mine !== seq || !plan) {
+          void api.downloadCancel(info.token).catch(() => {});
+          return;
+        }
+        plan = { ...plan, loading: false, info, target: info.default_path };
+      })
+      .catch((e) => {
+        if (mine === seq && plan) plan = { ...plan, loading: false, error: String(e) };
+      });
+  }
+
+  function close() {
+    seq++;
+    if (plan?.info) void api.downloadCancel(plan.info.token).catch(() => {});
+    plan = null;
+  }
+
+  async function go() {
+    if (!plan?.info || plan.starting) return;
+    const { info, name } = plan;
+    plan = { ...plan, starting: true, formError: '' };
+    const started = performance.now();
+    const onEvent = (e: DownloadEvent) => {
+      if (e.t === 'progress') {
+        if (progress) progress = { ...progress, bytes: e.bytes, files: e.files, now: performance.now() };
+        return;
+      }
+      progress = null;
+      if (e.t === 'error') {
+        notify(t('shell.download.failed', { name, error: e.message }), true);
+        return;
+      }
+      if (e.cancelled) {
+        notify(info.kind === 'file' ? t('shell.download.cancelled_file') : t('shell.download.cancelled', { n: e.files, path: e.path }));
+        return;
+      }
+      const parts = [tn('shell.download.done', e.files, { path: e.path })];
+      if (e.renamed) parts.push(t('shell.download.renamed', { n: e.renamed }));
+      if (e.unreadable) parts.push(t('shell.download.unreadable_files', { n: e.unreadable }));
+      notify(parts.join(' '), e.unreadable > 0);
+    };
+    try {
+      progress = { token: info.token, name, bytes: 0, total: info.size, files: 0, totalFiles: info.files, started, now: started };
+      await downloadStart(info.token, plan.target, onEvent);
+      seq++;
+      plan = null;
+    } catch (e) {
+      progress = null;
+      if (plan) plan = { ...plan, starting: false, formError: String(e) };
+    }
+  }
+
+  onDestroy(() => {
+    if (plan?.info) void api.downloadCancel(plan.info.token).catch(() => {});
+    if (progress) void api.downloadCancel(progress.token).catch(() => {});
+  });
+
+  const percent = $derived(progress && progress.total > 0 ? Math.min(100, (progress.bytes / progress.total) * 100) : 0);
+  const speed = $derived.by(() => {
+    if (!progress) return '';
+    const secs = (progress.now - progress.started) / 1000;
+    return formatSize(secs > 0.2 ? progress.bytes / secs : 0, dateLocale());
+  });
+</script>
+
+{#if plan}
+  {@const p = plan}
+  <Modal title={t('shell.download.title', { host: hostName })} onclose={close} width={540}>
+    {#if p.loading}
+      <p class="summary muted">{t('shell.download.scanning', { name: p.name })}</p>
+    {:else if p.info}
+      {@const i = p.info}
+      <p class="summary">
+        {#if i.kind === 'file'}
+          {t('shell.download.summary_file', { name: i.name, size: formatSize(i.size, dateLocale()) })}
+        {:else}
+          {tn('shell.download.summary_dir', i.files, { name: i.name, size: formatSize(i.size, dateLocale()) })}
+        {/if}
+      </p>
+      {#if i.dirs || i.skipped_links || i.skipped_other || i.unreadable}
+        <ul class="notes muted">
+          {#if i.dirs}<li>{tn('shell.download.subdirs', i.dirs)}</li>{/if}
+          {#if i.skipped_links}<li>{tn('shell.download.skipped_links', i.skipped_links)}</li>{/if}
+          {#if i.skipped_other}<li>{tn('shell.download.skipped_other', i.skipped_other)}</li>{/if}
+          {#if i.unreadable}<li>{t('shell.download.unreadable', { n: i.unreadable })}</li>{/if}
+        </ul>
+      {/if}
+      <form id="download-form" onsubmit={(e) => { e.preventDefault(); void go(); }}>
+        <div class="field">
+          <label for="download-target">{t('shell.download.target')}</label>
+          <input
+            id="download-target" type="text" class="mono" spellcheck="false" autocomplete="off" value={p.target}
+            oninput={(e) => (plan = { ...p, target: e.currentTarget.value, formError: '' })}
+          />
+          <span class="hint">{t('shell.download.target_hint')}</span>
+        </div>
+      </form>
+    {/if}
+    {#snippet footer()}
+      {#if p.error || p.formError}
+        <div class="form-error" role="alert"><Icon name="alert" size={14} /> {p.error || p.formError}</div>
+      {/if}
+      <button class="btn" type="button" onclick={close}>{t('common.cancel')}</button>
+      <button class="btn primary" type="submit" form="download-form" disabled={!p.info || p.starting || !p.target.trim()}>
+        <Icon name="download" /> {t('shell.download.start')}
+      </button>
+    {/snippet}
+  </Modal>
+{/if}
+
+{#if progress}
+  {@const p = progress}
+  <div class="progress" role="status">
+    <div class="line">
+      <Icon name="download" size={14} />
+      <span class="name">{t('shell.download.progress', { name: p.name })}</span>
+      <button class="icon-btn" type="button" aria-label={t('shell.download.stop')} title={t('shell.download.stop')} onclick={() => void api.downloadCancel(p.token).catch(() => {})}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+    <div class="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
+      <div class="fill" style="width:{percent}%"></div>
+    </div>
+    <div class="bytes muted">
+      {t('shell.upload.progress_bytes', { sent: formatSize(p.bytes, dateLocale()), total: formatSize(p.total, dateLocale()), speed })}
+      {#if p.totalFiles > 1} · {tn('shell.download.progress_files', p.files, { total: p.totalFiles })}{/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .summary { margin: 0 0 8px; font-weight: 500; overflow-wrap: anywhere; }
+  .notes { margin: 0 0 14px; padding-left: 18px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
+  .progress {
+    width: min(360px, 100%); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+    background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window);
+  }
+  .line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .bar { height: 6px; border: 1px solid var(--border-strong); border-radius: 3px; overflow: hidden; }
+  .fill { height: 100%; background: var(--text); transition: width 0.2s; }
+  .bytes { font-size: 12px; }
+</style>

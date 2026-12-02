@@ -72,6 +72,8 @@ pub struct AppState {
     pub ssh_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
     /// Rozpoczęte wysyłki plików przez SFTP (`upload.rs`).
     pub uploads: crate::upload::Uploads,
+    /// Przygotowane i trwające pobierania przez SFTP (`download.rs`).
+    pub downloads: crate::download::Downloads,
     /// Przechwytywanie klawiszy systemowych przez sesję RDP (najwyżej jedno naraz).
     pub keys: crate::keys::Grabs,
     /// Licznik przeładowań interfejsu. Połączenie, które zaczęło się przed przeładowaniem, a skończyło
@@ -108,6 +110,7 @@ impl AppState {
             rdp_flow: Mutex::new(HashMap::new()),
             ssh_flow: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
+            downloads: Mutex::new(HashMap::new()),
             keys: crate::keys::Grabs::default(),
             reloads: AtomicU64::new(0),
             quit_pending: AtomicBool::new(false),

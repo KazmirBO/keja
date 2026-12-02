@@ -151,6 +151,7 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
     state.keys.release_all();
     // Rozpoczęte wysyłki plików giną razem z sesjami.
     state.uploads.lock().expect("uploads").clear();
+    crate::download::cancel_all(state);
     let ssh: Vec<_> = state
         .sessions
         .lock()
