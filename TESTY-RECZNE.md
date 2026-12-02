@@ -42,6 +42,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Klucz razem z kodami jednorazowymi: kolejność to hasło, klucz, kod.
 - [ ] Kopie zapasowe: lista pokazuje kopie, przywrócenie kopii (z jej hasłem) przywraca poprzedni stan.
 - [ ] Liczba kopii zapasowych: po zmniejszeniu starsze kopie znikają z dysku.
+- [ ] Brak pliku przy kopiach: po zmianie nazwy `hosts.mrm` (program zamknięty) ekran startowy proponuje przywrócenie kopii z datą; po przywróceniu plik odblokowuje hasło tej kopii (także z kluczem sprzętowym, jeśli kopia go miała).
+- [ ] Uszkodzony plik: po zastąpieniu `hosts.mrm` kilkoma bajtami (program zamknięty) ekran odblokowania proponuje przywrócenie kopii, a uszkodzony plik zostaje obok jako `hosts.mrm.uszkodzony-<czas>`. Złe hasło przy zdrowym pliku nie daje takiej propozycji, tylko komunikat ze ścieżką najnowszej kopii.
+- [ ] Windows: plik z hostami otwarty w innym programie bez współdzielenia usuwania (np. podgląd w edytorze binarnym) - kilka nieudanych zapisów hosta, potem zamknięcie tamtego programu i udany zapis: kopie `.bak2` i dalsze nadal zawierają starsze wersje (lista kopii w Ustawieniach pokazuje różne daty).
 
 ## Drzewo hostów
 
@@ -151,6 +154,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] "Pokaż różnice" przy zmianach lokalnych, zdalnych i w konflikcie pokazuje właściwe hosty i katalogi oraz to, co się w nich zmieniło.
 - [ ] Zmiana hasła głównego na jednym komputerze: drugi po pobraniu wymaga nowego hasła, a "Pokaż różnice" mówi, że porównanie wymaga pobrania.
 - [ ] Folder synchronizacji na udziale sieciowym (NFS albo sshfs), po czym odcięcie sieci do serwera plików: zmiana hosta zapisuje się po kilku sekundach, okno synchronizacji pokazuje "Folder synchronizacji nie odpowiada", a blokada z zasobnika, automatyczna blokada i zamknięcie programu działają. Po powrocie sieci stan wraca do normy, a kolejna zmiana jest wysyłana albo widać "zmiany lokalne".
+- [ ] Plik z kluczem sprzętowym: po wstawieniu do folderu wersji sprzed dodania klucza (np. z historii wersji chmury) "Synchronizuj" odmawia pobrania z komunikatem o kluczu sprzętowym; po usunięciu klucza na drugim komputerze pierwszy też odmawia, dopóki klucza nie usunie się i u niego (wtedy konflikt i wybór wersji zdalnej). To samo z kodami jednorazowymi.
 - [ ] Wpisanie względnej ścieżki folderu (np. `Sync`) daje błąd "Ścieżka folderu musi być bezwzględna."; ścieżka bezwzględna działa jak wcześniej (Linux i Windows, także ścieżka z literą dysku).
 
 ## Import i eksport

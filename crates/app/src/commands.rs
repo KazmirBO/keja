@@ -17,20 +17,48 @@ fn vault_err(e: vault::Error) -> String {
     }
 }
 
-/// Błąd odblokowania; przy błędzie odszyfrowania, gdy obok pliku leży kopia sprzed ostatniego
-/// pobrania przy synchronizacji, komunikat wskazuje jej pełną ścieżkę.
+/// Błąd odblokowania. Przy błędzie odszyfrowania albo uszkodzonej strukturze pliku komunikat
+/// wskazuje pełne ścieżki kopii, z których da się wrócić: sprzed ostatniego pobrania przy
+/// synchronizacji i najnowszej kopii zapasowej `.bakN` (uszkodzonego pliku nie da się odblokować,
+/// więc przywracanie z Ustawień nie wchodzi w grę).
 pub(crate) fn unlock_err(e: vault::Error, path: &std::path::Path) -> String {
     let decrypt = matches!(e, vault::Error::Decrypt);
-    let msg = vault_err(e);
-    let copy = sync::pre_pull_copy(path);
-    if decrypt && copy.exists() {
-        format!(
-            "{msg} Wersja sprzed ostatniego pobrania przy synchronizacji leży w pliku: {}",
-            copy.display()
-        )
-    } else {
-        msg
+    let damaged = decrypt
+        || matches!(
+            e,
+            vault::Error::Truncated
+                | vault::Error::BadMagic
+                | vault::Error::BadKeys
+                | vault::Error::BadKdfParams
+                | vault::Error::Serde(_)
+        );
+    let mut msg = vault_err(e);
+    if !damaged {
+        return msg;
     }
+    let copy = sync::pre_pull_copy(path);
+    if copy.exists() {
+        msg.push_str(&format!(
+            " Wersja sprzed ostatniego pobrania przy synchronizacji leży w pliku: {}",
+            copy.display()
+        ));
+    }
+    if let Some(backup) = (1..=crate::config::MAX_BACKUPS)
+        .map(|n| vault::backup_file(path, n))
+        .find(|b| b.exists())
+    {
+        // Błąd odszyfrowania to najczęściej pomyłka w haśle, więc kopia jest tylko podpowiedzią.
+        let lead = if decrypt {
+            " Jeśli hasło jest poprawne, plik mógł zostać uszkodzony. "
+        } else {
+            " "
+        };
+        msg.push_str(&format!(
+            "{lead}Najnowsza kopia zapasowa leży w pliku: {} (aby jej użyć, zamknij program i nadaj jej nazwę pliku z hostami).",
+            backup.display()
+        ));
+    }
+    msg
 }
 
 #[tauri::command]
