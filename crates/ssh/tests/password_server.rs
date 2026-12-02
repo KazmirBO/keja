@@ -14,7 +14,19 @@ use ssh::{Auth, AuthUsed, Error, Hop, HostKeyVerifier, KeyOrigin, Session};
 use zeroize::Zeroizing;
 
 const USER: &str = "admin";
-const PASSWORD: &str = "dobre-haslo";
+
+/// Hasło serwera testowego, losowe przy każdym uruchomieniu. Nie jest stałą w kodzie, bo skanery
+/// sekretów (GitGuardian) biorą dosłowne hasła z testów za prawdziwe.
+fn test_password() -> &'static str {
+    static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        format!("t{}-{nanos:x}", std::process::id())
+    })
+}
 
 struct PasswordOnly;
 
@@ -26,7 +38,7 @@ impl Handler for PasswordOnly {
         user: &str,
         password: &str,
     ) -> Result<ServerAuth, Self::Error> {
-        Ok(if user == USER && password == PASSWORD {
+        Ok(if user == USER && password == test_password() {
             ServerAuth::Accept
         } else {
             ServerAuth::reject()
@@ -132,7 +144,7 @@ async fn password_only_server_gets_the_password_despite_keys() {
     };
     // Klucze przed hasłem, jak w programie (klucz z pliku hostów, plik klucza, agent, hasło).
     // Bez pytania o metody trzy klucze wyczerpałyby limit dwóch prób i serwer by się rozłączył.
-    methods.push(password(PASSWORD));
+    methods.push(password(test_password()));
     let session = Session::connect(&[hop(port, methods)], accept_all())
         .await
         .unwrap();
@@ -146,7 +158,8 @@ async fn failed_login_names_user_and_methods() {
     let (Some(port), Some(mut methods)) = (server(&dir).await, keys(&dir)) else {
         return eprintln!("pominięto: brak ssh-keygen");
     };
-    methods.push(password("zle-haslo"));
+    let wrong = format!("{}-inne", test_password());
+    methods.push(password(&wrong));
     let err = Session::connect(&[hop(port, methods)], accept_all())
         .await
         .err()
@@ -170,7 +183,7 @@ async fn failed_login_names_user_and_methods() {
         "{text}"
     );
     assert!(
-        !text.contains("zle-haslo"),
+        !text.contains(&wrong),
         "hasło nie może trafić do komunikatu: {text}"
     );
 
