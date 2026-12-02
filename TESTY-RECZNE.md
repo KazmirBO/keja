@@ -107,6 +107,12 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Schowek w obie strony: tekst, obraz, plik i katalog. Potwierdzone: 14.11.2026.
 - [ ] Pełny ekran i Ctrl+Alt+Del z paska sesji.
 - [ ] Lokalny kursor: kształt zmienia się nad polem tekstowym i krawędzią okna zdalnego.
+- [ ] Lokalny kursor: animowany kursor oczekiwania (np. przy uruchamianiu programu) nadal się zmienia, a szybkie przesuwanie nad linkami i polami tekstowymi zmienia kształt bez widocznego opóźnienia (kształt idzie najwyżej co 50 ms).
+- [ ] Schowek: skopiować na serwerze duży obraz i od razu przejść do innego programu, zanim dane dotrą: schowek lokalny się nie zmienia; po powrocie do sesji obraz trafia do schowka.
+- [ ] Schowek: skopiować lokalnie katalog z kilkoma tysiącami plików (najlepiej z udziału sieciowego) i kliknąć w sesję: obraz i mysz działają w trakcie, a wklejenie na serwerze daje pliki.
+- [ ] Schowek: wklejanie w zdalnym programie, który pyta o kilka formatów po kolei (np. Word, Paint), działa jak wcześniej.
+- [ ] Linux: po skopiowaniu pliku ze zdalnego pulpitu `ls -ld ~/.local/share/dev.multiremotemanager.client/clip` pokazuje `drwx------`, a pliki w środku `-rw-------`.
+- [ ] Windows, przechwytywanie klawiszy w trybie "zawsze": Win+L, odblokowanie, kliknięcie w pulpit i naciśnięcie `e` wpisuje literę zamiast otwierać Eksplorator; to samo po Ctrl+Alt+Del i Esc (litery bez AltGr).
 - [ ] Profil łącza wolny: pulpit bez tapety i animacji.
 - [ ] Przechwytywanie klawiszy: Alt+Tab i klawisz Windows trafiają do zdalnego pulpitu, a Ctrl+Shift+F12 zwalnia klawisze. Potwierdzone: Windows (0.0.4). Linux: tylko Wayland.
 - [ ] Serwer z cudzym albo zmienionym certyfikatem jest odrzucany albo pyta ponownie (kontrola podpisu TLS).
