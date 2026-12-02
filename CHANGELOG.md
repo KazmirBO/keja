@@ -2,11 +2,19 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
-## Niewydane
+## 0.1.2-rc9 - 2026-12-02
+
+Wydanie wstępne, dziewiąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Podział ekranu na kilka sesji SSH i RDP; sprawdzony testami i w atrapie interfejsu, ale jeszcze nie w działającym programie (przeciąganie w oknie programu, przechwytywanie klawiszy i schowek RDP przy kilku widocznych sesjach).
 
 ### Zmiany
 
 - Podział ekranu sesji: do 4 sesji SSH i RDP widocznych naraz. Panel dzieli się w prawo albo w dół z menu karty (prawy przycisk na karcie: "Podziel w prawo", "Podziel w dół", "Usuń z podziału", "Zakończ podział") albo przeciągnięciem karty na krawędź widoku; upuszczenie karty na środek panelu pokazuje ją w tym panelu. Granice paneli przesuwa się myszą albo strzałkami na uchwycie. Panel z fokusem ma obramowanie, a karty widoczne w panelach mają na pasku numer panelu. Kliknięcie karty spoza układu pokazuje ją w panelu z fokusem, a zamknięcie sesji w panelu oddaje jego miejsce sąsiadowi. Pełny ekran RDP w panelu najpierw powiększa panel na cały widok. Nowe akcje w Ustawieniach (Skróty): podział w prawo i w dół, następny i poprzedni panel, powiększenie panelu i zakończenie podziału, domyślnie bez klawiszy. Układ nie jest zapisywany: znika przy blokadzie pliku. Bez podziału program działa jak dotąd.
+
+### Pakiety
+
+- `keja_0.1.2-rc9_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc9_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
 
 ## 0.1.2-rc8 - 2026-12-02
 
