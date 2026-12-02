@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import { WebglAddon } from '@xterm/addon-webgl';
   import { api, connectSsh, sshWrite, type Id } from './api';
-  import { cancelPasswordPrompts, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
+  import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { terminalOptions } from './terminalOptions';
   import { terminalTheme } from './terminalThemes';
@@ -17,7 +17,9 @@
   import { sanitizePaste } from './paste';
   import { t } from './i18n/index.svelte';
 
-  let { tabId, hostId, active }: { tabId: string; hostId: Id; active: boolean } = $props();
+  // `visible`: widok jest pokazany (bez podziału ekranu tylko karta z fokusem), `active`: ma fokus.
+  // `place`: położenie w podziale ekranu (styl z `split.ts`), pusty tekst to cały obszar sesji.
+  let { tabId, hostId, visible, active, place = '' }: { tabId: string; hostId: Id; visible: boolean; active: boolean; place?: string } = $props();
 
   let el: HTMLDivElement;
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
@@ -51,6 +53,12 @@
   // Po przełączeniu na kartę kontener ma niezerowy rozmiar, więc dopasowujemy terminal.
   $effect(() => {
     if (active) queueMicrotask(() => { refit(); if (!modalOpen()) term?.focus(); });
+  });
+
+  // Panel pokazany w podziale ekranu bez fokusu: tylko dopasowanie. Bez podziału `visible` zmienia się
+  // razem z `active` i wtedy wszystko robi efekt powyżej.
+  $effect(() => {
+    if (visible && !untrack(() => active)) queueMicrotask(refit);
   });
 
   $effect(() => {
@@ -281,8 +289,10 @@
   });
 </script>
 
+<!-- Kliknięcie albo fokus w panelu podziału przenosi na niego fokus (`focusPane` bez podziału nic nie robi). -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="wrap" class:hidden={!active} ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}>
+<div class="wrap" class:hidden={!visible} style={place} ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}
+  onpointerdowncapture={() => focusPane(tabId)} onfocusin={() => visible && focusPane(tabId)}>
   <div class="term" bind:this={el} style:right={filesOpen ? `${FILES_W}px` : '0'}></div>
   <!-- Paski postępu wysyłki i pobierania, jeden nad drugim, obok panelu plików. -->
   <div class="transfers" style:right={`${(filesOpen ? FILES_W : 0) + 16}px`}>
