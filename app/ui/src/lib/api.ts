@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { createAcker } from './sshAck';
 import type { ExportDone, ImportFormat, ImportReport, ImportSummary, Parts } from './transfer';
 import type { SyncDiff } from './syncDiff';
+import type { RemoteList } from './remoteTree';
 
 export type Protocol = 'ssh' | 'rdp';
 export type Id = string;
@@ -227,6 +228,10 @@ export const api = {
     call<string>('upload_start', { id, dir, name, size, overwrite }),
   uploadFinish: (upload: string) => call<void>('upload_finish', { upload }),
   uploadCancel: (upload: string) => call<void>('upload_cancel', { upload }),
+  /** Bieżący katalog powłoki sesji SSH; `null`, gdy serwer go nie zdradza. */
+  remoteCwd: (id: string) => call<string | null>('remote_cwd', { id }),
+  /** Zawartość katalogu na serwerze sesji SSH (SFTP). */
+  remoteList: (id: string, path: string) => call<RemoteList>('remote_list', { id, path }),
 };
 
 /** Porcja wysyłanego pliku jako surowe bajty; identyfikator wysyłki w nagłówku. */

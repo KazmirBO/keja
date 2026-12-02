@@ -4,13 +4,15 @@
   import { FitAddon } from '@xterm/addon-fit';
   import { WebglAddon } from '@xterm/addon-webgl';
   import { api, connectSsh, sshWrite, type Id } from './api';
-  import { cancelPasswordPrompts, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerUploadPicker, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
+  import { cancelPasswordPrompts, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { terminalOptions } from './terminalOptions';
   import { terminalTheme } from './terminalThemes';
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
+  import RemoteFiles from './RemoteFiles.svelte';
   import { droppedFiles, hasFiles } from './upload';
+  import { decodeOsc7 } from './remoteTree';
   import { t } from './i18n/index.svelte';
 
   let { tabId, hostId, active }: { tabId: string; hostId: Id; active: boolean } = $props();
@@ -24,6 +26,13 @@
   let uploader = $state<ReturnType<typeof UploadFiles>>();
   /** Nad terminalem są przeciągane pliki. */
   let dropping = $state(false);
+  /** Panel plików na serwerze. */
+  let filesOpen = $state(false);
+  let files = $state<ReturnType<typeof RemoteFiles>>();
+  /** Katalog zgłoszony przez powłokę sekwencją OSC 7 (część powłok robi to po każdej zmianie). */
+  let oscCwd = $state<string | null>(null);
+  /** Szerokość panelu plików; o tyle zwęża się terminal. */
+  const FILES_W = 300;
   const hostName = $derived(hostById(hostId)?.name ?? '');
   let stopOpts = () => {};
   // Opcje zależne od ustawień, hosta i katalogów; zmiana działa też w otwartych kartach.
@@ -87,9 +96,26 @@
     uploader?.start(files);
   }
 
+  function toggleFiles() {
+    if (!filesOpen && status !== 'connected') {
+      notify(t('shell.upload.not_connected'), true);
+      return;
+    }
+    filesOpen = !filesOpen;
+    if (!filesOpen && active && !modalOpen()) queueMicrotask(() => term?.focus());
+  }
+
+  // Rozłączona sesja nie ma czego pokazywać w panelu plików.
+  $effect(() => {
+    if (status !== 'connected') filesOpen = false;
+  });
+
   onMount(() => {
     let disposed = false;
-    const unregisterPicker = registerUploadPicker(tabId, () => uploader?.pick());
+    const unregisterActions = registerTerminalActions(tabId, {
+      pickUpload: () => uploader?.pick(),
+      toggleFiles,
+    });
     const css = getComputedStyle(document.documentElement);
     // Schemat: własny dla hosta, odziedziczony z katalogu albo domyślny z ustawień.
     const h = hostById(hostId);
@@ -139,6 +165,11 @@
       e.preventDefault();
       if (e.type === 'keydown' && !e.repeat) copySelection();
       return false;
+    });
+    term.parser.registerOscHandler(7, (data) => {
+      const path = decodeOsc7(data);
+      if (path) oscCwd = path;
+      return true;
     });
     term.onData((s) => sessionId && void sshWrite(sessionId, encoder.encode(s)));
     term.onBinary((s) => sessionId && void sshWrite(sessionId, Uint8Array.from(s, (c) => c.charCodeAt(0))));
@@ -225,7 +256,7 @@
 
     return () => {
       disposed = true;
-      unregisterPicker();
+      unregisterActions();
       cancelPasswordPrompts(tabId);
       observer.disconnect();
       stopOpts();
@@ -237,8 +268,21 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="wrap" class:hidden={!active} ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}>
-  <div class="term" bind:this={el}></div>
-  <UploadFiles bind:this={uploader} sessionId={status === 'connected' ? sessionId : null} {hostId} {hostName} />
+  <div class="term" bind:this={el} style:right={filesOpen ? `${FILES_W}px` : '0'}></div>
+  <UploadFiles
+    bind:this={uploader} sessionId={status === 'connected' ? sessionId : null} {hostId} {hostName}
+    ondone={(dir) => files?.refresh(dir)}
+  />
+  {#if filesOpen}
+    <RemoteFiles
+      bind:this={files} sessionId={status === 'connected' ? sessionId : null} cwdHint={oscCwd}
+      onclose={toggleFiles} onupload={(f, dir) => uploader?.start(f, dir)} onpick={(dir) => uploader?.pick(dir)}
+    />
+  {:else if status === 'connected'}
+    <button class="files-btn icon-btn" type="button" aria-label={t('shell.files.open')} title={t('shell.files.open')} onclick={toggleFiles}>
+      <Icon name="folder" size={14} />
+    </button>
+  {/if}
   {#if dropping}
     <div class="drop" aria-hidden="true">
       <div class="card"><Icon name="upload" size={28} /><p>{t('shell.upload.drop', { host: hostName })}</p></div>
@@ -269,6 +313,9 @@
   /* Własny kontekst warstw: xterm układa swoje warstwy przez `z-index` (kanwy renderera WebGL, pasek
      przewijania) i bez tego lądowały one nad nakładką stanu sesji, przechwytując kliknięcia w jej przyciski. */
   .term { position: absolute; inset: 8px 0 0 8px; isolation: isolate; }
+  /* Przycisk panelu plików w rogu terminala: półprzezroczysty, żeby nie zasłaniał tekstu. */
+  .files-btn { position: absolute; top: 6px; right: 18px; z-index: 2; opacity: 0.45; background: var(--panel); border-color: var(--border); }
+  .files-btn:hover, .files-btn:focus-visible { opacity: 1; }
   .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--terminal) 80%, transparent); }
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 460px; text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
   .card p { margin: 0; }
