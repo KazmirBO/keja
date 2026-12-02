@@ -40,11 +40,16 @@ pub enum Error {
     NoIdentities,
     /// Żadna metoda nie zadziałała. Pola służą diagnozie (dziennik, komunikat): nazwa użytkownika,
     /// metody, które przyjmuje serwer, i metody, których próbował program. Bez haseł i kluczy.
-    #[error("{}", auth_failed_text(.user, .offered, .tried))]
+    /// `password_possible`: serwer przyjmuje hasło (metodą "password" albo keyboard-interactive)
+    /// albo nie podał listy metod, więc pytanie o hasło ma sens. `dropped`: serwer zerwał połączenie
+    /// w trakcie prób (np. niski `MaxAuthTries`).
+    #[error("{}", auth_failed_text(.user, .offered, .tried, *.dropped))]
     AuthFailed {
         user: String,
         offered: String,
         tried: String,
+        password_possible: bool,
+        dropped: bool,
     },
     #[error("klucz hosta {0} został odrzucony")]
     HostKeyRejected(String),
@@ -64,6 +69,8 @@ pub enum Error {
     NotADirectory(String),
     #[error("SFTP: {0}")]
     Sftp(String),
+    #[error("serwer nie odbiera danych z terminala (zaległe dane przekroczyły limit)")]
+    WriteBacklog,
 }
 
 impl From<russh::Error> for Error {
@@ -74,15 +81,35 @@ impl From<russh::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn auth_failed_text(user: &str, offered: &str, tried: &str) -> String {
+fn auth_failed_text(user: &str, offered: &str, tried: &str, dropped: bool) -> String {
     if tried.is_empty() {
         format!(
             "uwierzytelnianie nie powiodło się: serwer przyjmuje tylko {offered}, a dla użytkownika {user} nie ma pasującej metody"
+        )
+    } else if dropped {
+        format!(
+            "uwierzytelnianie nie powiodło się: serwer zerwał połączenie po nieudanych próbach (użytkownik {user}; serwer przyjmuje: {offered}; próbowano: {tried})"
         )
     } else {
         format!(
             "uwierzytelnianie nie powiodło się (użytkownik {user}; serwer przyjmuje: {offered}; próbowano: {tried})"
         )
+    }
+}
+
+impl Error {
+    /// Czy hasło podane przy łączeniu może pomóc (frontend pyta wtedy o hasło na jedną sesję):
+    /// agent jest niedostępny albo pusty, albo żadna metoda nie zadziałała, a serwer przyjmuje
+    /// hasło. Serwer bez hasła i keyboard-interactive (np. same klucze) nie dostaje pytania, którego
+    /// odpowiedź i tak nie zostałaby wysłana.
+    pub fn password_may_help(&self) -> bool {
+        match self {
+            Error::AgentUnavailable(_) | Error::NoIdentities => true,
+            Error::AuthFailed {
+                password_possible, ..
+            } => *password_possible,
+            _ => false,
+        }
     }
 }
 
@@ -228,6 +255,101 @@ impl client::Handler for Client {
         }
         Ok(ok)
     }
+
+    // Kanały otwierane przez serwer odrzucamy wszystkie: program nie prosi o przekierowanie portów,
+    // X11 ani agenta, a domyślne metody russh przyjmują każdy taki kanał i trzymają go do końca
+    // połączenia (bez limitu liczby), więc wrogi serwer mógłby nimi zająć dowolnie dużo pamięci.
+    // Upuszczenie `reply` wysyła CHANNEL_OPEN_FAILURE (AdministrativelyProhibited); jawne
+    // `reject` robi to samo, ale czytelniej.
+
+    async fn server_channel_open_session(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        refuse(reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_tcpip(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _host_to_connect: &str,
+        _port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        refuse(reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_streamlocal(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _socket_path: &str,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        refuse(reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        refuse(reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        _connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        refuse(reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_streamlocal(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _socket_path: &str,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        refuse(reply).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), Self::Error> {
+        refuse(reply).await;
+        Ok(())
+    }
+}
+
+/// Odrzuca kanał otwierany przez serwer (patrz `impl client::Handler for Client`).
+async fn refuse(reply: client::ChannelOpenHandle) {
+    reply
+        .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+        .await;
 }
 
 /// Typ terminala zgłaszany serwerowi (zmienna `TERM`), gdy host nie ustawia własnego.
@@ -411,9 +533,32 @@ struct Attempts {
     rsa: Option<Option<HashAlg>>,
     /// Przystanek w trybie starszych algorytmów.
     legacy: bool,
+    /// Serwer zerwał połączenie w trakcie prób. OpenSSH z niskim `MaxAuthTries` rozłącza po kilku
+    /// odrzuconych kluczach; to też jest nieudane uwierzytelnianie, a nie błąd protokołu.
+    dropped: bool,
 }
 
-/// Próbuje kluczy agenta, najwyżej `budget` razy. `Ok(None)`: żaden klucz nie zadziałał.
+/// Czy błąd russh oznacza zerwane połączenie (pętla zdarzeń skończyła pracę albo serwer rozłączył).
+fn connection_lost(e: &russh::Error) -> bool {
+    matches!(
+        e,
+        russh::Error::Disconnect
+            | russh::Error::HUP
+            | russh::Error::SendError
+            | russh::Error::RecvError
+            | russh::Error::IO(_)
+    )
+}
+
+/// Tożsamość z agenta: zwykły klucz albo certyfikat OpenSSH.
+enum AgentKey {
+    Key(russh::keys::PublicKey),
+    Cert(Box<russh::keys::Certificate>),
+}
+
+/// Próbuje kluczy agenta, najwyżej `budget` razy: najpierw zwykłych kluczy, potem certyfikatów
+/// (certyfikaty na końcu, żeby nie zabierały prób kluczom, które działały wcześniej).
+/// `Ok(None)`: żaden klucz nie zadziałał albo serwer zerwał połączenie (`att.dropped`).
 async fn try_agent<H: client::Handler>(
     handle: &mut Handle<H>,
     username: &str,
@@ -428,13 +573,16 @@ async fn try_agent<H: client::Handler>(
         .await
         .ok_or(Error::AgentTimeout)?
         .map_err(|e| Error::AgentUnavailable(e.to_string()))?;
-    let keys: Vec<_> = ids
-        .into_iter()
-        .filter_map(|i| match i {
-            AgentIdentity::PublicKey { key, .. } => Some(key),
-            AgentIdentity::Certificate { .. } => None,
-        })
-        .collect();
+    let (mut keys, mut certs) = (Vec::new(), Vec::new());
+    for id in ids {
+        match id {
+            AgentIdentity::PublicKey { key, .. } => keys.push(AgentKey::Key(key)),
+            AgentIdentity::Certificate { certificate, .. } => {
+                certs.push(AgentKey::Cert(Box::new(certificate)));
+            }
+        }
+    }
+    keys.append(&mut certs);
     if keys.is_empty() {
         return Err(Error::NoIdentities);
     }
@@ -443,25 +591,84 @@ async fn try_agent<H: client::Handler>(
         asking,
     };
     for key in keys.into_iter().take(budget) {
-        let hash = if key.algorithm().is_rsa() {
+        let rsa = match &key {
+            AgentKey::Key(k) => k.algorithm().is_rsa(),
+            AgentKey::Cert(c) => c.algorithm().is_rsa(),
+        };
+        let hash = if rsa {
             rsa_hash(handle, &mut att.rsa, att.legacy).await?
         } else {
             None
         };
-        let info = KeyInfo::of_public(&key);
         att.used += 1;
-        let res = handle
-            .authenticate_publickey_with(username.to_owned(), key, hash, &mut signer)
-            .await
-            .map_err(|e| match e {
-                SignError::Timeout => Error::AgentTimeout,
-                other => Error::Protocol(other.to_string()),
-            })?;
+        let user = username.to_owned();
+        let (info, res) = match key {
+            AgentKey::Key(k) => (
+                KeyInfo::of_public(&k),
+                handle
+                    .authenticate_publickey_with(user, k, hash, &mut signer)
+                    .await,
+            ),
+            AgentKey::Cert(c) => (
+                KeyInfo::of_certificate(&c),
+                handle
+                    .authenticate_certificate_with(user, *c, hash, &mut signer)
+                    .await,
+            ),
+        };
+        let res = match res {
+            Ok(res) => res,
+            Err(SignError::Timeout) => return Err(Error::AgentTimeout),
+            // Pętla zdarzeń połączenia już nie działa: serwer rozłączył się w trakcie prób.
+            Err(SignError::Send(_) | SignError::Agent(AgentAuthError::Send(_))) => {
+                att.dropped = true;
+                return Ok(None);
+            }
+            Err(other) => return Err(Error::Protocol(other.to_string())),
+        };
         if res.success() {
             return Ok(Some(info));
         }
     }
     Ok(None)
+}
+
+/// Najwięcej rund keyboard-interactive w jednej próbie (serwery z PAM wysyłają czasem puste
+/// rundy przed właściwym pytaniem o hasło).
+const KBD_ROUNDS: usize = 4;
+
+/// Hasło metodą keyboard-interactive dla serwerów, które nie przyjmują metody "password" (częste
+/// w urządzeniach sieciowych). Odpowiada hasłem tylko raz i tylko na rundę z jednym ukrytym
+/// polem; rundy bez pól odpowiadają pustą listą, a każde inne pytanie (np. kod jednorazowy) kończy
+/// próbę niepowodzeniem, bo nie znamy na nie odpowiedzi.
+async fn try_keyboard_interactive<H: client::Handler>(
+    handle: &mut Handle<H>,
+    username: &str,
+    password: &str,
+) -> std::result::Result<bool, russh::Error> {
+    use russh::client::KeyboardInteractiveAuthResponse as Kbd;
+    let mut res = handle
+        .authenticate_keyboard_interactive_start(username.to_owned(), None)
+        .await?;
+    let mut answered = false;
+    for _ in 0..KBD_ROUNDS {
+        let answers = match res {
+            Kbd::Success => return Ok(true),
+            Kbd::Failure { .. } => return Ok(false),
+            Kbd::InfoRequest { prompts, .. } => match prompts.as_slice() {
+                [] => Vec::new(),
+                [p] if !p.echo && !answered => {
+                    answered = true;
+                    vec![password.to_owned()]
+                }
+                _ => return Ok(false),
+            },
+        };
+        res = handle
+            .authenticate_keyboard_interactive_respond(answers)
+            .await?;
+    }
+    Ok(matches!(res, Kbd::Success))
 }
 
 /// Próbuje metod przystanku po kolei, najwyżej `MAX_AUTH_ATTEMPTS` prób. Agentowi zostawia się
@@ -480,6 +687,7 @@ async fn authenticate<H: client::Handler>(
         used: 0,
         rsa: None,
         legacy: hop.legacy,
+        dropped: false,
     };
     // Najpierw pytamy serwer, jakie metody przyjmuje (żądanie "none", jak OpenSSH), i pomijamy
     // pozostałe. Urządzenia sieciowe często przyjmują samo hasło i rozłączają już po kilku nieudanych
@@ -492,29 +700,39 @@ async fn authenticate<H: client::Handler>(
         } => remaining_methods,
     };
     let allows = |kind: russh::MethodKind| offered.is_empty() || offered.contains(&kind);
+    // Hasło idzie metodą "password", a gdy serwer jej nie przyjmuje, przez keyboard-interactive.
+    let password_possible =
+        allows(russh::MethodKind::Password) || allows(russh::MethodKind::KeyboardInteractive);
     let mut tried: Vec<&str> = Vec::new();
     let mut skipped: Option<Error> = None;
     for (i, method) in hop.methods.iter().enumerate() {
-        if att.used >= MAX_AUTH_ATTEMPTS {
+        if att.used >= MAX_AUTH_ATTEMPTS || att.dropped {
             break;
         }
-        let kind = match method {
-            Auth::Password(_) => russh::MethodKind::Password,
-            _ => russh::MethodKind::PublicKey,
+        let allowed = match method {
+            Auth::Password(_) => password_possible,
+            _ => allows(russh::MethodKind::PublicKey),
         };
-        if !allows(kind) {
+        if !allowed {
             continue;
         }
         match method {
             Auth::Password(p) => {
                 tried.push("hasło");
                 att.used += 1;
-                if handle
-                    .authenticate_password(hop.username.clone(), p.as_str())
-                    .await?
-                    .success()
-                {
-                    return Ok(AuthUsed::Password);
+                let res = if allows(russh::MethodKind::Password) {
+                    handle
+                        .authenticate_password(hop.username.clone(), p.as_str())
+                        .await
+                        .map(|r| r.success())
+                } else {
+                    try_keyboard_interactive(handle, &hop.username, p.as_str()).await
+                };
+                match res {
+                    Ok(true) => return Ok(AuthUsed::Password),
+                    Ok(false) => {}
+                    Err(e) if connection_lost(&e) => att.dropped = true,
+                    Err(e) => return Err(e.into()),
                 }
             }
             Auth::Key { key, origin } => {
@@ -529,19 +747,23 @@ async fn authenticate<H: client::Handler>(
                 };
                 att.used += 1;
                 let signed = PrivateKeyWithHashAlg::new(key.0.clone(), hash);
-                if handle
+                match handle
                     .authenticate_publickey(hop.username.clone(), signed)
-                    .await?
-                    .success()
+                    .await
                 {
-                    let info = key.info();
-                    return Ok(match origin {
-                        KeyOrigin::Stored => AuthUsed::StoredKey(info),
-                        KeyOrigin::File(path) => AuthUsed::KeyFile {
-                            path: path.clone(),
-                            info,
-                        },
-                    });
+                    Ok(r) if r.success() => {
+                        let info = key.info();
+                        return Ok(match origin {
+                            KeyOrigin::Stored => AuthUsed::StoredKey(info),
+                            KeyOrigin::File(path) => AuthUsed::KeyFile {
+                                path: path.clone(),
+                                info,
+                            },
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(e) if connection_lost(&e) => att.dropped = true,
+                    Err(e) => return Err(e.into()),
                 }
             }
             Auth::Agent | Auth::AgentSocket(_) => {
@@ -582,6 +804,8 @@ async fn authenticate<H: client::Handler>(
                 user: hop.username.clone(),
                 offered: method_names(&offered),
                 tried: tried.join(", "),
+                password_possible,
+                dropped: att.dropped,
             })
         }
     }
@@ -591,6 +815,7 @@ async fn authenticate<H: client::Handler>(
 #[derive(Debug)]
 pub enum ShellEvent {
     Data(Vec<u8>),
+    /// Kod wyjścia powłoki; najwyżej raz na sesję.
     Exit(u32),
     Closed,
 }
@@ -599,6 +824,10 @@ pub enum ShellEvent {
 pub struct Session {
     handles: Vec<Handle<Client>>,
     auth_used: Vec<AuthUsed>,
+    /// Limit czasu z `connect_with_timeout`; obowiązuje też przy otwieraniu powłoki.
+    limit: Duration,
+    /// Adres celu ("host:port") do komunikatów.
+    target: String,
 }
 
 /// Polecenie dla pisarza powłoki. Dane i zmiana rozmiaru idą jedną kolejką, więc rozmiar nie
@@ -608,13 +837,60 @@ enum ShellCmd {
     Resize(u32, u32),
 }
 
+impl ShellCmd {
+    /// Koszt polecenia w kolejce: bajty danych i stały narzut wpisu, żeby wiele drobnych zapisów
+    /// (np. odpowiedzi terminala na zapytania serwera) liczyło się uczciwie.
+    fn cost(&self) -> usize {
+        QUEUED_COST
+            + match self {
+                ShellCmd::Write(d) => d.len(),
+                ShellCmd::Resize(..) => 0,
+            }
+    }
+}
+
+/// Najwięcej bajtów (z narzutem `QUEUED_COST` na polecenie) czekających w kolejce pisarza powłoki.
+/// Serwer, który nie otwiera okna kanału, zatrzymuje pisarza, a xterm sam odpowiada na zapytania
+/// terminala (DSR, DA): bez limitu wrogi serwer zapełniałby kolejkę bez końca.
+pub const MAX_WRITE_BACKLOG: usize = 8 * 1024 * 1024;
+/// Narzut jednego polecenia w kolejce pisarza.
+const QUEUED_COST: usize = 64;
+
+/// Licznik bajtów w kolejce pisarza powłoki.
+#[derive(Default)]
+struct Backlog {
+    bytes: std::sync::atomic::AtomicUsize,
+    /// Czy przepełnienie zostało już zgłoszone (`ShellHandle::first_backlog_report`).
+    reported: AtomicBool,
+}
+
+impl Backlog {
+    /// Rezerwuje miejsce na `cost` bajtów. Pojedynczy zapis do pustej kolejki przechodzi zawsze
+    /// (duże wklejenie), kolejne tylko w granicy `MAX_WRITE_BACKLOG`. Zmiana rozmiaru (`force`)
+    /// przechodzi zawsze, ale się liczy.
+    fn reserve(&self, cost: usize, force: bool) -> bool {
+        let prev = self.bytes.fetch_add(cost, Ordering::Relaxed);
+        if force || prev == 0 || prev + cost <= MAX_WRITE_BACKLOG {
+            return true;
+        }
+        self.release(cost);
+        false
+    }
+
+    fn release(&self, cost: usize) {
+        self.bytes.fetch_sub(cost, Ordering::Relaxed);
+    }
+}
+
 /// Uchwyt do wysyłania danych i zmiany rozmiaru okna. `write` i `resize` tylko wstawiają polecenie
 /// do kolejki (kolejność wywołań = kolejność w kanale); wysyła je jedno zadanie pisarza,
 /// które kończy się po upuszczeniu wszystkich uchwytów, po błędzie zapisu albo po zamknięciu kanału.
+/// Kolejka ma limit `MAX_WRITE_BACKLOG`; ponad nim `write` zwraca `Error::WriteBacklog`.
 #[derive(Clone)]
 pub struct ShellHandle {
     writer: Arc<russh::ChannelWriteHalf<client::Msg>>,
     queue: mpsc::UnboundedSender<ShellCmd>,
+    backlog: Arc<Backlog>,
     /// Przyczyna przerwania pisarza; po jej ustawieniu kolejne zapisy zwracają błąd.
     failed: Arc<std::sync::OnceLock<String>>,
     /// Sygnał końca dla pisarza (zamknięcie powłoki albo koniec kanału); budzi także pisarza
@@ -627,9 +903,23 @@ impl ShellHandle {
         if let Some(why) = self.failed.get() {
             return Err(Error::Protocol(why.clone()));
         }
-        self.queue
-            .send(cmd)
-            .map_err(|_| Error::Protocol("kanał powłoki jest zamknięty".into()))
+        let cost = cmd.cost();
+        if !self
+            .backlog
+            .reserve(cost, matches!(cmd, ShellCmd::Resize(..)))
+        {
+            return Err(Error::WriteBacklog);
+        }
+        self.queue.send(cmd).map_err(|_| {
+            self.backlog.release(cost);
+            Error::Protocol("kanał powłoki jest zamknięty".into())
+        })
+    }
+
+    /// `true` tylko przy pierwszym wywołaniu w tej sesji: przepełnienie kolejki zapisu
+    /// (`Error::WriteBacklog`) trafia do dziennika raz, a nie przy każdym klawiszu.
+    pub fn first_backlog_report(&self) -> bool {
+        !self.backlog.reported.swap(true, Ordering::Relaxed)
     }
 
     /// Kolejkuje bajty do wysłania; nie czeka na sieć. Błąd oznacza, że kanał jest już martwy.
@@ -666,6 +956,7 @@ impl ShellHandle {
 async fn run_writer(
     writer: Arc<russh::ChannelWriteHalf<client::Msg>>,
     mut queue: mpsc::UnboundedReceiver<ShellCmd>,
+    backlog: Arc<Backlog>,
     failed: Arc<std::sync::OnceLock<String>>,
     stop: Arc<tokio::sync::Notify>,
 ) {
@@ -673,6 +964,8 @@ async fn run_writer(
         if failed.get().is_some() {
             return;
         }
+        // Polecenie zwalnia miejsce w kolejce dopiero po wysłaniu (do tej chwili zajmuje pamięć).
+        let cost = cmd.cost();
         let send = async {
             match cmd {
                 ShellCmd::Write(data) => writer.data_bytes(data).await,
@@ -684,6 +977,7 @@ async fn run_writer(
             _ = stop.notified() => return,
             res = send => res,
         };
+        backlog.release(cost);
         if let Err(e) = res {
             let _ = failed.set(format!("zapis do powłoki nie powiódł się: {e}"));
             return;
@@ -691,8 +985,12 @@ async fn run_writer(
     }
 }
 
-/// Domyślny limit czasu na połączenie i uwierzytelnienie jednego przystanku.
+/// Domyślny limit czasu na połączenie i uwierzytelnienie jednego przystanku, a także na otwarcie
+/// powłoki.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Limit czasu rozłączania jednego przystanku (`Session::disconnect`).
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Czeka na `f`, ale najwyżej `limit` czasu, w którym `paused` było fałszywe (czas pytania
 /// użytkownika o zaufanie nie jest liczony). `None` oznacza przekroczenie limitu.
@@ -802,7 +1100,16 @@ impl Session {
         if handles.is_empty() {
             return Err(Error::Protocol("pusta lista przystanków".into()));
         }
-        Ok(Self { handles, auth_used })
+        let target = hops
+            .last()
+            .map(|h| format!("{}:{}", h.host, h.port))
+            .unwrap_or_default();
+        Ok(Self {
+            handles,
+            auth_used,
+            limit,
+            target,
+        })
     }
 
     /// Metoda uwierzytelniania, która zadziałała: po jednym wpisie na przystanek, w kolejności
@@ -813,6 +1120,8 @@ impl Session {
 
     /// Otwiera powłokę z PTY typu `term` (nazwa niepoprawna według `valid_term` jest zastępowana
     /// przez `DEFAULT_TERM`). Zdarzenia płyną kanałem; kanał zamyka się po zakończeniu sesji.
+    /// Serwer, który nie potwierdza kanału w czasie limitu łączenia, daje błąd `Timeout`
+    /// (bez limitu karta wisiałaby w "Łączenie..." z połączeniem trzymanym do końca programu).
     pub async fn open_shell(
         &self,
         term: &str,
@@ -820,12 +1129,18 @@ impl Session {
         rows: u32,
     ) -> Result<(ShellHandle, mpsc::Receiver<ShellEvent>)> {
         let target = self.handles.last().expect("co najmniej jeden przystanek");
-        let channel = target.channel_open_session().await?;
         let term = if valid_term(term) { term } else { DEFAULT_TERM };
-        channel
-            .request_pty(true, term, cols, rows, 0, 0, &[])
-            .await?;
-        channel.request_shell(true).await?;
+        let opening = async {
+            let channel = target.channel_open_session().await?;
+            channel
+                .request_pty(true, term, cols, rows, 0, 0, &[])
+                .await?;
+            channel.request_shell(true).await?;
+            Ok::<_, Error>(channel)
+        };
+        let channel = tokio::time::timeout(self.limit, opening)
+            .await
+            .map_err(|_| Error::Timeout(self.target.clone()))??;
         let (mut reader, writer) = channel.split();
         let (tx, rx) = mpsc::channel(256);
         let failed = Arc::new(std::sync::OnceLock::new());
@@ -833,11 +1148,17 @@ impl Session {
         let stop = Arc::new(tokio::sync::Notify::new());
         let reader_stop = stop.clone();
         tokio::spawn(async move {
+            // Kod wyjścia przekazujemy tylko raz: serwer może powtarzać "exit-status" bez końca,
+            // a każde zdarzenie byłoby osobnym komunikatem do interfejsu.
+            let mut exited = false;
             while let Some(msg) = reader.wait().await {
                 let ev = match msg {
                     ChannelMsg::Data { data } => ShellEvent::Data(data.to_vec()),
                     ChannelMsg::ExtendedData { data, .. } => ShellEvent::Data(data.to_vec()),
-                    ChannelMsg::ExitStatus { exit_status } => ShellEvent::Exit(exit_status),
+                    ChannelMsg::ExitStatus { exit_status } if !exited => {
+                        exited = true;
+                        ShellEvent::Exit(exit_status)
+                    }
                     ChannelMsg::Close => break,
                     _ => continue,
                 };
@@ -852,9 +1173,11 @@ impl Session {
         });
         let writer = Arc::new(writer);
         let (queue, queue_rx) = mpsc::unbounded_channel();
+        let backlog = Arc::new(Backlog::default());
         tokio::spawn(run_writer(
             writer.clone(),
             queue_rx,
+            backlog.clone(),
             failed.clone(),
             stop.clone(),
         ));
@@ -862,6 +1185,7 @@ impl Session {
             ShellHandle {
                 writer,
                 queue,
+                backlog,
                 failed,
                 stop,
             },
@@ -869,9 +1193,16 @@ impl Session {
         ))
     }
 
+    /// Rozłącza wszystkie przystanki, od celu. Każde rozłączenie ma limit czasu: serwer, który
+    /// przestał odbierać, nie może zatrzymać zamykania (połączenie i tak kończy się, gdy znikną
+    /// uchwyty).
     pub async fn disconnect(&self) {
         for h in self.handles.iter().rev() {
-            let _ = h.disconnect(Disconnect::ByApplication, "", "pl").await;
+            let _ = tokio::time::timeout(
+                DISCONNECT_TIMEOUT,
+                h.disconnect(Disconnect::ByApplication, "", "pl"),
+            )
+            .await;
         }
     }
 }
@@ -900,6 +1231,35 @@ mod tests {
                 < legacy
                     .iter()
                     .position(|x| *x == "diffie-hellman-group1-sha1")
+        );
+    }
+
+    #[test]
+    fn write_backlog_is_bounded() {
+        let b = Backlog::default();
+        // Pierwszy zapis przechodzi niezależnie od rozmiaru (duże wklejenie).
+        assert!(b.reserve(MAX_WRITE_BACKLOG * 2, false));
+        assert!(
+            !b.reserve(1, false),
+            "przy pełnej kolejce kolejne zapisy są odrzucane"
+        );
+        assert!(
+            b.reserve(QUEUED_COST, true),
+            "zmiana rozmiaru przechodzi zawsze"
+        );
+        b.release(MAX_WRITE_BACKLOG * 2);
+        b.release(QUEUED_COST);
+        // Wiele drobnych zapisów: narzut wpisu liczy się do limitu.
+        let small = ShellCmd::Write(vec![0; 8]).cost();
+        let fits = MAX_WRITE_BACKLOG / small;
+        for _ in 0..fits {
+            assert!(b.reserve(small, false));
+        }
+        assert!(!b.reserve(small, false));
+        b.release(small);
+        assert!(
+            b.reserve(small, false),
+            "zwolnione miejsce można zająć ponownie"
         );
     }
 

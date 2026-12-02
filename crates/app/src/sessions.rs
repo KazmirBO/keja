@@ -91,6 +91,9 @@ pub async fn ask_trust(
             Some(previous) => previous,
         }
     };
+    // Zapamiętany klucz się nie zgadza (zmiana klucza albo algorytmu): po akceptacji nowy klucz
+    // zastępuje wszystkie stare tego hosta, także innych algorytmów.
+    let changed = previous.is_some();
     let id = Uuid::new_v4();
     let (tx, rx) = tokio::sync::oneshot::channel();
     state.trust.lock().expect("trust").insert(id, tx);
@@ -133,7 +136,11 @@ pub async fn ask_trust(
                 };
                 if let Err(e) = state
                     .mutate(|doc| {
-                        doc.trust(key);
+                        if changed {
+                            doc.trust_only(key);
+                        } else {
+                            doc.trust(key);
+                        }
                         Ok(())
                     })
                     .await
@@ -380,6 +387,67 @@ fn control(json: &str) -> InvokeResponseBody {
     InvokeResponseBody::Json(json.to_owned())
 }
 
+/// Porcja wyjścia, po której zebraniu komunikat idzie od razu (może ją przekroczyć o jeden pakiet).
+const BATCH_MAX: usize = 64 * 1024;
+/// Porcje mniejsze od tej idą do interfejsu najwyżej raz na `SMALL_GAP`. Każdy komunikat to osobne
+/// wywołanie w widoku (małe ciała Tauri dostarcza przez `eval` z nieograniczoną kolejką), a `Flow`
+/// liczy tylko bajty: bez tego serwer wysyłający pakiety po jednym bajcie zalewałby widok milionami
+/// komunikatów w granicach okna. Duże porcje ogranicza okno `Flow`.
+const SMALL_BATCH: usize = 16 * 1024;
+const SMALL_GAP: Duration = Duration::from_millis(2);
+
+/// Łączy zdarzenia z powłoki w porcje dla interfejsu. Kolejność zdarzeń zostaje zachowana:
+/// zdarzenie sterujące odebrane w trakcie zbierania czeka na następne wywołanie `next`.
+struct Batcher {
+    rx: tokio::sync::mpsc::Receiver<ShellEvent>,
+    held: Option<ShellEvent>,
+    last_small: Option<tokio::time::Instant>,
+}
+
+impl Batcher {
+    fn new(rx: tokio::sync::mpsc::Receiver<ShellEvent>) -> Self {
+        Self {
+            rx,
+            held: None,
+            last_small: None,
+        }
+    }
+
+    async fn next(&mut self) -> Option<ShellEvent> {
+        let ev = match self.held.take() {
+            Some(ev) => ev,
+            None => self.rx.recv().await?,
+        };
+        let ShellEvent::Data(mut buf) = ev else {
+            return Some(ev);
+        };
+        self.fill(&mut buf);
+        if buf.len() < SMALL_BATCH {
+            // Pierwsza mała porcja po przerwie (np. echo klawisza) idzie bez czekania.
+            if let Some(due) = self.last_small.map(|t| t + SMALL_GAP)
+                && tokio::time::Instant::now() < due
+            {
+                tokio::time::sleep_until(due).await;
+                self.fill(&mut buf);
+            }
+            self.last_small = Some(tokio::time::Instant::now());
+        }
+        Some(ShellEvent::Data(buf))
+    }
+
+    /// Dokłada do `buf` dane czekające już w kolejce, do `BATCH_MAX` albo pierwszego zdarzenia,
+    /// które nie jest danymi.
+    fn fill(&mut self, buf: &mut Vec<u8>) {
+        while self.held.is_none() && buf.len() < BATCH_MAX {
+            match self.rx.try_recv() {
+                Ok(ShellEvent::Data(d)) => buf.extend_from_slice(&d),
+                Ok(other) => self.held = Some(other),
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn connect_ssh(
@@ -489,14 +557,10 @@ pub async fn connect_ssh(
         Err(e) => {
             state.log(format!("SSH: {host_name}: {e}"));
             // Brak agenta, kluczy albo odrzucenie kluczy: frontend zapyta o hasło i spróbuje ponownie.
-            let needs_password = !asked_password
-                && !target_has_saved_password
-                && matches!(
-                    e,
-                    ssh::Error::AgentUnavailable(_)
-                        | ssh::Error::NoIdentities
-                        | ssh::Error::AuthFailed { .. }
-                );
+            // Serwer, który hasła nie przyjmuje (ani wprost, ani przez keyboard-interactive), nie
+            // dostaje pytania, bo hasło i tak nie zostałoby wysłane.
+            let needs_password =
+                !asked_password && !target_has_saved_password && e.password_may_help();
             // Pominięty plik klucza bywa właściwą przyczyną niepowodzenia, więc komunikat go wymienia.
             let reason = if skipped.is_empty() {
                 e.to_string()
@@ -510,7 +574,7 @@ pub async fn connect_ssh(
             });
         }
     };
-    let (shell, mut rx) = match session.open_shell(&term, cols, rows).await {
+    let (shell, rx) = match session.open_shell(&term, cols, rows).await {
         Ok(v) => v,
         Err(e) => {
             state.log(format!("SSH: {host_name}: {e}"));
@@ -605,7 +669,8 @@ pub async fn connect_ssh(
         None
     };
     tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
+        let mut events = Batcher::new(rx);
+        while let Some(ev) = events.next().await {
             let mut counted = false;
             let body = match ev {
                 ShellEvent::Data(d) => {
@@ -694,10 +759,14 @@ pub fn ssh_write(state: State<'_, AppState>, request: Request<'_>) -> Result<(),
         .and_then(|v| v.to_str().ok())
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or("Brak identyfikatora sesji.")?;
-    live(&state, id)?
-        .shell
-        .write(data.clone())
-        .map_err(|e| e.to_string())
+    let live = live(&state, id)?;
+    live.shell.write(data.clone()).map_err(|e| {
+        // Serwer nie odbiera danych (kolejka zapisu pełna): wpis w dzienniku raz na sesję.
+        if matches!(e, ssh::Error::WriteBacklog) && live.shell.first_backlog_report() {
+            state.log(format!("SSH: {}: {e}", live.name));
+        }
+        e.to_string()
+    })
 }
 
 /// Potwierdzenie z interfejsu: tyle bajtów wyjścia terminala zostało przetworzonych (patrz `Flow`).
@@ -740,6 +809,57 @@ pub async fn ssh_close(state: State<'_, AppState>, id: Uuid) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn data(b: &[u8]) -> ShellEvent {
+        ShellEvent::Data(b.to_vec())
+    }
+
+    #[tokio::test]
+    async fn batcher_joins_queued_data_and_keeps_order() {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        for ev in [
+            data(b"a"),
+            data(b"b"),
+            ShellEvent::Exit(3),
+            data(b"c"),
+            ShellEvent::Closed,
+        ] {
+            tx.send(ev).await.unwrap();
+        }
+        drop(tx);
+        let mut b = Batcher::new(rx);
+        assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"ab"));
+        assert!(matches!(b.next().await, Some(ShellEvent::Exit(3))));
+        assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"c"));
+        assert!(matches!(b.next().await, Some(ShellEvent::Closed)));
+        assert!(b.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn small_batches_are_spaced_and_large_ones_are_split() {
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let mut b = Batcher::new(rx);
+        tx.send(data(b"x")).await.unwrap();
+        assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"x"));
+        let first = tokio::time::Instant::now();
+        tx.send(data(b"y")).await.unwrap();
+        assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"y"));
+        assert!(
+            first.elapsed() >= SMALL_GAP,
+            "druga mała porcja czeka co najmniej SMALL_GAP"
+        );
+        // Kolejka większa od BATCH_MAX daje kilka komunikatów, każdy najwyżej o pakiet dłuższy.
+        let chunk = vec![7u8; 16 * 1024];
+        for _ in 0..6 {
+            tx.send(ShellEvent::Data(chunk.clone())).await.unwrap();
+        }
+        drop(tx);
+        let mut sizes = Vec::new();
+        while let Some(ShellEvent::Data(d)) = b.next().await {
+            sizes.push(d.len());
+        }
+        assert_eq!(sizes, [BATCH_MAX, 2 * chunk.len()]);
+    }
 
     fn key(alg: &str, fp: &str) -> TrustedKey {
         TrustedKey {
