@@ -1,7 +1,8 @@
 import { api, type DocView, type QuitRequest, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
-import { setLanguage, t } from './i18n/index.svelte';
+import { setLanguage, t, tn } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { dropIndex, moveItem } from './tabOrder';
+import { MAX_PANES, contains, dropResult, neighborPane, nextHiddenTab, normalize, pane, panes, removePane, replacePane, setRatio, splitPane, type Dir, type Layout, type Size, type SplitError, type SplitResult, type Zone } from './split';
 import { checkForUpdate } from './updateCheck';
 import { forgetDirs } from './upload';
 
@@ -16,7 +17,8 @@ export interface Tab {
   live: boolean;
   /** Numer kolejny otwarcia karty. Widoki sesji są ułożone według niego, a nie według kolejności
    * kart, więc przestawienie karty nie rusza widoku w dokumencie (przeniesienie węzła odbierałoby
-   * fokus terminalowi albo pulpitowi). */
+   * fokus terminalowi albo pulpitowi). Z tego samego powodu podział ekranu nie przestawia widoków,
+   * tylko nadaje im położenie i rozmiar. */
   seq: number;
 }
 
@@ -44,7 +46,12 @@ export const ui = $state({
   phase: 'loading' as 'loading' | VaultState,
   doc: null as DocView | null,
   tabs: [] as Tab[],
+  /** Karta z fokusem. W podziale ekranu to zawsze karta jednego z paneli. */
   activeTab: null as string | null,
+  /** Podział ekranu (`split.ts`): `null` oznacza jeden widok, jak bez podziału. Nie jest zapisywany. */
+  layout: null as Layout | null,
+  /** Panel z fokusem zajmuje cały obszar sesji (pozostałe są ukryte, układ zostaje). */
+  zoomed: false,
   /** Host do pokazania i zaznaczenia w drzewie (np. po otwarciu linku); drzewo zeruje to pole. */
   reveal: null as Id | null,
   /** Licznik zmian efektywnego motywu (jasny/ciemny), na który reagują terminale. */
@@ -140,6 +147,8 @@ export function onLocked() {
   ui.quitConfirm = null;
   ui.tabs = [];
   ui.activeTab = null;
+  ui.layout = null;
+  ui.zoomed = false;
   cancelPasswordPrompts();
   clearTimeout(noticeTimer);
   ui.notice = null;
@@ -185,20 +194,183 @@ export function host(id: Id): HostView | undefined {
 
 let tabSeq = 0;
 
-export function openHost(h: HostView) {
+/**
+ * Otwiera nową kartę hosta. W podziale ekranu karta trafia do panelu z fokusem (jak kliknięcie karty
+ * spoza układu); z `beside` (duplikat karty widocznej w panelu) próbuje najpierw nowego panelu
+ * z prawej strony tamtej karty, a gdy nie ma miejsca, wraca do zwykłej drogi.
+ */
+export function openHost(h: HostView, beside?: { tab: string; stage: Size }) {
   const titles = new Set(ui.tabs.filter((t) => t.hostId === h.id).map((t) => t.title));
   let title = h.name;
   for (let n = 2; titles.has(title); n++) title = `${h.name} (${n})`;
   const id = crypto.randomUUID();
   ui.tabs.push({ id, hostId: h.id, protocol: h.protocol, title, generation: 0, live: false, seq: ++tabSeq });
-  ui.activeTab = id;
+  if (beside && ui.layout && contains(ui.layout, beside.tab)) {
+    const r = splitPane(ui.layout, beside.tab, id, 'row', false, beside.stage);
+    if ('layout' in r) {
+      applyLayout(r.layout, id);
+      return;
+    }
+  }
+  selectTab(id);
 }
 
 export function closeTab(id: string) {
   const i = ui.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   ui.tabs.splice(i, 1);
+  if (removeFromLayout(id)) return;
   if (ui.activeTab === id) ui.activeTab = ui.tabs[Math.min(i, ui.tabs.length - 1)]?.id ?? null;
+}
+
+/**
+ * Ustawia układ po oczyszczeniu (karty, których już nie ma, duplikaty). Jeden panel to brak podziału,
+ * a bez podziału nie ma powiększenia.
+ */
+function setLayout(layout: Layout | null) {
+  const clean = normalize(layout, ui.tabs.map((t) => t.id));
+  ui.layout = clean && clean.kind === 'split' ? clean : null;
+  if (!ui.layout) ui.zoomed = false;
+}
+
+/** Nowy układ z fokusem na karcie `focus` (podział, upuszczenie, duplikat); powiększenie się kończy. */
+function applyLayout(layout: Layout, focus: string) {
+  setLayout(layout);
+  ui.activeTab = focus;
+  ui.zoomed = false;
+}
+
+/**
+ * Usuwa panel karty z podziału (zamknięcie karty, "Usuń z podziału"): miejsce zajmuje sąsiad i on
+ * dostaje fokus, jeśli miał go usunięty panel (powiększenie dotyczyło wtedy usuniętego panelu, więc
+ * się kończy). Zwraca `false`, gdy karty nie było w układzie.
+ */
+function removeFromLayout(id: string): boolean {
+  if (!ui.layout || !contains(ui.layout, id)) return false;
+  const r = removePane(ui.layout, id);
+  setLayout(r.layout);
+  if (ui.activeTab === id) {
+    ui.zoomed = false;
+    // Karta była w układzie, więc `removePane` zawsze wskazuje następcę.
+    ui.activeTab = r.next;
+  }
+  return true;
+}
+
+/**
+ * Przełącza na kartę (pasek kart, skróty, nowa sesja). Bez podziału to zwykła zmiana aktywnej karty.
+ * W podziale karta widoczna w panelu dostaje fokus, a karta spoza układu zastępuje kartę panelu
+ * z fokusem (ta wraca do zwykłych, ukrytych kart).
+ */
+export function selectTab(id: string) {
+  if (!ui.tabs.some((t) => t.id === id)) return;
+  if (ui.layout && !contains(ui.layout, id)) {
+    const focused = contains(ui.layout, ui.activeTab) ? ui.activeTab! : panes(ui.layout)[0];
+    setLayout(replacePane(ui.layout, focused, id));
+  }
+  ui.activeTab = id;
+}
+
+/** Fokus na panelu karty (kliknięcie w panel); karta spoza układu nic nie zmienia. */
+export function focusPane(id: string) {
+  if (ui.activeTab === id || !ui.layout || !contains(ui.layout, id)) return;
+  ui.activeTab = id;
+}
+
+/** Fokus na następnym (`1`) albo poprzednim (`-1`) panelu. */
+export function cyclePane(delta: 1 | -1) {
+  const next = neighborPane(ui.layout, ui.activeTab, delta);
+  if (next) ui.activeTab = next;
+}
+
+/** Powód odmowy podziału jako tekst dla użytkownika. */
+export function splitErrorText(e: SplitError | 'no_tab'): string {
+  switch (e) {
+    case 'limit': return tn('shell.split.limit', MAX_PANES);
+    case 'small': return t('shell.split.too_small');
+    case 'no_tab': return t('shell.split.no_tab');
+    default: return t('shell.split.unavailable');
+  }
+}
+
+/**
+ * Wspólna część `splitWith` i `canSplitWith`: nowy panel z kartą `tab` (bez niej następna karta,
+ * której nie widać) obok panelu z fokusem. Bez podziału jedynym panelem jest karta z fokusem.
+ */
+function planSplit(dir: Dir, stage: Size, tab?: string): (SplitResult & { tab?: string }) | { error: 'no_tab' } {
+  const active = ui.activeTab;
+  if (active === null) return { error: 'no_tab' };
+  const base = ui.layout ?? pane(active);
+  const target = contains(base, active) ? active : panes(base)[0];
+  const id = tab ?? nextHiddenTab(ui.tabs.map((x) => x.id), base, active);
+  if (!id) return { error: 'no_tab' };
+  const r = splitPane(base, target, id, dir, false, stage);
+  return 'error' in r ? r : { layout: r.layout, tab: id };
+}
+
+/**
+ * Pokazuje kartę `tab` w nowym panelu obok panelu z fokusem (z prawej albo u dołu); bez podziału
+ * tworzy pierwszy. Bez `tab` bierze następną kartę, której nie widać. Zwraca błąd albo `null`.
+ */
+export function splitWith(dir: Dir, stage: Size, tab?: string): SplitError | 'no_tab' | null {
+  const r = planSplit(dir, stage, tab);
+  if ('error' in r) return r.error;
+  applyLayout(r.layout, r.tab!);
+  return null;
+}
+
+/** Czy `splitWith` z tą kartą się uda (do włączenia pozycji menu). */
+export function canSplitWith(dir: Dir, stage: Size, tab: string): boolean {
+  return 'layout' in planSplit(dir, stage, tab);
+}
+
+/** Upuszczenie przeciąganej karty na strefę panelu (`split.ts`, `dropResult`). Zwraca błąd albo `null`. */
+export function dropTab(target: string, zone: Zone, tab: string, stage: Size): SplitError | null {
+  if (!ui.tabs.some((x) => x.id === tab)) return 'missing';
+  const r = dropResult(ui.layout, ui.activeTab, target, zone, tab, stage);
+  if ('error' in r) return r.error;
+  applyLayout(r.layout, r.focus);
+  return null;
+}
+
+/** Usuwa kartę z podziału (karta zostaje otwarta, ale ukryta); fokus z jej panelu idzie do sąsiada. */
+export function unsplitTab(id: string) {
+  removeFromLayout(id);
+}
+
+/** Zmienia proporcję granicy paneli (`split.ts`, `setRatio`: przycina do minimalnego rozmiaru panelu). */
+export function resizeSplit(path: string, ratio: number, stage: Size) {
+  if (ui.layout) ui.layout = setRatio(ui.layout, path, ratio, stage);
+}
+
+/** Kończy podział: zostaje jeden widok z kartą z fokusem, wszystkie karty zostają otwarte. */
+export function endSplit() {
+  ui.layout = null;
+  ui.zoomed = false;
+}
+
+/** Powiększa panel z fokusem albo przywraca układ. */
+export function toggleZoom() {
+  ui.zoomed = ui.layout !== null && !ui.zoomed;
+}
+
+/**
+ * Pełny ekran sesji RDP w panelu: panel najpierw zajmuje cały obszar. Zwraca `true`, gdy to wywołanie
+ * włączyło powiększenie (wyjście z pełnego ekranu ma je wtedy wyłączyć).
+ */
+export function zoomForFullscreen(id: string): boolean {
+  if (!ui.layout || !contains(ui.layout, id) || ui.zoomed) return false;
+  ui.activeTab = id;
+  ui.zoomed = true;
+  return true;
+}
+
+/**
+ * Koniec pełnego ekranu, który włączył powiększenie (`zoomForFullscreen` zwróciło `true`): wyjście
+ * z pełnego ekranu albo zamknięcie widoku w nim (np. ponowne łączenie) przywraca układ.
+ */
+export function endFullscreenZoom() {
+  ui.zoomed = false;
 }
 
 /** Przesuwa kartę o jedno miejsce w lewo (`-1`) albo w prawo (`1`); na skraju nic nie robi. */

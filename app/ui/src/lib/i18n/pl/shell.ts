@@ -34,6 +34,22 @@ export const shell = {
   'shell.app.tab_close_others': 'Zamknij pozostałe',
   'shell.app.tab_close_all': 'Zamknij wszystkie',
 
+  // Podział ekranu
+  'shell.split.right': 'Podziel w prawo',
+  'shell.split.down': 'Podziel w dół',
+  'shell.split.remove': 'Usuń z podziału',
+  'shell.split.end': 'Zakończ podział',
+  'shell.split.pane': 'Panel {n}',
+  'shell.split.border': 'Granica paneli {a} i {b}',
+  'shell.split.status': 'Paneli: {n}',
+  'shell.split.status_zoomed': 'Paneli: {n}, jeden powiększony',
+  'shell.split.drop_here': 'Pokaż tutaj',
+  'shell.split.drop_new': 'Nowy panel',
+  'shell.split.limit': { one: 'Najwięcej {n} panel naraz.', few: 'Najwięcej {n} panele naraz.', many: 'Najwięcej {n} paneli naraz.', other: 'Najwięcej {n} paneli naraz.' },
+  'shell.split.too_small': 'Za mało miejsca na nowy panel.',
+  'shell.split.unavailable': 'Tej karty nie da się tu pokazać.',
+  'shell.split.no_tab': 'Brak innej karty do pokazania w nowym panelu.',
+
   // Pasek boczny
   'shell.sidebar.hosts': 'Hosty',
   'shell.sidebar.new_host': 'Nowy host',
