@@ -215,6 +215,15 @@ impl Logic {
         if !self.capturing {
             return;
         }
+        self.release_keys(emit);
+        emit(Event::Released(reason));
+    }
+
+    /// Wysyła zwolnienia wszystkich wciśniętych klawiszy (zwykłe przed modyfikatorami) i przestaje
+    /// zatrzymywać, bez zdarzenia `Released`. Dla zatrzymania z zewnątrz (`stop`): zdalna sesja
+    /// widziała te klawisze jako wciśnięte, a ich puszczenia hak już nie zobaczy (np. Win przy
+    /// Win+L albo Ctrl i Alt przy Ctrl+Alt+Del, puszczone na bezpiecznym pulpicie).
+    pub fn release_keys(&mut self, emit: &mut dyn FnMut(Event)) {
         self.capturing = false;
         for modifiers in [false, true] {
             for ext in [false, true] {
@@ -229,7 +238,6 @@ impl Logic {
                 }
             }
         }
-        emit(Event::Released(reason));
     }
 }
 
@@ -620,5 +628,22 @@ mod tests {
             assert!(!s.contains(sc, false));
             assert!(s.contains(sc, true));
         }
+    }
+
+    #[test]
+    fn external_stop_releases_keys_still_held_in_the_session() {
+        // Win+L: hak przekazał wciśnięcia, a puszczenia zdarzyły się już na ekranie blokady.
+        let mut l = Logic::new(None);
+        let (_, ev) = run(&mut l, &[down(0x5B, 0x5B, true), down(A, 0x26, false)]);
+        assert_eq!(ev, [k(0x5B, true, true), k(0x26, false, true)]);
+        let mut out = Vec::new();
+        l.release_keys(&mut |e| out.push(e));
+        // Zwykłe przed modyfikatorami, bez zdarzenia `Released` (zatrzymanie z zewnątrz).
+        assert_eq!(out, [k(0x26, false, false), k(0x5B, true, false)]);
+        assert!(!l.capturing());
+        // Drugie wywołanie niczego nie powtarza.
+        out.clear();
+        l.release_keys(&mut |e| out.push(e));
+        assert!(out.is_empty());
     }
 }
