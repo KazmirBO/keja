@@ -150,6 +150,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Windows: synchronizacja przez folder OneDrive z plikami na żądanie działa (stan, wysyłka, pobranie); program odmawia tylko dowiązań, potoków i urządzeń w miejscu pliku.
 - [ ] "Pokaż różnice" przy zmianach lokalnych, zdalnych i w konflikcie pokazuje właściwe hosty i katalogi oraz to, co się w nich zmieniło.
 - [ ] Zmiana hasła głównego na jednym komputerze: drugi po pobraniu wymaga nowego hasła, a "Pokaż różnice" mówi, że porównanie wymaga pobrania.
+- [ ] Folder synchronizacji na udziale sieciowym (NFS albo sshfs), po czym odcięcie sieci do serwera plików: zmiana hosta zapisuje się po kilku sekundach, okno synchronizacji pokazuje "Folder synchronizacji nie odpowiada", a blokada z zasobnika, automatyczna blokada i zamknięcie programu działają. Po powrocie sieci stan wraca do normy, a kolejna zmiana jest wysyłana albo widać "zmiany lokalne".
+- [ ] Wpisanie względnej ścieżki folderu (np. `Sync`) daje błąd "Ścieżka folderu musi być bezwzględna."; ścieżka bezwzględna działa jak wcześniej (Linux i Windows, także ścieżka z literą dysku).
 
 ## Import i eksport
 

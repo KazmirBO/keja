@@ -34,6 +34,9 @@ pub struct Config {
     pub language: String,
 }
 
+/// Największa liczba kopii zapasowych `.bakN`: tyle numerów widzi i przywraca okno kopii.
+pub const MAX_BACKUPS: usize = 20;
+
 /// Języki interfejsu, które zna program.
 pub const LANGUAGES: [&str; 2] = ["pl", "en"];
 
@@ -72,8 +75,11 @@ impl Config {
     pub fn load(path: &Path) -> (Self, Option<String>) {
         // Odczyt bajtów, a nie tekstu: niepoprawny UTF-8 ma trafić do tej samej ścieżki co zły JSON.
         let problem = match std::fs::read(path) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(c) => return (c, None),
+            Ok(bytes) => match serde_json::from_slice::<Self>(&bytes) {
+                Ok(mut c) => {
+                    let warning = c.sanitize();
+                    return (c, warning);
+                }
                 Err(e) => format!("uszkodzona konfiguracja ({e})"),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
@@ -100,6 +106,29 @@ impl Config {
                 }
             )),
         )
+    }
+
+    /// Poprawia wartości, których komendy ustawień nie dopuszczają, a które mógł wpisać ktoś ręcznie
+    /// w pliku. Zwraca opis zmian do dziennika diagnostycznego (bez ścieżek). Pliku nie zapisuje:
+    /// poprawione wartości trafią do niego przy najbliższej zmianie ustawień.
+    fn sanitize(&mut self) -> Option<String> {
+        let mut notes = Vec::new();
+        // Ścieżka względna zależałaby od katalogu, z którego uruchomiono program, więc wskazywałaby
+        // raz ten, raz inny folder.
+        if self.sync_folder.as_ref().is_some_and(|f| !f.is_absolute()) {
+            self.sync_folder = None;
+            self.sync_base = None;
+            notes.push("pominięto folder synchronizacji podany jako ścieżka względna".to_string());
+        }
+        let count = self.backup_count.clamp(1, MAX_BACKUPS);
+        if count != self.backup_count {
+            notes.push(format!(
+                "liczba kopii zapasowych {} poza zakresem 1..{MAX_BACKUPS}, użyto {count}",
+                self.backup_count
+            ));
+            self.backup_count = count;
+        }
+        (!notes.is_empty()).then(|| format!("konfiguracja: {}", notes.join("; ")))
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -161,6 +190,38 @@ mod tests {
         assert_eq!(c.language, "pl");
         let en: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
         assert_eq!(en.language, "en");
+    }
+
+    #[test]
+    fn out_of_range_values_are_corrected_on_load() {
+        let dir = std::env::temp_dir().join(format!("mrm-cfg-range-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        std::fs::write(
+            &p,
+            br#"{"backup_count":1000000000000,"sync_folder":"Sync","sync_base":"abc"}"#,
+        )
+        .unwrap();
+        let (c, warning) = Config::load(&p);
+        assert_eq!(c.backup_count, MAX_BACKUPS);
+        assert_eq!(c.sync_folder, None);
+        assert_eq!(c.sync_base, None);
+        let warning = warning.unwrap();
+        assert!(warning.contains("kopii"));
+        assert!(warning.contains("względna"));
+        assert!(!warning.contains("Sync"), "bez ścieżek w dzienniku");
+        std::fs::write(&p, br#"{"backup_count":0}"#).unwrap();
+        assert_eq!(Config::load(&p).0.backup_count, 1);
+        // Poprawne wartości nie dają ostrzeżenia.
+        let abs = std::env::temp_dir().join("folder");
+        let good = Config {
+            sync_folder: Some(abs.clone()),
+            backup_count: MAX_BACKUPS,
+            ..Config::default()
+        };
+        good.save(&p).unwrap();
+        assert_eq!(Config::load(&p), (good, None));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

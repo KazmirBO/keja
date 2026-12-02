@@ -6,7 +6,7 @@
 //! Przegrana kopia nigdy nie jest tracona: zostaje obok jako `*.konflikt-<czas>`.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,6 +27,10 @@ pub enum Error {
     Conflict,
     #[error("plik w folderze synchronizacji nie jest zwykłym plikiem: {0}")]
     NotRegular(PathBuf),
+    #[error("plik jest za duży na plik z hostami (ponad 64 MiB): {0}")]
+    TooLarge(PathBuf),
+    #[error("plik w folderze synchronizacji zmienił się w trakcie, spróbuj ponownie")]
+    Changed,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -55,27 +59,62 @@ pub enum Keep {
 /// Nazwa pliku w folderze synchronizacji.
 const REMOTE_NAME: &str = "hosts.mrm";
 
+/// Największy plik, który synchronizacja czyta do pamięci. Prawdziwy plik z hostami ma kilka-kilkaset
+/// KiB; większy plik we wspólnym folderze (obcy albo uszkodzony) jest odrzucany przed odczytem,
+/// zamiast co kilkadziesiąt sekund zajmować całą pamięć.
+pub const MAX_FILE: u64 = 64 * 1024 * 1024;
+
 pub fn remote_path(folder: &Path) -> PathBuf {
     folder.join(REMOTE_NAME)
 }
 
 /// Skrót SHA-256 pliku (hex) albo `None`, gdy pliku nie ma.
 pub fn file_hash(path: &Path) -> Result<Option<String>> {
+    Ok(read_capped(path)?.map(|bytes| hash_bytes(&bytes)))
+}
+
+/// Skrót SHA-256 (hex) bajtów już przeczytanych z pliku.
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+/// Czyta cały plik, jeśli jest zwykłym plikiem nie większym niż `MAX_FILE`; `None`, gdy pliku nie ma.
+/// Limit pilnuje też odczyt (`take`), bo plik mógł urosnąć między sprawdzeniem rozmiaru a odczytem.
+pub fn read_capped(path: &Path) -> Result<Option<Vec<u8>>> {
     if !is_regular(path)? {
         return Ok(None);
     }
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(hex(&Sha256::digest(&bytes)))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut data = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_FILE {
+        return Err(Error::TooLarge(path.to_owned()));
     }
+    Ok(Some(data))
 }
 
-/// Czy `path` istnieje i jest zwykłym plikiem. Dowiązanie, FIFO, urządzenie i katalog to błąd
-/// `NotRegular`, sprawdzany jeszcze przed otwarciem (otwarcie FIFO blokuje, a dowiązanie
-/// pozwoliłoby wyciągnąć dowolny plik użytkownika do folderu współdzielonego).
+/// Czyta plik z folderu synchronizacji (`None`, gdy go jeszcze nie ma). Wynik jest jedyną wersją
+/// zdalnego pliku, na której opiera się dalsza decyzja: sprawdzenie i pobranie używają tych
+/// samych bajtów, a nie kolejnych odczytów pliku, który ktoś może właśnie zmieniać.
+pub fn read_remote(folder: &Path) -> Result<Option<Vec<u8>>> {
+    if !folder.is_dir() {
+        return Err(Error::NoFolder(folder.to_owned()));
+    }
+    read_capped(&remote_path(folder))
+}
+
+/// Czy `path` istnieje i jest zwykłym plikiem nie większym niż `MAX_FILE`. Dowiązanie, FIFO,
+/// urządzenie i katalog to błąd `NotRegular`, sprawdzany jeszcze przed otwarciem (otwarcie FIFO
+/// blokuje, a dowiązanie pozwoliłoby wyciągnąć dowolny plik użytkownika do folderu współdzielonego).
 fn is_regular(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() && m.len() > MAX_FILE => {
+            Err(Error::TooLarge(path.to_owned()))
+        }
         Ok(m) if m.file_type().is_file() => Ok(true),
         Ok(_) => Err(Error::NotRegular(path.to_owned())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -157,10 +196,12 @@ fn tmp_path(to: &Path) -> PathBuf {
 /// bez podążania za dowiązaniem i bez dzielenia pliku z drugą maszyną na dysku sieciowym; na Unix
 /// tryb 0600), `fsync`, `rename` i `fsync` katalogu. Przy błędzie plik tymczasowy jest usuwany.
 fn copy_atomic(from: &Path, to: &Path) -> Result<()> {
-    if !is_regular(from)? {
-        return Err(io::Error::from(io::ErrorKind::NotFound).into());
-    }
-    let data = fs::read(from)?;
+    let data = read_capped(from)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    write_atomic(to, &data)
+}
+
+/// Zapisuje `data` do `to` atomowo, tak jak `copy_atomic`.
+fn write_atomic(to: &Path, data: &[u8]) -> Result<()> {
     let mut tmp = tmp_path(to);
     let mut tries = 0;
     let mut f = loop {
@@ -178,7 +219,7 @@ fn copy_atomic(from: &Path, to: &Path) -> Result<()> {
         }
     };
     let done = f
-        .write_all(&data)
+        .write_all(data)
         .and_then(|()| f.sync_all())
         .and_then(|()| {
             drop(f);
@@ -243,6 +284,60 @@ pub fn pull(local: &Path, folder: &Path, base: Option<&str>) -> Result<String> {
     }
     copy_atomic(&remote, local)?;
     Ok(remote_hash)
+}
+
+/// Pobiera zdalną wersję podaną jako bajty (`remote`, przeczytane raz przez `read_remote`
+/// i sprawdzone przez wywołującego) na miejsce lokalnego pliku, którego bieżąca treść to `local`.
+/// Kopie lokalnej wersji jak w `pull`, ale z tych samych bajtów. Zwraca nowy skrót bazowy.
+pub fn pull_bytes(
+    local: &Path,
+    local_data: Option<&[u8]>,
+    remote: &[u8],
+    base: Option<&str>,
+) -> Result<String> {
+    let remote_hash = hash_bytes(remote);
+    if let Some(data) = local_data {
+        let lh = hash_bytes(data);
+        if lh != remote_hash && Some(lh.as_str()) != base {
+            write_atomic(&conflict_copy(local), data)?;
+        }
+        write_atomic(&pre_pull_copy(local), data)?;
+    }
+    write_atomic(local, remote)?;
+    Ok(remote_hash)
+}
+
+/// Wysyła lokalną wersję podaną jako bajty do folderu, jak `push`. `expected_remote` to skrót
+/// zdalnego pliku, na podstawie którego zdecydowano o wysyłce (`None`: pliku nie było). Gdy plik
+/// w folderze jest już inny, nic nie jest zapisywane (`Error::Changed`), bo kopia konfliktu
+/// mogłaby pominąć wersję, której nikt nie widział. Zwraca nowy skrót bazowy.
+pub fn push_bytes(
+    local_data: &[u8],
+    folder: &Path,
+    base: Option<&str>,
+    expected_remote: Option<&str>,
+) -> Result<String> {
+    if !folder.is_dir() {
+        return Err(Error::NoFolder(folder.to_owned()));
+    }
+    let local_hash = hash_bytes(local_data);
+    let remote = remote_path(folder);
+    let current = read_capped(&remote)?;
+    let current_hash = current.as_deref().map(hash_bytes);
+    // W międzyczasie ktoś (np. automatyczna wysyłka) wysłał dokładnie tę wersję.
+    if current_hash.as_deref() == Some(local_hash.as_str()) {
+        return Ok(local_hash);
+    }
+    if current_hash.as_deref() != expected_remote {
+        return Err(Error::Changed);
+    }
+    if let (Some(data), Some(rh)) = (&current, &current_hash)
+        && Some(rh.as_str()) != base
+    {
+        write_atomic(&conflict_copy(&remote), data)?;
+    }
+    write_atomic(&remote, local_data)?;
+    Ok(local_hash)
 }
 
 /// Wykonuje synchronizację zgodnie ze stanem. W konflikcie wymaga `keep`, w pozostałych przypadkach
@@ -517,6 +612,78 @@ mod tests {
         assert!(sync(&d.local, &d.folder, Some("inna"), Some(Keep::Local)).is_err());
         assert!(pull(&d.local, &d.folder, None).is_err());
         assert_eq!(d.conflicts(&d.folder), 0);
+    }
+
+    #[test]
+    fn oversized_remote_file_is_rejected_before_reading() {
+        let d = Dirs::new("toolarge");
+        fs::write(&d.local, b"lokalny").unwrap();
+        // Plik rzadki: rozmiar ponad limit bez zajmowania miejsca na dysku.
+        let f = fs::File::create(d.remote()).unwrap();
+        f.set_len(MAX_FILE + 1).unwrap();
+        drop(f);
+        assert!(matches!(file_hash(&d.remote()), Err(Error::TooLarge(_))));
+        assert!(matches!(read_remote(&d.folder), Err(Error::TooLarge(_))));
+        assert!(matches!(
+            status(&d.local, &d.folder, None),
+            Err(Error::TooLarge(_))
+        ));
+        assert!(sync(&d.local, &d.folder, None, Some(Keep::Remote)).is_err());
+        assert_eq!(fs::read(&d.local).unwrap(), b"lokalny");
+        // Komunikat podaje ten sam limit co stała.
+        assert_eq!(MAX_FILE, 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn pull_bytes_writes_exactly_the_checked_bytes() {
+        let d = Dirs::new("pullbytes");
+        fs::write(&d.local, b"v1").unwrap();
+        let base = hash_bytes(b"v1");
+        // Plik w folderze zmienia się po odczycie: pobierana jest przeczytana wersja.
+        fs::write(d.remote(), b"v2-remote").unwrap();
+        let read = read_remote(&d.folder).unwrap().unwrap();
+        fs::write(d.remote(), b"obciety").unwrap();
+        let new_base = pull_bytes(&d.local, Some(b"v1"), &read, Some(&base)).unwrap();
+        assert_eq!(fs::read(&d.local).unwrap(), b"v2-remote");
+        assert_eq!(new_base, hash_bytes(b"v2-remote"));
+        assert_eq!(fs::read(pre_pull_copy(&d.local)).unwrap(), b"v1");
+        assert_eq!(d.conflicts(&d.root), 0);
+        // Lokalne zmiany spoza bazy zostają jako kopia konfliktu.
+        pull_bytes(&d.local, Some(b"lokalna-zmiana"), b"v3", Some(&base)).unwrap();
+        assert_eq!(d.conflicts(&d.root), 1);
+    }
+
+    #[test]
+    fn push_bytes_refuses_when_remote_changed_after_decision() {
+        let d = Dirs::new("pushbytes");
+        fs::write(d.remote(), b"r1").unwrap();
+        let r1 = hash_bytes(b"r1");
+        // Zdalny plik bez zmian względem decyzji: wysyłka bez kopii konfliktu (r1 to baza).
+        let h = push_bytes(b"l1", &d.folder, Some(&r1), Some(&r1)).unwrap();
+        assert_eq!(h, hash_bytes(b"l1"));
+        assert_eq!(fs::read(d.remote()).unwrap(), b"l1");
+        assert_eq!(d.conflicts(&d.folder), 0);
+        // Ktoś zapisał nową wersję po decyzji: nic nie jest nadpisywane.
+        fs::write(d.remote(), b"r2").unwrap();
+        assert!(matches!(
+            push_bytes(b"l2", &d.folder, Some(&h), Some(&h)),
+            Err(Error::Changed)
+        ));
+        assert_eq!(fs::read(d.remote()).unwrap(), b"r2");
+        // Ta sama wersja jest już w folderze: sukces bez zapisu.
+        assert_eq!(
+            push_bytes(b"r2", &d.folder, None, None).unwrap(),
+            hash_bytes(b"r2")
+        );
+        // Rozstrzygnięty konflikt: zdalna wersja spoza bazy zostaje jako kopia.
+        let r2 = hash_bytes(b"r2");
+        push_bytes(b"l3", &d.folder, Some(&h), Some(&r2)).unwrap();
+        assert_eq!(fs::read(d.remote()).unwrap(), b"l3");
+        assert_eq!(d.conflicts(&d.folder), 1);
+        // Brak pliku w folderze i brak pliku w decyzji.
+        fs::remove_file(d.remote()).unwrap();
+        push_bytes(b"l4", &d.folder, None, None).unwrap();
+        assert_eq!(fs::read(d.remote()).unwrap(), b"l4");
     }
 
     #[cfg(unix)]
