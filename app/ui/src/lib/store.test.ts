@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const userActivity = vi.fn(async () => {});
 vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }));
 
-const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, reportActivity, setTabLive, onLocked, requestPassword, ui } = await import('./store.svelte');
+const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, reportActivity, setTabLive, onLocked, requestPassword, ui,
+  selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
+const { panes } = await import('./split');
 
 function host(id: string) {
   return { id, name: id, address: id, protocol: 'ssh' as const, folder: null, favorite: false, notes: '', fields: {} as never };
@@ -12,6 +14,8 @@ function host(id: string) {
 beforeEach(() => {
   ui.tabs = [];
   ui.activeTab = null;
+  ui.layout = null;
+  ui.zoomed = false;
   cancelPasswordPrompts();
   ui.phase = 'unlocked';
   ui.closeConfirm = null;
@@ -147,5 +151,207 @@ describe('aktywność użytkownika', () => {
     expect(userActivity).toHaveBeenCalledTimes(1);
     reportActivity(1_015_000);
     expect(userActivity).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('podział ekranu', () => {
+  const STAGE = { width: 1600, height: 900 };
+  /** Otwiera karty o podanych nazwach i zwraca ich identyfikatory (ostatnia ma fokus). */
+  function tabs(...names: string[]): string[] {
+    for (const n of names) openHost(host(n));
+    return ui.tabs.map((t) => t.id);
+  }
+
+  it('bez podziału przełączanie i zamykanie kart działa jak dotąd', () => {
+    const [a, b, c] = tabs('a', 'b', 'c');
+    selectTab(a);
+    expect(ui.activeTab).toBe(a);
+    expect(ui.layout).toBeNull();
+    closeTab(a);
+    expect(ui.activeTab).toBe(b);
+    closeTab(c);
+    expect(ui.activeTab).toBe(b);
+    expect(ui.layout).toBeNull();
+  });
+
+  it('podział w prawo pokazuje następną ukrytą kartę i daje jej fokus', () => {
+    const [a, b] = tabs('a', 'b', 'c');
+    selectTab(a);
+    expect(splitWith('row', STAGE)).toBeNull();
+    expect(panes(ui.layout)).toEqual([a, b]);
+    expect(ui.activeTab).toBe(b);
+  });
+
+  it('podział bez innej karty i bez miejsca jest odrzucany', () => {
+    tabs('a');
+    expect(splitWith('row', STAGE)).toBe('no_tab');
+    expect(ui.layout).toBeNull();
+    const [, b] = tabs('b');
+    expect(splitWith('row', { width: 300, height: 900 })).toBe('small');
+    expect(canSplitWith('row', { width: 300, height: 900 }, b)).toBe(false);
+    expect(ui.layout).toBeNull();
+  });
+
+  it('karta spoza układu zastępuje panel z fokusem, karta w panelu dostaje fokus', () => {
+    const [a, b, c] = tabs('a', 'b', 'c');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    selectTab(c);
+    expect(panes(ui.layout)).toEqual([a, c]);
+    expect(ui.activeTab).toBe(c);
+    selectTab(a);
+    expect(panes(ui.layout)).toEqual([a, c]);
+    expect(ui.activeTab).toBe(a);
+    focusPane(c);
+    expect(ui.activeTab).toBe(c);
+    focusPane(b);
+    expect(ui.activeTab).toBe(c);
+  });
+
+  it('nowa sesja trafia do panelu z fokusem, duplikat obok swojej karty', () => {
+    const [a, b] = tabs('a', 'b');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    openHost(host('c'));
+    const c = ui.tabs[2].id;
+    expect(panes(ui.layout)).toEqual([a, c]);
+    openHost(host('a'), { tab: a, stage: STAGE });
+    const copy = ui.tabs[3].id;
+    expect(panes(ui.layout)).toEqual([a, copy, c]);
+    expect(ui.activeTab).toBe(copy);
+  });
+
+  it('zamknięcie karty w panelu oddaje miejsce sąsiadowi, jeden panel kończy podział', () => {
+    const [a, b, c] = tabs('a', 'b', 'c');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    splitWith('column', STAGE, c);
+    expect(panes(ui.layout)).toEqual([a, b, c]);
+    expect(ui.activeTab).toBe(c);
+    closeTab(c);
+    expect(panes(ui.layout)).toEqual([a, b]);
+    expect(ui.activeTab).toBe(b);
+    toggleZoom();
+    closeTab(b);
+    expect(ui.layout).toBeNull();
+    expect(ui.zoomed).toBe(false);
+    expect(ui.activeTab).toBe(a);
+  });
+
+  it('zamknięcie karty spoza układu nie rusza podziału ani fokusu', () => {
+    const [a, b, c] = tabs('a', 'b', 'c');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    closeTab(c);
+    expect(panes(ui.layout)).toEqual([a, b]);
+    expect(ui.activeTab).toBe(b);
+  });
+
+  it('usunięcie z podziału zostawia kartę otwartą, zakończenie zostawia fokus', () => {
+    const [a, b, c] = tabs('a', 'b', 'c');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    splitWith('row', STAGE, c);
+    unsplitTab(c);
+    expect(panes(ui.layout)).toEqual([a, b]);
+    expect(ui.activeTab).toBe(b);
+    expect(ui.tabs.length).toBe(3);
+    endSplit();
+    expect(ui.layout).toBeNull();
+    expect(ui.activeTab).toBe(b);
+    expect(ui.tabs.length).toBe(3);
+  });
+
+  it('następny i poprzedni panel, powiększenie tylko w podziale', () => {
+    const [a, b] = tabs('a', 'b');
+    toggleZoom();
+    expect(ui.zoomed).toBe(false);
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    cyclePane(1);
+    expect(ui.activeTab).toBe(a);
+    cyclePane(-1);
+    expect(ui.activeTab).toBe(b);
+    toggleZoom();
+    expect(ui.zoomed).toBe(true);
+    toggleZoom();
+    expect(ui.zoomed).toBe(false);
+  });
+
+  it('pełny ekran RDP powiększa panel tylko raz', () => {
+    const [a, b] = tabs('a', 'b');
+    expect(zoomForFullscreen(a)).toBe(false);
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    expect(zoomForFullscreen(a)).toBe(true);
+    expect(ui.activeTab).toBe(a);
+    expect(zoomForFullscreen(a)).toBe(false);
+  });
+
+  it('koniec pełnego ekranu przywraca układ', () => {
+    const [a, b] = tabs('a', 'b');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    expect(zoomForFullscreen(a)).toBe(true);
+    endFullscreenZoom();
+    expect(ui.zoomed).toBe(false);
+    expect(panes(ui.layout)).toEqual([a, b]);
+    expect(ui.activeTab).toBe(a);
+  });
+
+  it('przy powiększeniu wybór karty i następny panel zmieniają powiększony panel', () => {
+    const [a, b, c] = tabs('a', 'b', 'c');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    toggleZoom();
+    cyclePane(1);
+    expect(ui.activeTab).toBe(a);
+    expect(ui.zoomed).toBe(true);
+    selectTab(b);
+    expect(ui.activeTab).toBe(b);
+    expect(ui.zoomed).toBe(true);
+    // Karta spoza układu zajmuje panel z fokusem, powiększenie zostaje.
+    selectTab(c);
+    expect(panes(ui.layout)).toEqual([a, c]);
+    expect(ui.zoomed).toBe(true);
+  });
+
+  it('duplikat bez miejsca na nowy panel trafia do panelu z fokusem', () => {
+    const [a, b] = tabs('a', 'b');
+    selectTab(a);
+    splitWith('row', { width: 600, height: 900 }, b);
+    openHost(host('a'), { tab: a, stage: { width: 600, height: 900 } });
+    const copy = ui.tabs[2].id;
+    expect(panes(ui.layout)).toEqual([a, copy]);
+    expect(ui.activeTab).toBe(copy);
+  });
+
+  it('podział bez otwartych kart: brak karty, a nie błąd karty', () => {
+    expect(splitWith('row', STAGE)).toBe('no_tab');
+    expect(canSplitWith('row', STAGE, 'x')).toBe(false);
+    expect(splitErrorText('no_tab')).toBe('Brak innej karty do pokazania w nowym panelu.');
+    expect(splitErrorText('limit')).toBe('Najwięcej 4 panele naraz.');
+  });
+
+  it('upuszczenie karty: krawędź dzieli, środek podmienia, własny panel nic nie robi', () => {
+    const [a, b, c] = tabs('a', 'b', 'c');
+    selectTab(a);
+    expect(dropTab(a, 'right', b, STAGE)).toBeNull();
+    expect(panes(ui.layout)).toEqual([a, b]);
+    expect(dropTab(a, 'center', c, STAGE)).toBeNull();
+    expect(panes(ui.layout)).toEqual([c, b]);
+    expect(dropTab(b, 'left', b, STAGE)).toBe('same');
+    expect(dropTab(b, 'left', 'nieznana', STAGE)).toBe('missing');
+    expect(panes(ui.layout)).toEqual([c, b]);
+  });
+
+  it('blokada pliku czyści podział', () => {
+    const [a, b] = tabs('a', 'b');
+    selectTab(a);
+    splitWith('row', STAGE, b);
+    toggleZoom();
+    onLocked();
+    expect(ui.layout).toBeNull();
+    expect(ui.zoomed).toBe(false);
   });
 });

@@ -31,6 +31,13 @@ export const ACTIONS: ActionDef[] = [
   { id: 'focus_search', get label() { return t('settings.action.focus_search'); }, default: '' },
   // Działa tylko w aktywnej karcie SSH.
   { id: 'toggle_files', get label() { return t('settings.action.toggle_files'); }, default: '' },
+  // Podział ekranu (`split.ts`).
+  { id: 'split_right', get label() { return t('settings.action.split_right'); }, default: '' },
+  { id: 'split_down', get label() { return t('settings.action.split_down'); }, default: '' },
+  { id: 'next_pane', get label() { return t('settings.action.next_pane'); }, default: '' },
+  { id: 'prev_pane', get label() { return t('settings.action.prev_pane'); }, default: '' },
+  { id: 'zoom_pane', get label() { return t('settings.action.zoom_pane'); }, default: '' },
+  { id: 'end_split', get label() { return t('settings.action.end_split'); }, default: '' },
   ...Array.from({ length: 9 }, (_, i) => ({ id: `tab_${i + 1}`, get label() { return t('settings.action.goto_tab', { n: i + 1 }); }, default: '' })),
 ];
 

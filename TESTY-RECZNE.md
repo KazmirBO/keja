@@ -139,6 +139,23 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Skróty: zajęta kombinacja daje komunikat w ramce pod edytowanym wierszem, akcja z tym skrótem jest obramowana, a "Pokaż" przewija do niej.
 - [ ] Szybkie łączenie (domyślnie Ctrl+Shift+K) otwiera sesję z wpisanego adresu.
 
+## Podział ekranu
+
+- [ ] Bez podziału wszystko jak w poprzedniej wersji: przełączanie kart, fokus po przełączeniu karty i po zamknięciu okna modalnego, skróty w terminalu i w sesji RDP.
+- [ ] Menu karty: "Podziel w prawo" i "Podziel w dół" z kartami SSH i RDP, "Usuń z podziału", "Zakończ podział"; cztery panele naraz, piąty podział jest odrzucany komunikatem.
+- [ ] Przeciąganie karty na krawędź i na środek panelu: Linux (WebKitGTK) i Windows (WebView2), nad terminalem i nad pulpitem RDP. Podgląd pokazuje miejsce, strefa niedostępna (4 panele, za mały panel) ma obrys przerywany, a upuszczenie tam nic nie robi. Przestawianie kart na pasku działa dalej.
+- [ ] Przeciąganie pliku z menedżera plików na terminal w panelu wysyła go na serwer tego panelu, także gdy w drugim panelu trwa wysyłka; przeciąganie karty w trakcie wysyłki nie przerywa wysyłki.
+- [ ] Kilka widocznych terminali: pisanie trafia tylko do panelu z fokusem, kliknięcie w panel przenosi fokus, `htop` albo `vim` w każdym panelu ma właściwy rozmiar po przesunięciu granicy i po zmianie rozmiaru okna.
+- [ ] RDP w panelu: po przesunięciu granicy rozdzielczość pulpitu dopasowuje się do panelu (po chwili spokoju), schowek działa tylko w panelu z fokusem, pełny ekran najpierw powiększa panel, a wyjście przywraca układ.
+- [ ] Przechwytywanie klawiszy RDP w panelu: Linux na Waylandzie i hak na Windows. Alt+Tab trafia do pulpitu tylko wtedy, gdy panel RDP ma fokus; po kliknięciu w panel terminala klawisze wracają do aplikacji i do terminala.
+- [ ] Skróty podziału przypisane w Ustawieniach (następny i poprzedni panel, powiększenie, zakończenie podziału) działają z terminala i z sesji RDP poza trybem przechwytywania.
+- [ ] Blokada pliku w podziale (przycisk, skrót, zasobnik, automatyczna): sesje się zamykają, a po odblokowaniu jest zwykły widok bez paneli i bez pustych miejsc.
+- [ ] Przełączenie skrótem (następna i poprzednia karta, następny panel, numer karty, podział ze skrótu, duplikat karty RDP) z terminala albo z połączonego pulpitu RDP na panel RDP w stanie łączenia albo błędu: obramowanie przechodzi na panel RDP, a wpisany tekst, wklejanie i Enter nie trafiają do poprzedniego panelu (fokus wraca na stronę). Poprzedni pulpit RDP przestaje ogłaszać schowek.
+- [ ] Ponowne łączenie sesji RDP w pełnym ekranie (menu karty albo nakładka po zerwaniu połączenia): okno wychodzi z pełnego ekranu, a układ paneli wraca (pasek stanu bez "jeden powiększony").
+- [ ] Wąski panel (granica przy minimum, okno 640 x 480): panel plików na serwerze, nakładka stanu sesji i paski transferów nie wychodzą na sąsiedni panel; bez podziału panel plików ma jak dotąd 300 px.
+- [ ] Obramowanie panelu z fokusem widać w motywie ciemnym i jasnym nad jasnym (zmaksymalizowany Notatnik albo Eksplorator) i nad ciemnym (tapeta, pasek zadań) pulpitem RDP.
+- [ ] Uchwyt granicy leży w szczelinie między panelami: kliknięcie przy brzegu pulpitu RDP (pasek przewijania zdalnej aplikacji) i w pasek przewijania terminala trafia do sesji, a nie do uchwytu.
+
 ## Ustawienia
 
 - [ ] Każda kategoria otwiera się, a "Zapisz" zapisuje zmiany z wielu kategorii naraz.

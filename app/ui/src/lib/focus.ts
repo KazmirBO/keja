@@ -9,3 +9,18 @@ export function initialFocusIndex(candidates: readonly FocusCandidate[]): number
   const i = candidates.findIndex((c) => !c.disabled);
   return i < 0 ? null : i;
 }
+
+/**
+ * Widok sesji, który przestał być kartą z fokusem, oddaje fokus DOM, jeśli go ma. W podziale ekranu
+ * pozostaje widoczny, więc przeglądarka sama fokusu nie zdejmie, a klawisze, wklejanie i fokus schowka
+ * RDP trafiałyby wtedy do sesji, której obramowanie fokusu nie pokazuje (np. gdy fokus przechodzi
+ * na panel RDP bez połączenia, który kanwie fokusu nie daje). Zwraca, czy fokus został zdjęty.
+ */
+export function releaseFocusInside<T extends { blur(): void }>(
+  container: { contains(node: NoInfer<T>): boolean } | null | undefined,
+  focused: T | null | undefined,
+): boolean {
+  if (!container || !focused || !container.contains(focused)) return false;
+  focused.blur();
+  return true;
+}

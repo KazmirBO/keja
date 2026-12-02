@@ -96,4 +96,12 @@ describe('bindings', () => {
     expect(matchAction(settings({}), ev('KeyK', { ctrlKey: true }))).toBeNull();
     expect(matchAction(settings({}), ev('KeyK', { ctrlKey: true, shiftKey: true }))).toBe('quick_connect');
   });
+  it('akcje podziału ekranu nie mają skrótów domyślnych i nie działają przy oknie modalnym', () => {
+    // Każdy przypisany klawisz przestaje docierać do zdalnej powłoki, więc decyduje użytkownik.
+    for (const id of ['split_right', 'split_down', 'next_pane', 'prev_pane', 'zoom_pane', 'end_split']) {
+      expect(ACTIONS.find((a) => a.id === id)?.default, id).toBe('');
+      expect(binding(settings({}), id), id).toBe('');
+      expect(allowedWithModal(id), id).toBe(false);
+    }
+  });
 });

@@ -19,8 +19,10 @@
   import { allowedWithModal, binding, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
   import { edgeScrollSpeed } from './lib/tree';
+  import SplitOverlay from './lib/SplitOverlay.svelte';
+  import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
-  import { answerCloseTabs, applyTheme, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, terminalAction, refreshSync, reportActivity, requestCloseTabs, ui } from './lib/store.svelte';
+  import { answerCloseTabs, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -157,19 +159,25 @@
       case 'quick_connect': dialog = { kind: 'quick' }; break;
       case 'close_tab': if (ui.activeTab) requestCloseTabs([ui.activeTab]); break;
       case 'new_host': dialog = { kind: 'host', host: null, folder: null }; break;
-      case 'next_tab': if (tabs.length) ui.activeTab = tabs[(i + 1) % tabs.length].id; break;
-      case 'prev_tab': if (tabs.length) ui.activeTab = tabs[(i - 1 + tabs.length) % tabs.length].id; break;
+      case 'next_tab': if (tabs.length) selectTab(tabs[(i + 1) % tabs.length].id); break;
+      case 'prev_tab': if (tabs.length) selectTab(tabs[(i - 1 + tabs.length) % tabs.length].id); break;
       case 'lock': void lockVault(); break;
       case 'settings': dialog = { kind: 'settings' }; break;
       case 'reconnect_tab': if (ui.activeTab) reconnect(ui.activeTab); break;
       case 'duplicate_tab': {
         const host = tabs[i] && hostById(tabs[i].hostId);
-        if (host) openHost(host);
+        if (host) openHost(host, { tab: tabs[i].id, stage: stageSize });
         break;
       }
       case 'move_tab_left': if (ui.activeTab) moveTab(ui.activeTab, -1); break;
       case 'toggle_files': if (ui.activeTab) terminalAction(ui.activeTab)?.toggleFiles(); break;
       case 'move_tab_right': if (ui.activeTab) moveTab(ui.activeTab, 1); break;
+      case 'split_right': splitAction('row'); break;
+      case 'split_down': splitAction('column'); break;
+      case 'next_pane': cyclePane(1); break;
+      case 'prev_pane': cyclePane(-1); break;
+      case 'zoom_pane': toggleZoom(); break;
+      case 'end_split': endSplit(); break;
       case 'focus_search': {
         const search = document.getElementById('host-search');
         if (search instanceof HTMLInputElement) {
@@ -180,7 +188,7 @@
       }
       default: {
         const n = tabNumber(action);
-        if (n !== null && tabs[n - 1]) ui.activeTab = tabs[n - 1].id;
+        if (n !== null && tabs[n - 1]) selectTab(tabs[n - 1].id);
       }
     }
   }
@@ -220,8 +228,28 @@
   }
 
   // Widoki sesji w kolejności otwarcia, niezależnie od kolejności kart: przestawienie karty nie
-  // przenosi wtedy widoku w dokumencie, więc terminal ani pulpit nie tracą fokusu.
+  // przenosi wtedy widoku w dokumencie, więc terminal ani pulpit nie tracą fokusu. Podział ekranu też
+  // nie zmienia tej kolejności: panel dostaje tylko położenie i rozmiar w stylu widoku.
   const stageTabs = $derived([...ui.tabs].sort((a, b) => a.seq - b.seq));
+
+  // Podział ekranu (`split.ts`). Obszar sesji w pikselach służy do sprawdzania minimalnego rozmiaru panelu.
+  let stageEl = $state<HTMLDivElement>();
+  let stageW = $state(0);
+  let stageH = $state(0);
+  const stageSize = $derived({ width: stageW, height: stageH });
+  const paneRects = $derived(rects(ui.layout));
+  const paneList = $derived(panes(ui.layout));
+
+  /** Podział z menu karty albo ze skrótu; odmowę zgłasza powiadomienie. */
+  function splitAction(dir: Dir, tab?: string) {
+    const e = splitWith(dir, stageSize, tab);
+    if (e) notify(splitErrorText(e));
+  }
+
+  // Przeciąganie karty na obszar sesji: warstwa stref (`SplitOverlay`) pojawia się tylko w czasie
+  // przeciągania karty i przyjmuje upuszczenie zamiast terminala albo kanwy RDP.
+  let stageDrag = $state(false);
+  let stageDragTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Przeciąganie kart na pasku. Własny typ danych sprawia, że drzewo hostów nie bierze karty za hosta.
   const TAB_DRAG = 'application/x-mrm-tab';
@@ -235,12 +263,18 @@
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
     dragTab = id;
     tabMenu = null;
+    // Warstwa stref po wyjściu z obsługi `dragstart`: zmiana układu strony w jej trakcie potrafi
+    // przerwać przeciąganie w części przeglądarek.
+    clearTimeout(stageDragTimer);
+    stageDragTimer = setTimeout(() => (stageDrag = dragTab !== null));
   }
 
   function tabDragEnd() {
     dragTab = null;
     dropMark = null;
     tabScrollSpeed = 0;
+    clearTimeout(stageDragTimer);
+    stageDrag = false;
   }
 
   /** Karta, nad którą jest wskaźnik: lewa połowa oznacza wstawienie przed nią, prawa za nią. */
@@ -337,15 +371,19 @@
       <div class="tabs" role="tablist" aria-label={t('shell.app.sessions')} tabindex="-1" bind:this={tabsEl} onwheel={tabsWheel}
         ondragenter={tabsDragOver} ondragover={tabsDragOver} ondrop={tabDrop}>
         {#each ui.tabs as tb (tb.id)}
-          <div class="tab" class:active={ui.activeTab === tb.id} class:dragged={dragTab === tb.id}
+          {@const paneNo = paneList.indexOf(tb.id) + 1}
+          <div class="tab" class:active={ui.activeTab === tb.id} class:in-pane={paneNo > 0} class:dragged={dragTab === tb.id}
             class:drop-before={dropMark?.id === tb.id && !dropMark.after} class:drop-after={dropMark?.id === tb.id && dropMark.after}
             role="presentation" data-tab={tb.id} draggable="true"
             ondragstart={(e) => tabDragStart(e, tb.id)} ondragend={tabDragEnd}
             ondragenter={(e) => tabDragOver(e, tb.id)} ondragover={(e) => tabDragOver(e, tb.id)} ondrop={tabDrop}
             oncontextmenu={(e) => openTabMenu(e, tb.id)}
             onmousedown={tabMiddleDown} onauxclick={(e) => tabMiddleClick(e, tb.id)}>
-            <button role="tab" aria-selected={ui.activeTab === tb.id} title={tb.title} onclick={() => (ui.activeTab = tb.id)}>
-              <span class="badge {tb.protocol}">{tb.protocol.toUpperCase()}</span> <span class="tab-title">{tb.title}</span>
+            <button role="tab" aria-selected={ui.activeTab === tb.id} title={tb.title} onclick={() => selectTab(tb.id)}>
+              <span class="badge {tb.protocol}">{tb.protocol.toUpperCase()}</span>
+              <!-- Sam numer w nazwie przycisku byłby dla czytnika ekranu niejasny, więc czyta on opis ukryty wizualnie. -->
+              {#if paneNo > 0}<span class="pane-mark mono" aria-hidden="true" title={t('shell.split.pane', { n: paneNo })}>{paneNo}</span><span class="sr-only">{t('shell.split.pane', { n: paneNo })}</span>{/if}
+              <span class="tab-title">{tb.title}</span>
             </button>
             <button class="icon-btn x" aria-label={t('shell.app.close_tab_named', { title: tb.title })} onclick={() => requestCloseTabs([tb.id])}><Icon name="close" size={14} /></button>
           </div>
@@ -357,16 +395,18 @@
           </button>
         </div>
       </div>
-      <div class="stage">
+      <div class="stage" bind:this={stageEl} bind:clientWidth={stageW} bind:clientHeight={stageH}>
         {#each stageTabs as t (t.id)}
+          {@const at = placement(ui.layout, ui.zoomed, ui.activeTab, t.id, paneRects)}
           {#key t.generation}
             {#if t.protocol === 'rdp'}
-              <RdpView tabId={t.id} hostId={t.hostId} active={ui.activeTab === t.id} />
+              <RdpView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {:else}
-              <Terminal tabId={t.id} hostId={t.hostId} active={ui.activeTab === t.id} />
+              <Terminal tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {/if}
           {/key}
         {/each}
+        <SplitOverlay stage={stageEl} {stageSize} {dragTab} zones={stageDrag} onDropped={tabDragEnd} />
         {#if ui.tabs.length === 0}
           <div class="welcome muted">
             <Icon name="terminal" size={28} />
@@ -381,6 +421,9 @@
       <div class="status mono muted">
         <span>{tn('shell.app.hosts_count', ui.doc?.hosts.length ?? 0)}</span>
         <span>{t('shell.app.open_sessions', { n: ui.tabs.length })}</span>
+        {#if ui.layout}
+          <span>{ui.zoomed ? t('shell.split.status_zoomed', { n: paneList.length }) : t('shell.split.status', { n: paneList.length })}</span>
+        {/if}
         <button class="bell" aria-label={t('shell.app.notifications_count', { n: ui.history.length })} title={t('shell.notifications')} onclick={() => (dialog = { kind: 'notices' })}>
           <Icon name="bell" size={14} />
           {#if ui.history.length}<span>{ui.history.length}</span>{/if}
@@ -447,10 +490,18 @@
   {@const tab = menuTab}
   <div class="menu" role="menu" style="left:{tabMenu.x}px; top:{tabMenu.y}px">
     <button role="menuitem" onclick={() => reconnect(tab.id)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
-    <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost)}><Icon name="copy" /> {t('shell.app.tab_duplicate')}</button>
+    <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost, { tab: tab.id, stage: stageSize })}><Icon name="copy" /> {t('shell.app.tab_duplicate')}</button>
     {#if tab.protocol === 'ssh'}
       <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.pickUpload()}><Icon name="upload" /> {t('shell.upload.menu')}</button>
       <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.toggleFiles()}><Icon name="folder" /> {t('shell.files.title')}</button>
+    {/if}
+    <hr />
+    <!-- Podział: karta trafia do nowego panelu obok panelu z fokusem. -->
+    <button role="menuitem" disabled={!canSplitWith('row', stageSize, tab.id)} onclick={() => splitAction('row', tab.id)}><Icon name="split-right" /> {t('shell.split.right')}</button>
+    <button role="menuitem" disabled={!canSplitWith('column', stageSize, tab.id)} onclick={() => splitAction('column', tab.id)}><Icon name="split-down" /> {t('shell.split.down')}</button>
+    {#if ui.layout}
+      <button role="menuitem" disabled={!paneList.includes(tab.id)} onclick={() => unsplitTab(tab.id)}><Icon name="close" /> {t('shell.split.remove')}</button>
+      <button role="menuitem" onclick={endSplit}><Icon name="fullscreen" /> {t('shell.split.end')}</button>
     {/if}
     <hr />
     <button role="menuitem" disabled={ui.tabs[0]?.id === tab.id} onclick={() => moveTab(tab.id, -1)}><Icon name="chevron-left" /> {t('shell.app.tab_move_left')}</button>
@@ -496,6 +547,10 @@
   .tab.drop-after { box-shadow: inset -3px 0 0 var(--text); }
   .tab.active.drop-before { box-shadow: inset 3px 0 0 var(--text), inset 0 -2px 0 var(--accent); }
   .tab.active.drop-after { box-shadow: inset -3px 0 0 var(--text), inset 0 -2px 0 var(--accent); }
+  /* Numer panelu, w którym widać kartę: obrys jak odznaka RDP (kształt, nie kolor). */
+  .pane-mark { flex-shrink: 0; font-size: 11px; line-height: 1; padding: 2px 4px; border: 1px solid var(--border-strong); border-radius: var(--radius-badge); color: var(--text-muted); }
+  .tab.active .pane-mark { color: var(--text); border-color: var(--text); }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .add { position: sticky; right: 0; flex-shrink: 0; display: flex; align-items: center; padding: 0 6px; background: var(--panel); }
   .stage { flex: 1; position: relative; background: var(--terminal); min-height: 0; }
   .welcome { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; text-align: center; padding: 16px; }
