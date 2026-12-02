@@ -11,6 +11,7 @@
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
   import RemoteFiles from './RemoteFiles.svelte';
+  import DownloadFiles from './DownloadFiles.svelte';
   import { droppedFiles, hasFiles } from './upload';
   import { decodeOsc7 } from './remoteTree';
   import { t } from './i18n/index.svelte';
@@ -29,6 +30,7 @@
   /** Panel plików na serwerze. */
   let filesOpen = $state(false);
   let files = $state<ReturnType<typeof RemoteFiles>>();
+  let downloader = $state<ReturnType<typeof DownloadFiles>>();
   /** Katalog zgłoszony przez powłokę sekwencją OSC 7 (część powłok robi to po każdej zmianie). */
   let oscCwd = $state<string | null>(null);
   /** Szerokość panelu plików; o tyle zwęża się terminal. */
@@ -269,14 +271,19 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="wrap" class:hidden={!active} ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}>
   <div class="term" bind:this={el} style:right={filesOpen ? `${FILES_W}px` : '0'}></div>
-  <UploadFiles
-    bind:this={uploader} sessionId={status === 'connected' ? sessionId : null} {hostId} {hostName}
-    ondone={(dir) => files?.refresh(dir)}
-  />
+  <!-- Paski postępu wysyłki i pobierania, jeden nad drugim, obok panelu plików. -->
+  <div class="transfers" style:right={`${(filesOpen ? FILES_W : 0) + 16}px`}>
+    <DownloadFiles bind:this={downloader} sessionId={status === 'connected' ? sessionId : null} {hostName} />
+    <UploadFiles
+      bind:this={uploader} sessionId={status === 'connected' ? sessionId : null} {hostId} {hostName}
+      ondone={(dir) => files?.refresh(dir)}
+    />
+  </div>
   {#if filesOpen}
     <RemoteFiles
       bind:this={files} sessionId={status === 'connected' ? sessionId : null} cwdHint={oscCwd}
       onclose={toggleFiles} onupload={(f, dir) => uploader?.start(f, dir)} onpick={(dir) => uploader?.pick(dir)}
+      ondownload={(path) => downloader?.start(path)}
     />
   {:else if status === 'connected'}
     <button class="files-btn icon-btn" type="button" aria-label={t('shell.files.open')} title={t('shell.files.open')} onclick={toggleFiles}>
@@ -313,6 +320,9 @@
   /* Własny kontekst warstw: xterm układa swoje warstwy przez `z-index` (kanwy renderera WebGL, pasek
      przewijania) i bez tego lądowały one nad nakładką stanu sesji, przechwytując kliknięcia w jej przyciski. */
   .term { position: absolute; inset: 8px 0 0 8px; isolation: isolate; }
+  /* Nad pasem powiadomień (`.toast` w `App.svelte`, 40 px nad dołem okna), żeby go nie zasłaniały. */
+  .transfers { position: absolute; bottom: 64px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100% - 32px); pointer-events: none; }
+  .transfers > :global(*) { pointer-events: auto; }
   /* Przycisk panelu plików w rogu terminala: półprzezroczysty, żeby nie zasłaniał tekstu. */
   .files-btn { position: absolute; top: 6px; right: 18px; z-index: 2; opacity: 0.45; background: var(--panel); border-color: var(--border); }
   .files-btn:hover, .files-btn:focus-visible { opacity: 1; }

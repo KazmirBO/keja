@@ -79,6 +79,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Panel plików: po `cd` w terminalu przycisk "Pokaż bieżący katalog terminala" rozwija drzewo do nowego katalogu; tak samo w podpowłoce, po `sudo -i` (katalog powłoki użytkownika) i w powłoce fish albo zsh. Serwer z innym systemem niż Linux pokazuje katalog domowy z powiadomieniem.
 - [ ] Panel plików: katalog bez uprawnień pokazuje błąd w drzewie, dowiązanie do katalogu się rozwija, duży katalog (np. `/usr/bin`) wczytuje się w rozsądnym czasie.
 - [ ] Panel plików: upuszczenie plików z menedżera plików na katalog w drzewie wysyła je tam (Linux i Windows), a katalog odświeża się po wysyłce.
+- [ ] Pobieranie: "Pobierz..." na pliku i na katalogu (z podkatalogami) zapisuje je w folderze Pobrane; zawartość zgadza się z serwerem (np. `sha256sum`). Na obu systemach, także ścieżka Windows z ukośnikami wstecznymi.
+- [ ] Pobieranie: zajęta ścieżka daje błąd w oknie, propozycja wolnej nazwy działa, przerwanie dużego pobierania nie zostawia plików `.keja-*.part`.
+- [ ] Pobieranie na Windows katalogu z nazwami z dwukropkiem albo `con.txt`: pliki powstają pod bezpiecznymi nazwami, a powiadomienie podaje liczbę zmienionych nazw.
 
 ## RDP
 

@@ -4,6 +4,7 @@
 mod clipboard;
 mod commands;
 mod config;
+mod download;
 mod dto;
 mod flow;
 mod hwkey;
@@ -136,6 +137,9 @@ fn main() {
             upload::upload_cancel,
             remote_files::remote_cwd,
             remote_files::remote_list,
+            download::download_prepare,
+            download::download_start,
+            download::download_cancel,
             maintenance::sync_status,
             maintenance::sync_set_folder,
             maintenance::sync_run,
