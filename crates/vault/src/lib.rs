@@ -1006,7 +1006,7 @@ impl Vault {
     fn rotate_backups(&self) -> io::Result<()> {
         // Szyfrowanie z losowym nonce daje za każdym razem inne bajty, więc `.bak1` równe
         // bieżącemu plikowi zostaje tylko po nieudanym `rename` poprzedniego zapisu.
-        if self.newest_backup_is_current()? {
+        if self.newest_backup_is_current() {
             return Ok(());
         }
         let last = backup_path(&self.path, self.backups);
@@ -1023,16 +1023,21 @@ impl Vault {
         Ok(())
     }
 
-    /// Czy `.bak1` ma dokładnie tę samą treść co bieżący plik.
-    fn newest_backup_is_current(&self) -> io::Result<bool> {
+    /// Czy `.bak1` ma dokładnie tę samą treść co bieżący plik. Błąd odczytu (np. `.bak1` otwarte
+    /// przez inny proces bez współdzielenia w Windows) znaczy "nie", a nie nieudany zapis: rotacja
+    /// przeniesie wtedy kopię przez `rename`, jak przed tym sprawdzeniem.
+    fn newest_backup_is_current(&self) -> bool {
         let bak1 = backup_path(&self.path, 1);
         let (Ok(a), Ok(b)) = (fs::metadata(&self.path), fs::metadata(&bak1)) else {
-            return Ok(false);
+            return false;
         };
         if a.len() != b.len() {
-            return Ok(false);
+            return false;
         }
-        Ok(fs::read(&self.path)? == fs::read(&bak1)?)
+        match (fs::read(&self.path), fs::read(&bak1)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
@@ -2142,6 +2147,37 @@ mod tests {
         // Zwykłe zapisy rotują dalej.
         v.save(&doc(4)).unwrap();
         assert_eq!((read(1), read(2), read(3)), (doc(3), doc(2), doc(1)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_newest_backup_does_not_fail_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = tmp("bak-nieczytelna");
+        let mut v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(0)).unwrap();
+        v.set_backup_count(3);
+        v.save(&doc(1)).unwrap();
+        // `.bak1` tej samej długości co plik, ale bez prawa odczytu (jak plik zajęty w Windows).
+        let bak1 = backup_file(&p, 1);
+        fs::copy(&*p, &bak1).unwrap();
+        fs::set_permissions(&bak1, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&bak1).is_ok() {
+            // Administrator czyta mimo uprawnień: tego przypadku nie da się tu odtworzyć.
+            return;
+        }
+        assert!(!v.newest_backup_is_current());
+        v.save(&doc(2)).unwrap();
+        assert_eq!(
+            open_backup::<Doc>(&backup_file(&p, 1), "x").unwrap(),
+            doc(1)
+        );
+        // Nieczytelna kopia przesunęła się dalej przez `rename`.
+        let mode = fs::metadata(backup_file(&p, 2))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0);
     }
 
     #[test]

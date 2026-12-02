@@ -43,7 +43,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Kopie zapasowe: lista pokazuje kopie, przywrócenie kopii (z jej hasłem) przywraca poprzedni stan.
 - [ ] Liczba kopii zapasowych: po zmniejszeniu starsze kopie znikają z dysku.
 - [ ] Brak pliku przy kopiach: po zmianie nazwy `hosts.mrm` (program zamknięty) ekran startowy proponuje przywrócenie kopii z datą; po przywróceniu plik odblokowuje hasło tej kopii (także z kluczem sprzętowym, jeśli kopia go miała).
-- [ ] Uszkodzony plik: po zastąpieniu `hosts.mrm` kilkoma bajtami (program zamknięty) ekran odblokowania proponuje przywrócenie kopii, a uszkodzony plik zostaje obok jako `hosts.mrm.uszkodzony-<czas>`. Złe hasło przy zdrowym pliku nie daje takiej propozycji, tylko komunikat ze ścieżką najnowszej kopii.
+- [ ] Uszkodzony plik: po zastąpieniu `hosts.mrm` kilkoma bajtami (program zamknięty) ekran odblokowania proponuje przywrócenie kopii, a uszkodzony plik zostaje obok jako `hosts.mrm.uszkodzony-<czas>`. Złe hasło przy zdrowym pliku nie daje takiej propozycji, tylko komunikat ze ścieżką najnowszej kopii. Plik zapisany przez nowszą wersję programu (np. po instalacji starszego wydania) też nie daje propozycji, tylko komunikat o nieobsługiwanej wersji.
 - [ ] Windows: plik z hostami otwarty w innym programie bez współdzielenia usuwania (np. podgląd w edytorze binarnym) - kilka nieudanych zapisów hosta, potem zamknięcie tamtego programu i udany zapis: kopie `.bak2` i dalsze nadal zawierają starsze wersje (lista kopii w Ustawieniach pokazuje różne daty).
 
 ## Drzewo hostów

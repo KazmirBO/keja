@@ -506,6 +506,11 @@ fn rescue_candidate(path: &std::path::Path) -> Option<BackupRescue> {
             Ok(()) => return None,
             // Błąd odczytu (np. brak uprawnień) to nie uszkodzenie; za duży plik już tak.
             Err(vault::Error::Io(e)) if e.kind() != std::io::ErrorKind::InvalidData => return None,
+            // Plik zapisany przez nowszą wersję programu jest poprawny, tylko nieobsługiwany tutaj:
+            // zastąpienie go starszą kopią wyrzuciłoby nowsze dane z obiegu (także z synchronizacji).
+            Err(vault::Error::UnsupportedVersion(_) | vault::Error::UnsupportedFeatures) => {
+                return None;
+            }
             Err(_) => {}
         }
     }
@@ -1293,6 +1298,19 @@ mod tests {
         assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
         let e = rescue_backup_in(&state, 1).await.unwrap_err();
         assert!(e.contains("poprawną strukturę"), "{e}");
+        // Plik z nowszej wersji programu (nieznana wersja formatu albo nieznane flagi) nie jest
+        // uszkodzony: bez propozycji i bez zastępowania kopią.
+        let good = std::fs::read(&path).unwrap();
+        let mut future = good.clone();
+        future[4] = 3;
+        std::fs::write(&path, &future).unwrap();
+        assert!(matches!(
+            vault::validate_file(&path),
+            Err(vault::Error::UnsupportedVersion(3))
+        ));
+        assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
+        assert!(rescue_backup_in(&state, 1).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), future);
         // Uszkodzony plik: najnowsza kopia, a uszkodzony plik zostaje pod inną nazwą.
         std::fs::write(&path, b"MRMV").unwrap();
         let offer = backup_rescue_in(&state).await.unwrap().expect("propozycja");
