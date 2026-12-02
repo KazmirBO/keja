@@ -27,6 +27,15 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 - Wysyłanie plików: nadpisywany plik o zawężonych uprawnieniach (np. 0600) nie jest w trakcie wysyłki czytelny dla innych użytkowników serwera; nazwa pliku z `\` jest odrzucana (na serwerze Windows byłaby ścieżką poza katalogiem docelowym).
 - Dziennik diagnostyczny przy nieudanym wysyłaniu albo pobieraniu zapisuje tylko etap i rodzaj błędu, bez lokalnych ścieżek i nazw plików z serwera.
 - RDP: proces sesji kończy się sam najwyżej 5 s po zamknięciu sesji albo programu, także gdy serwer przeciąga łączenie albo reaktywację; wcześniej po zakończeniu programu w takiej chwili zostawał w tle.
+- RDP: serwer, który w kółko przełącza kształt kursora, nie zamraża już programu: kształt kursora zmienia się najwyżej 20 razy na sekundę (liczy się ostatni).
+- Schowek RDP: serwer dostaje odpowiedź na jedną prośbę o dane naraz (kolejne do czasu odpowiedzi dostają odmowę), więc zalewanie prośbami nie wstrzymuje już odblokowania pliku, łączenia SSH ani innych sesji.
+- Schowek RDP: dane i pliki ze zdalnego schowka, które przyszły po przejściu do innego programu, nie podmieniają już schowka lokalnego; są pobierane ponownie po powrocie do sesji. Odpowiedź serwera spóźniona o ponad 2 minuty jest pomijana.
+- Schowek RDP: wynik zmiany fokusu sesji nie może się już wyprzedzić z poprzednim (wcześniej szybkie przejście focus i blur mogło zostawić ogłaszanie lokalnego schowka włączone bez fokusu).
+- Schowek RDP: powiadomienie "Skopiowano do schowka elementy ze zdalnej sesji" pojawia się dopiero po wstawieniu plików; gdy schowek systemowy odmówi, program mówi o tym, a przyczyna trafia do dziennika diagnostycznego.
+- Schowek RDP: zniekształcony komunikat schowka od serwera jest pomijany z wpisem w dzienniku zamiast kończyć sesję; serwer nie dostaje już ścieżki lokalnego katalogu tymczasowego (na Windows z nazwą konta).
+- Schowek RDP: pliki ze zdalnego schowka leżą w katalogu dostępnym tylko dla właściciela (Linux: 0700, pliki 0600).
+- Schowek RDP: ogłoszenie skopiowanego katalogu z wieloma plikami (np. na wolnym udziale sieciowym) nie wstrzymuje już obrazu i wejścia sesji.
+- RDP (Windows): wyłączenie przechwytywania klawiszy z zewnątrz (kliknięcie poza pulpitem, okno modalne, inna karta, Win+L) zwalnia w zdalnej sesji klawisze, które zostały w niej wciśnięte, np. Win po zablokowaniu komputera.
 
 ## 0.1.2-rc7 - 2026-12-02
 
