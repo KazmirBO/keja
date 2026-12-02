@@ -30,6 +30,10 @@ export type Row =
 
 export const ROOT = '/';
 
+/** Najdłuższa ścieżka z OSC 7 (jak `ssh::MAX_DIR_LEN`) i najgłębsze zagnieżdżenie. */
+const MAX_OSC7_PATH = 4096;
+const MAX_OSC7_DEPTH = 64;
+
 /** Znaki sterujące (C0, DEL, C1) i znaki sterujące kierunkiem tekstu (bidi). */
 const HIDDEN = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
@@ -85,7 +89,15 @@ export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHid
       out.push({ type: 'error', path, depth, text: state.error });
       return;
     }
-    const shown = sortEntries(state.entries.filter((e) => showHidden || !e.name.startsWith('.')));
+    // Nazwa pusta, z `/` albo powtórzona dałaby wiersz o tej samej ścieżce co inny (klucz w `#each`
+    // musi być unikalny). Backend je pomija; tu tylko na wypadek innego źródła danych.
+    const names = new Set<string>();
+    const unique = state.entries.filter((e) => {
+      if (!e.name || e.name.includes('/') || names.has(e.name)) return false;
+      names.add(e.name);
+      return true;
+    });
+    const shown = sortEntries(unique.filter((e) => showHidden || !e.name.startsWith('.')));
     if (!shown.length && !state.more) out.push({ type: 'empty', path, depth });
     for (const e of shown) {
       const p = childPath(path, e.name);
@@ -102,7 +114,10 @@ export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHid
 
 /**
  * Katalog z sekwencji OSC 7 (`file://host/ścieżka`, ścieżka zakodowana jak w adresie URL), którą
- * część powłok wysyła po każdej zmianie katalogu. `null` dla innej treści.
+ * część powłok wysyła po każdej zmianie katalogu. `null` dla innej treści. Sekwencję może wysłać
+ * każde wyjście terminala (np. `cat` pliku), a panel wczytuje każdy poziom ścieżki osobno, więc
+ * ścieżka musi być bezwzględna i kanoniczna (bez `.` i `..`; powtórzone `/` są zwijane), najwyżej
+ * 4096 znaków i 64 poziomy.
  */
 export function decodeOsc7(data: string): string | null {
   const m = /^file:\/\/[^/]*(\/.*)$/.exec(data);
@@ -115,5 +130,8 @@ export function decodeOsc7(data: string): string | null {
   }
   // Znaki sterujące w ścieżce oznaczają uszkodzoną albo podstawioną sekwencję.
   if ([...path].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return null;
-  return path.length > 1 ? path.replace(/\/+$/, '') : path;
+  if (path.length > MAX_OSC7_PATH) return null;
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length > MAX_OSC7_DEPTH || parts.some((p) => p === '.' || p === '..')) return null;
+  return `/${parts.join('/')}`;
 }

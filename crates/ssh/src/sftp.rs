@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use russh::ChannelMsg;
-use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpErr;
 use russh_sftp::client::fs::File;
+use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::AsyncWriteExt;
 
@@ -26,15 +26,29 @@ const SUBSYSTEM_TIMEOUT: Duration = Duration::from_secs(15);
 /// Czas na odpowiedź na pojedyncze żądanie SFTP. Dłuższy od domyślnych 10 s biblioteki, bo przy
 /// wolnym łączu odpowiedź na zapis czeka za danymi wysłanymi przed nim.
 const REQUEST_TIMEOUT_SECS: u64 = 60;
+/// Najwięcej żądań READDIR przy czytaniu jednego katalogu. Serwer odpowiadający pustymi listami
+/// i nigdy nie zgłaszający końca katalogu nie zatrzyma przeglądu na zawsze.
+const MAX_DIR_REQUESTS: usize = 10_000;
+/// Najdłuższa nazwa pozycji katalogu z serwera w bajtach. Systemy plików mają limit 255 bajtów,
+/// a nazwa spoza UTF-8 po zamianie na tekst może urosnąć do trzech razy tyle; dłuższa nazwa nie
+/// jest prawdziwa i jest pomijana.
+const MAX_ENTRY_NAME: usize = 1024;
+/// Komunikat, gdy serwer nie pozwolił otworzyć kanału do czytania katalogów.
+const NO_DIR_CHANNEL: &str =
+    "serwer nie pozwolił otworzyć drugiego kanału SFTP potrzebnego do czytania katalogów";
 
-/// Czy `name` nadaje się na nazwę pliku w katalogu docelowym: niepusta, bez `/`, znaków sterujących
-/// i nazw specjalnych `.` i `..`, najwyżej `MAX_NAME_LEN` bajtów.
+/// Czy `name` nadaje się na nazwę pliku w katalogu docelowym: niepusta, bez `/`, `\`, znaków
+/// sterujących i nazw specjalnych `.` i `..`, najwyżej `MAX_NAME_LEN` bajtów. Ukośnik wsteczny jest
+/// separatorem ścieżki na serwerach Windows (Win32-OpenSSH): nazwa `..\x` wyszłaby tam poza katalog
+/// docelowy.
 pub fn valid_file_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME_LEN
         && name != "."
         && name != ".."
-        && !name.chars().any(|c| c == '/' || c.is_control())
+        && !name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
 }
 
 /// Zamienia ścieżkę katalogu podaną przez użytkownika na ścieżkę dla serwera: `~` i `~/...`
@@ -62,7 +76,7 @@ pub fn remote_dir(dir: &str) -> Option<String> {
 }
 
 /// Łączy katalog i nazwę pliku znakiem `/`.
-fn join(dir: &str, name: &str) -> String {
+pub(crate) fn join(dir: &str, name: &str) -> String {
     if dir.ends_with('/') {
         format!("{dir}{name}")
     } else {
@@ -89,6 +103,7 @@ pub(crate) fn describe(e: &SftpErr) -> String {
             }
         }
         SftpErr::Timeout => "serwer nie odpowiedział w czasie".to_string(),
+        SftpErr::UnexpectedBehavior(m) => m.clone(),
         other => other.to_string(),
     }
 }
@@ -118,12 +133,38 @@ pub(crate) fn temp_name() -> String {
 /// Sesja SFTP w kanale połączenia. Kanał zamyka się razem z połączeniem.
 pub struct Sftp {
     pub(crate) inner: Arc<SftpSession>,
+    /// Drugi kanał SFTP tylko do czytania katalogów (`read_dir_limited`). `SftpSession::read_dir`
+    /// zbiera cały katalog w pamięci, dopóki serwer nie zgłosi końca, więc wrogi serwer mógłby nią
+    /// zająć całą pamięć programu, a wysoki poziom biblioteki nie daje dostępu do pojedynczych
+    /// żądań READDIR. `None`, gdy serwer nie pozwolił otworzyć drugiego kanału (np. `MaxSessions`):
+    /// wysyłanie działa wtedy dalej, a odczyt katalogów zwraca błąd.
+    dirs: Option<RawSftpSession>,
+}
+
+/// Pozycja katalogu przeczytana przez `read_dir_limited`.
+pub(crate) struct DirItem {
+    pub name: String,
+    pub attrs: FileAttributes,
+}
+
+/// Wynik `read_dir_limited`.
+pub(crate) struct DirRead {
+    /// Pozycje (najwyżej `keep`), bez `.` i `..`.
+    pub items: Vec<DirItem>,
+    /// Pozycje ponad `keep`, tylko policzone.
+    pub extra: usize,
+    /// Pominięte nazwy, które nie mogą być nazwą w katalogu: pusta, z `/`, dłuższa niż
+    /// `MAX_ENTRY_NAME`.
+    pub bad: usize,
+    /// Czytanie przerwano po `cap` pozycjach albo `MAX_DIR_REQUESTS` żądaniach, więc katalog może
+    /// mieć więcej pozycji, niż policzono.
+    pub truncated: bool,
 }
 
 impl Session {
-    /// Otwiera kanał z podsystemem `sftp` u celu (ostatniego przystanku). Serwer bez SFTP daje
-    /// `Error::SftpUnavailable`.
-    pub async fn open_sftp(&self) -> Result<Sftp> {
+    /// Otwiera kanał z podsystemem `sftp` u celu (ostatniego przystanku); `None`, gdy serwer go
+    /// odmówił.
+    async fn sftp_channel(&self) -> Result<Option<russh::Channel<russh::client::Msg>>> {
         let target = self.handles.last().expect("co najmniej jeden przystanek");
         let mut channel = target.channel_open_session().await?;
         channel.request_subsystem(true, "sftp").await?;
@@ -140,19 +181,96 @@ impl Session {
         .await;
         if !matches!(reply, Ok(true)) {
             let _ = channel.close().await;
-            return Err(Error::SftpUnavailable);
+            return Ok(None);
         }
+        Ok(Some(channel))
+    }
+
+    /// Otwiera kanał z podsystemem `sftp` u celu (ostatniego przystanku) i drugi kanał do czytania
+    /// katalogów. Serwer bez SFTP daje `Error::SftpUnavailable`.
+    pub async fn open_sftp(&self) -> Result<Sftp> {
+        let channel = self.sftp_channel().await?.ok_or(Error::SftpUnavailable)?;
         let sftp = SftpSession::new(channel.into_stream())
             .await
             .map_err(|e| sftp_err("start SFTP", e))?;
         sftp.set_timeout(REQUEST_TIMEOUT_SECS);
+        // Kanał katalogów jest dodatkiem: jego brak nie odbiera wysyłania plików.
+        let dirs = match self.sftp_channel().await {
+            Ok(Some(channel)) => {
+                let raw = RawSftpSession::new(channel.into_stream());
+                raw.set_timeout(REQUEST_TIMEOUT_SECS);
+                raw.init().await.ok().map(|_| raw)
+            }
+            _ => None,
+        };
         Ok(Sftp {
             inner: Arc::new(sftp),
+            dirs,
         })
     }
 }
 
 impl Sftp {
+    /// Czyta katalog `path` żądanie po żądaniu: zatrzymuje `keep` pozycji, kolejne tylko liczy
+    /// i kończy po `cap` pozycjach (`truncated`). Pamięć jest więc ograniczona także wtedy, gdy
+    /// serwer nigdy nie zgłasza końca katalogu.
+    pub(crate) async fn read_dir_limited(
+        &self,
+        path: &str,
+        keep: usize,
+        cap: usize,
+    ) -> std::result::Result<DirRead, SftpErr> {
+        let raw = self
+            .dirs
+            .as_ref()
+            .ok_or_else(|| SftpErr::UnexpectedBehavior(NO_DIR_CHANNEL.into()))?;
+        let handle = raw.opendir(path).await?.handle;
+        let mut out = DirRead {
+            items: Vec::new(),
+            extra: 0,
+            bad: 0,
+            truncated: true,
+        };
+        let mut seen = 0usize;
+        let mut res = Ok(());
+        'read: for _ in 0..MAX_DIR_REQUESTS {
+            match raw.readdir(handle.clone()).await {
+                Ok(name) => {
+                    for f in name.files {
+                        let n = f.filename;
+                        if n == "." || n == ".." {
+                            continue;
+                        }
+                        if seen >= cap {
+                            break 'read;
+                        }
+                        seen += 1;
+                        if n.is_empty() || n.contains('/') || n.len() > MAX_ENTRY_NAME {
+                            out.bad += 1;
+                        } else if out.items.len() < keep {
+                            out.items.push(DirItem {
+                                name: n,
+                                attrs: f.attrs,
+                            });
+                        } else {
+                            out.extra += 1;
+                        }
+                    }
+                }
+                Err(SftpErr::Status(s)) if s.status_code == StatusCode::Eof => {
+                    out.truncated = false;
+                    break;
+                }
+                Err(e) => {
+                    res = Err(e);
+                    break;
+                }
+            }
+        }
+        let _ = raw.close(handle).await;
+        res.map(|()| out)
+    }
+
     /// Pełna ścieżka katalogu domowego (punkt startowy serwera SFTP).
     pub async fn home(&self) -> Result<String> {
         self.inner
@@ -204,10 +322,23 @@ impl Sftp {
             .and_then(|m| m.permissions)
             .map(|p| p & 0o7777);
         let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+        // Plik tymczasowy zastępujący istniejący plik powstaje od razu z jego uprawnieniami dla grupy
+        // i innych (plus odczyt i zapis właściciela), a nie z domyślnymi serwera: treść nowej wersji
+        // np. pliku 0600 nie jest w trakcie wysyłki czytelna dla innych użytkowników serwera, a gdy
+        // serwer odrzuci późniejsze ustawienie uprawnień, plik nie zostaje szerzej dostępny niż
+        // poprzednio. Nowy plik dostaje uprawnienia domyślne serwera, tak jak plik docelowy.
+        let attrs = FileAttributes {
+            permissions: keep_mode.map(|m| (m & 0o777) | 0o600),
+            ..FileAttributes::empty()
+        };
         let mut last = None;
         for _ in 0..3 {
             let temp = join(&dir, &temp_name());
-            match self.inner.open_with_flags(temp.as_str(), flags).await {
+            match self
+                .inner
+                .open_with_flags_and_attributes(temp.as_str(), flags, attrs.clone())
+                .await
+            {
                 Ok(file) => {
                     return Ok(Upload {
                         sftp: self.inner.clone(),
@@ -294,7 +425,9 @@ impl Upload {
                 permissions: Some(mode),
                 ..FileAttributes::empty()
             };
-            // Uprawnienia są dodatkiem: ich brak nie przerywa wysyłki.
+            // Uprawnienia są dodatkiem: ich brak nie przerywa wysyłki. Plik tymczasowy ma już
+            // uprawnienia grupy i innych z zastępowanego pliku (`begin_upload`), więc przy odmowie
+            // serwera nie staje się szerzej dostępny.
             let _ = self.sftp.set_metadata(self.temp.as_str(), attrs).await;
         }
         let (temp, target) = (self.temp.as_str(), self.target.as_str());
@@ -349,7 +482,7 @@ mod tests {
             "-plik",
             "zażółć gęślą jaźń",
             " spacja ",
-            "a\\b",
+            "a:b",
             &"x".repeat(255),
         ] {
             assert!(valid_file_name(ok), "{ok:?}");
@@ -360,6 +493,8 @@ mod tests {
             "..",
             "a/b",
             "/",
+            "a\\b",
+            "..\\..\\x.bat",
             "a\nb",
             "a\0b",
             "a\u{7f}",

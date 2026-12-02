@@ -93,6 +93,10 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Panel plików: plik o nazwie z U+202E (`touch "$(printf 'faktura\u202efdp.exe')"`) i z końcem wiersza w nazwie: panel i okno pobierania pokazują `\u202E` i `\u000A`, pobrany plik ma w tym miejscu `_`, a "Kopiuj ścieżkę" na pliku z końcem wiersza daje komunikat zamiast kopiowania.
 - [ ] Pobieranie: "Pobierz..." na pliku i na katalogu (z podkatalogami) zapisuje je w folderze Pobrane; zawartość zgadza się z serwerem (np. `sha256sum`). Na obu systemach, także ścieżka Windows z ukośnikami wstecznymi.
 - [ ] Pobieranie: zajęta ścieżka daje błąd w oknie, propozycja wolnej nazwy działa, przerwanie dużego pobierania nie zostawia plików `.keja-*.part`.
+- [ ] Panel plików i pobieranie na serwerze z `MaxSessions 3` w `sshd_config` (terminal, kanał wysyłania i kanał katalogów): drzewo się wczytuje i pobieranie działa. Przy `MaxSessions 2` wysyłanie działa, a panel pokazuje czytelny błąd o drugim kanale SFTP.
+- [ ] Panel plików: katalog z plikami nazwanymi w ISO-8859-2 (`touch "$(printf 'raport_\xb1.txt')" "$(printf 'raport_\xea.txt')"`) pokazuje jedną pozycję i dopisek "i 1 inna pozycja", a panel dalej się odświeża.
+- [ ] Pobieranie: zakończenie programu z zasobnika w trakcie pobierania dużego pliku nie zostawia w katalogu docelowym pliku `.keja-*.part` (`ls -a`); przerwanie pobierania z serwera zatrzymanego `kill -STOP` (proces `sftp-server` tej sesji) kończy pasek od razu.
+- [ ] Wysyłanie: nadpisanie pliku 0600 (np. `~/.pgpass`) - w trakcie wysyłki dużego pliku `ls -l ~/.keja-*.part` pokazuje `-rw-------`, po końcu plik ma nadal 0600. Windows z OpenSSH jako serwer: wysyłka pliku o nazwie z `\` jest odrzucana komunikatem.
 - [ ] Pobieranie na Windows katalogu z nazwami z dwukropkiem albo `con.txt`: pliki powstają pod bezpiecznymi nazwami, a powiadomienie podaje liczbę zmienionych nazw.
 
 ## RDP
