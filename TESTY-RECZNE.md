@@ -82,6 +82,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Wysyłanie plików: domyślny katalog to katalog domowy, `~/podkatalog` działa, nieistniejący katalog daje czytelny błąd; istniejący plik: zastąp, zastąp wszystkie, pomiń, przerwij.
 - [ ] Wysyłanie plików: duży plik (np. 1 GiB) idzie z rozsądną szybkością, pasek postępu się przesuwa, terminal w tym czasie odpowiada, a przerwanie nie zostawia na serwerze pliku `.keja-*.part`.
 - [ ] Wysyłanie plików przez bastion i do serwera bez SFTP (czytelny komunikat zamiast wysyłki).
+- [ ] Wysyłanie plików: zamknięcie karty, blokada pliku i zakończenie programu w trakcie wysyłki dużego pliku nie zostawiają na serwerze pliku `.keja-*.part` (`ls -a` w katalogu docelowym).
+- [ ] Blokada pliku przy sesji SSH, której serwer przestał odbierać dane (np. `kill -STOP` procesu `sshd` tej sesji na serwerze testowym, potem wklejenie kilku MB do terminala): ekran blokady pojawia się po kilku sekundach, a pozostałe sesje są zamknięte.
 - [ ] Upuszczenie pliku albo linku z przeglądarki na rozłączoną kartę, pulpit RDP, ekran odblokowania, pasek kart albo okno ustawień nic nie robi: okno zostaje, sesje w innych kartach działają (Linux i Windows). Tekst przeciągnięty na pole formularza nadal się wstawia.
 - [ ] Wklejanie do terminala (prawy przycisk, Ctrl+Shift+V, na Linuksie środkowy przycisk) tekstu z ESC, np. skopiowanego z `printf 'echo a\033[201~echo b\n'` w innym terminalu: w bash wkleja się bez ESC i nic nie wykonuje się samo; zwykły tekst wielowierszowy i polskie znaki wklejają się bez zmian.
 - [ ] Panel plików: przycisk w rogu terminala i "Pliki na serwerze" w menu karty otwierają panel, terminal się zwęża i serwer dostaje nowy rozmiar (`stty size`); zamknięcie przywraca szerokość.
@@ -108,6 +110,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Windows: przekierowanie kluczy bezpieczeństwa (WebAuthn) działa w przeglądarce na zdalnym pulpicie.
 - [ ] Kerberos z prawdziwym KDC.
 - [ ] Długa sesja (godzina pracy) bez zerwania i bez rosnącego zużycia pamięci.
+- [ ] Zakończenie programu przy otwartej sesji RDP (także w trakcie łączenia, zaraz po akceptacji certyfikatu): po kilku sekundach nie ma procesu `keja-rdp-worker` (Linux: `pgrep -f rdp-worker`, Windows: Menedżer zadań).
 
 ## Karty i skróty
 

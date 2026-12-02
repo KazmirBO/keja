@@ -199,6 +199,7 @@ pub fn expire(state: &AppState) {
 /// Drugi krok odblokowania pliku z kluczem sprzętowym. Błąd `KEY_BAD:` pozwala spróbować
 /// ponownie (inny klucz, PIN), `KEY_EXPIRED:` wraca do hasła głównego.
 pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Result<(), String> {
+    let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
     let _op = state.key_op.lock().await;
     let challenge = {
         let mut slot = state.pending_key.lock().expect("pending_key");
@@ -257,11 +258,16 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
         }
     };
     vault.set_backup_count(state.config.lock().expect("config").backup_count);
+    // Blokada pliku między sprawdzeniem wyzwania a tym miejscem też porzuca wynik.
+    let Some(mut inner) = crate::commands::unlock_guard(state, locks).await else {
+        return Err("KEY_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.".into());
+    };
     if doc.mfa.totp.is_some() {
         crate::mfa::begin_second_step(state, Unlocked { vault, doc });
         return Err(crate::mfa::NEEDS_TOTP.into());
     }
-    *state.inner.lock().await = Some(Unlocked { vault, doc });
+    *inner = Some(Unlocked { vault, doc });
+    drop(inner);
     state.touch_activity();
     state.log("odblokowano plik z hostami (hasło i klucz sprzętowy)");
     Ok(())

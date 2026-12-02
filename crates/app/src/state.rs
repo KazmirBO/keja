@@ -79,6 +79,9 @@ pub struct AppState {
     /// Licznik przeładowań interfejsu. Połączenie, które zaczęło się przed przeładowaniem, a skończyło
     /// po nim, nie ma karty w nowym interfejsie i zamyka się samo (jak przy blokadzie pliku).
     pub reloads: AtomicU64,
+    /// Licznik blokad pliku (`lock_all`), zmieniany pod blokadą `inner`. Odblokowanie zapamiętuje go
+    /// na początku i porzuca wynik, gdy plik zablokowano w trakcie (`commands::unlock_guard`).
+    pub locks: AtomicU64,
     /// Pytanie o zakończenie programu zostało wysłane i czeka na odpowiedź.
     pub quit_pending: AtomicBool,
     /// Chwila ostatniej aktywności użytkownika (automatyczna blokada).
@@ -113,6 +116,7 @@ impl AppState {
             downloads: Mutex::new(HashMap::new()),
             keys: crate::keys::Grabs::default(),
             reloads: AtomicU64::new(0),
+            locks: AtomicU64::new(0),
             quit_pending: AtomicBool::new(false),
             activity: Mutex::new(crate::idle::Activity::now()),
         };

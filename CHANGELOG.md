@@ -18,6 +18,10 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 - SSH: serwer, który rozłącza po kilku odrzuconych kluczach (niski `MaxAuthTries`), daje komunikat o nieudanym logowaniu i pytanie o hasło zamiast błędu protokołu "Could not reach the event loop".
 - SSH: serwery przyjmujące hasło tylko metodą keyboard-interactive (częste w urządzeniach sieciowych) dostają hasło tą metodą; serwer, który hasła nie przyjmuje wcale, nie wywołuje już bezużytecznego pytania o hasło.
 - SSH: certyfikaty OpenSSH z agenta (np. krótkotrwałe certyfikaty z firmowego CA) działają przy logowaniu; próbowane są po zwykłych kluczach agenta.
+- Blokada pliku (także automatyczna), przeładowanie interfejsu i zamknięcie karty nie zawieszają się już na serwerze SSH, który przestał odbierać dane: sesje zamykają się równolegle, każda z limitem czasu, a pozostałe sesje i ekran blokady nie czekają na zawieszoną.
+- Wysyłanie plików: blokada pliku, przeładowanie interfejsu, zamknięcie karty, koniec sesji i zakończenie programu przerywają trwające wysyłki przed rozłączeniem, więc w katalogu docelowym nie zostaje ukryty plik `.keja-*.part`.
+- Blokada pliku w trakcie odblokowania (np. "Zablokuj" w zasobniku tuż po wpisaniu hasła, w czasie czekania na klucz sprzętowy albo kod) przerywa odblokowanie; wcześniej plik mógł zostać odblokowany mimo blokady.
+- RDP: proces sesji kończy się sam najwyżej 5 s po zamknięciu sesji albo programu, także gdy serwer przeciąga łączenie albo reaktywację; wcześniej po zakończeniu programu w takiej chwili zostawał w tle.
 
 ## 0.1.2-rc7 - 2026-12-02
 
