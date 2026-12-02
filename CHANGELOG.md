@@ -2,6 +2,13 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## Niewydane
+
+### Zmiany
+
+- Import hostów w osobnym oknie: po wybraniu pliku (Ustawienia, Import i eksport, "Importuj z pliku...") otwiera się okno, które najpierw pyta o hasło pliku (Enter przechodzi dalej), a potem pokazuje zawartość, wybór importowanych danych i przycisk importu. Lista CSV nie ma hasła, więc od razu pokazuje podgląd.
+- Zajęty skrót klawiszowy: komunikat pojawia się w ramce pod edytowanym wierszem (a nie pod całą listą), akcja, która ma już ten skrót, jest obramowana, a przycisk "Pokaż" przewija do niej.
+
 ## 0.1.2-rc4 - 2026-12-02
 
 Wydanie wstępne, czwarty kandydat do wersji 0.1.2: pakiety są niepodpisane. Pobieranie plików i katalogów z serwera SSH; sprawdzone testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
