@@ -31,10 +31,26 @@ describe('compareVersions', () => {
     expect(cmp('0.1.1-1', '0.1.1-rc')).toBe(-1);
     expect(cmp('0.1.1-beta', '0.1.1-rc1')).toBe(-1);
   });
+  it('liczbę na końcu członu porównuje jako liczbę (tagi rc10 bez kropki)', () => {
+    expect(cmp('0.1.2-rc9', '0.1.2-rc10')).toBe(-1);
+    expect(cmp('0.1.2-rc10', '0.1.2-rc9')).toBe(1);
+    expect(cmp('0.1.2-rc11', '0.1.2-rc10')).toBe(1);
+    expect(cmp('0.1.2-rc10', '0.1.2-rc10')).toBe(0);
+    expect(cmp('0.1.2-beta10', '0.1.2-rc9')).toBe(-1);
+    expect(cmp('0.1.2-rc', '0.1.2-rc10')).toBe(-1);
+    expect(cmp('0.1.2-rc10', '0.1.2')).toBe(-1);
+  });
 });
 
 describe('newerVersion', () => {
   const list = [rel('v0.1.1-rc2', true), rel('v0.1.1-rc1', true), rel('v0.1.0'), rel('v0.0.5', true)];
+  it('wydanie rc10 jest nowsze od rc9 i wybrane jako najnowsze', () => {
+    const rcs = [rel('v0.1.2-rc10', true), rel('v0.1.2-rc9', true), rel('v0.1.2-rc8', true), rel('v0.1.1')];
+    expect(newerVersion('0.1.2-rc9', rcs)).toBe('0.1.2-rc10');
+    expect(newerVersion('0.1.2-rc8', rcs)).toBe('0.1.2-rc10');
+    expect(newerVersion('0.1.1', rcs, true)).toBe('0.1.2-rc10');
+    expect(newerVersion('0.1.2-rc10', rcs)).toBeNull();
+  });
   it('użytkownikowi wydania zwykłego nie pokazuje wydań wstępnych', () => {
     expect(newerVersion('0.1.0', list)).toBeNull();
     expect(newerVersion('0.0.9', list)).toBe('0.1.0');
