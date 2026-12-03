@@ -15,10 +15,15 @@ export function parseVersion(text: string): Version | null {
   return { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split('.') : [] };
 }
 
+/** Człon w rodzaju `rc10`: tekst zakończony liczbą (prefiks nie kończy się cyfrą). */
+const TEXT_NUMBER = /^(.*\D)(\d+)$/;
+
 /**
  * Porządek wersji jak w SemVer: liczba ujemna, gdy `a` jest starsze. Wydanie wstępne jest starsze
  * od wydania o tym samym numerze; człony przyrostka porównuje się kolejno, liczbowe jako liczby,
- * a liczbowe przed tekstowymi.
+ * a liczbowe przed tekstowymi. Odstępstwo od SemVer: człony z tym samym tekstem i liczbą na końcu
+ * porównuje się po liczbie, bo tagi wydań mają postać `rc10`, a nie `rc.10` (jako tekst `rc10` byłoby
+ * starsze od `rc9`).
  */
 export function compareVersions(a: Version, b: Version): number {
   for (let i = 0; i < 3; i++) if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
@@ -31,6 +36,8 @@ export function compareVersions(a: Version, b: Version): number {
     const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
     if (nx && ny) return Number(x) - Number(y);
     if (nx !== ny) return nx ? -1 : 1;
+    const tx = TEXT_NUMBER.exec(x), ty = TEXT_NUMBER.exec(y);
+    if (tx && ty && tx[1] === ty[1] && Number(tx[2]) !== Number(ty[2])) return Number(tx[2]) - Number(ty[2]);
     return x < y ? -1 : 1;
   }
   return 0;
