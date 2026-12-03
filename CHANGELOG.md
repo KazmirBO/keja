@@ -2,6 +2,20 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.2-rc11 - 2026-12-03
+
+Wydanie wstępne, jedenasty kandydat do wersji 0.1.2: pakiety są niepodpisane. Poprawka sprawdzania aktualizacji.
+
+### Zmiany
+
+- Sprawdzanie aktualizacji: wydanie `0.1.2-rc10` i nowsze były uznawane za starsze od `0.1.2-rc9`, bo przyrostek `rc10` był porównywany jak tekst. Teraz liczba na końcu przyrostka jest porównywana jako liczba. Wersje do 0.1.2-rc9 mają ten błąd na stałe i nie pokażą wydań od rc10 do kolejnych kandydatów 0.1.2, więc rc11 trzeba zainstalować ręcznie; wydanie 0.1.2 i nowsze numery wykryją poprawnie.
+
+### Pakiety
+
+- `keja_0.1.2-rc11_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc11_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.2-rc10 - 2026-12-03
 
 Wydanie wstępne, dziesiąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Program bez zmian względem 0.1.2-rc9; nowsze wersje akcji GitHuba w budowie i wydaniu.
