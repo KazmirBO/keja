@@ -2,6 +2,20 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.2-rc10 - 2026-12-03
+
+Wydanie wstępne, dziesiąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Program bez zmian względem 0.1.2-rc9; nowsze wersje akcji GitHuba w budowie i wydaniu.
+
+### Zmiany
+
+- Budowa i wydanie: akcje `actions/checkout` 7.0.1, `actions/setup-node` 7.1.0, `pnpm/action-setup` 6.1.1, `actions/upload-artifact` 7.0.2 i `actions/download-artifact` 8.0.2 (zamiast wersji 4, które działały na wycofywanym Node.js 20).
+
+### Pakiety
+
+- `keja_0.1.2-rc10_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc10_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.2-rc9 - 2026-12-02
 
 Wydanie wstępne, dziewiąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Podział ekranu na kilka sesji SSH i RDP; sprawdzony testami i w atrapie interfejsu, ale jeszcze nie w działającym programie (przeciąganie w oknie programu, przechwytywanie klawiszy i schowek RDP przy kilku widocznych sesjach).
