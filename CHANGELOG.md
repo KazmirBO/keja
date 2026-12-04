@@ -2,6 +2,35 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.2 - 2026-12-04
+
+Wydanie stabilne. Zbiera zmiany z wydań wstępnych 0.1.2-rc1 do 0.1.2-rc12; ich szczegółowe opisy są niżej. Pakiety są niepodpisane, więc Windows przy instalacji ostrzega o nieznanym wydawcy.
+
+Zmiany sprawdzono testami (w tym na lokalnym serwerze OpenSSH) i w atrapie interfejsu. Potwierdzeń w działającym programie jeszcze nie mają, w szczególności podział ekranu, panel plików, pobieranie, logowanie do switchy i konsola CLI z prawdziwym serwerem Windows; lista rzeczy do przejścia ręcznie jest w `TESTY-RECZNE.md`.
+
+### Przed aktualizacją
+
+- Format pliku z hostami się nie zmienił: wersja 0.1.1 otwiera plik zapisany przez 0.1.2 i odwrotnie. Przy synchronizacji z komputerem, na którym zostaje 0.1.1, ustawienia konsoli CLI (port i powłoka) znikają z pliku, gdy 0.1.1 go zapisze, a schemat terminala "Kolorowy" wygląda tam jak domyślny. Najlepiej zaktualizować program na wszystkich komputerach.
+- Wersje 0.1.2-rc1 do 0.1.2-rc9 nie widzą wydań rc10-rc12, ale to wydanie wykrywają normalnie, tak samo jak 0.1.1.
+
+### Zmiany względem 0.1.1
+
+- Pliki w sesji SSH (SFTP, w tym samym połączeniu, także przez bastion): wysyłanie plików przeciągnięciem na terminal albo z menu karty (rc2), panel plików na serwerze z drzewem od `/` rozwiniętym do bieżącego katalogu terminala (rc3) oraz pobieranie plików i katalogów bez nadpisywania czegokolwiek lokalnie (rc4).
+- Podział ekranu: do 4 sesji SSH i RDP widocznych naraz, z menu karty albo przeciągnięciem karty na krawędź widoku (rc9).
+- Konsola CLI hostów Windows: "Połącz do CLI" w menu hosta RDP otwiera PowerShell (albo inną powłokę z listy) przez SSH tym samym kontem co RDP (rc12).
+- SSH i urządzenia sieciowe: wymiana kluczy ECDH na krzywych NIST (rc6), logowanie tylko metodami, które przyjmuje serwer, hasło metodą keyboard-interactive i dokładniejszy komunikat o nieudanym logowaniu (rc7, rc8), certyfikaty OpenSSH z agenta (rc8), biblioteka `russh` 0.65.4 (rc8).
+- Terminal: kolorowy schemat z prawdziwymi kolorami ANSI (rc6); wklejany tekst traci znaki sterujące (rc8).
+- Import hostów w osobnym oknie z podglądem (rc5), wyraźniejszy komunikat o zajętym skrócie (rc5), ręczne sprawdzanie aktualizacji i opcja informowania o wydaniach wstępnych (rc5) oraz poprawne porównanie numerów `rc10` i dalszych (rc11).
+- Odporność na wrogi albo zawieszony serwer SSH, SFTP i RDP, zawieszony folder synchronizacji i podrzucone pliki: limity pamięci, czasu i rozmiaru, zamykanie sesji bez czekania na zawieszone połączenie, ochrona przed podmianą pliku z hostami przy synchronizacji i imporcie, przywracanie kopii zapasowej przy uszkodzonym pliku (rc1, rc8).
+- Pakiety: deb dla Ubuntu 22.04 i Debiana 12 z poprawnie zadeklarowanymi zależnościami, proces RDP na Windows bez pakietu Visual C++ Redistributable, plik `SHA256SUMS` i atestacja pochodzenia (rc8).
+- Repozytorium nazywa się `KazmirBO/keja` (rc1).
+
+### Pakiety
+
+- `keja_0.1.2_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.2-rc12 - 2026-12-04
 
 Wydanie wstępne, dwunasty kandydat do wersji 0.1.2: pakiety są niepodpisane. Konsola CLI hostów Windows przez SSH ("Połącz do CLI"); sprawdzona testami i w atrapie interfejsu, ale jeszcze nie z prawdziwym serwerem Windows.
