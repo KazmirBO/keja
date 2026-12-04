@@ -20,7 +20,7 @@
 
   // `visible`: widok jest pokazany (bez podziału ekranu tylko karta z fokusem), `active`: ma fokus.
   // `place`: położenie w podziale ekranu (styl z `split.ts`), pusty tekst to cały obszar sesji.
-  let { tabId, hostId, visible, active, place = '' }: { tabId: string; hostId: Id; visible: boolean; active: boolean; place?: string } = $props();
+  let { tabId, hostId, cli = false, visible, active, place = '' }: { tabId: string; hostId: Id; cli?: boolean; visible: boolean; active: boolean; place?: string } = $props();
 
   let el: HTMLDivElement;
   let wrap: HTMLDivElement;
@@ -250,6 +250,7 @@
           setTabLive(tabId, false);
           message = c.t === 'exit' ? t('shell.session.exited', { code: c.code }) : t('shell.session.closed');
         },
+        cli,
       ).catch(async (e) => {
         // Zaszyfrowany klucz ze ścieżki: pytamy o jego hasło (przy złym haśle backend pyta znowu).
         const keyReason = needsKeyPassphrase(e);

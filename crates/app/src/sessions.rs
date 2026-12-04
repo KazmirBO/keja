@@ -220,6 +220,9 @@ struct HopPlan {
     term: Option<String>,
     /// Polecenie po zalogowaniu (używane tylko dla celu). Nie trafia do dziennika.
     login_command: Option<String>,
+    /// Program uruchamiany w PTY zamiast powłoki konta (konsola CLI hosta Windows, tylko cel).
+    /// Zawsze ze stałej listy `CliShell::command`.
+    command: Option<&'static str>,
 }
 
 fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
@@ -249,7 +252,35 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
         legacy: ssh_legacy.unwrap_or(false),
         term: ssh_term,
         login_command: ssh_login_command,
+        command: None,
     })
+}
+
+/// Plan celu konsoli CLI hosta RDP (SSH do OpenSSH Server na Windows): adres i dane logowania hosta,
+/// port z `cli_port` (bez ustawienia 22, bo `port` hosta RDP to port RDP), użytkownik z domeną
+/// i powłoka z `cli_shell`. Polecenie po zalogowaniu jest pomijane: formularz hosta RDP go nie ma,
+/// a odziedziczone z katalogu jest pisane dla powłok hostów SSH, nie dla PowerShell.
+fn cli_plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
+    let host = doc.tree.host(id).ok_or("Nie ma takiego hosta")?;
+    if host.protocol != Protocol::Rdp {
+        return Err("Konsola CLI jest dostępna tylko dla hostów RDP.".into());
+    }
+    let r = doc.tree.resolve(id).map_err(|e| e.to_string())?;
+    let mut plan = plan_for(doc, id)?;
+    plan.port = r.fields.cli_port.unwrap_or(model::CLI_DEFAULT_PORT);
+    plan.username = cli_username(plan.username, r.fields.domain.as_deref());
+    plan.command = r.fields.cli_shell.unwrap_or_default().command();
+    plan.login_command = None;
+    Ok(plan)
+}
+
+/// Nazwa konta dla OpenSSH na Windows: `domena\użytkownik`, gdy host ma domenę, a nazwa nie ma już
+/// domeny w żadnej postaci (`DOMENA\u` albo `u@domena`).
+fn cli_username(user: String, domain: Option<&str>) -> String {
+    match domain.map(str::trim) {
+        Some(d) if !d.is_empty() && !user.contains(['\\', '@']) => format!("{d}\\{user}"),
+        _ => user,
+    }
 }
 
 /// Odstęp podtrzymywania połączenia z ustawień (sekundy); 0 wyłącza.
@@ -294,6 +325,7 @@ fn build_hop(
         legacy,
         term: _,
         login_command: _,
+        command: _,
     } = plan;
     let hop = |methods| Hop {
         host: host.clone(),
@@ -460,24 +492,33 @@ pub async fn connect_ssh(
     rows: u32,
     password: Option<String>,
     key_passphrase: Option<String>,
+    cli: Option<bool>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
+    // Konsola CLI hosta RDP: to samo połączenie SSH, ale na host Windows (patrz `cli_plan_for`).
+    let cli = cli.unwrap_or(false);
     // Licznik przeładowań musi być odczytany przed pierwszym `await`, inaczej przeładowanie
     // w czasie czekania na blokadę dokumentu uszłoby uwadze kontroli po wstawieniu sesji.
     let reloads = state.reloads.load(Ordering::SeqCst);
     let (plans, host_name, keepalive_secs, settings_term) = state
         .read(|doc| {
             let host = doc.tree.host(host_id).ok_or("Nie ma takiego hosta")?;
-            if host.protocol != Protocol::Ssh {
+            if !cli && host.protocol != Protocol::Ssh {
                 return Err("Ten host nie używa SSH.".to_string());
             }
             let name = host.name.clone();
-            let mut ids = doc.tree.jump_chain(host_id).map_err(|e| e.to_string())?;
-            ids.push(host_id);
-            let plans = ids
+            let mut plans = doc
+                .tree
+                .jump_chain(host_id)
+                .map_err(|e| e.to_string())?
                 .into_iter()
                 .map(|id| plan_for(doc, id))
                 .collect::<Result<Vec<_>, _>>()?;
+            plans.push(if cli {
+                cli_plan_for(doc, host_id)?
+            } else {
+                plan_for(doc, host_id)?
+            });
             Ok((
                 plans,
                 name,
@@ -495,6 +536,7 @@ pub async fn connect_ssh(
         .and_then(|p| p.term.clone())
         .unwrap_or(settings_term);
     let login_command = plans.last().and_then(|p| p.login_command.clone());
+    let command = plans.last().and_then(|p| p.command);
     let keepalive = keepalive(keepalive_secs);
     let legacy_hops = plans.iter().filter(|p| p.legacy).count();
     let last = plans.len().saturating_sub(1);
@@ -541,7 +583,11 @@ pub async fn connect_ssh(
         .iter()
         .map(|h| format!("{}:{}", h.host, h.port))
         .collect();
-    state.log(format!("SSH: łączenie z {host_name}"));
+    if cli {
+        state.log(format!("SSH: łączenie z {host_name} (konsola CLI)"));
+    } else {
+        state.log(format!("SSH: łączenie z {host_name}"));
+    }
     if legacy_hops > 0 {
         state.log(format!(
             "SSH: {host_name}: starsze algorytmy dozwolone (przystanków: {legacy_hops})"
@@ -576,7 +622,11 @@ pub async fn connect_ssh(
             });
         }
     };
-    let (shell, rx) = match session.open_shell(&term, cols, rows).await {
+    let opened = match command {
+        Some(cmd) => session.open_command(&term, cols, rows, cmd).await,
+        None => session.open_shell(&term, cols, rows).await,
+    };
+    let (shell, rx) = match opened {
         Ok(v) => v,
         Err(e) => {
             state.log(format!("SSH: {host_name}: {e}"));
@@ -939,7 +989,54 @@ mod tests {
             legacy: false,
             term: None,
             login_command: None,
+            command: None,
         }
+    }
+
+    #[test]
+    fn cli_username_adds_domain_once() {
+        assert_eq!(cli_username("jan".into(), Some("FIRMA")), "FIRMA\\jan");
+        assert_eq!(cli_username("jan".into(), Some("  ")), "jan");
+        assert_eq!(cli_username("jan".into(), None), "jan");
+        assert_eq!(cli_username("INNA\\jan".into(), Some("FIRMA")), "INNA\\jan");
+        assert_eq!(
+            cli_username("jan@firma.pl".into(), Some("FIRMA")),
+            "jan@firma.pl"
+        );
+    }
+
+    #[test]
+    fn cli_plan_uses_rdp_host_with_cli_port_and_shell() {
+        let mut doc = model::Document::default();
+        let f = doc.tree.add_folder("Windows", None).unwrap();
+        let rdp = doc
+            .tree
+            .add_host("srv", "srv.example", Protocol::Rdp, Some(f))
+            .unwrap();
+        let ssh = doc
+            .tree
+            .add_host("lin", "lin.example", Protocol::Ssh, None)
+            .unwrap();
+        for h in &mut doc.tree.hosts {
+            h.fields.username = Some("jan".into());
+        }
+        doc.tree.folders[0].fields.domain = Some("FIRMA".into());
+        doc.tree.hosts[0].fields.port = Some(3390);
+        doc.tree.hosts[0].fields.password = Some("tajne".into());
+        doc.tree.folders[0].fields.ssh_login_command = Some("sudo -i".into());
+        let p = cli_plan_for(&doc, rdp).unwrap();
+        assert_eq!(p.login_command, None);
+        assert_eq!((p.host.as_str(), p.port), ("srv.example", 22));
+        assert_eq!(p.username, "FIRMA\\jan");
+        assert_eq!(p.password.as_deref().map(String::as_str), Some("tajne"));
+        assert_eq!(p.command, Some("powershell.exe -NoLogo"));
+        doc.tree.folders[0].fields.cli_port = Some(2222);
+        doc.tree.hosts[0].fields.cli_shell = Some(model::CliShell::Server);
+        let p = cli_plan_for(&doc, rdp).unwrap();
+        assert_eq!((p.port, p.command), (2222, None));
+        assert!(cli_plan_for(&doc, ssh).is_err());
+        // Zwykły plan hosta SSH nie dostaje polecenia.
+        assert_eq!(plan_for(&doc, ssh).unwrap().command, None);
     }
 
     fn hop4(

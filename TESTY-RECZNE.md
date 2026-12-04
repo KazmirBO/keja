@@ -156,6 +156,19 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Obramowanie panelu z fokusem widać w motywie ciemnym i jasnym nad jasnym (zmaksymalizowany Notatnik albo Eksplorator) i nad ciemnym (tapeta, pasek zadań) pulpitem RDP.
 - [ ] Uchwyt granicy leży w szczelinie między panelami: kliknięcie przy brzegu pulpitu RDP (pasek przewijania zdalnej aplikacji) i w pasek przewijania terminala trafia do sesji, a nie do uchwytu.
 
+## Konsola CLI (Windows)
+
+Serwer: Windows z włączonym OpenSSH Server (Windows Server 2025: Server Manager, Local Server, Remote SSH Access albo `Start-Service sshd`), port 22 otwarty w zaporze.
+
+- [ ] "Połącz do CLI" w menu hosta RDP z kontem domenowym (domena w polu hosta albo katalogu) i zapisanym hasłem: pytanie o klucz hosta, potem `PS C:\Users\...>` bez pytania o hasło.
+- [ ] Host bez zapisanego hasła: program pyta o hasło na tę sesję i go nie zapisuje.
+- [ ] Każda powłoka z pola "Powłoka konsoli CLI": Windows PowerShell, PowerShell 7 (jeśli zainstalowany; bez niego czytelny komunikat zamiast wiszącej karty), wiersz polecenia, domyślna powłoka serwera.
+- [ ] Polskie znaki w wyniku poleceń (`Get-ChildItem` w katalogu z polskimi nazwami) i przy pisaniu, zmiana rozmiaru okna i panelu (`$Host.UI.RawUI.WindowSize`), kolory PowerShell, Ctrl+C przerywa `ping -t`.
+- [ ] Port CLI inny niż 22 ustawiony w katalogu działa dla hostów w tym katalogu; port RDP się nie zmienia.
+- [ ] Bastion ustawiony dla hosta RDP albo katalogu: konsola CLI idzie przez bastion, a połączenie RDP dalej łączy się bezpośrednio.
+- [ ] Wysyłanie pliku przeciągnięciem na konsolę i "Wyślij pliki...": plik trafia do katalogu domowego na Windows. Panel plików na serwerze: co pokazuje `/`, czy da się przejść do dysku C:, czy pobieranie działa.
+- [ ] Karta CLI i karta RDP tego samego hosta naraz, także w podziale ekranu; ponowne łączenie karty CLI otwiera znowu konsolę, a nie pulpit.
+
 ## Ustawienia
 
 - [ ] Każda kategoria otwiera się, a "Zapisz" zapisuje zmiany z wielu kategorii naraz.
