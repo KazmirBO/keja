@@ -95,6 +95,37 @@ pub enum RdpKeys {
     Always,
 }
 
+/// Powłoka konsoli CLI hosta Windows (połączenie SSH z OpenSSH Server na Windows). Polecenie pochodzi
+/// wyłącznie z tej listy, nigdy z tekstu wpisanego przez użytkownika.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CliShell {
+    /// Windows PowerShell 5.1.
+    #[default]
+    Powershell,
+    /// PowerShell 7.
+    Pwsh,
+    /// Wiersz polecenia.
+    Cmd,
+    /// Powłoka ustawiona w sshd na serwerze (zwykłe żądanie powłoki).
+    Server,
+}
+
+impl CliShell {
+    /// Polecenie uruchamiane w PTY zamiast domyślnej powłoki; `None` = domyślna powłoka serwera.
+    pub fn command(self) -> Option<&'static str> {
+        match self {
+            CliShell::Powershell => Some("powershell.exe -NoLogo"),
+            CliShell::Pwsh => Some("pwsh.exe -NoLogo"),
+            CliShell::Cmd => Some("cmd.exe"),
+            CliShell::Server => None,
+        }
+    }
+}
+
+/// Domyślny port konsoli CLI (SSH) hostów RDP.
+pub const CLI_DEFAULT_PORT: u16 = 22;
+
 /// Klucz prywatny SSH zapisany w pliku hostów: odszyfrowany tekst OpenSSH (sekret) oraz dane
 /// klucza publicznego wyliczone przy imporcie. Chroni go wyłącznie hasło główne pliku.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -209,6 +240,10 @@ fields! {
     // Polecenie wysyłane do powłoki po zalogowaniu (tylko cel połączenia SSH, nie bastiony).
     // Zapisane w pliku z hostami; nie jest sekretem, ale nie wolno go logować.
     ssh_login_command: String,
+    // Port konsoli CLI (SSH) hosta RDP; bez ustawienia `CLI_DEFAULT_PORT`.
+    cli_port: u16,
+    // Powłoka konsoli CLI hosta RDP; bez ustawienia `CliShell::default()`.
+    cli_shell: CliShell,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -935,6 +970,41 @@ mod tests {
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), st);
         assert!(serde_json::from_str::<Settings>(r#"{}"#).is_err());
         assert!(serde_json::from_str::<Document>(r#"{"settings":{}}"#).is_err());
+    }
+
+    #[test]
+    fn cli_fields_are_inherited() {
+        let mut t = Tree::default();
+        let f = t.add_folder("Windows", None).unwrap();
+        let h = t.add_host("srv", "srv", Protocol::Rdp, Some(f)).unwrap();
+        let r = t.resolve(h).unwrap();
+        assert_eq!((r.fields.cli_port, r.fields.cli_shell), (None, None));
+        t.folders[0].fields.cli_port = Some(2222);
+        t.folders[0].fields.cli_shell = Some(CliShell::Pwsh);
+        let r = t.resolve(h).unwrap();
+        assert_eq!(r.fields.cli_port, Some(2222));
+        assert_eq!(r.sources.cli_shell, Some(Source::Folder(f)));
+        // Port CLI nie zmienia portu RDP.
+        assert_eq!(r.port, 3389);
+        t.hosts[0].fields.cli_shell = Some(CliShell::Server);
+        let r = t.resolve(h).unwrap();
+        assert_eq!(r.fields.cli_shell, Some(CliShell::Server));
+        assert_eq!(r.sources.cli_shell, Some(Source::Host));
+        let json = serde_json::to_string(&t.hosts[0].fields).unwrap();
+        assert_eq!(json, r#"{"cli_shell":"server"}"#);
+    }
+
+    #[test]
+    fn cli_shell_commands_come_from_a_fixed_list() {
+        assert_eq!(CliShell::default(), CliShell::Powershell);
+        assert_eq!(
+            CliShell::Powershell.command(),
+            Some("powershell.exe -NoLogo")
+        );
+        assert_eq!(CliShell::Pwsh.command(), Some("pwsh.exe -NoLogo"));
+        assert_eq!(CliShell::Cmd.command(), Some("cmd.exe"));
+        assert_eq!(CliShell::Server.command(), None);
+        assert!(serde_json::from_str::<CliShell>(r#""bash""#).is_err());
     }
 
     #[test]

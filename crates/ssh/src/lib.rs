@@ -1130,6 +1130,29 @@ impl Session {
         cols: u32,
         rows: u32,
     ) -> Result<(ShellHandle, mpsc::Receiver<ShellEvent>)> {
+        self.open_pty(term, cols, rows, None).await
+    }
+
+    /// Jak `open_shell`, ale w PTY uruchamia `command` (żądanie `exec`) zamiast domyślnej powłoki
+    /// konta, np. `powershell.exe` na serwerze OpenSSH dla Windows. Polecenie przechodzi przez
+    /// powłokę serwera, więc nie wolno go składać z niezaufanego tekstu.
+    pub async fn open_command(
+        &self,
+        term: &str,
+        cols: u32,
+        rows: u32,
+        command: &str,
+    ) -> Result<(ShellHandle, mpsc::Receiver<ShellEvent>)> {
+        self.open_pty(term, cols, rows, Some(command)).await
+    }
+
+    async fn open_pty(
+        &self,
+        term: &str,
+        cols: u32,
+        rows: u32,
+        command: Option<&str>,
+    ) -> Result<(ShellHandle, mpsc::Receiver<ShellEvent>)> {
         let target = self.handles.last().expect("co najmniej jeden przystanek");
         let term = if valid_term(term) { term } else { DEFAULT_TERM };
         let opening = async {
@@ -1137,7 +1160,10 @@ impl Session {
             channel
                 .request_pty(true, term, cols, rows, 0, 0, &[])
                 .await?;
-            channel.request_shell(true).await?;
+            match command {
+                Some(cmd) => channel.exec(true, cmd).await?,
+                None => channel.request_shell(true).await?,
+            }
             Ok::<_, Error>(channel)
         };
         let channel = tokio::time::timeout(self.limit, opening)

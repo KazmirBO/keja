@@ -37,6 +37,7 @@ const FONT_ERROR = 'Rozmiar czcionki terminala musi być liczbą od 9 do 32.';
 const COMMAND_ERROR = 'Polecenie po zalogowaniu może mieć najwyżej 1024 znaki i nie może zawierać znaków sterujących poza tabulatorem.';
 /** Jak `FieldsIo::prepare` w backendzie: zakresy i przycięcie polecenia (RDP zeruje pola terminala). */
 function checkTerminalFields(f: any, rdp: boolean) {
+  if (f.cli_port === 0) throw 'Port konsoli CLI musi być liczbą od 1 do 65535.';
   if (rdp) { f.terminal_font_size = null; f.ssh_login_command = null; return; }
   const size = f.terminal_font_size;
   if (size !== null && size !== undefined && !(Number.isInteger(size) && size >= 9 && size <= 32)) throw FONT_ERROR;
@@ -325,8 +326,11 @@ const handlers: Record<string, Handler> = {
     const resolve = pendingTrust.get(id);
     if (resolve) { pendingTrust.delete(id); if (accept && remember) trusted.add('x'); resolve(accept); }
   },
-  connect_ssh: async ({ onEvent, hostId, password, keyPassphrase }) => {
+  connect_ssh: async ({ onEvent, hostId, password, keyPassphrase, cli }) => {
     const host = doc.hosts.find((h) => h.id === hostId)!;
+    if (cli && host.protocol !== 'rdp') throw 'Konsola CLI jest dostępna tylko dla hostów RDP.';
+    if (!cli && host.protocol !== 'ssh') throw 'Ten host nie używa SSH.';
+    const port = cli ? (host.fields.cli_port ?? 22) : (host.fields.port ?? 22);
     // Klucz ze ścieżki zakończonej na `_enc` jest zaszyfrowany (hasło: haslo-klucza).
     const path = host.fields.ssh_key_path;
     if (path?.endsWith('_enc')) {
@@ -336,13 +340,20 @@ const handlers: Record<string, Handler> = {
     // Host bez zapisanego hasła, klucza i agenta: backend prosi o hasło na tę sesję.
     if (host.id === 'h4' && !password && !secrets.has(host.id) && !path && !host.fields.has_ssh_key) throw 'NEEDS_PASSWORD:Agent SSH jest niedostępny: brak gniazda agenta';
     const send = nextIndexSender(onEvent.id);
-    if (!trusted.has(host.address)) {
-      const ok = await askTrust({ protocol: 'ssh', host: host.address, port: 22, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:mock0000000000000000000000000000000000000000' });
-      if (!ok) throw `klucz hosta ${host.address}:22 został odrzucony`;
-      trusted.add(host.address);
+    if (!trusted.has(`${host.address}:${port}`)) {
+      const ok = await askTrust({ protocol: 'ssh', host: host.address, port, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:mock0000000000000000000000000000000000000000' });
+      if (!ok) throw `klucz hosta ${host.address}:${port} został odrzucony`;
+      trusted.add(`${host.address}:${port}`);
     }
     const id = crypto.randomUUID();
     sessions.set(id, send);
+    if (cli) {
+      // Konsola Windows: powłoka z pola `cli_shell` (bez ustawienia Windows PowerShell).
+      const shell = host.fields.cli_shell ?? 'powershell';
+      const banner = shell === 'cmd' ? 'Microsoft Windows [Version 10.0.26100]\r\n\r\nC:\\Users\\admin>' : shell === 'server' ? 'Microsoft Windows [Version 10.0.26100]\r\n\r\nadmin@SRV C:\\Users\\admin>' : `${shell === 'pwsh' ? 'PowerShell 7.5.2' : 'Windows PowerShell'}\r\n\r\nPS C:\\Users\\admin> `;
+      setTimeout(() => send(text(`Konsola CLI ${host.address}:${port} (atrapa)\r\n${banner}`)), 50);
+      return id;
+    }
     // Próbka 16 kolorów ANSI do oglądania schematów terminala.
     const sample = [...Array(16).keys()].map((i) => `\x1b[${i < 8 ? 30 + i : 82 + i}m${i < 10 ? ' ' : ''}${i}\x1b[0m`).join(' ');
     setTimeout(() => send(text(`Połączono z ${host.address} (atrapa)\r\nkolory: ${sample}\r\n\x1b[1;32mgit:\x1b[0m \x1b[31m- usunięte\x1b[0m \x1b[32m+ dodane\x1b[0m \x1b[34mkatalog/\x1b[0m \x1b[36mdowiązanie\x1b[0m\r\n$ `)), 50);

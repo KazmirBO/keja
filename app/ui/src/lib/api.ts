@@ -13,6 +13,9 @@ export type RdpKeys = 'never' | 'fullscreen' | 'always';
 /** Przekierowanie czytników kart do sesji RDP: wyłączone, pod prawdziwymi albo neutralnymi nazwami. */
 export type RdpSmartcard = 'off' | 'on' | 'neutral';
 
+/** Powłoka konsoli CLI hosta Windows (SSH): stała lista, backend zamienia ją na polecenie. */
+export type CliShell = 'powershell' | 'pwsh' | 'cmd' | 'server';
+
 export interface FieldsIo {
   port: number | null;
   username: string | null;
@@ -51,6 +54,10 @@ export interface FieldsIo {
   terminal_font_size: number | null;
   /** Polecenie po zalogowaniu (SSH, tylko cel); `null` dziedziczy z katalogu. */
   ssh_login_command: string | null;
+  /** Port konsoli CLI (SSH) hosta RDP; `null` dziedziczy, a bez ustawienia 22. */
+  cli_port: number | null;
+  /** Powłoka konsoli CLI hosta RDP; `null` dziedziczy, a bez ustawienia Windows PowerShell. */
+  cli_shell: CliShell | null;
 }
 
 export interface FolderView { id: Id; name: string; parent: Id | null; fields: FieldsIo }
@@ -121,7 +128,7 @@ export const emptyFields = (): FieldsIo => ({
   port: null, username: null, domain: null, jump_host: null,
   terminal_scheme: null, rdp_multimon: null, rdp_kerberos: null, rdp_kdc: null, rdp_profile: null, rdp_webauthn: null, rdp_smartcard: null, has_password: false,
   ssh_key_path: null, ssh_term: null, ssh_legacy: null, has_ssh_key: false, ssh_key_algorithm: null, ssh_key_fingerprint: null,
-  terminal_font_size: null, ssh_login_command: null,
+  terminal_font_size: null, ssh_login_command: null, cli_port: null, cli_shell: null,
 });
 
 /** Backend zwraca błędy jako tekst; sprowadzamy wszystko do `string`. */
@@ -291,9 +298,14 @@ export function sshWrite(id: string, data: Uint8Array): Promise<void> {
   return invoke<void>('ssh_write', data, { headers: { 'x-session': id } }).catch(() => {});
 }
 
+/**
+ * Łączy kartę terminala. `cli` otwiera konsolę CLI hosta RDP: SSH na ten sam adres z portem
+ * i powłoką z pól `cli_port` i `cli_shell` (serwer OpenSSH na Windows).
+ */
 export async function connectSsh(
   hostId: Id, cols: number, rows: number, password: string | null, keyPassphrase: string | null,
   onData: (bytes: Uint8Array, done: () => void) => void, onControl: (c: ShellControl) => void,
+  cli = false,
 ): Promise<string> {
   const channel = new Channel<ArrayBuffer | ShellControl>();
   // Kontrola przepływu: backend wstrzymuje wyjście po 4 MiB niepotwierdzonych bajtów. `done` wywołuje
@@ -325,7 +337,7 @@ export async function connectSsh(
     }
   };
   try {
-    id = await call<string>('connect_ssh', { hostId, cols, rows, password, keyPassphrase, onEvent: channel });
+    id = await call<string>('connect_ssh', { hostId, cols, rows, password, keyPassphrase, cli, onEvent: channel });
   } catch (e) {
     stop();
     throw e;

@@ -353,6 +353,9 @@
   <div class="menu" role="menu" style="left:{menu.x}px; top:{menu.y}px">
     {#if menuHost}
       <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name="terminal" /> {t('shell.connect')}</button>
+      {#if menuHost.protocol === 'rdp'}
+        <button role="menuitem" onclick={() => openHost(menuHost, undefined, true)}><Icon name="terminal" /> {t('shell.sidebar.connect_cli')}</button>
+      {/if}
       <button role="menuitem" onclick={() => onEditHost(menuHost)}><Icon name="pencil" /> {t('common.edit')}</button>
       <button role="menuitem" onclick={() => onDuplicateHost(menuHost)}><Icon name="host" /> {t('shell.sidebar.duplicate')}</button>
       <button role="menuitem" onclick={() => run(() => api.setFavorite(menuHost.id, !menuHost.favorite))}>

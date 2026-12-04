@@ -132,6 +132,8 @@ fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
         rdp_smartcard,
         terminal_font_size,
         ssh_login_command,
+        cli_port,
+        cli_shell,
     } = file;
     Fields {
         port: pick(parts.options, &local.port, port),
@@ -156,6 +158,8 @@ fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
             &local.ssh_login_command,
             ssh_login_command,
         ),
+        cli_port: pick(parts.options, &local.cli_port, cli_port),
+        cli_shell: pick(parts.options, &local.cli_shell, cli_shell),
     }
 }
 

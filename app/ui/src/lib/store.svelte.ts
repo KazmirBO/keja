@@ -9,7 +9,10 @@ import { forgetDirs } from './upload';
 export interface Tab {
   id: string;
   hostId: Id;
+  /** Rodzaj widoku: konsola CLI hosta RDP ma `ssh` (terminal) i `cli`. */
   protocol: Protocol;
+  /** Konsola CLI hosta RDP (SSH do serwera Windows), patrz `connectSsh`. */
+  cli?: boolean;
   title: string;
   /** Zwiększany przy ponownym łączeniu, żeby odtworzyć terminal. */
   generation: number;
@@ -197,14 +200,19 @@ let tabSeq = 0;
 /**
  * Otwiera nową kartę hosta. W podziale ekranu karta trafia do panelu z fokusem (jak kliknięcie karty
  * spoza układu); z `beside` (duplikat karty widocznej w panelu) próbuje najpierw nowego panelu
- * z prawej strony tamtej karty, a gdy nie ma miejsca, wraca do zwykłej drogi.
+ * z prawej strony tamtej karty, a gdy nie ma miejsca, wraca do zwykłej drogi. `cli` otwiera konsolę
+ * CLI hosta RDP (karta terminala); dla hostów SSH jest pomijane.
  */
-export function openHost(h: HostView, beside?: { tab: string; stage: Size }) {
+export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli = false) {
+  const asCli = cli && h.protocol === 'rdp';
   const titles = new Set(ui.tabs.filter((t) => t.hostId === h.id).map((t) => t.title));
   let title = h.name;
   for (let n = 2; titles.has(title); n++) title = `${h.name} (${n})`;
   const id = crypto.randomUUID();
-  ui.tabs.push({ id, hostId: h.id, protocol: h.protocol, title, generation: 0, live: false, seq: ++tabSeq });
+  ui.tabs.push({
+    id, hostId: h.id, protocol: asCli ? 'ssh' : h.protocol, ...(asCli ? { cli: true } : {}),
+    title, generation: 0, live: false, seq: ++tabSeq,
+  });
   if (beside && ui.layout && contains(ui.layout, beside.tab)) {
     const r = splitPane(ui.layout, beside.tab, id, 'row', false, beside.stage);
     if ('layout' in r) {
