@@ -1,6 +1,8 @@
 //! Typy wymieniane z frontendem. Hasła nigdy nie opuszczają backendu: widok ma tylko `has_password`.
 
-use model::{CardRedirect, Fields, Folder, Host, Id, LinkProfile, Protocol, Settings, StoredKey};
+use model::{
+    CardRedirect, CliShell, Fields, Folder, Host, Id, LinkProfile, Protocol, Settings, StoredKey,
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -45,6 +47,12 @@ pub struct FieldsIo {
     /// Polecenie po zalogowaniu; `None` dziedziczy. Wejście i wyjście.
     #[serde(default)]
     pub ssh_login_command: Option<String>,
+    /// Port konsoli CLI (SSH) hosta RDP; `None` dziedziczy.
+    #[serde(default)]
+    pub cli_port: Option<u16>,
+    /// Powłoka konsoli CLI hosta RDP; `None` dziedziczy.
+    #[serde(default)]
+    pub cli_shell: Option<CliShell>,
     /// Tylko wyjście: klucz zapisany w pliku hostów na tym poziomie.
     #[serde(default)]
     pub has_ssh_key: bool,
@@ -88,6 +96,8 @@ impl std::fmt::Debug for FieldsIo {
             .field("ssh_legacy", &self.ssh_legacy)
             .field("terminal_font_size", &self.terminal_font_size)
             .field("ssh_login_command", &self.ssh_login_command)
+            .field("cli_port", &self.cli_port)
+            .field("cli_shell", &self.cli_shell)
             .field("has_ssh_key", &self.has_ssh_key)
             .field("ssh_key_algorithm", &self.ssh_key_algorithm)
             .field("ssh_key_fingerprint", &self.ssh_key_fingerprint)
@@ -115,6 +125,7 @@ fn lenient_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u1
 
 pub(crate) const FONT_ERROR: &str = "Rozmiar czcionki terminala musi być liczbą od 9 do 32.";
 pub(crate) const COMMAND_ERROR: &str = "Polecenie po zalogowaniu może mieć najwyżej 1024 znaki i nie może zawierać znaków sterujących poza tabulatorem.";
+pub(crate) const CLI_PORT_ERROR: &str = "Port konsoli CLI musi być liczbą od 1 do 65535.";
 pub(crate) const PATH_ERROR: &str = "Ścieżka klucza musi być bezwzględna albo zaczynać się od ~/.";
 
 /// Sprawdza ścieżkę klucza: `~/` albo ścieżka bezwzględna, bez znaków sterujących. Plik hostów bywa
@@ -174,6 +185,8 @@ impl FieldsIo {
             ssh_legacy: f.ssh_legacy,
             terminal_font_size: f.terminal_font_size.map(u16::from),
             ssh_login_command: f.ssh_login_command.clone(),
+            cli_port: f.cli_port,
+            cli_shell: f.cli_shell,
             has_ssh_key: f.ssh_key.is_some(),
             ssh_key_algorithm: f.ssh_key.as_ref().map(|k| k.algorithm.clone()),
             ssh_key_fingerprint: f.ssh_key.as_ref().map(|k| k.fingerprint.clone()),
@@ -214,6 +227,9 @@ impl FieldsIo {
             && !(9..=32).contains(&n)
         {
             return Err(FONT_ERROR.into());
+        }
+        if self.cli_port == Some(0) {
+            return Err(CLI_PORT_ERROR.into());
         }
         let cmd = self
             .ssh_login_command
@@ -297,6 +313,8 @@ impl FieldsIo {
             rdp_smartcard: self.rdp_smartcard,
             terminal_font_size: self.terminal_font_size.and_then(|v| u8::try_from(v).ok()),
             ssh_login_command: self.ssh_login_command.filter(|s| !s.is_empty()),
+            cli_port: self.cli_port,
+            cli_shell: self.cli_shell,
         }
     }
 }
@@ -566,6 +584,24 @@ mod tests {
         ] {
             assert!(!is_network_path(local), "{local}");
         }
+    }
+
+    #[test]
+    fn cli_fields_go_both_ways() {
+        let mut io: FieldsIo =
+            serde_json::from_str(r#"{"cli_port":2222,"cli_shell":"pwsh"}"#).unwrap();
+        assert_eq!(io.prepare().unwrap(), None);
+        let applied = io.apply(&Fields::default(), None);
+        assert_eq!(applied.cli_port, Some(2222));
+        assert_eq!(applied.cli_shell, Some(CliShell::Pwsh));
+        let json = serde_json::to_string(&FieldsIo::view(&applied)).unwrap();
+        assert!(
+            json.contains(r#""cli_port":2222"#) && json.contains(r#""cli_shell":"pwsh""#),
+            "{json}"
+        );
+        let mut zero: FieldsIo = serde_json::from_str(r#"{"cli_port":0}"#).unwrap();
+        assert_eq!(zero.prepare().unwrap_err(), CLI_PORT_ERROR);
+        assert!(serde_json::from_str::<FieldsIo>(r#"{"cli_shell":"bash -c x"}"#).is_err());
     }
 
     #[test]

@@ -34,6 +34,23 @@ describe('tytuły kart', () => {
   });
 });
 
+describe('konsola CLI', () => {
+  const rdp = (id: string) => ({ ...host(id), protocol: 'rdp' as const });
+
+  it('host RDP otwiera kartę terminala oznaczoną jako CLI', () => {
+    openHost(rdp('w'), undefined, true);
+    openHost(rdp('w'));
+    expect(ui.tabs.map((t) => [t.protocol, t.cli ?? false, t.title])).toEqual([['ssh', true, 'w'], ['rdp', false, 'w (2)']]);
+    expect(ui.activeTab).toBe(ui.tabs[1].id);
+  });
+
+  it('dla hosta SSH tryb CLI jest pomijany', () => {
+    openHost(host('l'), undefined, true);
+    expect(ui.tabs[0].protocol).toBe('ssh');
+    expect(ui.tabs[0].cli).toBeUndefined();
+  });
+});
+
 describe('blokada', () => {
   it('zamyka wszystkie karty, nie co drugą', async () => {
     for (const id of ['a', 'b', 'c', 'd']) openHost(host(id));
