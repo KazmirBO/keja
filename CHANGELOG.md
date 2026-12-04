@@ -2,6 +2,20 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.2-rc12 - 2026-12-04
+
+Wydanie wstępne, dwunasty kandydat do wersji 0.1.2: pakiety są niepodpisane. Konsola CLI hostów Windows przez SSH ("Połącz do CLI"); sprawdzona testami i w atrapie interfejsu, ale jeszcze nie z prawdziwym serwerem Windows.
+
+### Zmiany
+
+- Konsola CLI hostów Windows: menu hosta RDP (prawy przycisk) ma pozycję "Połącz do CLI", która otwiera kartę terminala z konsolą PowerShell na tym samym serwerze. Połączenie idzie przez SSH, więc na serwerze Windows musi działać OpenSSH Server (Windows Server 2025 ma go zainstalowanego, ale wyłączonego; starsze wersje doinstalowują go jako funkcję opcjonalną). Logowanie tym samym kontem co RDP: z domeną hosta (`DOMENA\użytkownik`) i zapisanym hasłem albo hasłem podanym na tę sesję. Nowe pola hosta i katalogu (Połączenie): "Port konsoli CLI (SSH)", domyślnie 22, i "Powłoka konsoli CLI": Windows PowerShell (domyślna), PowerShell 7, wiersz polecenia albo domyślna powłoka serwera. Bastion można teraz ustawić także dla hosta RDP; dotyczy tylko konsoli CLI. Karta konsoli ma na pasku oznaczenie "CLI" i działa jak karta SSH (wysyłanie plików, ponowne łączenie, podział ekranu). Polecenie po zalogowaniu odziedziczone z katalogu nie jest wysyłane do konsoli CLI. Sprawdzone testami i w atrapie interfejsu, niesprawdzone z prawdziwym serwerem Windows.
+
+### Pakiety
+
+- `keja_0.1.2-rc12_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.2-rc12_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.2-rc11 - 2026-12-03
 
 Wydanie wstępne, jedenasty kandydat do wersji 0.1.2: pakiety są niepodpisane. Poprawka sprawdzania aktualizacji.

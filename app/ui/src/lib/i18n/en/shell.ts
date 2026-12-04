@@ -58,6 +58,7 @@ export const shell = {
   'shell.sidebar.search_hosts': 'Search hosts',
   'shell.sidebar.search_clear': 'Clear search',
   'shell.sidebar.duplicate': 'Duplicate',
+  'shell.sidebar.connect_cli': 'Connect to CLI',
   'shell.sidebar.has_note': 'Has a note',
   'shell.sidebar.no_hosts': 'No hosts.',
   'shell.sidebar.favorites': 'Favorites',

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { FieldsIo, FolderView, HostView, Id, Protocol } from './api';
+  import type { CliShell, FieldsIo, FolderView, HostView, Id, Protocol } from './api';
   import { ui } from './store.svelte';
   import { inherited, inheritsPassword, inheritsSshKey, type InheritableKey } from './tree';
   import Icon from './Icon.svelte';
@@ -61,6 +61,9 @@
   const webauthnHint = $derived(inherited(folders, startFolder, 'rdp_webauthn'));
   const cardName = (v: unknown) => (v === 'on' ? t('hosts.fields.card_on') : v === 'neutral' ? t('hosts.fields.card_neutral') : t('hosts.fields.card_off'));
   const cardHint = $derived(inherited(folders, startFolder, 'rdp_smartcard'));
+  const CLI_SHELLS: CliShell[] = ['powershell', 'pwsh', 'cmd', 'server'];
+  const cliShellName = (v: unknown) => t(`hosts.fields.cli_shell_${CLI_SHELLS.includes(v as CliShell) ? (v as CliShell) : 'powershell'}`);
+  const cliShellHint = $derived(inherited(folders, startFolder, 'cli_shell'));
   const fontHint = $derived(inherited(folders, startFolder, 'terminal_font_size'));
   const settingsTerm = $derived(ui.doc?.settings.ssh_term ?? 'xterm-256color');
   const settingsFont = $derived(ui.doc?.settings.terminal_font_size ?? 13);
@@ -176,28 +179,30 @@
   {#if fields.port === null && hint('port')}<span class="hint"><Icon name="route" size={12} /> {hint('port')}</span>{/if}
 </div>
 
-{#if protocol !== 'rdp'}
-  <div class="field">
-    <label for="f-jump">{t('hosts.fields.jump')}</label>
-    <select id="f-jump" bind:value={fields.jump_host}>
-      <option value={null}>{hint('jump_host') ? t('hosts.fields.jump_none_inherit') : t('hosts.fields.jump_none')}</option>
-      {#each jumpCandidates as h (h.id)}<option value={h.id}>{h.name} ({h.address})</option>{/each}
-    </select>
-    {#if fields.jump_host === null && hint('jump_host')}
-      {@const own = inherited(folders, startFolder, 'jump_host')}
-      {@const v = inherited(folders, startFolder, 'jump_host', selfId ?? undefined)}
-      {#if v}
-        <span class="hint">
-          <Icon name="route" size={12} />
-          {own?.value === selfId
-            ? t('hosts.fields.jump_inherited_skipped', { from: v.from, name: hosts.find((h) => h.id === v.value)?.name ?? '?', folder: own?.from ?? '' })
-            : t('hosts.fields.jump_inherited', { from: v.from, name: hosts.find((h) => h.id === v.value)?.name ?? '?' })}
-        </span>
-      {:else}
-        <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.jump_self', { from: own?.from ?? '' })}</span>
-      {/if}
+<div class="field">
+  <label for="f-jump">{t('hosts.fields.jump')}</label>
+  <select id="f-jump" bind:value={fields.jump_host}>
+    <option value={null}>{hint('jump_host') ? t('hosts.fields.jump_none_inherit') : t('hosts.fields.jump_none')}</option>
+    {#each jumpCandidates as h (h.id)}<option value={h.id}>{h.name} ({h.address})</option>{/each}
+  </select>
+  {#if fields.jump_host === null && hint('jump_host')}
+    {@const own = inherited(folders, startFolder, 'jump_host')}
+    {@const v = inherited(folders, startFolder, 'jump_host', selfId ?? undefined)}
+    {#if v}
+      <span class="hint">
+        <Icon name="route" size={12} />
+        {own?.value === selfId
+          ? t('hosts.fields.jump_inherited_skipped', { from: v.from, name: hosts.find((h) => h.id === v.value)?.name ?? '?', folder: own?.from ?? '' })
+          : t('hosts.fields.jump_inherited', { from: v.from, name: hosts.find((h) => h.id === v.value)?.name ?? '?' })}
+      </span>
+    {:else}
+      <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.jump_self', { from: own?.from ?? '' })}</span>
     {/if}
-  </div>
+  {/if}
+  {#if protocol === 'rdp'}<span class="hint">{t('hosts.fields.jump_cli_note')}</span>{/if}
+</div>
+
+{#if protocol !== 'rdp'}
   <div class="field">
     <label for="f-legacy">{t('hosts.fields.legacy')}</label>
     <!-- Trzy stany jak przy Kerberosie: "nie" wyłącza ustawienie odziedziczone z katalogu. -->
@@ -229,6 +234,26 @@
       </span>
     {/if}
     <span class="hint">{t('hosts.fields.profile_note')}</span>
+  </div>
+{/if}
+
+{#if protocol !== 'ssh'}
+  <div class="field">
+    <label for="f-cli-port">{t('hosts.fields.cli_port')}</label>
+    <input id="f-cli-port" type="number" min="1" max="65535" bind:value={fields.cli_port} placeholder="22" />
+    {#if fields.cli_port === null && hint('cli_port')}<span class="hint"><Icon name="route" size={12} /> {hint('cli_port')}</span>{/if}
+  </div>
+  <div class="field">
+    <label for="f-cli-shell">{t('hosts.fields.cli_shell')}</label>
+    <select id="f-cli-shell" value={fields.cli_shell ?? 'inherit'}
+      onchange={(e) => { const v = e.currentTarget.value; fields.cli_shell = v === 'inherit' ? null : (v as CliShell); }}>
+      <option value="inherit">{t('hosts.fields.inherit_value', { value: cliShellName(cliShellHint?.value ?? 'powershell') })}</option>
+      {#each CLI_SHELLS as v (v)}<option value={v}>{cliShellName(v)}</option>{/each}
+    </select>
+    {#if fields.cli_shell === null && cliShellHint}
+      <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.inherited_from', { from: cliShellHint.from, value: cliShellName(cliShellHint.value) })}</span>
+    {/if}
+    <span class="hint">{t('hosts.fields.cli_note')}</span>
   </div>
 {/if}
 {:else if section === 'terminal'}

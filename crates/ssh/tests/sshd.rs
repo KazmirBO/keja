@@ -1536,3 +1536,45 @@ async fn connects_to_server_with_nist_ecdh_only() {
         }
     }
 }
+
+#[tokio::test]
+async fn command_runs_in_pty_instead_of_login_shell() {
+    let Some(env) = setup() else {
+        return eprintln!("pominięto: brak sshd/ssh-agent");
+    };
+    let (verifier, _) = accept_all();
+    let session = Session::connect(
+        &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
+        verifier,
+    )
+    .await
+    .unwrap();
+    // Polecenie dostaje PTY (jak powershell.exe na Windows): `tty` zgłasza urządzenie, a zmiana
+    // rozmiaru dociera do programu; zwykła powłoka logowania nie jest uruchamiana.
+    let (shell, mut rx) = session
+        .open_command(
+            ssh::DEFAULT_TERM,
+            100,
+            30,
+            "sh -c 'echo cmd-$((40+2)); exec sh'",
+        )
+        .await
+        .unwrap();
+    read_until(&mut rx, "cmd-42").await;
+    shell.write(b"tty; stty size\n".to_vec()).unwrap();
+    read_until(&mut rx, "30 100").await;
+    shell.resize(120, 40).unwrap();
+    shell.write(b"stty size\n".to_vec()).unwrap();
+    read_until(&mut rx, "40 120").await;
+    shell.write(b"exit 3\n".to_vec()).unwrap();
+    let mut exit = None;
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+        match ev {
+            ShellEvent::Exit(code) => exit = Some(code),
+            ShellEvent::Closed => break,
+            _ => {}
+        }
+    }
+    assert_eq!(exit, Some(3));
+    session.disconnect().await;
+}
