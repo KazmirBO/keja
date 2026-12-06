@@ -55,8 +55,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Przeciąganie hosta i katalogu do innego katalogu, także z przewijaniem listy przy krawędzi. Windows: przeciąganie w ogóle działa.
 - [ ] Dziedziczenie: pole ustawione w katalogu jest widoczne w hoście jako odziedziczone, a własna wartość hosta je nadpisuje.
 - [ ] Ulubione, wyszukiwanie i kopiowanie adresu z menu hosta.
-- [ ] Duplikowanie hosta z menu: okno ma dane źródła, a kopia po zapisie łączy się z tym samym zapisanym hasłem albo kluczem; usunięcie hasła w oknie kopii nie zmienia źródła.
-- [ ] Notatka hosta: ikona przy hoście z notatką, okienko z notatką po najechaniu myszą i po przejściu klawiaturą; znika po zjechaniu, przy przewijaniu i przy otwarciu menu.
+- [ ] Duplikowanie hosta z menu: okno ma dane źródła, a kopia po zapisie łączy się z tym samym zapisanym hasłem albo kluczem; usunięcie hasła w oknie kopii nie zmienia źródła. Potwierdzone częściowo: działanie kopii, 4.12.2026 (zgłoszenie #26).
+- [ ] Notatka hosta: ikona przy hoście z notatką, okienko z notatką po najechaniu myszą i po przejściu klawiaturą; znika po zjechaniu, przy przewijaniu i przy otwarciu menu. Potwierdzone: 4.12.2026 (zgłoszenie #27).
 - [ ] Zakładki okna hosta i katalogu: przełączanie myszą i strzałkami, błąd zapisu wskazuje właściwą zakładkę.
 
 ## SSH
