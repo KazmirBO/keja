@@ -36,6 +36,7 @@ use tokio_rustls::rustls;
 
 type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 mod clip;
+mod finalize;
 mod memlimit;
 // Poza Windows nie ma usługi kart, więc tam moduł pracuje tylko w testach.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1187,7 +1188,9 @@ fn connect(
     let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_blocking::Framed::new(tls);
     let mut network = ReqwestNetworkClient;
-    let result = ironrdp_blocking::connect_finalize(
+    // Błąd tego etapu nie musi dotyczyć NLA: obejmuje też licencjonowanie i aktywację, a źródło
+    // błędu (np. który element PDU się nie zdekodował) pokazuje dopiero łańcuch przyczyn.
+    let result = finalize::connect_finalize(
         upgraded,
         connector,
         &mut framed,
@@ -1196,7 +1199,7 @@ fn connect(
         server_public_key,
         kerberos,
     )
-    .map_err(|e| anyhow!("uwierzytelnianie (NLA) nie powiodło się: {e}"))?;
+    .map_err(|e| anyhow::Error::new(e).context("uwierzytelnianie (NLA) i licencjonowanie"))?;
     Ok((result, framed))
 }
 
