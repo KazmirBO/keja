@@ -2,6 +2,22 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.3-rc1 - 2026-12-07
+
+Wydanie wstępne, pierwszy kandydat do wersji 0.1.3: pakiety są niepodpisane. Dwie poprawki RDP; obie sprawdzone testami, ale jeszcze nie z serwerem, na którym występował błąd.
+
+### Poprawki
+
+- RDP: połączenie z częścią serwerów usług pulpitu zdalnego (z serwerem licencji) kończyło się błędem "decode during SERVER_NEW_LICENSE/LicenseExchangeState::UpgradeLicense ... decode error" (czasem "...PlatformChallenge"), a kolejna próba bywała udana. Prawdopodobna przyczyna: serwer wysyła w trakcie wymiany licencji pomiar sieci (auto-detekcję), który biblioteka IronRDP próbowała odczytać jako komunikat licencji. Teraz taki komunikat dostaje odpowiedź albo jest pomijany. Gdy licencjonowanie mimo to się nie uda, dziennik diagnostyczny pokazuje nagłówki ramki (bez treści), a błąd podaje pełny łańcuch przyczyn zamiast samego "decode error".
+- RDP na Windows: długie sesje urywały się po kilkudziesięciu minutach błędem "odczyt z serwera: cannot decrypt peer's message". Proces RDP sprawdzał sieć odczytem z limitem czasu 5 ms, a po upływie takiego limitu Windows nie gwarantuje poprawnego stanu połączenia. W trakcie sesji gniazdo jest teraz nieblokujące.
+- Zależności: serde_json 1.0.157 (porady bezpieczeństwa RUSTSEC-2026-0649 i RUSTSEC-2026-0650).
+
+### Pakiety
+
+- `keja_0.1.3-rc1_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.3-rc1_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.2 - 2026-12-04
 
 Wydanie stabilne. Zbiera zmiany z wydań wstępnych 0.1.2-rc1 do 0.1.2-rc12; ich szczegółowe opisy są niżej. Pakiety są niepodpisane, więc Windows przy instalacji ostrzega o nieznanym wydawcy.
