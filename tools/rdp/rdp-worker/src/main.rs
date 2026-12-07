@@ -34,7 +34,7 @@ use sha2::{Digest as _, Sha256};
 use sspi::network_client::reqwest_network_client::ReqwestNetworkClient;
 use tokio_rustls::rustls;
 
-type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
+type Tls = rustls::StreamOwned<rustls::ClientConnection, sock::Sock>;
 mod clip;
 mod finalize;
 mod memlimit;
@@ -43,6 +43,7 @@ mod memlimit;
 mod scard;
 #[cfg(windows)]
 mod scard_pcsc;
+mod sock;
 mod webauthn;
 
 type Framed = ironrdp_blocking::Framed<Tls>;
@@ -51,13 +52,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Po końcu stdin (aplikacja zamknęła sesję albo zniknęła) proces ma tyle czasu na łagodne
 /// zakończenie sesji, zanim zakończy się sam.
 const ORPHAN_EXIT: Duration = Duration::from_secs(5);
-/// Okres odpytywania pętli głównej: tyle najdłużej czeka odczyt z sieci, zanim pętla zajrzy do poleceń
-/// aplikacji (mysz, klawisze, schowek). Przy 15 ms wejście z interfejsu czekało na tę pętlę nawet
-/// 15 ms, co było widać jako opóźnienie kursora i pisania; 5 ms zostawia pętli pomijalny koszt
-/// (ok. 200 pustych obrotów na sekundę). Obraz nadal idzie co `FLUSH_EVERY` przy ciągłym strumieniu,
-/// a po ciszy dłuższej niż `POLL` od razu (patrz gałąź limitu czasu w pętli). Limity czasu schowka
-/// i oczekiwanie na Display Control liczą się zegarem (`Instant`), nie obrotami pętli.
+/// Cisza w sieci, po której pętla główna wysyła obraz od razu, bez czekania na `FLUSH_EVERY`.
+/// Obraz idzie co `FLUSH_EVERY` przy ciągłym strumieniu, a po ciszy dłuższej niż `POLL` od razu
+/// (patrz gałąź braku danych w pętli). Limity czasu schowka i oczekiwanie na Display Control liczą
+/// się zegarem (`Instant`), nie obrotami pętli.
 const POLL: Duration = Duration::from_millis(5);
+/// Przerwa pętli głównej, gdy w gnieździe (nieblokującym, patrz `sock`) nie ma danych: tyle
+/// najdłużej czekają dane z sieci i polecenia aplikacji (mysz, klawisze, schowek). Wcześniej pętla
+/// czekała w odczycie z limitem czasu 5 ms (`SO_RCVTIMEO`), co na Windows psuło połączenie.
+const IDLE_WAIT: Duration = Duration::from_millis(1);
 const FLUSH_EVERY: Duration = Duration::from_millis(16);
 /// Kod systemu Windows `WSA_IO_PENDING` ("pokrywająca się operacja we/wy jest w toku").
 const WSA_IO_PENDING: i32 = 997;
@@ -230,7 +233,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         smartcard,
     )
     .context("połączenie")?;
-    set_timeout(&framed, POLL);
+    set_polling(&mut framed)?;
 
     let factory =
         ConnectionActivationFactory::new(config, result.io_channel_id, result.user_channel_id);
@@ -264,6 +267,8 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
     let software_pointer = result.pointer_software_rendering;
     let mut share_id = result.share_id;
     let mut last_flush = Instant::now();
+    // Chwila ostatniego odebranego PDU: obraz idzie od razu dopiero po ciszy dłuższej niż `POLL`.
+    let mut last_data = Instant::now();
     // Kolejne odczyty zakończone `WSA_IO_PENDING` (patrz `is_pending_read`).
     let mut pending_reads = 0u32;
     // Prośba o zmianę rozdzielczości czekająca na gotowość kanału (rozmiar i chwila zgłoszenia).
@@ -365,6 +370,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         match framed.read_pdu() {
             Ok((action, payload)) => {
                 pending_reads = 0;
+                last_data = Instant::now();
                 let outs = match stage.process(&mut image, action, &payload) {
                     Ok(outs) => outs,
                     // Wadliwy kształt wskaźnika (np. 8 bpp, maska niezgodna z wymiarami) nie może
@@ -423,14 +429,16 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             }
             Err(e) if no_data_yet(&e, pending_reads) => {
                 if is_pending_read(&e) {
-                    // Krótka przerwa, żeby powtarzający się kod nie zamienił pętli w czekanie aktywne.
                     pending_reads += 1;
-                    std::thread::sleep(Duration::from_millis(1));
                 } else {
                     pending_reads = 0;
                 }
-                flush_all(&image, &mut dirty, &mut pointer);
-                last_flush = Instant::now();
+                // Gniazdo jest nieblokujące, więc bez przerwy pętla czekałaby aktywnie.
+                std::thread::sleep(IDLE_WAIT);
+                if last_data.elapsed() >= POLL {
+                    flush_all(&image, &mut dirty, &mut pointer);
+                    last_flush = Instant::now();
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 flush_all(&image, &mut dirty, &mut pointer);
@@ -509,7 +517,7 @@ fn reactivate(
     image: &mut DecodedImage,
     pointer_shapes: bool,
 ) -> anyhow::Result<(u16, u16, u32)> {
-    set_timeout(framed, CONNECT_TIMEOUT);
+    set_blocking(framed, CONNECT_TIMEOUT)?;
     let mut seq = factory.create();
     let mut buf = WriteBuf::new();
     let (desktop, share_id, server_pointer, software_pointer) = loop {
@@ -558,7 +566,7 @@ fn reactivate(
     stage.set_enable_server_pointer(server_pointer);
     let (w, h) = validate_desktop_size(desktop.width, desktop.height)?;
     *image = DecodedImage::new(PixelFormat::RgbA32, w, h);
-    set_timeout(framed, POLL);
+    set_polling(framed)?;
     Ok((w, h, share_id))
 }
 
@@ -975,6 +983,8 @@ fn strips(data: &[u8], iw: u16, ih: u16, (l, t, r, b): Rect, max_bytes: usize) -
 /// anuluje operację po upływie limitu. Zamiast przekroczenia czasu wraca wtedy `WSA_IO_PENDING`.
 /// To nie jest błąd połączenia: kolejny odczyt działa, a sesja kończona tym kodem urywała się
 /// "czasami", bez związku z serwerem.
+/// Od przejścia na gniazdo nieblokujące (`sock`) pętla sesji nie odczytuje już z limitem czasu, więc
+/// ten kod nie powinien się pojawiać; obsługa zostaje jako zabezpieczenie.
 fn is_pending_read(e: &io::Error) -> bool {
     cfg!(windows) && e.raw_os_error() == Some(WSA_IO_PENDING)
 }
@@ -988,8 +998,12 @@ fn no_data_yet(e: &io::Error, pending_reads: u32) -> bool {
     ) || (is_pending_read(e) && pending_reads < MAX_PENDING_READS)
 }
 
-fn set_timeout(framed: &Framed, d: Duration) {
-    let _ = framed.get_inner().0.sock.set_read_timeout(Some(d));
+fn set_polling(framed: &mut Framed) -> io::Result<()> {
+    framed.get_inner_mut().0.sock.set_polling()
+}
+
+fn set_blocking(framed: &mut Framed, read_timeout: Duration) -> io::Result<()> {
+    framed.get_inner_mut().0.sock.set_blocking(read_timeout)
 }
 
 fn hostname() -> String {
@@ -1252,7 +1266,7 @@ fn tls_upgrade(
 ) -> anyhow::Result<(Tls, Vec<u8>)> {
     let client =
         rustls::ClientConnection::new(Arc::new(tls_client_config()), host.to_owned().try_into()?)?;
-    let mut tls = rustls::StreamOwned::new(client, stream);
+    let mut tls = rustls::StreamOwned::new(client, sock::Sock::new(stream, WRITE_TIMEOUT));
     tls.flush().map_err(handshake_error)?;
     let cert = tls
         .conn
