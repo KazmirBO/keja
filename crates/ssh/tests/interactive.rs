@@ -323,7 +323,9 @@ async fn key_then_code_asks_the_user_and_skips_the_stored_password() {
         origin: KeyOrigin::Stored,
     };
     // Zapisane hasło nie może trafić w pole kodu: po częściowym sukcesie pyta się użytkownika.
-    let hops = [hop(port, vec![key, password("zapisane-haslo")])];
+    // Wartość powstaje w trakcie testu, bo skanery sekretów biorą dosłowne hasła za prawdziwe.
+    let stored = format!("{}-zapisane", test_password());
+    let hops = [hop(port, vec![key, password(&stored)])];
 
     let err = Session::connect(&hops, accept_all()).await.err().unwrap();
     assert!(matches!(err, Error::AuthFailed { .. }), "{err:?}");
