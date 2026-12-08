@@ -197,6 +197,7 @@ fn main() {
             transfer::import_preview,
             transfer::import_hosts,
             sessions::answer_trust,
+            sessions::answer_ssh_prompt,
             rdp_sessions::connect_rdp,
             rdp_sessions::rdp_send,
             rdp_sessions::rdp_ack,

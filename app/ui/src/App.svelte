@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
-  import type { FolderView, HostView, Id, QuitRequest, TrustRequest } from './lib/api';
+  import type { FolderView, HostView, Id, QuitRequest, ServerPromptRequest, TrustRequest } from './lib/api';
   import type { SettingsCategory } from './lib/settings/categories';
   import FolderDialog from './lib/FolderDialog.svelte';
   import HostDialog, { type Prefill } from './lib/HostDialog.svelte';
@@ -15,6 +15,7 @@
   import RdpView from './lib/RdpView.svelte';
   import Terminal from './lib/Terminal.svelte';
   import TrustDialog from './lib/TrustDialog.svelte';
+  import ServerPrompt from './lib/ServerPrompt.svelte';
   import Unlock from './lib/Unlock.svelte';
   import { allowedWithModal, binding, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
@@ -33,6 +34,8 @@
     | { kind: 'link'; host: HostView; target: string };
   let dialog = $state<Dialog | null>(null);
   let trustQueue = $state<TrustRequest[]>([]);
+  /** Pytania serwerów SSH przy logowaniu (np. o kod jednorazowy), po jednym naraz. */
+  let promptQueue = $state<ServerPromptRequest[]>([]);
 
   onMount(() => {
     init().catch((e) => notify(String(e), true));
@@ -42,6 +45,11 @@
     // Pytanie o zaufanie wygasło po stronie backendu (120 s): okno znika, połączenie i tak padło.
     const unlistenExpired = listen<string>('trust-expired', (e) => {
       trustQueue = trustQueue.filter((r) => r.id !== e.payload);
+    });
+    const unlistenPrompt = listen<ServerPromptRequest>('ssh-prompt-request', (e) => promptQueue.push(e.payload));
+    // Pytanie serwera wygasło po stronie backendu: okno znika, logowanie i tak zostało przerwane.
+    const unlistenPromptExpired = listen<string>('ssh-prompt-expired', (e) => {
+      promptQueue = promptQueue.filter((r) => r.id !== e.payload);
     });
     // Kolejne uruchomienie z linkiem: odbieramy go od razu, a przy zablokowanym pliku czeka do odblokowania.
     const unlistenLink = listen('open-link', () => {
@@ -57,6 +65,8 @@
       void unlisten.then((f) => f());
       void unlistenLock.then((f) => f());
       void unlistenExpired.then((f) => f());
+      void unlistenPrompt.then((f) => f());
+      void unlistenPromptExpired.then((f) => f());
       void unlistenLink.then((f) => f());
       void unlistenQuit.then((f) => f());
       media.removeEventListener('change', onScheme);
@@ -132,6 +142,7 @@
     if (ui.phase !== 'unlocked') {
       dialog = null;
       trustQueue = [];
+      promptQueue = [];
       // Odłożony link zostaje w backendzie i otworzy się po odblokowaniu.
       linkWaiting = false;
     }
@@ -480,6 +491,12 @@
     {@const first = trustQueue[0]}
     {#key first.id}
       <TrustDialog request={first} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== first.id))} />
+    {/key}
+  {:else if promptQueue.length}
+    <!-- Pytanie o klucz hosta ma pierwszeństwo: pytanie serwera czeka, aż zniknie. -->
+    {@const first = promptQueue[0]}
+    {#key first.id}
+      <ServerPrompt request={first} ondone={() => (promptQueue = promptQueue.filter((r) => r.id !== first.id))} />
     {/key}
   {/if}
 {/if}
