@@ -1010,7 +1010,15 @@ async fn legacy_server_needs_legacy_algorithms() {
 
     let (verifier, _) = accept_all();
     let modern_only = Session::connect(&[hop(&old, methods())], verifier).await;
-    assert!(modern_only.is_err(), "stary serwer przyjął nowe algorytmy");
+    let Err(err) = modern_only else {
+        panic!("stary serwer przyjął nowe algorytmy");
+    };
+    // Komunikat podaje listę serwera i mówi, którą opcję włączyć.
+    let text = err.to_string();
+    assert!(
+        text.contains("diffie-hellman-group14-sha1") && text.contains("Starsze algorytmy SSH"),
+        "{text}"
+    );
 
     let (verifier, _) = accept_all();
     let legacy_hop = Hop {

@@ -55,6 +55,17 @@ pub enum Error {
     HostKeyRejected(String),
     #[error("błąd protokołu SSH: {0}")]
     Protocol(String),
+    /// Program i serwer nie mają wspólnego algorytmu. `what`: rodzaj algorytmu po polsku, `theirs`:
+    /// lista serwera, `legacy`: przystanek miał już włączone starsze algorytmy, `legacy_helps`:
+    /// starsze algorytmy zawierają coś z listy serwera, więc ich włączenie ma sens.
+    #[error("{}", no_common_text(.target, .what, .theirs, *.legacy, *.legacy_helps))]
+    NoCommonAlgorithm {
+        target: String,
+        what: &'static str,
+        theirs: String,
+        legacy: bool,
+        legacy_helps: bool,
+    },
     #[error("{0} nie odpowiada (przekroczono czas oczekiwania)")]
     Timeout(String),
     #[error("agent SSH nie odpowiedział (przekroczono czas oczekiwania na potwierdzenie)")]
@@ -97,6 +108,58 @@ fn auth_failed_text(user: &str, offered: &str, tried: &str, dropped: bool) -> St
             "uwierzytelnianie nie powiodło się (użytkownik {user}; serwer przyjmuje: {offered}; próbowano: {tried})"
         )
     }
+}
+
+fn no_common_text(
+    target: &str,
+    what: &str,
+    theirs: &str,
+    legacy: bool,
+    legacy_helps: bool,
+) -> String {
+    if legacy_helps {
+        format!(
+            "serwer {target} oferuje tylko starsze algorytmy ({what}: {theirs}). Włącz opcję \"Starsze algorytmy SSH\" w ustawieniach tego hosta i połącz ponownie"
+        )
+    } else if legacy {
+        format!(
+            "brak wspólnego algorytmu z {target} także wśród starszych ({what}; serwer oferuje: {theirs})"
+        )
+    } else {
+        format!("brak wspólnego algorytmu z {target} ({what}; serwer oferuje: {theirs})")
+    }
+}
+
+/// Zamienia błąd `russh` o braku wspólnego algorytmu na komunikat z podpowiedzią. Podpowiedź
+/// o starszych algorytmach pojawia się tylko wtedy, gdy przystanek ich nie ma, a zawierają one
+/// algorytm z listy serwera (dla kluczy hosta i kompresji obie listy są takie same).
+fn no_common(
+    target: String,
+    legacy: bool,
+    kind: &russh::AlgorithmKind,
+    theirs: &[String],
+) -> Error {
+    let ours = legacy_preferred();
+    let (what, in_legacy) = match kind {
+        russh::AlgorithmKind::Kex => ("wymiana kluczy", any_common(&ours.kex, theirs)),
+        russh::AlgorithmKind::Cipher => ("szyfr", any_common(&ours.cipher, theirs)),
+        russh::AlgorithmKind::Mac => ("kod uwierzytelniający MAC", any_common(&ours.mac, theirs)),
+        russh::AlgorithmKind::Key => ("klucz hosta", false),
+        russh::AlgorithmKind::Compression => ("kompresja", false),
+    };
+    Error::NoCommonAlgorithm {
+        target,
+        what,
+        theirs: theirs.join(", "),
+        legacy,
+        legacy_helps: !legacy && in_legacy,
+    }
+}
+
+/// Czy którakolwiek nazwa z `ours` jest na liście serwera.
+fn any_common<N: AsRef<str>>(ours: &[N], theirs: &[String]) -> bool {
+    ours.iter()
+        .any(|o| theirs.iter().any(|t| t.as_str() == o.as_ref()))
 }
 
 impl Error {
@@ -421,18 +484,71 @@ fn legacy_preferred() -> russh::Preferred {
     }
 }
 
-fn config(legacy: bool, keepalive: Option<Duration>) -> Arc<client::Config> {
+/// Czy wymiana kluczy uzgadnia grupę DH z serwerem (group-exchange, RFC 4419).
+fn is_gex(kex: &russh::kex::Name) -> bool {
+    *kex == russh::kex::DH_GEX_SHA256 || *kex == russh::kex::DH_GEX_SHA1
+}
+
+/// Algorytmy przystanku. `gex: false` usuwa group-exchange z wymiany kluczy: to druga próba dla
+/// serwera, z którym ta wymiana zawiodła (patrz `Session::connect_with_timeout`).
+fn preferred(legacy: bool, gex: bool) -> russh::Preferred {
+    let mut preferred = if legacy {
+        legacy_preferred()
+    } else {
+        modern_preferred()
+    };
+    if !gex {
+        let kex: Vec<russh::kex::Name> = preferred
+            .kex
+            .iter()
+            .copied()
+            .filter(|k| !is_gex(k))
+            .collect();
+        preferred.kex = kex.into();
+    }
+    preferred
+}
+
+/// Zakres grupy DH w group-exchange dla starszych algorytmów: od 2048 bitów (najmniej, ile
+/// dopuszczają `russh` i OpenSSH) zamiast domyślnych 3072, z preferowanym rozmiarem 3072 zamiast
+/// 8192. Stare urządzenia mają w tej wymianie najwyżej grupy 2048-bitowe, a 8192 bity liczyłyby
+/// na nich kilkadziesiąt sekund.
+fn legacy_gex() -> client::GexParams {
+    client::GexParams::new(2048, 3072, 8192).unwrap_or_default()
+}
+
+fn config(legacy: bool, gex: bool, keepalive: Option<Duration>) -> Arc<client::Config> {
     Arc::new(client::Config {
         nodelay: true,
         keepalive_interval: keepalive,
         keepalive_max: 3,
-        preferred: if legacy {
-            legacy_preferred()
+        preferred: preferred(legacy, gex),
+        gex: if legacy {
+            legacy_gex()
         } else {
-            modern_preferred()
+            client::GexParams::default()
         },
         ..Default::default()
     })
+}
+
+/// Serwery ("host:port"), z którymi group-exchange zawiodło w tym uruchomieniu programu. Kolejne
+/// połączenia pomijają tę wymianę od razu, bez straconej pierwszej próby (także ponowienie po
+/// pytaniu o hasło).
+static GEX_FAILED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn gex_failed(target: &str) -> bool {
+    GEX_FAILED
+        .lock()
+        .map(|set| set.contains(target))
+        .unwrap_or(false)
+}
+
+fn remember_gex_failed(target: &str) {
+    if let Ok(mut set) = GEX_FAILED.lock() {
+        set.insert(target.to_owned());
+    }
 }
 
 type DynAgent = AgentClient<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin>>;
@@ -454,6 +570,18 @@ async fn agent(socket: Option<&std::path::Path>) -> Result<DynAgent> {
         },
     };
     a.map_err(|e| Error::AgentUnavailable(e.to_string()))
+}
+
+/// Opis błędu odczytu z agenta. Połączenie zamknięte bez odpowiedzi (z biblioteki jako samo
+/// "early eof") dostaje czytelny opis: w Windows tak kończy się próba, gdy nie działa usługa
+/// agenta OpenSSH, a zapasowe połączenie z Pageantem nie ma z kim rozmawiać.
+fn agent_error_text(e: &russh::keys::Error) -> String {
+    match e {
+        russh::keys::Error::IO(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
+            "agent nie odpowiedział i zamknął połączenie (w Windows zwykle znaczy to, że nie działa ani usługa agenta OpenSSH, ani Pageant)".into()
+        }
+        other => other.to_string(),
+    }
 }
 
 /// Najdłuższe czekanie na odpowiedź agenta, która może wymagać działania użytkownika: odblokowania
@@ -574,7 +702,7 @@ async fn try_agent<H: client::Handler>(
     let ids = agent_reply(asking, agent.request_identities())
         .await
         .ok_or(Error::AgentTimeout)?
-        .map_err(|e| Error::AgentUnavailable(e.to_string()))?;
+        .map_err(|e| Error::AgentUnavailable(agent_error_text(&e)))?;
     let (mut keys, mut certs) = (Vec::new(), Vec::new());
     for id in ids {
         match id {
@@ -830,6 +958,78 @@ pub struct Session {
     limit: Duration,
     /// Adres celu ("host:port") do komunikatów.
     target: String,
+    /// Uwagi z łączenia do dziennika (np. pominięta wymiana kluczy), bez sekretów.
+    notes: Vec<String>,
+}
+
+/// Wynik jednej próby zestawienia połączenia z przystankiem (przed uwierzytelnianiem).
+enum Dialed {
+    Connected(Handle<Client>),
+    /// `russh` przerwał wymianę kluczy ogólnym błędem `KexInit`. Najczęstsza przyczyna przy starych
+    /// urządzeniach: w group-exchange serwer podał grupę DH mniejszą niż dopuszczalna.
+    KexFailed,
+}
+
+/// Zestawia połączenie z jednym przystankiem: bezpośrednio albo kanałem `direct-tcpip` przez
+/// poprzedni przystanek. `gex: false` pomija group-exchange w wymianie kluczy.
+async fn dial(
+    prev: Option<&Handle<Client>>,
+    hop: &Hop,
+    verifier: &HostKeyVerifier,
+    asking: &Arc<AtomicBool>,
+    limit: Duration,
+    gex: bool,
+) -> Result<Dialed> {
+    let (rej_tx, rej_rx) = oneshot::channel();
+    let handler = Client {
+        host: hop.host.clone(),
+        port: hop.port,
+        verifier: verifier.clone(),
+        rejected: Some(rej_tx),
+        asking: asking.clone(),
+    };
+    let target = format!("{}:{}", hop.host, hop.port);
+    let cfg = config(hop.legacy, gex, hop.keepalive);
+    let connecting = async {
+        match prev {
+            None => {
+                Ok::<_, Error>(client::connect(cfg, (hop.host.as_str(), hop.port), handler).await)
+            }
+            Some(prev) => {
+                let ch = prev
+                    .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
+                    .await
+                    .map_err(|_| Error::Connect(target.clone()))?;
+                Ok(client::connect_stream(cfg, ch.into_stream(), handler).await)
+            }
+        }
+    };
+    let connected = within(connecting, limit, asking)
+        .await
+        .ok_or_else(|| Error::Timeout(target.clone()))??;
+    let e = match connected {
+        Ok(handle) => return Ok(Dialed::Connected(handle)),
+        Err(e) => e,
+    };
+    if rej_rx.await.is_ok() {
+        return Err(Error::HostKeyRejected(target));
+    }
+    match e {
+        russh::Error::KexInit => Ok(Dialed::KexFailed),
+        russh::Error::IO(_) => Err(Error::Connect(target)),
+        russh::Error::NoCommonAlgo { kind, theirs, .. } => {
+            Err(no_common(target, hop.legacy, &kind, &theirs))
+        }
+        other => Err(other.into()),
+    }
+}
+
+/// Błąd wymiany kluczy, której nie uratowało pominięcie group-exchange.
+fn kex_failed(target: &str) -> Error {
+    Error::Protocol(format!(
+        "wymiana kluczy z {target} nie powiodła się ({})",
+        russh::Error::KexInit
+    ))
 }
 
 /// Polecenie dla pisarza powłoki. Dane i zmiana rozmiaru idą jedną kolejką, więc rozmiar nie
@@ -1030,59 +1230,45 @@ impl Session {
     ) -> Result<Self> {
         let mut handles: Vec<Handle<Client>> = Vec::new();
         let mut auth_used = Vec::new();
+        let mut notes = Vec::new();
         for (i, hop) in hops.iter().enumerate() {
-            let (rej_tx, rej_rx) = oneshot::channel();
             let asking = Arc::new(AtomicBool::new(false));
-            let handler = Client {
-                host: hop.host.clone(),
-                port: hop.port,
-                verifier: verifier.clone(),
-                rejected: Some(rej_tx),
-                asking: asking.clone(),
-            };
             let target = format!("{}:{}", hop.host, hop.port);
-            let connecting = async {
-                match handles.last() {
-                    None => Ok::<_, Error>(
-                        client::connect(
-                            config(hop.legacy, hop.keepalive),
-                            (hop.host.as_str(), hop.port),
-                            handler,
-                        )
-                        .await,
-                    ),
-                    Some(prev) => {
-                        let ch = prev
-                            .channel_open_direct_tcpip(
-                                hop.host.clone(),
-                                hop.port as u32,
-                                "127.0.0.1",
-                                0,
-                            )
-                            .await
-                            .map_err(|_| Error::Connect(target.clone()))?;
-                        Ok(client::connect_stream(
-                            config(hop.legacy, hop.keepalive),
-                            ch.into_stream(),
-                            handler,
-                        )
-                        .await)
+            // Group-exchange zawodzi na starych urządzeniach, które podają w niej grupę DH mniejszą
+            // niż dopuszczalna (`russh` zgłasza wtedy samo "Key exchange init failed"), a program
+            // woli tę wymianę od stałych grup SHA-1. Po takim błędzie łączymy więc drugi raz bez
+            // niej: lista zostaje w tej samej kolejności, tylko bez group-exchange, czyli serwer
+            // dostaje najlepszą stałą grupę, którą zna. Błąd powstaje przed sprawdzeniem klucza
+            // hosta, więc pytanie o zaufanie nie pojawia się dwa razy.
+            let skip_gex = gex_failed(&target);
+            let mut handle = match dial(handles.last(), hop, &verifier, &asking, limit, !skip_gex)
+                .await?
+            {
+                Dialed::Connected(handle) => {
+                    if skip_gex {
+                        notes.push(format!(
+                            "{target}: pominięto wymianę kluczy group-exchange (zawiodła przy poprzednim połączeniu)"
+                        ));
                     }
+                    handle
                 }
-            };
-            let connected = within(connecting, limit, &asking)
-                .await
-                .ok_or_else(|| Error::Timeout(target.clone()))??;
-            let mut handle = match connected {
-                Ok(h) => h,
-                Err(e) => {
-                    return Err(if rej_rx.await.is_ok() {
-                        Error::HostKeyRejected(target)
-                    } else if matches!(e, russh::Error::IO(_)) {
-                        Error::Connect(target)
-                    } else {
-                        e.into()
-                    });
+                Dialed::KexFailed if skip_gex => return Err(kex_failed(&target)),
+                Dialed::KexFailed => {
+                    match dial(handles.last(), hop, &verifier, &asking, limit, false).await {
+                        Ok(Dialed::Connected(handle)) => {
+                            remember_gex_failed(&target);
+                            notes.push(format!(
+                                "{target}: wymiana kluczy group-exchange nie powiodła się (serwer podał zbyt małą grupę DH albo ją przerwał), połączono ze stałą grupą DH"
+                            ));
+                            handle
+                        }
+                        // Bez group-exchange nie ma już wspólnej wymiany kluczy albo zawodzi także
+                        // stała grupa: właściwą przyczyną jest pierwszy błąd.
+                        Ok(Dialed::KexFailed) | Err(Error::NoCommonAlgorithm { .. }) => {
+                            return Err(kex_failed(&target));
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
             };
             let used = within(authenticate(&mut handle, hop, &asking), limit, &asking)
@@ -1111,7 +1297,13 @@ impl Session {
             auth_used,
             limit,
             target,
+            notes,
         })
+    }
+
+    /// Uwagi z łączenia przeznaczone do dziennika, np. pominięta wymiana kluczy group-exchange.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
     }
 
     /// Metoda uwierzytelniania, która zadziałała: po jednym wpisie na przystanek, w kolejności
@@ -1293,10 +1485,118 @@ mod tests {
 
     #[test]
     fn keepalive_goes_into_config() {
-        assert_eq!(config(false, None).keepalive_interval, None);
+        assert_eq!(config(false, true, None).keepalive_interval, None);
         let five = Duration::from_secs(5);
-        assert_eq!(config(false, Some(five)).keepalive_interval, Some(five));
-        assert_eq!(config(true, Some(five)).keepalive_max, 3);
+        assert_eq!(
+            config(false, true, Some(five)).keepalive_interval,
+            Some(five)
+        );
+        assert_eq!(config(true, true, Some(five)).keepalive_max, 3);
+    }
+
+    #[test]
+    fn group_exchange_can_be_left_out() {
+        let names = |p: &russh::Preferred| -> Vec<String> {
+            p.kex.iter().map(|k| k.as_ref().to_owned()).collect()
+        };
+        for legacy in [false, true] {
+            let with = names(&preferred(legacy, true));
+            let without = names(&preferred(legacy, false));
+            assert!(with.iter().any(|k| k.contains("group-exchange")));
+            assert!(!without.iter().any(|k| k.contains("group-exchange")));
+            // Reszta listy zostaje w tej samej kolejności.
+            let kept: Vec<String> = with
+                .into_iter()
+                .filter(|k| !k.contains("group-exchange"))
+                .collect();
+            assert_eq!(kept, without);
+        }
+        // Stałe grupy SHA-1 zostają dla serwerów, które poza group-exchange znają tylko je.
+        let legacy = names(&preferred(true, false));
+        assert!(legacy.contains(&"diffie-hellman-group14-sha1".to_owned()));
+        assert!(legacy.contains(&"diffie-hellman-group1-sha1".to_owned()));
+    }
+
+    #[test]
+    fn legacy_accepts_smaller_group_exchange_groups() {
+        let modern = config(false, true, None);
+        assert_eq!(modern.gex.min_group_size(), 3072);
+        let legacy = config(true, true, None);
+        assert_eq!(legacy.gex.min_group_size(), 2048);
+        assert_eq!(legacy.gex.preferred_group_size(), 3072);
+        assert_eq!(legacy.gex.max_group_size(), 8192);
+    }
+
+    #[test]
+    fn no_common_algorithm_suggests_legacy_only_when_it_helps() {
+        let list =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+        // Lista z dziennika: urządzenie zna tylko wymiany SHA-1.
+        let old = list(&[
+            "diffie-hellman-group-exchange-sha1",
+            "diffie-hellman-group1-sha1",
+        ]);
+        let kex = russh::AlgorithmKind::Kex;
+        let e = no_common("10.0.0.1:22".into(), false, &kex, &old);
+        assert!(
+            matches!(
+                &e,
+                Error::NoCommonAlgorithm {
+                    legacy_helps: true,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        let text = e.to_string();
+        assert!(text.contains("Starsze algorytmy SSH"), "{text}");
+        assert!(text.contains("diffie-hellman-group1-sha1"), "{text}");
+        assert!(!e.password_may_help());
+
+        // Starsze algorytmy już włączone albo serwer zna tylko coś, czego program nie ma wcale.
+        let e = no_common("10.0.0.1:22".into(), true, &kex, &old);
+        assert!(!e.to_string().contains("Włącz"), "{e}");
+        let unknown = list(&["sntrup761x25519-sha512"]);
+        let e = no_common("10.0.0.1:22".into(), false, &kex, &unknown);
+        assert!(
+            matches!(
+                &e,
+                Error::NoCommonAlgorithm {
+                    legacy_helps: false,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+
+        // Szyfry i MAC też mają starsze odpowiedniki, klucze hosta nie.
+        let cbc = list(&["aes128-cbc", "3des-cbc"]);
+        let e = no_common("h:22".into(), false, &russh::AlgorithmKind::Cipher, &cbc);
+        assert!(e.to_string().contains("Starsze algorytmy SSH"), "{e}");
+        let dss = list(&["ssh-dss"]);
+        let e = no_common("h:22".into(), false, &russh::AlgorithmKind::Key, &dss);
+        assert!(!e.to_string().contains("Włącz"), "{e}");
+    }
+
+    #[test]
+    fn closed_agent_connection_is_described() {
+        let eof = russh::keys::Error::IO(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "early eof",
+        ));
+        let text = agent_error_text(&eof);
+        assert!(!text.contains("early eof"), "{text}");
+        assert!(text.contains("Pageant"), "{text}");
+        let other = russh::keys::Error::IO(std::io::Error::other("inny błąd"));
+        assert_eq!(agent_error_text(&other), "inny błąd");
+    }
+
+    #[test]
+    fn failed_group_exchange_is_remembered_per_server() {
+        assert!(!gex_failed("gex-test.invalid:22"));
+        remember_gex_failed("gex-test.invalid:22");
+        assert!(gex_failed("gex-test.invalid:22"));
+        assert!(!gex_failed("gex-test.invalid:2222"));
     }
 
     #[test]
