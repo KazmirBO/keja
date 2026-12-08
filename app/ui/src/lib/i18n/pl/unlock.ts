@@ -26,4 +26,11 @@ export const unlock = {
   'unlock.rescue.use': 'Przywróć kopię z {date}',
   'unlock.rescue.done': 'Przywrócono kopię zapasową. Odblokuj ją hasłem głównym, które obowiązywało w chwili jej zapisu.',
   'unlock.rescue.kept': 'Uszkodzony plik zachowano jako: {path}',
+  'unlock.existing.pick': 'Mam już plik z hostami...',
+  'unlock.existing.hint': 'Wskaż plik hosts.mrm przeniesiony z innego komputera: z katalogu danych programu albo z folderu synchronizacji. Otworzy go hasło główne ustawione tam.',
+  'unlock.existing.too_large': 'Wybrany plik jest za duży na plik z hostami (ponad 64 MiB).',
+  'unlock.existing.unreadable': 'Nie można odczytać pliku: {error}',
+  'unlock.existing.done': 'Plik przyjęty. Odblokuj go hasłem głównym ustawionym na tamtym komputerze; jeśli wymagał klucza sprzętowego albo kodu, program o nie zapyta.',
+  'unlock.existing.discard': 'To nie ten plik',
+  'unlock.existing.discarded': 'Plik odłożono jako: {path}',
 };

@@ -1,5 +1,6 @@
 use model::{Document, Id, Protocol, Settings, StoredKey};
 use tauri::State;
+use tauri::ipc::{InvokeBody, Request};
 use vault::{KdfParams, Opened, Vault};
 
 use crate::dto::{DocView, FieldsIo, FolderInput, FolderView, HostInput, HostView};
@@ -112,6 +113,115 @@ pub async fn create_vault(state: State<'_, AppState>, password: String) -> Resul
     drop(inner);
     state.touch_activity();
     Ok(())
+}
+
+/// Pierwsze uruchomienie z plikiem z hostami przeniesionym z innego komputera: treść pliku
+/// wybranego w oknie (surowe bajty; pliki czyta okno, nie backend) zostaje plikiem z hostami tej
+/// instalacji. Działa tylko wtedy, gdy pliku jeszcze nie ma. Plik zostaje zablokowany: hasło
+/// główne, klucz sprzętowy i kod sprawdza dopiero zwykłe odblokowanie.
+#[tauri::command]
+pub async fn adopt_vault(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("Oczekiwano surowych danych.".into());
+    };
+    adopt_in(&state, data.clone()).await
+}
+
+/// Komunikat dla treści, której nie da się przyjąć jako pliku z hostami.
+fn adopt_err(e: vault::Error, data: &[u8]) -> String {
+    match e {
+        vault::Error::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
+            "Plik z hostami już istnieje; nie został zastąpiony.".into()
+        }
+        vault::Error::Io(io) if io.kind() == std::io::ErrorKind::InvalidData => {
+            "Wybrany plik jest za duży na plik z hostami (ponad 64 MiB).".into()
+        }
+        vault::Error::BadMagic if vault::looks_like_export(data) => {
+            "To jest plik eksportu hostów, a nie plik z hostami. Utwórz nowy plik, a eksport wczytaj w Ustawieniach.".into()
+        }
+        vault::Error::BadMagic => "Wybrany plik nie jest plikiem z hostami tego programu.".into(),
+        vault::Error::Truncated | vault::Error::BadKeys | vault::Error::BadKdfParams => {
+            "Wybrany plik z hostami jest uszkodzony albo obcięty.".into()
+        }
+        vault::Error::UnsupportedVersion(_) | vault::Error::UnsupportedFeatures => {
+            "Wybrany plik zapisała nowsza wersja programu. Zaktualizuj program i wskaż plik ponownie.".into()
+        }
+        other => format!("Nie udało się zapisać pliku z hostami: {other}."),
+    }
+}
+
+/// Wspólna część `adopt_vault` i testów.
+pub(crate) async fn adopt_in(state: &AppState, data: Vec<u8>) -> Result<(), String> {
+    // Blokada dokumentu wyklucza równoczesne odblokowanie i przywrócenie kopii.
+    let guard = state.inner.lock().await;
+    if guard.is_some() {
+        return Err("Plik z hostami jest odblokowany; nie został zastąpiony.".into());
+    }
+    let path = state.path.clone();
+    let size = data.len();
+    let hash = tokio::task::spawn_blocking(move || {
+        vault::adopt_bytes(&path, &data)
+            .map(|()| sync::hash_bytes(&data))
+            .map_err(|e| adopt_err(e, &data))
+    })
+    .await
+    .map_err(err)??;
+    // Odłożone kroki odblokowania dotyczyłyby innej treści pliku.
+    crate::hwkey::clear(state);
+    crate::mfa::clear(state);
+    // Licznik blokad czytany pod blokadą dokumentu, jak w `lock_document`.
+    let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
+    *state.adopted.lock().expect("adopted") = Some((hash, locks));
+    drop(guard);
+    // Bez nazwy i ścieżki wybranego pliku: okno ich nie przekazuje, a dziennik ich nie potrzebuje.
+    state.log(format!(
+        "przyjęto istniejący plik z hostami ({size} B); czeka na odblokowanie"
+    ));
+    Ok(())
+}
+
+/// Wycofuje `adopt_vault`, gdy przyjętego pliku nie da się odblokować (zły plik albo nieznane
+/// hasło): plik dostaje nazwę `<plik>.odrzucony-<czas>` (zwracaną przez komendę) i program wraca
+/// do pierwszego uruchomienia. Działa tylko dla pliku przyjętego w tym uruchomieniu programu,
+/// który od tamtej chwili nie był odblokowany ani zmieniony; żadnego innego pliku nie rusza.
+#[tauri::command]
+pub async fn discard_adopted(state: State<'_, AppState>) -> Result<String, String> {
+    discard_in(&state).await
+}
+
+/// Wspólna część `discard_adopted` i testów.
+pub(crate) async fn discard_in(state: &AppState) -> Result<String, String> {
+    const GONE: &str =
+        "Ten plik z hostami nie jest już świeżo przyjętym plikiem, więc zostaje na miejscu.";
+    let guard = state.inner.lock().await;
+    if guard.is_some() {
+        return Err(GONE.into());
+    }
+    let adopted = state.adopted.lock().expect("adopted").clone();
+    let Some((hash, at)) = adopted else {
+        return Err(GONE.into());
+    };
+    // Blokada pliku po przyjęciu oznacza, że plik mógł już być odblokowany i używany.
+    if at != state.locks.load(std::sync::atomic::Ordering::SeqCst) {
+        *state.adopted.lock().expect("adopted") = None;
+        return Err(GONE.into());
+    }
+    let path = state.path.clone();
+    let aside = tokio::task::spawn_blocking(move || {
+        let same = matches!(sync::file_hash(&path), Ok(Some(current)) if current == hash);
+        if !same {
+            return Err(GONE.to_string());
+        }
+        vault::set_aside(&path).map_err(err)
+    })
+    .await
+    .map_err(err)??;
+    *state.adopted.lock().expect("adopted") = None;
+    crate::hwkey::clear(state);
+    crate::mfa::clear(state);
+    drop(guard);
+    state.log("odłożono przyjęty plik z hostami pod nazwę z końcówką .odrzucony");
+    Ok(aside.display().to_string())
 }
 
 /// Pierwszy krok odblokowania: hasło główne. Plik z kluczem sprzętowym zostaje zaszyfrowany
@@ -773,6 +883,71 @@ mod tests {
             .await
             .unwrap();
         assert!(state.inner.lock().await.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn adopt_takes_a_valid_file_only_when_none_exists() {
+        use vault::{KdfParams, Vault};
+        let dir = std::env::temp_dir().join(format!("mrm-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Plik z "innego komputera"; hasło powstaje w trakcie testu, nie jest stałą w kodzie.
+        let source = dir.join("zrodlo.mrm");
+        let secret = format!("{}-z-innego-komputera", std::process::id());
+        drop(
+            Vault::create(
+                &source,
+                &secret,
+                KdfParams::FAST_FOR_TESTS,
+                &Document::default(),
+            )
+            .unwrap(),
+        );
+        let data = std::fs::read(&source).unwrap();
+        let path = dir.join("hosts.mrm");
+        let state = AppState::new(path.clone());
+        // Treść, która nie jest plikiem z hostami, nie trafia na dysk.
+        let e = adopt_in(&state, b"cos innego".to_vec()).await.unwrap_err();
+        assert!(e.contains("nie jest plikiem z hostami"), "{e}");
+        let e = adopt_in(&state, b"MRMX".to_vec()).await.unwrap_err();
+        assert!(e.contains("plik eksportu"), "{e}");
+        // Obcięcie widać bez hasła tylko w nagłówku; resztę wykryje dopiero odblokowanie.
+        let e = adopt_in(&state, data[..20].to_vec()).await.unwrap_err();
+        assert!(e.contains("uszkodzony"), "{e}");
+        assert!(!path.exists());
+        // Poprawny plik zostaje przyjęty bajt w bajt i czeka zablokowany.
+        adopt_in(&state, data.clone()).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert!(state.inner.lock().await.is_none());
+        // Istniejącego pliku nie zastępuje ani przed odblokowaniem, ani po nim.
+        let e = adopt_in(&state, data.clone()).await.unwrap_err();
+        assert!(e.contains("już istnieje"), "{e}");
+        // Świeżo przyjęty plik da się odłożyć (zły plik albo nieznane hasło) i wskazać ponownie.
+        let aside = discard_in(&state).await.unwrap();
+        assert!(aside.contains(".odrzucony-"), "{aside}");
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&aside).unwrap(), data);
+        assert!(
+            discard_in(&state).await.is_err(),
+            "nie ma już czego odkładać"
+        );
+        adopt_in(&state, data.clone()).await.unwrap();
+        // Po odblokowaniu i blokadzie plik jest zwykłym plikiem z hostami: zostaje na miejscu.
+        unlock_with(&state, secret, None).await.unwrap();
+        assert!(state.inner.lock().await.is_some());
+        let e = adopt_in(&state, data).await.unwrap_err();
+        assert!(e.contains("odblokowany"), "{e}");
+        assert!(discard_in(&state).await.is_err());
+        lock_document(&state).await;
+        assert!(discard_in(&state).await.is_err());
+        assert!(path.exists());
+        assert!(state.adopted.lock().unwrap().is_none());
+        // Dziennik nie zawiera ścieżki pliku.
+        let diag = state.diag.lock().expect("diag");
+        assert!(diag.iter().any(|l| l.contains("przyjęto istniejący plik")));
+        assert!(diag.iter().all(|l| !l.contains("hosts.mrm")));
+        drop(diag);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

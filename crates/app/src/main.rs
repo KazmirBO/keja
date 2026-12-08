@@ -132,6 +132,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::vault_state,
             commands::create_vault,
+            commands::adopt_vault,
+            commands::discard_adopted,
             commands::unlock,
             commands::lock,
             mfa::unlock_totp,

@@ -25,9 +25,68 @@
   let rescue = $state<BackupRescue | null>(null);
   let rescued = $state<string[]>([]);
 
-  onMount(() => {
+  // Pierwsze uruchomienie z plikiem z innego komputera: wybór pliku i wycofanie tego wyboru,
+  // dopóki przyjętego pliku nie odblokowano.
+  const MAX_VAULT_FILE = 64 * 1024 * 1024;
+  let picker = $state<HTMLInputElement>();
+  let adopted = $state(false);
+
+  function loadRescue() {
     api.backupRescue().then((r) => (rescue = r)).catch(() => (rescue = null));
-  });
+  }
+
+  onMount(loadRescue);
+
+  async function pickExisting(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    error = '';
+    if (file.size > MAX_VAULT_FILE) {
+      error = t('unlock.existing.too_large');
+      return;
+    }
+    busy = true;
+    try {
+      let data: Uint8Array;
+      try {
+        // Zaszyfrowane bajty pliku; strukturę sprawdza backend, treść odszyfruje dopiero odblokowanie.
+        data = new Uint8Array(await file.arrayBuffer());
+      } catch (err) {
+        error = t('unlock.existing.unreadable', { error: String(err) });
+        return;
+      }
+      await api.adoptVault(data);
+      adopted = true;
+      rescued = [];
+      password = repeat = '';
+      ui.phase = await api.vaultState();
+      loadRescue();
+    } catch (err) {
+      error = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function discardAdopted() {
+    busy = true;
+    error = '';
+    try {
+      const path = await api.discardAdopted();
+      rescued = [t('unlock.existing.discarded', { path })];
+    } catch (err) {
+      error = String(err);
+    } finally {
+      // Po odmowie backendu też: plik nie jest już świeżo przyjęty, więc przycisk znika.
+      adopted = false;
+      password = '';
+      ui.phase = await api.vaultState().catch(() => ui.phase);
+      loadRescue();
+      busy = false;
+    }
+  }
 
   async function useBackup() {
     if (!rescue) return;
@@ -172,6 +231,12 @@
         {#each rescued as line (line)}<span>{line}</span>{/each}
       </div>
     {/if}
+    {#if step === 'password' && adopted && !creating}
+      <div class="rescue" role="status">
+        <span>{t('unlock.existing.done')}</span>
+        <button type="button" class="btn" disabled={busy} onclick={discardAdopted}>{t('unlock.existing.discard')}</button>
+      </div>
+    {/if}
     {#if step === 'key'}
       {#if keyPin === 'app'}
         <div class="field">
@@ -218,6 +283,16 @@
       <Icon name={creating ? 'plus' : 'unlock'} />
       {busy ? t('common.working') : creating ? t('unlock.create_file') : t('unlock.unlock')}
     </button>
+    {#if creating}
+      <div class="existing-file">
+        <button type="button" class="btn" disabled={busy} onclick={() => picker?.click()}>
+          <Icon name="folder-open" />
+          {t('unlock.existing.pick')}
+        </button>
+        <input bind:this={picker} type="file" hidden onchange={pickExisting} />
+        <span class="muted">{t('unlock.existing.hint')}</span>
+      </div>
+    {/if}
     {/if}
     <div class="lang">
       <label for="unlock-lang" class="muted">{t('common.language')}</label>
@@ -234,6 +309,8 @@
   p { margin: 0 0 20px; font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: center; }
   .back { margin-top: 8px; }
+  /* Druga droga pierwszego uruchomienia: pod przyciskiem tworzenia, oddzielona kreską jak wybór języka. */
+  .existing-file { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
   .lang { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: center; justify-content: flex-end; font-size: 12px; }
   .lang :global(select) { width: auto; }
   /* overflow-wrap: komunikat może zawierać długą ścieżkę pliku bez spacji. */
