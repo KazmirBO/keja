@@ -94,6 +94,21 @@ pub async fn ask_trust(
     // Zapamiętany klucz się nie zgadza (zmiana klucza albo algorytmu): po akceptacji nowy klucz
     // zastępuje wszystkie stare tego hosta, także innych algorytmów.
     let changed = previous.is_some();
+    // Wynik pytania trafia do dziennika: bez tego "klucz hosta został odrzucony" nie mówi, czy
+    // odmówił użytkownik, czy pytanie wygasło albo zostało przerwane. Odcisk klucza zostaje w oknie.
+    let subject = match protocol {
+        Protocol::Ssh => format!("SSH: {}:{}: klucz hosta", info.host, info.port),
+        Protocol::Rdp => format!("RDP {}:{}: certyfikat", info.host, info.port),
+    };
+    state.log(format!(
+        "{subject} {} ({}): pytanie o zaufanie",
+        if changed {
+            "inny niż zapamiętany"
+        } else {
+            "nieznany"
+        },
+        info.algorithm
+    ));
     let id = Uuid::new_v4();
     let (tx, rx) = tokio::sync::oneshot::channel();
     state.trust.lock().expect("trust").insert(id, tx);
@@ -101,6 +116,9 @@ pub async fn ask_trust(
     // jej wtedy nie widział): bez ponownej kontroli pytanie trafiłoby do zablokowanego interfejsu.
     if state.inner.lock().await.is_none() {
         state.trust.lock().expect("trust").remove(&id);
+        state.log(format!(
+            "{subject}: pytanie przerwane (plik z hostami został zablokowany)"
+        ));
         return false;
     }
     let req = TrustRequest {
@@ -114,18 +132,36 @@ pub async fn ask_trust(
     };
     if app.emit("trust-request", req).is_err() {
         state.trust.lock().expect("trust").remove(&id);
+        state.log(format!("{subject}: pytanie nie dotarło do interfejsu"));
         return false;
     }
-    let answer: Option<TrustAnswer> = tokio::select! {
-        a = tokio::time::timeout(Duration::from_secs(120), rx) => a.ok().and_then(Result::ok),
-        () = cancel => None,
+    let asked = tokio::select! {
+        a = tokio::time::timeout(Duration::from_secs(120), rx) => match a {
+            Ok(Ok(answer)) => Asked::Answer(answer),
+            // Nadawca zniknął bez odpowiedzi: pytanie anulowała blokada pliku albo zamknięcie sesji.
+            Ok(Err(_)) => Asked::Interrupted,
+            Err(_) => Asked::Timeout,
+        },
+        () = cancel => Asked::Interrupted,
     };
     if state.trust.lock().expect("trust").remove(&id).is_some() {
         // Nikt nie odpowiedział w czasie: interfejs zamyka okno, a połączenie się kończy.
         let _ = app.emit("trust-expired", id);
     }
-    match answer {
-        Some(a) if a.accept => {
+    state.log(format!(
+        "{subject}: {}",
+        match &asked {
+            Asked::Answer(a) if a.accept && a.remember => "zaufano i zapamiętano",
+            Asked::Answer(a) if a.accept => "zaufano tylko na to połączenie",
+            Asked::Answer(_) => "odrzucono w oknie pytania",
+            Asked::Timeout => "brak odpowiedzi na pytanie w ciągu 120 s",
+            Asked::Interrupted => {
+                "pytanie przerwane (zamknięcie sesji, blokada pliku albo przeładowanie interfejsu)"
+            }
+        }
+    ));
+    match asked {
+        Asked::Answer(a) if a.accept => {
             if a.remember {
                 let key = TrustedKey {
                     protocol,
@@ -152,6 +188,13 @@ pub async fn ask_trust(
         }
         _ => false,
     }
+}
+
+/// Jak skończyło się pytanie o zaufanie.
+enum Asked {
+    Answer(TrustAnswer),
+    Timeout,
+    Interrupted,
 }
 
 /// `None`: klucz jest zaufany. `Some(previous)`: trzeba zapytać; `previous` to zapamiętany odcisk,
@@ -609,6 +652,12 @@ pub async fn connect_ssh(
             // dostaje pytania, bo hasło i tak nie zostałoby wysłane.
             let needs_password =
                 !asked_password && !target_has_saved_password && e.password_may_help();
+            if needs_password {
+                // Poprzedni wpis wygląda jak awaria, a to zwykła kolej rzeczy przy logowaniu hasłem.
+                state.log(format!(
+                    "SSH: {host_name}: nie ma metody logowania bez hasła, program pyta o hasło i połączy ponownie"
+                ));
+            }
             // Pominięty plik klucza bywa właściwą przyczyną niepowodzenia, więc komunikat go wymienia.
             let reason = if skipped.is_empty() {
                 e.to_string()
@@ -635,6 +684,9 @@ pub async fn connect_ssh(
         }
     };
     state.log(format!("SSH: połączono z {host_name}"));
+    for note in session.notes() {
+        state.log(format!("SSH: {host_name}: {note}"));
+    }
     for (i, used) in session.auth_used().iter().enumerate() {
         let hop = hop_addrs.get(i).map(String::as_str).unwrap_or("?");
         let how = match used {

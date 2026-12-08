@@ -2,6 +2,23 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.3-rc2 - 2026-12-08
+
+Wydanie wstępne, drugi kandydat do wersji 0.1.3: pakiety są niepodpisane. Poprawki SSH dla starszych urządzeń sieciowych; sprawdzone testami (w tym z serwerem testowym, który podaje grupę DH 1024 bity), ale jeszcze nie z urządzeniami, na których występował błąd. Poprawki RDP z rc1 bez zmian.
+
+### Poprawki
+
+- SSH: połączenie z częścią starszych przełączników kończyło się błędem "Key exchange init failed" mimo włączonej opcji "Starsze algorytmy SSH". Przyczyna: przy wymianie kluczy group-exchange urządzenie podaje grupę DH mniejszą, niż przyjmuje biblioteka russh (dotąd co najmniej 3072 bity), a lista starszych algorytmów stawia group-exchange przed stałymi grupami. Teraz przy starszych algorytmach program przyjmuje grupy od 2048 bitów, a gdy wymiana kluczy mimo to się nie uda, łączy się ponownie bez group-exchange (ze stałą grupą DH) i zapamiętuje to dla tego serwera do zamknięcia programu. Dziennik diagnostyczny odnotowuje takie połączenie.
+- SSH: gdy serwer oferuje tylko starsze algorytmy, a host nie ma włączonej opcji "Starsze algorytmy SSH", błąd podaje teraz, czego brakuje i co oferuje serwer, oraz podpowiada włączenie tej opcji (zamiast samego "No common Kex algorithm").
+- SSH na Windows: komunikat "agent SSH jest niedostępny: early eof" mówi teraz wprost, że agent zamknął połączenie, co zwykle znaczy, że nie działa ani usługa agenta OpenSSH, ani Pageant. Dziennik odnotowuje też, że program w takiej sytuacji pyta o hasło i łączy ponownie.
+- Dziennik diagnostyczny: pytanie o zaufanie do klucza hosta albo certyfikatu RDP zostawia wpis o pytaniu i o jego wyniku (zaufano, odrzucono w oknie, brak odpowiedzi w ciągu 120 s, przerwano), więc po wpisie "klucz hosta ... został odrzucony" widać, skąd wzięła się odmowa.
+
+### Pakiety
+
+- `keja_0.1.3-rc2_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.3-rc2_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.3-rc1 - 2026-12-07
 
 Wydanie wstępne, pierwszy kandydat do wersji 0.1.3: pakiety są niepodpisane. Dwie poprawki RDP; obie sprawdzone testami, ale jeszcze nie z serwerem, na którym występował błąd.
