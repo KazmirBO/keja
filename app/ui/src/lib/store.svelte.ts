@@ -170,6 +170,8 @@ export interface TerminalActions {
   pickUpload: () => void;
   /** Otwiera albo zamyka panel plików na serwerze. */
   toggleFiles: () => void;
+  /** Otwiera albo zamyka pasek szukania w terminalu. */
+  find: () => void;
 }
 
 const terminalActions = new Map<string, TerminalActions>();

@@ -171,6 +171,7 @@
       }
       case 'move_tab_left': if (ui.activeTab) moveTab(ui.activeTab, -1); break;
       case 'toggle_files': if (ui.activeTab) terminalAction(ui.activeTab)?.toggleFiles(); break;
+      case 'find_terminal': if (ui.activeTab) terminalAction(ui.activeTab)?.find(); break;
       case 'move_tab_right': if (ui.activeTab) moveTab(ui.activeTab, 1); break;
       case 'split_right': splitAction('row'); break;
       case 'split_down': splitAction('column'); break;
@@ -494,6 +495,7 @@
     {#if tab.protocol === 'ssh'}
       <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.pickUpload()}><Icon name="upload" /> {t('shell.upload.menu')}</button>
       <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.toggleFiles()}><Icon name="folder" /> {t('shell.files.title')}</button>
+      <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.find()}><Icon name="search" /> {t('shell.term.search')}</button>
     {/if}
     <hr />
     <!-- Podział: karta trafia do nowego panelu obok panelu z fokusem. -->

@@ -3,6 +3,8 @@
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import { WebglAddon } from '@xterm/addon-webgl';
+  import { SearchAddon } from '@xterm/addon-search';
+  import { WebLinksAddon } from '@xterm/addon-web-links';
   import { api, connectSsh, sshWrite, type Id } from './api';
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
@@ -14,7 +16,7 @@
   import DownloadFiles from './DownloadFiles.svelte';
   import { droppedFiles, hasFiles } from './upload';
   import { decodeOsc7 } from './remoteTree';
-  import { sanitizePaste } from './paste';
+  import { hasControl, sanitizePaste } from './paste';
   import { releaseFocusInside } from './focus';
   import { t } from './i18n/index.svelte';
 
@@ -43,6 +45,17 @@
    * w `width` i `right` liczy się od tej samej szerokości `.wrap`. */
   const FILES_W = 'min(300px, calc(100% - 8px))';
   const hostName = $derived(hostById(hostId)?.name ?? '');
+  /** Szukanie w buforze terminala (dodatek xterm). Trafienie pokazuje zaznaczenie, bez dekoracji:
+   * te wymagają eksperymentalnego API xterm. */
+  let search: SearchAddon | undefined;
+  let searchOpen = $state(false);
+  let searchText = $state('');
+  let searchCase = $state(false);
+  /** Ostatnie szukanie niczego nie znalazło. */
+  let searchMiss = $state(false);
+  let searchInput = $state<HTMLInputElement>();
+  /** Adres odnośnika pod kursorem (pasek podpowiedzi na dole terminala). */
+  let linkHint = $state<string | null>(null);
   let stopOpts = () => {};
   // Opcje zależne od ustawień, hosta i katalogów; zmiana działa też w otwartych kartach.
   const opts = $derived(terminalOptions(ui.doc?.settings, hostById(hostId), ui.doc?.folders ?? []));
@@ -127,16 +140,82 @@
     if (!filesOpen && active && !modalOpen()) queueMicrotask(() => term?.focus());
   }
 
-  // Rozłączona sesja nie ma czego pokazywać w panelu plików.
+  // Rozłączona sesja nie ma czego pokazywać w panelu plików, a jej terminal zasłania nakładka stanu.
   $effect(() => {
-    if (status !== 'connected') filesOpen = false;
+    if (status !== 'connected') {
+      filesOpen = false;
+      searchOpen = false;
+      linkHint = null;
+    }
   });
+
+  /** Szuka od bieżącego trafienia: wstecz (starsze wiersze) albo w przód. */
+  function findStep(back: boolean) {
+    if (!search || !searchText) {
+      searchMiss = false;
+      return;
+    }
+    const o = { caseSensitive: searchCase };
+    searchMiss = !(back ? search.findPrevious(searchText, o) : search.findNext(searchText, o));
+  }
+
+  // Nowy tekst albo zmiana wielkości liter: szukanie zaczyna się od końca bufora, więc pierwsze
+  // trafienie to najnowsze wystąpienie.
+  function findFresh() {
+    term?.clearSelection();
+    findStep(true);
+  }
+
+  function openSearch() {
+    if (status !== 'connected') {
+      notify(t('shell.upload.not_connected'), true);
+      return;
+    }
+    // Zaznaczony fragment jednego wiersza staje się szukanym tekstem.
+    const sel = term?.getSelection() ?? '';
+    if (sel && sel.length <= 200 && !hasControl(sel)) searchText = sel;
+    searchOpen = true;
+    queueMicrotask(() => {
+      searchInput?.focus();
+      searchInput?.select();
+    });
+  }
+
+  function closeSearch() {
+    searchOpen = false;
+    searchMiss = false;
+    if (active && !modalOpen()) queueMicrotask(() => term?.focus());
+  }
+
+  function searchKey(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      findStep(!e.shiftKey);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSearch();
+    }
+  }
+
+  // Odnośnik w terminalu pochodzi z serwera, więc program go nie otwiera (żadne polecenie systemowe
+  // nie dostaje adresu z sieci): Ctrl+klik kopiuje adres, a pasek podpowiedzi pokazuje go w całości,
+  // także wtedy, gdy odnośnik OSC 8 ma inny tekst niż adres.
+  function copyLink(e: MouseEvent, uri: string) {
+    if (!e.ctrlKey && !e.metaKey) return;
+    if (hasControl(uri)) {
+      notify(t('shell.term.link_control'), true);
+      return;
+    }
+    navigator.clipboard?.writeText(uri).then(() => notify(t('shell.term.link_copied')), () => {});
+  }
 
   onMount(() => {
     let disposed = false;
     const unregisterActions = registerTerminalActions(tabId, {
       pickUpload: () => uploader?.pick(),
       toggleFiles,
+      find: () => (searchOpen ? closeSearch() : openSearch()),
     });
     const css = getComputedStyle(document.documentElement);
     // Schemat: własny dla hosta, odziedziczony z katalogu albo domyślny z ustawień.
@@ -150,9 +229,19 @@
       scrollback: o.scrollback,
       rightClickSelectsWord: !o.pasteRightClick,
       theme: terminalTheme(o.scheme, css),
+      // Odnośniki OSC 8 (tekst inny niż adres). Bez własnej obsługi xterm pyta `confirm` i otwiera okno.
+      linkHandler: {
+        activate: copyLink,
+        hover: (_e, uri) => (linkHint = uri),
+        leave: () => (linkHint = null),
+      },
     });
     fit = new FitAddon();
     term.loadAddon(fit);
+    search = new SearchAddon();
+    term.loadAddon(search);
+    // Adresy http i https w zwykłym tekście.
+    term.loadAddon(new WebLinksAddon(copyLink, { hover: (_e, uri) => (linkHint = uri), leave: () => (linkHint = null) }));
     term.open(el);
     fit.fit();
 
@@ -320,10 +409,33 @@
       onclose={toggleFiles} onupload={(f, dir) => uploader?.start(f, dir)} onpick={(dir) => uploader?.pick(dir)}
       ondownload={(path) => downloader?.start(path)}
     />
-  {:else if status === 'connected'}
-    <button class="files-btn icon-btn" type="button" aria-label={t('shell.files.open')} title={t('shell.files.open')} onclick={toggleFiles}>
+  {:else if status === 'connected' && !searchOpen}
+    <button class="files-btn corner-btn icon-btn" type="button" aria-label={t('shell.files.open')} title={t('shell.files.open')} onclick={toggleFiles}>
       <Icon name="folder" size={14} />
     </button>
+  {/if}
+  {#if searchOpen}
+    <div class="findbar" role="search" style:right={filesOpen ? 'calc(var(--files-w) + 18px)' : '18px'}>
+      <input
+        type="text" bind:this={searchInput} bind:value={searchText} class:invalid={searchMiss}
+        placeholder={t('shell.term.search_placeholder')} aria-label={t('shell.term.search')}
+        spellcheck="false" autocomplete="off" oninput={findFresh} onkeydown={searchKey}
+      />
+      {#if searchMiss}<span class="miss" role="status">{t('shell.term.search_none')}</span>{/if}
+      <button class="icon-btn" type="button" aria-label={t('shell.term.search_prev')} title={t('shell.term.search_prev')} onclick={() => findStep(true)}><Icon name="chevron-left" size={14} /></button>
+      <button class="icon-btn" type="button" aria-label={t('shell.term.search_next')} title={t('shell.term.search_next')} onclick={() => findStep(false)}><Icon name="chevron-right" size={14} /></button>
+      <button class="icon-btn case" type="button" aria-pressed={searchCase} aria-label={t('shell.term.search_case')} title={t('shell.term.search_case')} onclick={() => { searchCase = !searchCase; findFresh(); }}>Aa</button>
+      <button class="icon-btn" type="button" aria-label={t('shell.term.search_close')} title={t('shell.term.search_close')} onclick={closeSearch}><Icon name="close" size={14} /></button>
+    </div>
+  {:else if status === 'connected'}
+    <button class="find-btn corner-btn icon-btn" type="button" style:right={filesOpen ? 'calc(var(--files-w) + 18px)' : '52px'} aria-label={t('shell.term.search')} title={t('shell.term.search')} onclick={openSearch}>
+      <Icon name="search" size={14} />
+    </button>
+  {/if}
+  {#if linkHint !== null && status === 'connected'}
+    <div class="link-hint" aria-hidden="true" style:max-width={filesOpen ? 'calc(100% - var(--files-w) - 16px)' : 'calc(100% - 16px)'}>
+      <span class="how">{t('shell.term.link_hint')}</span> <span class="url">{linkHint}</span>
+    </div>
   {/if}
   {#if dropping}
     <div class="drop" aria-hidden="true">
@@ -360,9 +472,28 @@
   /* Nad pasem powiadomień (`.toast` w `App.svelte`, 40 px nad dołem okna), żeby go nie zasłaniały. */
   .transfers { position: absolute; bottom: 64px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100% - 32px); pointer-events: none; }
   .transfers > :global(*) { pointer-events: auto; }
-  /* Przycisk panelu plików w rogu terminala: półprzezroczysty, żeby nie zasłaniał tekstu. */
-  .files-btn { position: absolute; top: 6px; right: 18px; z-index: 2; opacity: 0.45; background: var(--panel); border-color: var(--border); }
-  .files-btn:hover, .files-btn:focus-visible { opacity: 1; }
+  /* Przyciski w rogu terminala (panel plików, szukanie): półprzezroczyste, żeby nie zasłaniały tekstu. */
+  .corner-btn { position: absolute; top: 6px; z-index: 2; opacity: 0.45; background: var(--panel); border-color: var(--border); }
+  .corner-btn:hover, .corner-btn:focus-visible { opacity: 1; }
+  .files-btn { right: 18px; }
+  /* Pasek szukania w miejscu przycisków; w wąskim panelu podziału kurczy się pole tekstu. */
+  .findbar {
+    position: absolute; top: 6px; z-index: 2; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 26px);
+    padding: 3px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--panel);
+  }
+  .findbar input { height: 28px; width: 200px; min-width: 60px; flex: 1 1 auto; font-size: 13px; }
+  .findbar .miss { font-size: 12px; color: var(--text-muted); white-space: nowrap; padding: 0 4px; }
+  .findbar .icon-btn { flex: none; }
+  .findbar .case { font-size: 12px; font-weight: 600; }
+  /* Stan włączony niesie obramowanie i tło, nie kolor. */
+  .findbar .case[aria-pressed='true'] { border-color: var(--text); background: var(--hover); }
+  /* Adres odnośnika pod kursorem. Nie przechwytuje myszy, bo leży nad tekstem terminala. */
+  .link-hint {
+    position: absolute; left: 8px; bottom: 8px; z-index: 2; pointer-events: none; padding: 3px 8px; font-size: 12px;
+    border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel);
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  .link-hint .how { color: var(--text-muted); }
   .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--terminal) 80%, transparent); }
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(460px, calc(100% - 66px)); text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
   .card p { margin: 0; }

@@ -31,6 +31,7 @@ export const ACTIONS: ActionDef[] = [
   { id: 'focus_search', get label() { return t('settings.action.focus_search'); }, default: '' },
   // Działa tylko w aktywnej karcie SSH.
   { id: 'toggle_files', get label() { return t('settings.action.toggle_files'); }, default: '' },
+  { id: 'find_terminal', get label() { return t('settings.action.find_terminal'); }, default: '' },
   // Podział ekranu (`split.ts`).
   { id: 'split_right', get label() { return t('settings.action.split_right'); }, default: '' },
   { id: 'split_down', get label() { return t('settings.action.split_down'); }, default: '' },
