@@ -3,6 +3,7 @@
   import { ui } from './store.svelte';
   import { inherited, inheritsPassword, inheritsSshKey, type InheritableKey } from './tree';
   import Icon from './Icon.svelte';
+  import PathPickButton from './PathPickButton.svelte';
   import { SCHEMES } from './terminalThemes';
   import { t } from './i18n/index.svelte';
 
@@ -140,8 +141,11 @@
   </div>
   <div class="field">
     <label for="f-key-path">{t('hosts.fields.key_path')}</label>
-    <input id="f-key-path" type="text" class="mono" bind:value={fields.ssh_key_path} autocomplete="off"
-      placeholder={t('hosts.fields.key_path_placeholder')} />
+    <div class="path-row">
+      <input id="f-key-path" type="text" class="mono" bind:value={fields.ssh_key_path} autocomplete="off"
+        placeholder={t('hosts.fields.key_path_placeholder')} />
+      <PathPickButton kind="file" title={t('hosts.fields.key_path')} current={fields.ssh_key_path ?? ''} onpick={(p) => (fields.ssh_key_path = p)} />
+    </div>
     {#if !fields.ssh_key_path && hint('ssh_key_path')}<span class="hint"><Icon name="route" size={12} /> {hint('ssh_key_path')}</span>{/if}
     <span class="hint">{t('hosts.fields.key_path_note')}</span>
     <span class="hint">{t('hosts.fields.login_order')}</span>
@@ -337,5 +341,6 @@
 {/if}
 
 <style>
+  .path-row { display: flex; gap: 8px; align-items: center; }
   .link { background: none; border: none; padding: 0; text-decoration: underline; color: var(--text); font-size: 12px; }
 </style>

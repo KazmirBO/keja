@@ -90,6 +90,7 @@ Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
 - Otwieranie pliku możesz dodatkowo zabezpieczyć kodem jednorazowym z aplikacji uwierzytelniającej (TOTP; Ustawienia, Bezpieczeństwo). Sekret leży w zaszyfrowanym pliku, więc to bramka w programie, a nie część szyfrowania: chroni przed otwarciem pliku w programie przez kogoś, kto zna samo hasło, ale nie przed odszyfrowaniem pliku innym narzędziem. Przy włączaniu dostajesz kody zapasowe; bez telefonu i bez nich pliku nie otworzysz w programie. Plik z włączonymi kodami ma nowszą wersję formatu i starsze wersje programu go nie otworzą.
 - Klucz prywatny SSH możesz zapisać w pliku hostów (jest odszyfrowywany przy imporcie i chroniony hasłem głównym) albo wskazać ścieżką do pliku; program korzysta też z agenta SSH.
 - Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs` (na Linuksie z dostępem tylko dla właściciela).
+- Pola ze ścieżkami (folder synchronizacji, plik klucza SSH, plik eksportu, cel pobierania) mają obok przycisk otwierający systemowe okno wyboru. Okno tylko podaje ścieżkę: program nie dostaje przez nie dostępu do żadnych plików, a ścieżkę nadal można wpisać ręcznie.
 - Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć w Ustawieniach.
 - Po uruchomieniu program pyta `api.github.com` o listę wydań i informuje, gdy jest nowsza wersja. To jedyne połączenie, którego nie zlecasz sam; nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć (Ustawienia, Narzędzia).
 

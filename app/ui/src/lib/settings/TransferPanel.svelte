@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { api, type Id } from '../api';
   import Icon from '../Icon.svelte';
+  import PathPickButton from '../PathPickButton.svelte';
+  import { inFolder } from '../pathPick';
   import ImportDialog from './ImportDialog.svelte';
   import { t } from '../i18n/index.svelte';
   import { notify, refresh, ui } from '../store.svelte';
@@ -117,7 +119,11 @@
 </div>
 <div class="field">
   <label for="tr-path">{t('data.transfer_panel.export_file')}</label>
-  <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t('data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
+  <div class="row">
+    <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t('data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
+    <!-- Okno wskazuje folder, a nazwa pliku zostaje z pola: eksport nie nadpisuje istniejących plików. -->
+    <PathPickButton kind="folder" title={t('data.transfer_panel.export_file')} current={path} onpick={(p) => (path = inFolder(p, path, 'hosty.mrmx'))} disabled={exporting} />
+  </div>
   <span class="hint muted">{t('data.transfer_panel.export_path_hint')}</span>
 </div>
 <div class="actions">

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type SyncStatus } from '../api';
   import Icon from '../Icon.svelte';
+  import PathPickButton from '../PathPickButton.svelte';
   import { t } from '../i18n/index.svelte';
   import { onLocked, notify, refreshSync, ui } from '../store.svelte';
   import { changeText, diffCount, diffGroups, diffIntro, diffIsEmpty, extraLines, type SyncDiff } from '../syncDiff';
@@ -79,6 +80,7 @@
     <label for="sy-folder">{t('data.sync.folder')}</label>
     <div class="row">
       <input id="sy-folder" type="text" bind:value={folder} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void setFolder(); } }} placeholder={t('data.sync.folder_placeholder')} class="mono" />
+      <PathPickButton kind="folder" title={t('data.sync.folder')} current={folder} onpick={(p) => (folder = p)} disabled={busy} />
       <button type="button" class="btn" onclick={setFolder} disabled={busy}>{folder.trim() ? t('data.sync.set') : t('data.sync.disable')}</button>
     </div>
   </div>

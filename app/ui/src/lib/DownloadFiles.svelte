@@ -2,6 +2,8 @@
   import { onDestroy } from 'svelte';
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
+  import PathPickButton from './PathPickButton.svelte';
+  import { inFolder } from './pathPick';
   import { api, downloadStart, type DownloadEvent, type DownloadPlan } from './api';
   import { notify } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
@@ -129,10 +131,15 @@
       <form id="download-form" onsubmit={(e) => { e.preventDefault(); void go(); }}>
         <div class="field">
           <label for="download-target">{t('shell.download.target')}</label>
-          <input
-            id="download-target" type="text" class="mono" spellcheck="false" autocomplete="off" value={p.target}
-            oninput={(e) => (plan = { ...p, target: e.currentTarget.value, formError: '' })}
-          />
+          <div class="path-row">
+            <input
+              id="download-target" type="text" class="mono" spellcheck="false" autocomplete="off" value={p.target}
+              oninput={(e) => (plan = { ...p, target: e.currentTarget.value, formError: '' })}
+            />
+            <!-- Okno wskazuje folder, a nazwa zostaje z pola: program niczego nie nadpisuje. -->
+            <PathPickButton kind="folder" title={t('shell.download.target')} current={p.target} disabled={p.starting}
+              onpick={(dir) => { if (plan) plan = { ...plan, target: inFolder(dir, plan.target), formError: '' }; }} />
+          </div>
           <span class="hint">{t('shell.download.target_hint')}</span>
         </div>
       </form>
@@ -170,6 +177,7 @@
 {/if}
 
 <style>
+  .path-row { display: flex; gap: 8px; align-items: center; }
   .summary { margin: 0 0 8px; font-weight: 500; overflow-wrap: anywhere; }
   .notes { margin: 0 0 14px; padding-left: 18px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
   .progress {

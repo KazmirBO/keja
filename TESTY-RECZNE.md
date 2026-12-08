@@ -184,6 +184,7 @@ Serwer: Windows z włączonym OpenSSH Server (Windows Server 2025: Server Manage
 ## Synchronizacja
 
 - [ ] Ustawienie folderu i pierwsza synchronizacja wysyła plik.
+- [ ] Przycisk z folderem obok pola "Folder synchronizacji" otwiera systemowe okno wyboru folderu (Linux: GTK, Windows: okno systemu); wskazany folder trafia do pola, a zamknięcie okna bez wyboru nic nie zmienia. Okno zaczyna w folderze wpisanym w polu, jeśli istnieje. Drugie kliknięcie przy otwartym oknie nie otwiera drugiego.
 - [ ] Zmiana na jednym komputerze pojawia się jako "zmiany zdalne" na drugim; pobranie blokuje plik i wymaga hasła głównego.
 - [ ] Zmiana po obu stronach daje konflikt; wybór wersji zostawia drugą jako kopię konfliktu.
 - [ ] Windows: synchronizacja przez folder OneDrive z plikami na żądanie działa (stan, wysyłka, pobranie); program odmawia tylko dowiązań, potoków i urządzeń w miejscu pliku.
@@ -198,6 +199,7 @@ Serwer: Windows z włączonym OpenSSH Server (Windows Server 2025: Server Manage
 - [ ] Import pliku `.mrmx`: wybór pliku, hasło, podgląd, import; hosty pojawiają się w drzewie. Potwierdzone: 20.11.2026 (131 hostów).
 - [ ] Ponowny import tego samego pliku niczego nie dubluje; "Zaktualizuj" zmienia tylko zaznaczone dane.
 - [ ] Eksport całej listy i jednego katalogu (z menu katalogu) zapisuje plik pod wskazaną ścieżką; istniejący plik nie jest nadpisywany. Windows: ścieżka z literą dysku.
+- [ ] Okno wyboru przy pozostałych ścieżkach: plik eksportu i "Zapisz jako" przy pobieraniu z serwera (wskazany folder zastępuje katalog w polu, nazwa pliku zostaje), ścieżka klucza SSH w oknie hosta (wskazany plik trafia do pola). Linux i Windows; ścieżka z polskimi znakami i spacjami przechodzi bez zmian.
 - [ ] Eksport bez haseł, import u innej osoby: hasła nie przechodzą, a z zaznaczonymi hasłami przechodzą.
 - [ ] Złe hasło pliku, plik z hostami zamiast pliku eksportu i zwykły plik tekstowy dają czytelne błędy.
 - [ ] Sprawdź aktualizacje (Ustawienia, Narzędzia): w oknie programu odpowiedź z api.github.com przechodzi (polityka treści), wersja stabilna nie widzi rc, po zaznaczeniu wydań wstępnych widzi; bez sieci czytelny błąd.
