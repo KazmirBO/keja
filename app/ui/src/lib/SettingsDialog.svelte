@@ -19,7 +19,7 @@
   import { binding } from './shortcuts';
   import { applyTheme, notify, refresh, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
-  import { fetchUpdate } from './updateCheck';
+  import { fetchUpdate, parseVersion } from './updateCheck';
 
   let { onclose, initial = 'appearance', exportFolder = null }: {
     onclose: () => void;
@@ -79,11 +79,19 @@
 
   const items = $derived<TabItem[]>(CATEGORIES.map((c) => ({ ...c, invalid: c.id === invalid })));
 
+  // Numer używanej wersji, gdy jest wydaniem wstępnym (rc): takie wydanie informuje o kolejnych
+  // wydaniach wstępnych niezależnie od opcji, co ustawienia mówią wprost. Poza Tauri zostaje null.
+  let runningPre = $state<string | null>(null);
+
   onMount(() => {
     api.getLocalConfig().then((c) => {
       local = c;
       localLoaded = { ...c };
     }).catch((e) => notify(String(e), true));
+    import('@tauri-apps/api/app')
+      .then(({ getVersion }) => getVersion())
+      .then((v) => { if ((parseVersion(v)?.pre.length ?? 0) > 0) runningPre = v; })
+      .catch(() => { /* poza Tauri nie ma numeru wersji */ });
   });
 
   function fail(category: SettingsCategory, message: string) {
@@ -245,7 +253,10 @@
       </label>
     {/if}
   {:else if id === 'sessions'}
-    <label class="check"><input type="checkbox" bind:checked={settings.confirm_close_tab} /><span>{t('settings.sessions.confirm_close_tab')}</span></label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.confirm_close_tab} />
+      <span>{t('settings.sessions.confirm_close_tab')} <span class="muted">{t('settings.sessions.confirm_close_tab_note')}</span></span>
+    </label>
     <label class="check"><input type="checkbox" bind:checked={settings.confirm_quit} /><span>{t('settings.sessions.confirm_quit')}</span></label>
     <div class="field">
       <label for="s-ka">{t('settings.sessions.keepalive')}</label>
@@ -300,6 +311,7 @@
         <input type="checkbox" bind:checked={local.prerelease_updates} />
         <span>{t('settings.tools.prerelease_updates')} <span class="muted">{t('settings.tools.prerelease_updates_note')}</span></span>
       </label>
+      {#if runningPre}<p class="form-note">{t('settings.tools.prerelease_running', { current: runningPre })}</p>{/if}
       <p class="form-note">{t('settings.tools.updates_note')}</p>
       <div class="check-now">
         <button type="button" class="btn compact" disabled={updateState?.busy} onclick={checkNow}><Icon name="refresh" size={14} /> {t('settings.tools.check_now')}</button>

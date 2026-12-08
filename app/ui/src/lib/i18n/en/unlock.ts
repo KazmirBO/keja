@@ -5,6 +5,7 @@ export const unlock = {
   'unlock.title.code': 'Enter a one-time code',
   'unlock.title.password': 'Unlock with the master password',
   'unlock.intro.create': 'Hosts, passwords and keys will be stored in a file encrypted with the master password. The file cannot be recovered without that password.',
+  'unlock.create_existing': 'Already have a hosts file on another computer? Create a new one here, then set the sync folder in Settings and choose "Keep remote": the program downloads that file and asks for its master password.',
   'unlock.intro.key_app': 'This file opens with the master password together with a security key. Insert the key, enter its PIN and touch the key when it starts blinking. The password is checked only together with the key.',
   'unlock.intro.key_system': 'This file opens with the master password together with a security key. Insert the key: the system will ask for its PIN and for a touch. The password is checked only together with the key.',
   'unlock.intro.code': 'The master password is correct. This file also requires a code from your authenticator app. Without your phone, use a backup code.',

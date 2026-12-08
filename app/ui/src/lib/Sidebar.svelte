@@ -8,7 +8,7 @@
   import { buildTree, compareText, descendantIds, edgeScrollSpeed, matches, type FolderNode } from './tree';
 
   let {
-    onNewHost, onNewFolder, onEditHost, onDuplicateHost, onEditFolder, onExportFolder, onSettings, onSync, onLock,
+    onNewHost, onNewFolder, onEditHost, onDuplicateHost, onEditFolder, onExportFolder, onSettings, onSync, onLock, onImport,
   }: {
     onNewHost: (folder: Id | null) => void;
     onNewFolder: (parent: Id | null) => void;
@@ -20,6 +20,8 @@
     onSettings: () => void;
     onSync: () => void;
     onLock: () => void;
+    /** Otwiera ustawienia na imporcie hostów (z pustego drzewa). */
+    onImport: () => void;
   } = $props();
 
   type Sel = { kind: 'host' | 'folder'; id: Id } | null;
@@ -213,6 +215,10 @@
   // Kropka (kształt, nie kolor) oznacza, że coś czeka na uwagę.
   const syncPending = $derived(!!ui.sync?.folder && (!!ui.sync.error || (ui.sync.status !== null && ui.sync.status !== 'aktualny')));
 
+  // Blokada rozłącza sesje, więc podpowiedź przycisku mówi o tym, gdy jakieś są połączone.
+  const liveSessions = $derived(ui.tabs.filter((tab) => tab.live).length);
+  const lockTitle = $derived(liveSessions ? t('shell.sidebar.lock_file_sessions', { n: liveSessions }) : t('shell.sidebar.lock_file'));
+
   const menuHost = $derived(menu?.target?.kind === 'host' ? hosts.find((h) => h.id === menu!.target!.id) : undefined);
   const menuFolder = $derived(menu?.target?.kind === 'folder' ? folders.find((f) => f.id === menu!.target!.id) : undefined);
 
@@ -310,8 +316,15 @@
       <div class="empty">
         <span class="label"><Icon name="host" size={28} /></span>
         <p class="label">{t('shell.sidebar.no_hosts')}</p>
+        <p class="label hint">{t('shell.sidebar.no_hosts_hint')}</p>
         <button class="btn compact" aria-label={t('shell.sidebar.new_host')} title={t('shell.sidebar.new_host')} onclick={() => onNewHost(null)}>
           <Icon name="plus" size={14} /><span class="label">{t('shell.sidebar.new_host')}</span>
+        </button>
+        <button class="btn compact" aria-label={t('shell.sidebar.new_folder')} title={t('shell.sidebar.new_folder')} onclick={() => onNewFolder(null)}>
+          <Icon name="folder" size={14} /><span class="label">{t('shell.sidebar.new_folder')}</span>
+        </button>
+        <button class="btn compact" aria-label={t('shell.sidebar.import_hosts')} title={t('shell.sidebar.import_hosts')} onclick={onImport}>
+          <Icon name="download" size={14} /><span class="label">{t('shell.sidebar.import_hosts')}</span>
         </button>
       </div>
     {:else}
@@ -337,7 +350,7 @@
       <Icon name={ui.sync?.status === 'konflikt' ? 'alert' : 'sync'} />
       {#if syncPending}<span class="dot"></span>{/if}
     </button>
-    <button class="icon-btn" aria-label={t('shell.sidebar.lock')} title={t('shell.sidebar.lock_file')} onclick={onLock}><Icon name="lock" /></button>
+    <button class="icon-btn" aria-label={lockTitle} title={lockTitle} onclick={onLock}><Icon name="lock" /></button>
   </div>
 </aside>
 
@@ -423,6 +436,7 @@
   .peek-note { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: hidden; }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 12px; color: var(--text-muted); text-align: center; }
   .empty p { margin: 0; }
+  .empty .hint { font-size: 12px; }
   .sync { position: relative; }
   .dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); border: 1px solid var(--panel); }
   .foot { display: flex; gap: 4px; padding: 8px 12px; border-top: 1px solid var(--border); }

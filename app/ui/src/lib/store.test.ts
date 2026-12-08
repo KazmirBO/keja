@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const userActivity = vi.fn(async () => {});
 vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }));
 
-const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, reportActivity, setTabLive, onLocked, requestPassword, ui,
+const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, reportActivity, setTabLive, onLocked, requestPassword, ui,
   selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
 const { panes } = await import('./split');
 
@@ -20,6 +20,8 @@ beforeEach(() => {
   ui.phase = 'unlocked';
   ui.closeConfirm = null;
   ui.quitConfirm = null;
+  ui.lockConfirm = null;
+  ui.recent = [];
   ui.doc = null;
   userActivity.mockClear();
 });
@@ -154,6 +156,63 @@ describe('zamykanie kart z pytaniem', () => {
     onLocked();
     expect(ui.closeConfirm).toBeNull();
     expect(ui.quitConfirm).toBeNull();
+  });
+});
+
+describe('blokada z pytaniem', () => {
+  it('bez opcji albo bez połączonych sesji blokuje od razu', () => {
+    ui.doc = docWith(false);
+    openHost(host('a'));
+    setTabLive(ui.tabs[0].id, true);
+    requestLock(false);
+    expect(ui.lockConfirm).toBeNull();
+    expect(ui.phase).toBe('locked');
+
+    ui.phase = 'unlocked';
+    ui.doc = docWith(true);
+    openHost(host('b'));
+    requestLock(false);
+    expect(ui.lockConfirm).toBeNull();
+    expect(ui.phase).toBe('locked');
+  });
+
+  it('z opcją i połączoną sesją pyta; anulowanie zostawia sesje, potwierdzenie blokuje', () => {
+    ui.doc = docWith(true);
+    openHost(host('a'));
+    openHost(host('b'));
+    setTabLive(ui.tabs[0].id, true);
+    requestLock(false);
+    expect(ui.lockConfirm).toBe(1);
+    expect(ui.phase).toBe('unlocked');
+    answerLock(false);
+    expect(ui.lockConfirm).toBeNull();
+    expect(ui.tabs.length).toBe(2);
+    expect(ui.phase).toBe('unlocked');
+    requestLock(false);
+    answerLock(true);
+    expect(ui.lockConfirm).toBeNull();
+    expect(ui.tabs.length).toBe(0);
+    expect(ui.phase).toBe('locked');
+  });
+
+  it('przy otwartym oknie blokuje od razu, także przy samym pytaniu', () => {
+    ui.doc = docWith(true);
+    openHost(host('a'));
+    setTabLive(ui.tabs[0].id, true);
+    requestLock(false);
+    expect(ui.lockConfirm).toBe(1);
+    requestLock(true);
+    expect(ui.lockConfirm).toBeNull();
+    expect(ui.phase).toBe('locked');
+  });
+});
+
+describe('ostatnio używane hosty', () => {
+  it('otwarcie hosta stawia go na początku listy bez powtórzeń', () => {
+    openHost(host('a'));
+    openHost(host('b'));
+    openHost(host('a'));
+    expect(ui.recent).toEqual(['a', 'b']);
   });
 });
 

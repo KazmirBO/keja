@@ -73,6 +73,7 @@ export const hosts = {
   'hosts.fields.key_inherited': 'Klucz dziedziczony z „{from}”:',
   'hosts.fields.key_path': 'Plik klucza SSH',
   'hosts.fields.key_path_placeholder': '/home/ja/.ssh/id_ed25519 albo ~/.ssh/id_ed25519',
+  'hosts.fields.key_path_placeholder_win': 'C:\\Users\\ja\\.ssh\\id_ed25519 albo ~\\.ssh\\id_ed25519',
   'hosts.fields.key_path_note': 'Plik jest czytany przy łączeniu. Zaszyfrowany klucz wymaga hasła przy każdym połączeniu (na bastionie nie działa: zaimportuj go albo użyj agenta).',
   'hosts.fields.login_order': 'Kolejność logowania: klucz z pliku z hostami, plik klucza, agent SSH, zapisane hasło.',
   'hosts.fields.kerberos': 'Uwierzytelnianie Kerberos (RDP)',

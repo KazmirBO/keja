@@ -4,6 +4,7 @@
   import Icon from '../Icon.svelte';
   import ImportDialog from './ImportDialog.svelte';
   import { t } from '../i18n/index.svelte';
+  import { isWindows } from '../platform';
   import { notify, refresh, ui } from '../store.svelte';
   import {
     MAX_IMPORT_FILE, PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat,
@@ -117,7 +118,7 @@
 </div>
 <div class="field">
   <label for="tr-path">{t('data.transfer_panel.export_file')}</label>
-  <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t('data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
+  <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t(isWindows() ? 'data.transfer_panel.export_path_placeholder_win' : 'data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
   <span class="hint muted">{t('data.transfer_panel.export_path_hint')}</span>
 </div>
 <div class="actions">
