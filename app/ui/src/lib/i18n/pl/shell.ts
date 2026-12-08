@@ -106,6 +106,21 @@ export const shell = {
   // Hasło na jedną sesję
   'shell.password.title': 'Hasło dla {subject}',
   'shell.password.label': 'Hasło (tylko na tę sesję, nie jest zapisywane)',
+  'shell.trusted.title': 'Zaufane klucze i certyfikaty',
+  'shell.trusted.note': 'Odciski zaakceptowane przy łączeniu. Zmiana odcisku wywoła ostrzeżenie. Po usunięciu wpisu program przy następnym połączeniu z tym hostem zapyta o klucz ponownie.',
+  'shell.trusted.loading': 'Wczytywanie...',
+  'shell.trusted.empty': 'Nie ma jeszcze zaufanych kluczy ani certyfikatów.',
+  'shell.trusted.search': 'Szukaj po adresie albo odcisku',
+  'shell.trusted.no_match': 'Brak pasujących wpisów.',
+  'shell.trusted.host': 'Host',
+  'shell.trusted.kind': 'Typ',
+  'shell.trusted.fingerprint': 'Odcisk',
+  'shell.trusted.select': 'Zaznacz {addr}',
+  'shell.trusted.select_all': 'Zaznacz wszystkie widoczne',
+  'shell.trusted.remove': 'Usuń zaznaczone',
+  'shell.trusted.count': { one: '{n} wpis', few: '{n} wpisy', many: '{n} wpisów', other: '{n} wpisów' },
+  'shell.trusted.selected': { one: '{n} zaznaczony', few: '{n} zaznaczone', many: '{n} zaznaczonych', other: '{n} zaznaczonych' },
+  'shell.trusted.removed': { one: 'Usunięto {n} wpis.', few: 'Usunięto {n} wpisy.', many: 'Usunięto {n} wpisów.', other: 'Usunięto {n} wpisów.' },
 
   // Zaufanie do klucza hosta i certyfikatu
   'shell.trust.title_rdp_changed': 'Certyfikat serwera się zmienił',
