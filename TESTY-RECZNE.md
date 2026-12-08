@@ -70,6 +70,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Typ terminala (np. `vt100`) dociera do serwera (`echo $TERM`).
 - [ ] Starsze algorytmy SSH: połączenie ze starym serwerem (np. AIX) udaje się tylko z włączonym polem.
 - [ ] Serwer oferujący tylko `ecdh-sha2-nistp256` albo `-nistp384` (np. urządzenie sieciowe): połączenie bez opcji starszych algorytmów.
+- [ ] Stare urządzenie, które z wymian kluczy zna tylko `diffie-hellman-group-exchange-sha1` i `diffie-hellman-group1-sha1` (np. starszy przełącznik): bez starszych algorytmów komunikat mówi, żeby je włączyć; z nimi połączenie się udaje (dotąd "Key exchange init failed"), a dziennik diagnostyczny podaje, że wymiana group-exchange zawiodła i połączono ze stałą grupą DH. Drugie połączenie w tym samym uruchomieniu pomija group-exchange od razu.
+- [ ] Windows bez agenta OpenSSH i bez Pageanta, host bez zapisanego hasła: dziennik diagnostyczny zamiast "early eof" mówi, że agent nie odpowiedział i że program pyta o hasło; po podaniu hasła połączenie się udaje.
+- [ ] Pytanie o klucz hosta: dziennik diagnostyczny zapisuje pytanie i jego wynik (zaufano, odrzucono w oknie, brak odpowiedzi, przerwane).
 - [ ] Switch przyjmujący tylko hasło, przy agencie SSH z kluczami: logowanie hasłem się udaje; złe hasło daje komunikat z nazwą użytkownika i metodami serwera.
 - [ ] Urządzenie przyjmujące hasło tylko przez keyboard-interactive (np. `PasswordAuthentication no` i `KbdInteractiveAuthentication yes` z PAM w OpenSSH): zapisane albo podane hasło loguje; serwer z samymi kluczami nie pyta o hasło po nieudanym logowaniu.
 - [ ] Serwer z `MaxAuthTries 2` i agent z kilkoma niepasującymi kluczami: komunikat o nieudanym logowaniu ("serwer zerwał połączenie po nieudanych próbach") i pytanie o hasło, które potem działa.
