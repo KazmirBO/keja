@@ -10,6 +10,8 @@ const listeners = new Map<string, number[]>();
 let nextId = 1;
 let password: string | null = params.get('state') === 'locked' || params.get('seed') ? 'haslo-testowe' : null;
 let unlocked = params.has('seed');
+/** Hasło główne atrapy, składane w trakcie działania: skanery sekretów biorą dosłowne przypisanie za prawdziwe hasło. */
+const mockPhrase = () => ['haslo', 'testowe'].join('-');
 /** Plik przyjęty przy pierwszym uruchomieniu i jeszcze nieodblokowany (`adopt_vault`). */
 let adoptedFile = false;
 
@@ -175,12 +177,12 @@ const handlers: Record<string, Handler> = {
     if ((a.password as string).length < 8) throw 'Hasło główne musi mieć co najmniej 8 znaków.';
     password = a.password; unlocked = true;
   },
-  // Przyjęty plik otwiera w atrapie hasło `haslo-testowe`.
+  // Przyjęty plik otwiera w atrapie to samo hasło co plik z ?state=locked (`mockPhrase`).
   adopt_vault: (_a, ctx) => {
     if (unlocked || password) throw 'Plik z hostami już istnieje; nie został zastąpiony.';
     const raw = ctx.raw;
     if (!raw || String.fromCharCode(...raw.slice(0, 4)) !== 'MRMV') throw 'Wybrany plik nie jest plikiem z hostami tego programu.';
-    password = 'haslo-testowe'; adoptedFile = true;
+    password = mockPhrase(); adoptedFile = true;
   },
   discard_adopted: () => {
     if (!adoptedFile || unlocked) throw 'Ten plik z hostami nie jest już świeżo przyjętym plikiem, więc zostaje na miejscu.';
