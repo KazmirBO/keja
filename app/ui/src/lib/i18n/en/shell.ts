@@ -145,6 +145,12 @@ export const shell = {
   'shell.trust.accept_new_cert': 'Trust the new certificate',
   'shell.trust.accept_new_key': 'Trust the new key',
   'shell.trust.remember': 'Remember and connect',
+  'shell.prompt.title': 'Server question at login',
+  'shell.prompt.text': 'Server {addr} asks for additional login data for user {user}, e.g. a one-time code.',
+  'shell.prompt.from_server': 'Text from the server',
+  'shell.prompt.answer': 'Answer',
+  'shell.prompt.note': 'The question text comes from the server. Answers go only to it and are not saved.',
+  'shell.prompt.send': 'Send answer',
 
   // Powiadomienia
   'shell.notices.empty': 'No notifications in this session.',

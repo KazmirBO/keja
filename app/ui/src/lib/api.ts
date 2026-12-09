@@ -125,6 +125,12 @@ export interface TrustRequest {
   id: string; protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string; previous: string | null;
 }
 
+/** Pytanie serwera SSH przy logowaniu (keyboard-interactive). Teksty pochodzą z serwera. */
+export interface ServerPromptRequest {
+  id: string; host: string; port: number; username: string; name: string; instructions: string;
+  fields: { prompt: string; echo: boolean }[];
+}
+
 export type ShellControl = { t: 'exit'; code: number } | { t: 'closed' };
 
 export const emptyFields = (): FieldsIo => ({
@@ -231,6 +237,8 @@ export const api = {
     call<ImportReport>('import_hosts', { data: Array.from(data), password, format, parts, existing }),
   answerTrust: (id: string, accept: boolean, remember: boolean) =>
     call<void>('answer_trust', { id, accept, remember }),
+  /** Odpowiedzi na pytanie serwera SSH, po jednej na pole; `null` anuluje logowanie. */
+  answerSshPrompt: (id: string, answers: string[] | null) => call<void>('answer_ssh_prompt', { id, answers }),
   sshResize: (id: string, cols: number, rows: number) => call<void>('ssh_resize', { id, cols, rows }),
   sshClose: (id: string) => {
     // Zamknięcie karty nie zawsze kończy się komunikatem sterującym, więc nasłuch widoczności
