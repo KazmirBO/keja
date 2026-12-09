@@ -96,6 +96,15 @@ describe('bindings', () => {
     expect(matchAction(settings({}), ev('KeyK', { ctrlKey: true }))).toBeNull();
     expect(matchAction(settings({}), ev('KeyK', { ctrlKey: true, shiftKey: true }))).toBe('quick_connect');
   });
+  it('szukanie w terminalu nie ma skrótu domyślnego, a po przypisaniu jest zwykłą akcją aplikacji', () => {
+    expect(binding(settings({}), 'find_terminal')).toBe('');
+    const s = settings({ find_terminal: 'Ctrl+Shift+F' });
+    const find = ev('KeyF', { ctrlKey: true, shiftKey: true });
+    expect(matchAction(settings({}), find)).toBeNull();
+    // Terminal oddaje kombinację aplikacji (`matchAppAction`), więc nie trafia ona do powłoki.
+    expect(matchAppAction(s, find)).toBe('find_terminal');
+    expect(allowedWithModal('find_terminal')).toBe(false);
+  });
   it('akcje podziału ekranu nie mają skrótów domyślnych i nie działają przy oknie modalnym', () => {
     // Każdy przypisany klawisz przestaje docierać do zdalnej powłoki, więc decyduje użytkownik.
     for (const id of ['split_right', 'split_down', 'next_pane', 'prev_pane', 'zoom_pane', 'end_split']) {

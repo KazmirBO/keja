@@ -182,6 +182,11 @@ const NO_PARTS = Object.fromEntries(Object.keys(IMPORT_PARTS).map((k) => [k, fal
 
 const handlers: Record<string, Handler> = {
   vault_state: () => (unlocked ? 'unlocked' : password ? 'locked' : 'missing'),
+  // Systemowe okno wyboru: atrapa od razu "wskazuje" stałą ścieżkę; ?pick=none udaje zamknięcie okna.
+  pick_path: ({ kind }) => {
+    if (params.get('pick') === 'none') return null;
+    return kind === 'folder' ? '/home/atrapa/Dokumenty/keja' : '/home/atrapa/.ssh/id_ed25519';
+  },
   create_vault: (a) => {
     if ((a.password as string).length < 8) throw 'Hasło główne musi mieć co najmniej 8 znaków.';
     password = a.password; unlocked = true;
@@ -405,7 +410,7 @@ const handlers: Record<string, Handler> = {
     }
     // Próbka 16 kolorów ANSI do oglądania schematów terminala.
     const sample = [...Array(16).keys()].map((i) => `\x1b[${i < 8 ? 30 + i : 82 + i}m${i < 10 ? ' ' : ''}${i}\x1b[0m`).join(' ');
-    setTimeout(() => send(text(`Połączono z ${host.address} (atrapa)\r\nkolory: ${sample}\r\n\x1b[1;32mgit:\x1b[0m \x1b[31m- usunięte\x1b[0m \x1b[32m+ dodane\x1b[0m \x1b[34mkatalog/\x1b[0m \x1b[36mdowiązanie\x1b[0m\r\n$ `)), 50);
+    setTimeout(() => send(text(`Połączono z ${host.address} (atrapa)\r\nkolory: ${sample}\r\n\x1b[1;32mgit:\x1b[0m \x1b[31m- usunięte\x1b[0m \x1b[32m+ dodane\x1b[0m \x1b[34mkatalog/\x1b[0m \x1b[36mdowiązanie\x1b[0m\r\nadres: https://example.com/dokumentacja oraz \x1b]8;;https://example.org/cel\x1b\\odnośnik OSC 8\x1b]8;;\x1b\\\r\n$ `)), 50);
     return id;
   },
   connect_rdp: async ({ onEvent, hostId, password }) => {

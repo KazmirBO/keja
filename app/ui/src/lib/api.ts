@@ -117,6 +117,8 @@ export interface KeyStatus {
 export interface DocView { folders: FolderView[]; hosts: HostView[]; settings: Settings; trusted_count: number; mfa: MfaView }
 
 export type VaultState = 'missing' | 'locked' | 'unlocked';
+/** Co wskazuje systemowe okno wyboru (`pick_path`). */
+export type PickKind = 'folder' | 'file';
 
 /** Zaufany klucz hosta SSH albo certyfikat RDP z pliku z hostami. */
 export interface TrustedKey { protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string }
@@ -238,6 +240,9 @@ export const api = {
   setLogSessions: (enabled: boolean) => call<void>('set_log_sessions', { enabled }),
   resolveLink: (url: string) => call<LinkView>('resolve_link', { url }),
   takePendingLink: () => call<string | null>('take_pending_link'),
+  // Systemowe okno wyboru folderu albo pliku; `null`, gdy zamknięto je bez wyboru. Zwraca tylko ścieżkę.
+  pickPath: (kind: PickKind, title: string, current: string) =>
+    call<string | null>('pick_path', { kind, title, current }),
   exportDefaultPath: () => call<string>('export_default_path'),
   exportHosts: (path: string, password: string, parts: Parts, folder: Id | null) =>
     call<ExportDone>('export_hosts', { path, password, parts, folder }),

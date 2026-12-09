@@ -150,6 +150,7 @@ export const settings = {
   'settings.action.move_tab_right': 'Move tab right',
   'settings.action.focus_search': 'Search hosts',
   'settings.action.toggle_files': 'Files on the server panel (SSH)',
+  'settings.action.find_terminal': 'Find in terminal (SSH)',
   'settings.action.goto_tab': 'Go to tab {n}',
   'settings.action.split_right': 'Split right',
   'settings.action.split_down': 'Split down',
