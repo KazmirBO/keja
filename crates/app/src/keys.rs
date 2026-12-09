@@ -194,7 +194,7 @@ mod platform {
     }
 
     /// Czy okno działa na Waylandzie. Nazwa typu wyświetlacza jak w `DisplayExtManual::backend`
-    /// (gdk 0.18), ale bez paniki dla nieznanego zaplecza.
+    /// (gdk 0.19), ale bez paniki dla nieznanego zaplecza.
     fn is_wayland(window: &gtk::gdk::Window) -> bool {
         window.display().type_().name() == "GdkWaylandDisplay"
     }

@@ -26,7 +26,7 @@ Poza zakresem: zmiana i usuwanie plików na serwerze (SFTP służy do wysyłania
 
 ## Wymagania
 
-- Rust 1.90 lub nowszy, Node.js 22 lub nowszy, pnpm.
+- Rust 1.94 lub nowszy, Node.js 22 lub nowszy, pnpm.
 - Linux: biblioteki Tauri, czyli WebKitGTK 4.1, GTK 3 i libsoup 3 (w Debianie i Ubuntu pakiety `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`), biblioteka appindicator dla ikony w zasobniku oraz nagłówki libudev dla klucza sprzętowego (`libudev-dev`).
 - Windows: narzędzia MSVC (Visual Studio Build Tools z obsługą C++). Asembler NASM nie jest potrzebny: `.cargo/config.toml` pozwala bibliotece kryptograficznej użyć gotowych obiektów, gdy polecenia `nasm` nie ma w `PATH`.
 - Do testów opcjonalnie: OpenSSH (`sshd`, `ssh-agent`) i `freerdp-shadow-cli`. Testy, które ich potrzebują, pomijają się, gdy ich nie ma.
