@@ -13,4 +13,6 @@ export const common = {
   'common.show_password': 'Show password',
   'common.hide_password': 'Hide password',
   'common.language': 'Language',
+  'common.pick_folder': 'Choose a folder in a system dialog',
+  'common.pick_file': 'Choose a file in a system dialog',
 };

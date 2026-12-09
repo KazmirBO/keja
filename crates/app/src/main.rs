@@ -12,6 +12,7 @@ mod idle;
 mod keys;
 mod maintenance;
 mod mfa;
+mod picker;
 mod rdp_sessions;
 mod remote_files;
 mod session_log;
@@ -66,6 +67,10 @@ fn main() {
                 let _ = app.emit("open-link", ());
             }
         }))
+        // Systemowe okna wyboru pliku i folderu. Wtyczka służy tylko komendzie `picker::pick_path`:
+        // jej własnych komend nie ma w `capabilities`, więc okno programu ich nie wywoła. Skrypt
+        // wtyczki podmienia `window.alert` i `window.confirm` na te komendy; interfejs ich nie używa.
+        .plugin(tauri_plugin_dialog::init())
         // Obrona w głąb przed upuszczonym plikiem albo linkiem (frontend ma własną blokadę w
         // `dropGuard.ts`): żadne okno nie przechodzi poza stronę aplikacji.
         .plugin(
@@ -132,6 +137,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::vault_state,
             commands::create_vault,
+            picker::pick_path,
             commands::unlock,
             commands::lock,
             mfa::unlock_totp,

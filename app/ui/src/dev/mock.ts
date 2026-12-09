@@ -178,6 +178,11 @@ const NO_PARTS = Object.fromEntries(Object.keys(IMPORT_PARTS).map((k) => [k, fal
 
 const handlers: Record<string, Handler> = {
   vault_state: () => (unlocked ? 'unlocked' : password ? 'locked' : 'missing'),
+  // Systemowe okno wyboru: atrapa od razu "wskazuje" stałą ścieżkę; ?pick=none udaje zamknięcie okna.
+  pick_path: ({ kind }) => {
+    if (params.get('pick') === 'none') return null;
+    return kind === 'folder' ? '/home/atrapa/Dokumenty/keja' : '/home/atrapa/.ssh/id_ed25519';
+  },
   create_vault: (a) => {
     if ((a.password as string).length < 8) throw 'Hasło główne musi mieć co najmniej 8 znaków.';
     password = a.password; unlocked = true;

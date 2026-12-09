@@ -35,6 +35,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 tauri-plugin-single-instance = "2"
+# Systemowe okna wyboru pliku i folderu (tylko API Rusta, komendy wtyczki nie mają uprawnień w oknie).
+tauri-plugin-dialog = "2.9"
 arboard = { version = "3", features = ["wayland-data-control"] }
 
 # Przejęcie klawiatury przez GDK (Linux). Ta sama wersja i cecha co w tauri, więc bez nowych pakietów;
