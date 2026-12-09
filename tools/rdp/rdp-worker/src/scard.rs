@@ -28,24 +28,24 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ironrdp::core::{EncodeResult, WriteCursor};
-use ironrdp::pdu::PduResult;
-use ironrdp::pdu::gcc::ChannelName;
-use ironrdp::pdu::utils::{CharacterSet, encoded_multistring_len, write_multistring_to_cursor};
-use ironrdp::rdpdr::pdu::RdpdrPdu;
-use ironrdp::rdpdr::pdu::efs::{
+use ironrdp_core::{EncodeResult, WriteCursor};
+use ironrdp_pdu::PduResult;
+use ironrdp_pdu::gcc::ChannelName;
+use ironrdp_pdu::utils::{CharacterSet, encoded_multistring_len, write_multistring_to_cursor};
+use ironrdp_rdpdr::pdu::RdpdrPdu;
+use ironrdp_rdpdr::pdu::efs::{
     DeviceControlRequest, DeviceControlResponse, NtStatus, ServerDeviceAnnounceResponse,
     ServerDriveIoRequest,
 };
-use ironrdp::rdpdr::pdu::esc::{
+use ironrdp_rdpdr::pdu::esc::{
     CardProtocol, CardState, CardStateFlags, ConnectReturn, EstablishContextReturn,
     GetDeviceTypeIdReturn, GetReaderIconReturn, GetStatusChangeReturn, ListReadersReturn,
     LongReturn, ReadCacheReturn, ReaderStateCommonCall, ReturnCode, ScardCall, ScardContext,
     ScardHandle, ScardIoCtlCode, StatusReturn, TransmitReturn, ndr, rpce,
 };
-use ironrdp::rdpdr::{Rdpdr, RdpdrBackend};
-use ironrdp::rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
-use ironrdp::svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
+use ironrdp_rdpdr::{Rdpdr, RdpdrBackend};
+use ironrdp_rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
+use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
 
 /// Kod zwrotny interfejsu kart (wartości `SCARD_*` z WinSCard); zero oznacza powodzenie.
 pub(crate) type Code = u32;
@@ -348,9 +348,9 @@ struct ReadersAnsi {
 
 impl rpce::HeaderlessEncode for ReadersAnsi {
     fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
-        ironrdp::core::ensure_size!(ctx: "ListReadersA_Return", in: dst, size: self.size());
+        ironrdp_core::ensure_size!(ctx: "ListReadersA_Return", in: dst, size: self.size());
         dst.write_u32(self.code.into());
-        let length: u32 = ironrdp::core::cast_length!(
+        let length: u32 = ironrdp_core::cast_length!(
             "ListReadersA_Return",
             "readers",
             encoded_multistring_len(&self.readers, CharacterSet::Ansi)
@@ -386,7 +386,11 @@ pub(crate) fn encode(reply: Reply) -> SvcMessage {
                     readers,
                 }))
             } else {
-                Box::new(ListReadersReturn::new(return_code(code), readers))
+                Box::new(ListReadersReturn::new(
+                    return_code(code),
+                    readers,
+                    CharacterSet::Unicode,
+                ))
             }
         }
         Body::States(code, states) => Box::new(GetStatusChangeReturn::new(
@@ -943,9 +947,9 @@ impl<S: Service> Engine<S> {
         match call {
             ScardCall::AccessStartedEventCall(_) => self.reply(req, Body::Long(OK)),
             ScardCall::EstablishContextCall(_) => self.establish(req),
-            ScardCall::ContextCall(call) => self.context_call(req, call.context.value),
+            ScardCall::ContextCall(call) => self.context_call(req, call.context.value()),
             ScardCall::ListReadersCall(call) => {
-                self.send_to_context(call.context.value, CtxJob::ListReaders(req));
+                self.send_to_context(call.context.value(), CtxJob::ListReaders(req));
             }
             ScardCall::GetStatusChangeCall(call) => {
                 if call.states.len() > MAX_READER_STATES {
@@ -963,21 +967,21 @@ impl<S: Service> Engine<S> {
                     })
                     .collect();
                 self.send_to_waiter(
-                    call.context.value,
+                    call.context.value(),
                     CtxJob::StatusChange(req, call.timeout, states),
                 );
             }
             ScardCall::ConnectCall(call) => {
                 self.connect(
                     req,
-                    call.common.context.value,
+                    call.common.context.value(),
                     call.reader,
                     call.common.share_mode,
                     call.common.preferred_protocols.bits(),
                 );
             }
             ScardCall::HCardAndDispositionCall(call) => {
-                let handle = call.handle.value;
+                let handle = call.handle.value();
                 match req.io_control_code {
                     ScardIoCtlCode::BeginTransaction => {
                         self.send_to_card(handle, CardJob::Begin(req))
@@ -1005,15 +1009,15 @@ impl<S: Service> Engine<S> {
                     wanted.min(MAX_RECV)
                 };
                 self.send_to_card(
-                    call.handle.value,
+                    call.handle.value(),
                     CardJob::Transmit(req, call.send_buffer, max_recv),
                 );
             }
             ScardCall::StatusCall(call) => {
-                self.send_to_card(call.handle.value, CardJob::Status(req))
+                self.send_to_card(call.handle.value(), CardJob::Status(req))
             }
             ScardCall::GetDeviceTypeIdCall(call) => {
-                let body = if self.contexts.contains_key(&call.context.value) {
+                let body = if self.contexts.contains_key(&call.context.value()) {
                     Body::DeviceType(OK, READER_TYPE_USB)
                 } else {
                     Body::DeviceType(E_INVALID_HANDLE, 0)
@@ -1050,7 +1054,20 @@ impl<S: Service> Engine<S> {
                 self.reply(req, Body::Long(code));
             }
             ScardCall::GetReaderIconCall(_) => self.reply(req, Body::Icon(E_UNSUPPORTED_FEATURE)),
-            ScardCall::Unsupported => {
+            // Wywołania, które biblioteka od wersji 0.9 dekoduje, a których nie obsługujemy: odpowiedź
+            // jak dotąd, gdy trafiały tu jako `Unsupported`.
+            ScardCall::ListReaderGroupsCall(_)
+            | ScardCall::LocateCardsCall(_)
+            | ScardCall::LocateCardsByAtrCall(_)
+            | ScardCall::ReconnectCall(_)
+            | ScardCall::StateCall(_)
+            | ScardCall::ControlCall(_)
+            | ScardCall::GetAttribCall(_)
+            | ScardCall::SetAttribCall(_)
+            | ScardCall::GetTransmitCountCall(_)
+            | ScardCall::ContextAndStringCall(_)
+            | ScardCall::ContextAndTwoStringCall(_)
+            | ScardCall::Unsupported => {
                 if self.unsupported_logged < MAX_UNSUPPORTED_LOGGED {
                     self.unsupported_logged += 1;
                     crate::log(format!(
@@ -1186,7 +1203,7 @@ impl std::fmt::Debug for Backend {
     }
 }
 
-ironrdp::core::impl_as_any!(Backend);
+ironrdp_core::impl_as_any!(Backend);
 
 impl RdpdrBackend for Backend {
     fn handle_server_device_announce_response(
@@ -1200,9 +1217,10 @@ impl RdpdrBackend for Backend {
         Ok(())
     }
 
-    fn handle_scard_call(&mut self, req: Req, call: ScardCall) -> PduResult<()> {
+    fn handle_scard_call(&mut self, req: Req, call: ScardCall) -> PduResult<Vec<SvcMessage>> {
+        // Odpowiedzi idą później kanałem `Reply` (wywołania kart bywają długie), nigdy od razu.
         (self.handler)(req, call);
-        Ok(())
+        Ok(Vec::new())
     }
 
     fn handle_drive_io_request(
@@ -1234,7 +1252,7 @@ impl Channel {
     }
 }
 
-ironrdp::core::impl_as_any!(Channel);
+ironrdp_core::impl_as_any!(Channel);
 
 impl SvcProcessor for Channel {
     fn channel_name(&self) -> ChannelName {
@@ -1267,7 +1285,7 @@ impl Sound {
     }
 }
 
-ironrdp::core::impl_as_any!(Sound);
+ironrdp_core::impl_as_any!(Sound);
 
 impl SvcProcessor for Sound {
     fn channel_name(&self) -> ChannelName {
@@ -1294,8 +1312,8 @@ mod tests {
     use std::sync::Condvar;
     use std::sync::mpsc::RecvTimeoutError;
 
-    use ironrdp::rdpdr::pdu::efs::{DeviceIoRequest, MajorFunction, MinorFunction};
-    use ironrdp::rdpdr::pdu::esc::{
+    use ironrdp_rdpdr::pdu::efs::{DeviceIoRequest, MajorFunction, MinorFunction};
+    use ironrdp_rdpdr::pdu::esc::{
         ConnectCall, ConnectCommon, ContextCall, EstablishContextCall, GetDeviceTypeIdCall,
         GetStatusChangeCall, HCardAndDispositionCall, ListReadersCall, ReadCacheCall,
         ReadCacheCommon, ReaderState, SCardIORequest, Scope, StatusCall, TransmitCall,
@@ -2123,7 +2141,7 @@ mod tests {
             code: ReturnCode::Success,
             readers: vec!["Ab".to_owned(), "C".to_owned()],
         });
-        let bytes = ironrdp::core::encode_vec(&pdu).unwrap();
+        let bytes = ironrdp_core::encode_vec(&pdu).unwrap();
         // 16 bajtów nagłówków RPCE, potem kod, długość, wskaźnik, długość i nazwy z zerami.
         assert_eq!(bytes.len() % 8, 0);
         assert_eq!(

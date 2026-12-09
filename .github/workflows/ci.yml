@@ -52,8 +52,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
   # Porady bezpieczeństwa (RustSec) dla obu plików Cargo.lock. Zgłoszenia "unmaintained" i "unsound"
-  # są tylko ostrzeżeniami; błędem jest podatność. Pominięte identyfikatory nie mają poprawki dostępnej
-  # bez nowej wersji IronRDP/sspi (przypinają te wersje dokładnie); opis jest w PROJECT.md.
+  # są tylko ostrzeżeniami; błędem jest podatność. Pominięty identyfikator dotyczy `rsa`, którego
+  # wersję wyznaczają `sspi` i `picky` w `tools/rdp`; opis jest w PROJECT.md.
   audit:
     runs-on: ubuntu-latest
     steps:
@@ -65,4 +65,4 @@ jobs:
           toolchain: 1.100.1
       - run: cargo install cargo-audit --version 0.23.0 --locked
       - run: cargo audit --file Cargo.lock
-      - run: cargo audit --file tools/rdp/Cargo.lock --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2023-0071
+      - run: cargo audit --file tools/rdp/Cargo.lock --ignore RUSTSEC-2023-0071
