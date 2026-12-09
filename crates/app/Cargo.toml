@@ -18,10 +18,10 @@ custom-protocol = ["tauri/custom-protocol"]
 workspace = true
 
 [build-dependencies]
-tauri-build = { version = "2.6", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2.12.4", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.13.0", features = ["tray-icon", "image-png"] }
 model = { path = "../model" }
 vault = { path = "../vault" }
 ssh = { path = "../ssh" }
@@ -40,4 +40,4 @@ arboard = { version = "3", features = ["wayland-data-control"] }
 # Przejęcie klawiatury przez GDK (Linux). Ta sama wersja i cecha co w tauri, więc bez nowych pakietów;
 # `gdk` jest dostępne jako `gtk::gdk`.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = { version = "0.18", features = ["v3_24"] }
+gtk = { version = "0.19", features = ["v3_24"] }
