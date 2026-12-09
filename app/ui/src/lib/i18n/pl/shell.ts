@@ -147,6 +147,12 @@ export const shell = {
   'shell.trust.accept_new_cert': 'Zaufaj nowemu certyfikatowi',
   'shell.trust.accept_new_key': 'Zaufaj nowemu kluczowi',
   'shell.trust.remember': 'Zapamiętaj i połącz',
+  'shell.prompt.title': 'Pytanie serwera przy logowaniu',
+  'shell.prompt.text': 'Serwer {addr} prosi o dodatkowe dane do logowania użytkownika {user}, np. kod jednorazowy.',
+  'shell.prompt.from_server': 'Tekst od serwera',
+  'shell.prompt.answer': 'Odpowiedź',
+  'shell.prompt.note': 'Treść pytania pochodzi z serwera. Odpowiedzi idą tylko do niego i nie są zapisywane.',
+  'shell.prompt.send': 'Wyślij odpowiedź',
 
   // Powiadomienia
   'shell.notices.empty': 'Brak powiadomień w tej sesji.',
