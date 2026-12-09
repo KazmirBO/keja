@@ -110,6 +110,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 
 ## RDP
 
+Od 9.12.2026 proces RDP działa na nowszym stosie IronRDP. Dopiski "Potwierdzone" w tej sekcji pochodzą sprzed tej zmiany, więc całą sekcję trzeba przejść ponownie.
+
 - [ ] Połączenie z serwerem Windows z NLA; pytanie o certyfikat przy pierwszym połączeniu. Potwierdzone: Linux i Windows (0.0.4).
 - [ ] Hasło na jedną sesję, gdy host nie ma zapisanego hasła.
 - [ ] Rozdzielczość pulpitu podąża za rozmiarem okna. Potwierdzone: 14.11.2026.
@@ -131,6 +133,9 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Kerberos z prawdziwym KDC.
 - [ ] Długa sesja (godzina pracy) bez zerwania i bez rosnącego zużycia pamięci.
 - [ ] Zakończenie programu przy otwartej sesji RDP (także w trakcie łączenia, zaraz po akceptacji certyfikatu): po kilku sekundach nie ma procesu `keja-rdp-worker` (Linux: `pgrep -f rdp-worker`, Windows: Menedżer zadań).
+- [ ] Po zmianie stosu IronRDP: serwer z rolą usług pulpitu zdalnego (RDS, licencjonowanie) łączy się bez błędu w fazie licencji.
+- [ ] Po zmianie stosu IronRDP: obraz bez artefaktów przy przewijaniu, odtwarzaniu filmu i przeciąganiu okien, także po zmianie rozmiaru okna i po zablokowaniu oraz odblokowaniu zdalnej sesji (serwer może używać kodeka RemoteFX).
+- [ ] Po zmianie stosu IronRDP: dziennik diagnostyczny po godzinie pracy nie ma wpisów `obraz: odrzucono wadliwą bitmapę`.
 
 ## Karty i skróty
 

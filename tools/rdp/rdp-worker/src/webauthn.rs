@@ -3,11 +3,10 @@
 //! komputera (np. YubiKey) i dostaje jej wynik.
 //!
 //! Protokół kanału i wykonanie operacji przez systemowe API Windows pochodzą z crate'ów
-//! `ironrdp-rdpewa` i `ironrdp-rdpewa-native`, które istnieją tylko dla nowszego stosu IronRDP.
-//! Reszta procesu zostaje na dotychczasowym stosie, więc ten moduł jest wyłącznie łącznikiem:
-//! przekazuje dane kanału do klienta z nowszego stosu, a jego odpowiedzi zamienia na surowe bajty
-//! wysyłane kanałem dynamicznym obecnego stosu. Kanał jest rejestrowany tylko dla hostów
-//! z włączonym ustawieniem; bez niego sesja działa dokładnie jak dotąd.
+//! `ironrdp-rdpewa` i `ironrdp-rdpewa-native`. Ten moduł opakowuje klienta kanału z dwóch powodów:
+//! błąd dekodowania żądania nie może kończyć sesji, a odpowiedź gotowa po czasie (użytkownik
+//! potwierdza operację w oknie systemu) musi wrócić przez pętlę sesji. Kanał jest rejestrowany
+//! tylko dla hostów z włączonym ustawieniem; bez niego sesja działa dokładnie jak dotąd.
 //!
 //! Serwer jest niezaufany: błędne żądanie jest pomijane z wpisem w dzienniku i nie kończy sesji,
 //! a każdą operację na kluczu użytkownik potwierdza w oknie systemu.
@@ -16,12 +15,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
-use ironrdp::core::{Encode, EncodeResult, WriteCursor};
-use ironrdp::dvc::{DvcChannelListener, DvcEncode, DvcMessage, DvcProcessor, DynamicChannelId};
-use ironrdp::pdu::PduResult;
-use ironrdp::svc::{ChannelFlags, SvcMessage};
-use ironrdp_dvc10::DvcProcessor as _;
+use ironrdp_core::{Encode, EncodeResult, WriteCursor};
+use ironrdp_dvc::{
+    DvcChannelListener, DvcClientProcessor, DvcEncode, DvcMessage, DvcProcessor, DynamicChannelId,
+};
+use ironrdp_pdu::PduResult;
 use ironrdp_rdpewa::{CHANNEL_NAME, RdpewaClient, RdpewaClientHandler, RdpewaResponseSender};
+use ironrdp_svc::{ChannelFlags, SvcMessage};
 
 /// Odpowiedź gotowa po czasie: użytkownik potwierdził albo odrzucił operację w oknie systemu.
 /// Pętla sesji wysyła ją kanałem o podanym identyfikatorze (`encode_reply`).
@@ -51,7 +51,7 @@ impl DvcChannelListener for Listener {
         CHANNEL_NAME
     }
 
-    fn create(&mut self, _channel_id: DynamicChannelId) -> Option<Box<dyn DvcProcessor>> {
+    fn create(&mut self, _channel_id: DynamicChannelId) -> Option<Box<dyn DvcClientProcessor>> {
         Some(Box::new(Channel::new(
             (self.handler)(),
             self.replies.clone(),
@@ -59,7 +59,7 @@ impl DvcChannelListener for Listener {
     }
 }
 
-/// Jeden otwarty kanał: klient z nowszego stosu opakowany interfejsem obecnego.
+/// Jeden otwarty kanał: klient kanału WebAuthn, którego błędy nie kończą sesji.
 struct Channel {
     client: RdpewaClient,
     /// Identyfikator kanału, znany od `start`; potrzebny odpowiedziom wysyłanym po czasie.
@@ -84,7 +84,7 @@ impl Channel {
     }
 }
 
-ironrdp::core::impl_as_any!(Channel);
+ironrdp_core::impl_as_any!(Channel);
 
 impl DvcProcessor for Channel {
     fn channel_name(&self) -> &str {
@@ -105,36 +105,20 @@ impl DvcProcessor for Channel {
     }
 }
 
-/// Zamienia komunikaty klienta z nowszego stosu na surowe bajty dla obecnego. Błąd klienta (żądanie
-/// serwera, którego nie dało się zdekodować) nie kończy sesji: trafia do dziennika, bez treści żądania.
-fn convert<E: std::fmt::Display>(
-    result: Result<Vec<ironrdp_dvc10::DvcMessage>, E>,
-) -> Vec<DvcMessage> {
-    let messages = match result {
-        Ok(messages) => messages,
-        Err(e) => {
-            crate::log(format!("WebAuthn: pominięto żądanie serwera: {e}"));
-            return Vec::new();
-        }
-    };
-    messages
-        .into_iter()
-        .filter_map(|message| {
-            let mut data = vec![0u8; message.size()];
-            match message.encode(&mut ironrdp_core03::WriteCursor::new(&mut data)) {
-                Ok(()) => Some(Box::new(Raw(data)) as DvcMessage),
-                Err(e) => {
-                    crate::log(format!("WebAuthn: nie udało się zakodować odpowiedzi: {e}"));
-                    None
-                }
-            }
-        })
-        .collect()
+impl DvcClientProcessor for Channel {}
+
+/// Błąd klienta (żądanie serwera, którego nie dało się zdekodować) nie kończy sesji: trafia do
+/// dziennika, bez treści żądania.
+fn convert<E: std::fmt::Display>(result: Result<Vec<DvcMessage>, E>) -> Vec<DvcMessage> {
+    result.unwrap_or_else(|e| {
+        crate::log(format!("WebAuthn: pominięto żądanie serwera: {e}"));
+        Vec::new()
+    })
 }
 
-/// Odpowiedź wysłana po czasie jako komunikaty kanału dynamicznego obecnego stosu.
+/// Odpowiedź wysłana po czasie jako komunikaty kanału dynamicznego.
 pub(crate) fn encode_reply(reply: Reply) -> EncodeResult<Vec<SvcMessage>> {
-    ironrdp::dvc::encode_dvc_messages(
+    ironrdp_dvc::encode_dvc_messages(
         reply.channel_id,
         vec![Box::new(Raw(reply.data))],
         ChannelFlags::empty(),
@@ -146,7 +130,7 @@ struct Raw(Vec<u8>);
 
 impl Encode for Raw {
     fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
-        ironrdp::core::ensure_size!(in: dst, size: self.0.len());
+        ironrdp_core::ensure_size!(in: dst, size: self.0.len());
         dst.write_slice(&self.0);
         Ok(())
     }
@@ -171,7 +155,7 @@ mod tests {
     use super::*;
 
     fn bytes(message: &DvcMessage) -> Vec<u8> {
-        ironrdp::core::encode_vec(message.as_ref()).expect("kodowanie")
+        ironrdp_core::encode_vec(message.as_ref()).expect("kodowanie")
     }
 
     fn listener() -> Listener {
@@ -188,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_answers_api_version_through_the_old_stack() {
+    fn channel_answers_api_version() {
         let mut listener = listener();
         assert_eq!(listener.channel_name(), "WebAuthN_Channel");
         let mut channel = listener.create(5).expect("kanał");
