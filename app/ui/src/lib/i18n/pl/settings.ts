@@ -54,6 +54,7 @@ export const settings = {
   'settings.security.new_password': 'Nowe hasło',
   'settings.security.repeat_password': 'Powtórz nowe hasło',
   'settings.security.trusted_count': 'Zaufane klucze i certyfikaty: {n}.',
+  'settings.security.trusted_show': 'Pokaż i usuń...',
   'settings.tools.backups': 'Kopie zapasowe',
   'settings.tools.diagnostics': 'Dziennik diagnostyczny',
   'settings.tools.about': 'O programie',

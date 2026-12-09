@@ -54,6 +54,7 @@ export const settings = {
   'settings.security.new_password': 'New password',
   'settings.security.repeat_password': 'Repeat new password',
   'settings.security.trusted_count': 'Trusted keys and certificates: {n}.',
+  'settings.security.trusted_show': 'Show and remove...',
   'settings.tools.backups': 'Backups',
   'settings.tools.diagnostics': 'Diagnostic log',
   'settings.tools.about': 'About',

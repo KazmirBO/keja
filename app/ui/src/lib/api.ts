@@ -118,6 +118,9 @@ export interface DocView { folders: FolderView[]; hosts: HostView[]; settings: S
 
 export type VaultState = 'missing' | 'locked' | 'unlocked';
 
+/** Zaufany klucz hosta SSH albo certyfikat RDP z pliku z hostami. */
+export interface TrustedKey { protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string }
+
 export interface TrustRequest {
   id: string; protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string; previous: string | null;
 }
@@ -176,6 +179,9 @@ export const api = {
   lock: () => call<void>('lock'),
   changePassword: (old: string, nw: string) => call<void>('change_password', { old, new: nw }),
   getDoc: () => call<DocView>('get_doc'),
+  listTrustedKeys: () => call<TrustedKey[]>('list_trusted_keys'),
+  /** Usuwa wskazane zaufane klucze; zwraca liczbę usuniętych. */
+  removeTrustedKeys: (keys: TrustedKey[]) => call<number>('remove_trusted_keys', { keys }),
   saveFolder: (input: { id: Id | null; name: string; parent: Id | null; fields: FieldsIo }) =>
     call<Id>('save_folder', { input }),
   saveHost: (input: {

@@ -96,6 +96,13 @@ async function useKey(pin: unknown, touches: number) {
 // `?lang=en` zaczyna z angielskim interfejsem (jak zapisany wybór w konfiguracji komputera).
 let uiLanguage = params.get('lang') === 'en' ? 'en' : 'pl';
 const trusted = new Set<string>();
+/** Wpis listy zaufanych kluczy dla elementu `trusted` (adres z portem albo znacznik z importu). */
+function trustedKey(entry: string) {
+  const m = /^(.*):(\d+)$/.exec(entry);
+  const host = m ? m[1] : `${entry}.example`;
+  const port = m ? Number(m[2]) : 22;
+  return { protocol: 'ssh' as const, host, port, algorithm: 'ssh-ed25519', fingerprint: `SHA256:mock${[...entry].map((c) => c.charCodeAt(0).toString(16)).join('').padEnd(39, '0').slice(0, 39)}` };
+}
 
 function seed() {
   const f = (id: string, name: string, parent: string | null, fields: Partial<FieldsIo> = {}): FolderView => ({
@@ -270,6 +277,15 @@ const handlers: Record<string, Handler> = {
     password = a.new;
   },
   get_doc: () => structuredClone({ ...doc, trusted_count: trusted.size, mfa: { totp, recovery_left: recoveryCodes.length } }),
+  list_trusted_keys: () => [...trusted].map(trustedKey).sort((a, b) => a.host.localeCompare(b.host) || a.port - b.port),
+  remove_trusted_keys: ({ keys }) => {
+    let removed = 0;
+    for (const entry of [...trusted]) {
+      const k = trustedKey(entry);
+      if (keys.some((x: { host: string; port: number; fingerprint: string }) => x.host === k.host && x.port === k.port && x.fingerprint === k.fingerprint) && trusted.delete(entry)) removed += 1;
+    }
+    return removed;
+  },
   save_folder: ({ input }) => {
     if (!input.name.trim()) throw 'Nazwa katalogu nie może być pusta.';
     checkTerminalFields(input.fields, false);
