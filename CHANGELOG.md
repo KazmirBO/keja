@@ -2,6 +2,24 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.3-rc4 - 2026-12-09
+
+Wydanie wstępne, czwarty kandydat do wersji 0.1.3: pakiety są niepodpisane. Jedna zmiana względem rc3: druga próba TLS dla starszych serwerów RDP. Sprawdzona testami na Linuksie (OpenSSL); droga dla Windows (Schannel) nie była jeszcze uruchamiana i czeka na próbę z prawdziwym serwerem.
+
+### Poprawki
+
+- RDP: połączenie ze starszym serwerem, który nie ma nowoczesnych szyfrów TLS (np. Windows Server 2012 R2 z certyfikatem RSA), kończyło się od razu błędem "połączenie: TLS: ... (os error 10054)". Gdy pierwsze uzgadnianie TLS kończy się brakiem wspólnej wersji albo szyfru, program łączy się od nowa i używa biblioteki TLS systemu: Schannel na Windows, OpenSSL na Linuksie. Wersje i szyfry wyznaczają wtedy ustawienia systemu. Pytanie o certyfikat serwera pojawia się jak dotąd, jeden raz. Dziennik diagnostyczny dostaje wpisy "TLS: ..." z powodem drugiej próby i jej wynikiem.
+
+### Zmiany
+
+- Pakiet deb zależy od `libssl3`, a budowa na Linuksie wymaga nagłówków OpenSSL (`libssl-dev`).
+
+### Pakiety
+
+- `keja_0.1.3-rc4_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.3-rc4_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.3-rc3 - 2026-12-09
 
 Wydanie wstępne, trzeci kandydat do wersji 0.1.3: pakiety są niepodpisane. Nowe funkcje SSH, terminala i ustawień, wszystkie zależności na aktualnych wersjach oraz proces RDP na nowszym stosie IronRDP. Sprawdzone testami (w tym z lokalnym serwerem testowym FreeRDP), ale jeszcze nie w oknie programu ani z serwerem Windows. Poprawki RDP z rc1 i SSH z rc2 bez zmian.
