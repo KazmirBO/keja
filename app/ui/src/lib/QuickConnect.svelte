@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { openHost, ui } from './store.svelte';
-  import { compareText, matches } from './tree';
+  import { quickResults } from './recent';
   import { t } from './i18n/index.svelte';
   import type { HostView } from './api';
 
@@ -11,12 +11,9 @@
   let input: HTMLInputElement;
 
   const isLink = $derived(/^(ssh|rdp):\/\//i.test(query.trim()));
-  const results = $derived(
-    (ui.doc?.hosts ?? [])
-      .filter((h) => matches(h, query))
-      .sort((a, b) => Number(b.favorite) - Number(a.favorite) || compareText(a.name, b.name))
-      .slice(0, 8),
-  );
+  // Bez zapytania lista zaczyna się od ostatnio używanych hostów (`recent.ts`).
+  const results = $derived(quickResults(ui.doc?.hosts ?? [], query, ui.recent));
+  const recent = $derived(new Set(query.trim() ? [] : ui.recent));
   $effect(() => { query; index = 0; });
   $effect(() => input.focus());
 
@@ -55,6 +52,7 @@
           <button class:sel={i === index} onclick={() => choose(h)} onmousemove={() => (index = i)}>
             <span class="badge {h.protocol}">{h.protocol.toUpperCase()}</span>
             <span class="name">{h.name}</span>
+            {#if recent.has(h.id)}<span class="recent muted" role="img" aria-label={t('shell.quick.recent')} title={t('shell.quick.recent')}><Icon name="clock" size={12} /></span>{/if}
             <span class="addr mono muted">{h.address}</span>
           </button>
         </li>
@@ -74,6 +72,7 @@
   li button { width: 100%; height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 10px; background: transparent; border: none; border-radius: var(--radius-control); text-align: left; }
   li button.sel { background: var(--hover); }
   .name { font-weight: 500; }
+  .recent { display: inline-flex; }
   .addr { margin-left: auto; }
   .empty { padding: 14px; text-align: center; }
 </style>

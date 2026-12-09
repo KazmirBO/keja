@@ -29,6 +29,10 @@ pub struct TrustAnswer {
     pub remember: bool,
 }
 
+/// Odpowiedzi użytkownika na pytanie serwera SSH (keyboard-interactive), po jednej na pole;
+/// `None`, gdy użytkownik anulował okno.
+pub type PromptAnswer = Option<Vec<zeroize::Zeroizing<String>>>;
+
 const DIAG_LIMIT: usize = 500;
 
 /// Limit czasu operacji na folderze synchronizacji. Folder bywa udziałem sieciowym (NFS, sshfs,
@@ -87,6 +91,8 @@ pub struct AppState {
     pub key_op: tokio::sync::Mutex<()>,
     pub sessions: Mutex<HashMap<Uuid, Arc<Live>>>,
     pub trust: Mutex<HashMap<Uuid, oneshot::Sender<TrustAnswer>>>,
+    /// Otwarte pytania serwerów SSH do użytkownika (keyboard-interactive, np. kod jednorazowy).
+    pub prompts: Mutex<HashMap<Uuid, oneshot::Sender<PromptAnswer>>>,
     pub rdp: Mutex<HashMap<Uuid, rdp::RdpClient>>,
     pub rdp_clip: Mutex<HashMap<Uuid, crate::rdp_sessions::SessionClip>>,
     /// Kontrola przepływu obrazu sesji RDP (potwierdzenia z interfejsu).
@@ -138,6 +144,7 @@ impl AppState {
             key_op: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),
+            prompts: Mutex::new(HashMap::new()),
             rdp: Mutex::new(HashMap::new()),
             rdp_clip: Mutex::new(HashMap::new()),
             rdp_flow: Mutex::new(HashMap::new()),
@@ -317,10 +324,12 @@ impl AppState {
         Ok(out)
     }
 
-    /// Anuluje otwarte pytania o zaufanie do klucza hosta. Upuszczenie nadawców kończy oczekiwanie
-    /// w `ask_trust` błędem odbioru, więc połączenie odrzuca klucz zamiast czekać 120 s.
+    /// Anuluje otwarte pytania o zaufanie do klucza hosta i pytania serwerów SSH do użytkownika.
+    /// Upuszczenie nadawców kończy oczekiwanie w `ask_trust` i `ask_ssh_prompt` błędem odbioru,
+    /// więc połączenie odrzuca klucz albo przerywa logowanie zamiast czekać 120 s.
     pub fn cancel_trust(&self) {
         self.trust.lock().expect("trust").clear();
+        self.prompts.lock().expect("prompts").clear();
     }
 
     pub async fn read<R>(
@@ -607,9 +616,14 @@ mod tests {
         let state = AppState::new(tmp("cancel-trust"));
         let (tx, rx) = oneshot::channel::<TrustAnswer>();
         state.trust.lock().unwrap().insert(Uuid::new_v4(), tx);
+        let (ptx, prx) = oneshot::channel::<PromptAnswer>();
+        state.prompts.lock().unwrap().insert(Uuid::new_v4(), ptx);
         state.cancel_trust();
         assert!(state.trust.lock().unwrap().is_empty());
         assert!(rx.await.is_err());
+        // Pytanie serwera SSH (np. o kod jednorazowy) przepada razem z pytaniami o zaufanie.
+        assert!(state.prompts.lock().unwrap().is_empty());
+        assert!(prx.await.is_err());
     }
 
     /// Wstawia do mapy RDP prawdziwego klienta z atrapą procesu (bez sieci). Atrapa kończy się

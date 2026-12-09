@@ -5,6 +5,7 @@
   import Icon from './Icon.svelte';
   import { SCHEMES } from './terminalThemes';
   import { t } from './i18n/index.svelte';
+  import { isWindows } from './platform';
 
   let {
     fields = $bindable(),
@@ -141,7 +142,7 @@
   <div class="field">
     <label for="f-key-path">{t('hosts.fields.key_path')}</label>
     <input id="f-key-path" type="text" class="mono" bind:value={fields.ssh_key_path} autocomplete="off"
-      placeholder={t('hosts.fields.key_path_placeholder')} />
+      placeholder={t(isWindows() ? 'hosts.fields.key_path_placeholder_win' : 'hosts.fields.key_path_placeholder')} />
     {#if !fields.ssh_key_path && hint('ssh_key_path')}<span class="hint"><Icon name="route" size={12} /> {hint('ssh_key_path')}</span>{/if}
     <span class="hint">{t('hosts.fields.key_path_note')}</span>
     <span class="hint">{t('hosts.fields.login_order')}</span>

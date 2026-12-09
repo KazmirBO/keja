@@ -1,6 +1,6 @@
 //! Dokończenie połączenia RDP po TLS: CredSSP i reszta sekwencji `ClientConnector`.
 //!
-//! Zastępuje `ironrdp_blocking::connect_finalize` (ironrdp-blocking 0.10, MIT OR Apache-2.0; część
+//! Zastępuje `ironrdp_blocking::connect_finalize` (ironrdp-blocking 0.12, MIT OR Apache-2.0; część
 //! CredSSP jest przeniesiona bez zmian) jedną różnicą: w fazie licencjonowania PDU z kanału
 //! komunikatów MCS nie trafia do dekodera licencji. Klient zgłasza kanał komunikatów i
 //! `SUPPORT_NET_CHAR_AUTODETECT`, więc serwer może wysyłać żądania auto-detekcji także między
@@ -10,22 +10,22 @@
 
 use std::io::{Read, Write};
 
-use ironrdp::connector::credssp::{CredsspProcessGenerator, CredsspSequence, KerberosConfig};
-use ironrdp::connector::sspi::credssp::ClientState;
-use ironrdp::connector::sspi::generator::GeneratorState;
-use ironrdp::connector::sspi::network_client::NetworkClient;
-use ironrdp::connector::{
+use ironrdp_blocking::{Framed, Upgraded};
+use ironrdp_connector::credssp::{CredsspProcessGenerator, CredsspSequence, KerberosConfig};
+use ironrdp_connector::sspi::credssp::ClientState;
+use ironrdp_connector::sspi::generator::GeneratorState;
+use ironrdp_connector::sspi::network_client::NetworkClient;
+use ironrdp_connector::{
     ClientConnector, ClientConnectorState, ConnectionResult, ConnectorError, ConnectorErrorKind,
     ConnectorResult, Sequence as _, ServerName, Written, custom_err, encode_send_data_request,
     general_err,
 };
-use ironrdp::core::{WriteBuf, decode};
-use ironrdp::pdu::mcs::McsMessage;
-use ironrdp::pdu::rdp::autodetect::{
+use ironrdp_core::{WriteBuf, decode};
+use ironrdp_pdu::mcs::McsMessage;
+use ironrdp_pdu::rdp::autodetect::{
     AutoDetectReqPdu, AutoDetectRequest, AutoDetectResponse, AutoDetectRspPdu,
 };
-use ironrdp::pdu::x224::X224;
-use ironrdp_blocking::{Framed, Upgraded};
+use ironrdp_pdu::x224::X224;
 
 pub(crate) fn connect_finalize<S>(
     _: Upgraded,
@@ -54,6 +54,17 @@ where
     let mut side_pdus = 0u32;
     loop {
         buf.clear();
+        // Transportu UDP nie zestawiamy: żądanie serwera dostaje odmowę, a połączenie zostaje na TCP
+        // (tak samo robi `ironrdp_blocking::connect_finalize`).
+        if connector.should_perform_multitransport() {
+            let written = connector.skip_multitransport(&mut buf)?;
+            if let Some(len) = written.size() {
+                framed
+                    .write_all(&buf[..len])
+                    .map_err(|e| custom_err!("write all", e))?;
+            }
+            continue;
+        }
         let written = if let Some(hint) = connector.next_pdu_hint() {
             let pdu = framed
                 .read_by_hint(hint)
@@ -70,7 +81,7 @@ where
                         ClientConnectorState::LicensingExchange { .. }
                     );
                     let header = licensing.then(|| describe_frame(&connector, &pdu));
-                    connector.step(&pdu, &mut buf).inspect_err(|_| {
+                    connector.step(&pdu, framed.last_read_at(), &mut buf).inspect_err(|_| {
                         if let Some(header) = &header {
                             crate::log(format!(
                                 "licencjonowanie: nie udało się przetworzyć ramki ({header}); wcześniej pominięto PDU kanału komunikatów: {side_pdus}"
@@ -87,13 +98,14 @@ where
                 .write_all(&buf[..len])
                 .map_err(|e| custom_err!("write all", e))?;
         }
-        if let ClientConnectorState::Connected { result } = connector.state {
+        if let Some(outcome) = connector.state.take_outcome() {
             if side_pdus > 0 {
                 crate::log(format!(
                     "licencjonowanie: obsłużono PDU kanału komunikatów: {side_pdus}"
                 ));
             }
-            return Ok(result);
+            // Przekierowania na inny serwer (Server Redirection) nie obsługujemy: kończy się błędem.
+            return outcome.into_connected();
         }
     }
 }
@@ -248,9 +260,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ironrdp::connector::{Config, LicenseCache, State as _};
-    use ironrdp::pdu::mcs::SendDataIndication;
-    use ironrdp::pdu::rdp::server_license::LicenseInformation;
+    use ironrdp_connector::{Config, LicenseCache, State as _};
+    use ironrdp_pdu::mcs::SendDataIndication;
+    use ironrdp_pdu::rdp::server_license::LicenseInformation;
     use std::borrow::Cow;
 
     const IO: u16 = 1003;
@@ -289,7 +301,7 @@ mod tests {
         c.state = ClientConnectorState::LicensingExchange {
             io_channel_id: IO,
             user_channel_id: USER,
-            license_exchange: ironrdp::connector::LicenseExchangeSequence::new(
+            license_exchange: ironrdp_connector::LicenseExchangeSequence::new(
                 IO,
                 String::new(),
                 None,
@@ -306,13 +318,13 @@ mod tests {
             channel_id,
             user_data: Cow::Owned(user_data),
         });
-        ironrdp::core::encode_vec(&X224(pdu)).unwrap()
+        ironrdp_core::encode_vec(&X224(pdu)).unwrap()
     }
 
     #[test]
     fn rtt_request_on_message_channel_is_answered_during_licensing() {
         let c = licensing_connector();
-        let req = ironrdp::core::encode_vec(&AutoDetectReqPdu::new(
+        let req = ironrdp_core::encode_vec(&AutoDetectReqPdu::new(
             AutoDetectRequest::rtt_connect_time(7),
         ))
         .unwrap();

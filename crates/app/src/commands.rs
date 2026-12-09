@@ -1,4 +1,4 @@
-use model::{Document, Id, Protocol, Settings, StoredKey};
+use model::{Document, Id, Protocol, Settings, StoredKey, TrustedKey};
 use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
 use vault::{KdfParams, Opened, Vault};
@@ -515,6 +515,40 @@ fn view(doc: &Document) -> DocView {
 #[tauri::command]
 pub async fn get_doc(state: State<'_, AppState>) -> Result<DocView, String> {
     state.read(|d| Ok(view(d))).await
+}
+
+/// Zaufane klucze hostów SSH i certyfikaty RDP do listy w Ustawieniach, w kolejności hostów.
+#[tauri::command]
+pub async fn list_trusted_keys(state: State<'_, AppState>) -> Result<Vec<TrustedKey>, String> {
+    state
+        .read(|doc| {
+            let mut keys = doc.trusted_keys.clone();
+            keys.sort_by_key(|k| {
+                (
+                    k.host.to_ascii_lowercase(),
+                    k.port,
+                    k.protocol == Protocol::Rdp,
+                    k.algorithm.clone(),
+                )
+            });
+            Ok(keys)
+        })
+        .await
+}
+
+/// Usuwa wskazane zaufane klucze jednym zapisem pliku i zwraca liczbę usuniętych. Klucz, którego
+/// już nie ma (albo ma inny odcisk niż na liście), jest pomijany. Otwarte sesje działają dalej;
+/// następne połączenie z takim hostem znów pyta o klucz.
+#[tauri::command]
+pub async fn remove_trusted_keys(
+    state: State<'_, AppState>,
+    keys: Vec<TrustedKey>,
+) -> Result<usize, String> {
+    let removed = state.mutate(|doc| Ok(doc.forget_trusted(&keys))).await?;
+    if removed > 0 {
+        state.log(format!("usunięto zaufane klucze i certyfikaty: {removed}"));
+    }
+    Ok(removed)
 }
 
 /// Importuje klucz z wejścia poza blokadą dokumentu (KDF klucza bywa wolny).

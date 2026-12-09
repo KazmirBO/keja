@@ -8,24 +8,26 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
-use ironrdp::connector::connection_activation::{
+use ironrdp_connector::connection_activation::{
     ConnectionActivationFactory, ConnectionActivationState,
 };
-use ironrdp::connector::credssp::KerberosConfig;
-use ironrdp::connector::{self, ConnectionResult, Credentials, Sequence as _};
-use ironrdp::core::WriteBuf;
-use ironrdp::displaycontrol::client::DisplayControlClient;
-use ironrdp::dvc::DrdynvcClient;
-use ironrdp::input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
-use ironrdp::pdu::gcc::KeyboardType;
-use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
-use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
-use ironrdp::session::fast_path;
-use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, SessionError};
-use ironrdp::svc::SvcProcessorMessages;
+use ironrdp_connector::credssp::KerberosConfig;
+use ironrdp_connector::{BitmapConfig, ConnectionResult, Credentials, Sequence as _};
+use ironrdp_core::WriteBuf;
+use ironrdp_displaycontrol::client::DisplayControlClient;
+use ironrdp_dvc::DrdynvcClient;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::pointer::{DecodedPointer, PointerError};
+use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::rdp::capability_sets::{
+    BitmapCodecs, MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
+};
+use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_session::fast_path;
+use ironrdp_session::image::DecodedImage;
+use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, SessionError};
+use ironrdp_svc::SvcProcessorMessages;
 use rdp_proto::{
     CardRedirect, ClipKind, ConnectParams, FromWorker, Image, LinkProfile, Message, Pointer,
     ToWorker,
@@ -266,6 +268,10 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
     let mut pointer_shapes = result.enable_server_pointer;
     let software_pointer = result.pointer_software_rendering;
     let mut share_id = result.share_id;
+    let mut redraw = Redraw {
+        refresh_rect: result.refresh_rect_support,
+        suppress_output: result.suppress_output_support,
+    };
     let mut last_flush = Instant::now();
     // Chwila ostatniego odebranego PDU: obraz idzie od razu dopiero po ciszy dłuższej niż `POLL`.
     let mut last_data = Instant::now();
@@ -371,7 +377,8 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             Ok((action, payload)) => {
                 pending_reads = 0;
                 last_data = Instant::now();
-                let outs = match stage.process(&mut image, action, &payload) {
+                let received_at = framed.last_read_at();
+                let outs = match stage.process(&mut image, action, &payload, received_at) {
                     Ok(outs) => outs,
                     // Wadliwy kształt wskaźnika (np. 8 bpp, maska niezgodna z wymiarami) nie może
                     // kończyć sesji: przechodzimy na tryb bez kształtów i ponawiamy ten sam PDU raz.
@@ -390,7 +397,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                         log(
                             "wskaźnik: nie udało się zdekodować kształtu, kształty wyłączone do końca sesji",
                         );
-                        stage.process(&mut image, action, &payload)?
+                        stage.process(&mut image, action, &payload, received_at)?
                     }
                     Err(e) => return Err(e.into()),
                 };
@@ -408,8 +415,14 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                         }
                     }
                 }
+                // Wadliwą bitmapę biblioteka odrzuca zamiast kończyć sesję i raz na aktywację zgłasza,
+                // że obraz może być nieaktualny: prosimy wtedy serwer o narysowanie pulpitu od nowa.
+                // Przy reaktywacji prośba jest zbędna, bo obraz i procesor powstają od zera.
+                if stage.take_bitmap_recovery_request() && !reactivate_needed {
+                    request_redraw(&stage, &image, redraw, &mut framed)?;
+                }
                 if reactivate_needed {
-                    let (w, h, new_share_id) = reactivate(
+                    let (w, h, new_share_id, new_redraw) = reactivate(
                         &mut framed,
                         &factory,
                         &mut stage,
@@ -417,6 +430,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                         pointer_shapes,
                     )?;
                     share_id = new_share_id;
+                    redraw = new_redraw;
                     // Nowy procesor ma pustą pamięć kształtów, więc nie wiemy, jaki kursor
                     // pokazuje serwer: do czasu nowego kształtu lokalny kursor jest domyślny.
                     pointer.set(PointerShape::Default);
@@ -457,11 +471,10 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
 /// wysłana wcześniej jest wbrew MS-RDPEDISP (klient ma czekać na możliwości serwera) i serwer może
 /// ją pominąć, a biblioteka sama tego nie sprawdza.
 fn display_control_ready(stage: &mut ActiveStage) -> bool {
+    // `get_dvc` zwraca kanał dopiero po jego otwarciu przez serwer.
     stage
         .get_dvc::<DisplayControlClient>()
-        .filter(|dvc| dvc.channel_id().is_some())
-        .and_then(|dvc| dvc.channel_processor_downcast_ref::<DisplayControlClient>())
-        .is_some_and(DisplayControlClient::ready)
+        .is_some_and(|dvc| dvc.processor().ready())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -516,16 +529,20 @@ fn reactivate(
     stage: &mut ActiveStage,
     image: &mut DecodedImage,
     pointer_shapes: bool,
-) -> anyhow::Result<(u16, u16, u32)> {
+) -> anyhow::Result<(u16, u16, u32, Redraw)> {
     set_blocking(framed, CONNECT_TIMEOUT)?;
     let mut seq = factory.create();
     let mut buf = WriteBuf::new();
-    let (desktop, share_id, server_pointer, software_pointer) = loop {
+    let (desktop, share_id, server_pointer, software_pointer, chunk_size, redraw) = loop {
         if let ConnectionActivationState::Finalized {
             desktop_size,
             share_id,
             enable_server_pointer,
             pointer_software_rendering,
+            static_channel_chunk_size,
+            refresh_rect_support,
+            suppress_output_support,
+            ..
         } = seq.connection_activation_state()
         {
             break (
@@ -533,13 +550,18 @@ fn reactivate(
                 share_id,
                 enable_server_pointer,
                 pointer_software_rendering,
+                static_channel_chunk_size,
+                Redraw {
+                    refresh_rect: refresh_rect_support,
+                    suppress_output: suppress_output_support,
+                },
             );
         }
         buf.clear();
         let written = match seq.next_pdu_hint() {
             Some(hint) => {
                 let pdu = framed.read_by_hint(hint).context("reaktywacja: odczyt")?;
-                seq.step(&pdu, &mut buf)
+                seq.step(&pdu, framed.last_read_at(), &mut buf)
                     .map_err(|e| anyhow!("reaktywacja: {e}"))?
             }
             None => seq
@@ -555,24 +577,63 @@ fn reactivate(
     // przywraca wtedy kursor domyślny). Gdy sesja przeszła na tryb bez kształtów (`pointer_shapes`
     // false), reaktywacja nie włącza ich z powrotem.
     let server_pointer = server_pointer && pointer_shapes;
-    stage.set_fastpath_processor(fast_path_processor(
+    // Nowy procesor fast-path, identyfikator udziału, wskaźnik i rozmiar porcji kanałów statycznych
+    // z nowej aktywacji; `false` oznacza rozmiar porcji spoza dopuszczalnego zakresu.
+    if !stage.reactivate(
         factory.io_channel_id(),
         factory.user_channel_id(),
         share_id,
         server_pointer,
         software_pointer,
-    ));
-    stage.set_share_id(share_id);
-    stage.set_enable_server_pointer(server_pointer);
+        chunk_size,
+    ) {
+        bail!("reaktywacja: serwer podał nieprawidłowy rozmiar porcji kanałów ({chunk_size})");
+    }
     let (w, h) = validate_desktop_size(desktop.width, desktop.height)?;
     *image = DecodedImage::new(PixelFormat::RgbA32, w, h);
     set_polling(framed)?;
-    Ok((w, h, share_id))
+    Ok((w, h, share_id, redraw))
 }
 
-/// Procesor fast-path bez kompresji (jej nie negocjujemy, patrz `performance_flags`), więc jego
-/// przebudowa w trakcie sesji nie gubi stanu dekompresora; kodeki obrazu poza prostymi bitmapami
-/// nie są ogłaszane serwerowi.
+/// Które prośby o ponowne narysowanie pulpitu serwer przyjmuje (możliwości z bieżącej aktywacji).
+#[derive(Clone, Copy)]
+struct Redraw {
+    refresh_rect: bool,
+    suppress_output: bool,
+}
+
+/// Prosi serwer o narysowanie całego pulpitu od nowa po odrzuceniu wadliwej bitmapy. Biblioteka
+/// wybiera PDU dozwolone przez serwer (wstrzymanie i wznowienie obrazu albo Refresh Rect); gdy
+/// serwer nie przyjmuje żadnego, zostaje wpis w dzienniku.
+fn request_redraw(
+    stage: &ActiveStage,
+    image: &DecodedImage,
+    redraw: Redraw,
+    framed: &mut Framed,
+) -> anyhow::Result<()> {
+    let frames = stage.request_full_redraw(
+        image.width(),
+        image.height(),
+        redraw.refresh_rect,
+        redraw.suppress_output,
+    )?;
+    log(if frames.is_empty() {
+        "obraz: odrzucono wadliwą bitmapę z serwera; serwer nie przyjmuje prośby o odświeżenie"
+    } else {
+        "obraz: odrzucono wadliwą bitmapę z serwera, prośba o narysowanie pulpitu od nowa"
+    });
+    for frame in frames {
+        framed
+            .write_all(&frame)
+            .context("zapis prośby o odświeżenie obrazu")?;
+    }
+    Ok(())
+}
+
+/// Procesor fast-path. Dekompresor należy do `ActiveStage`, a nie do procesora, więc przebudowa
+/// procesora w trakcie sesji nie gubi jego stanu (kompresji i tak nie negocjujemy, patrz
+/// `performance_flags`). Poza zwykłymi bitmapami serwer może przysyłać obraz kodekiem RemoteFX
+/// (patrz `bitmap` w `build_config`), który dekoduje ten sam procesor.
 fn fast_path_processor(
     io_channel_id: u16,
     user_channel_id: u16,
@@ -586,7 +647,6 @@ fn fast_path_processor(
         share_id,
         enable_server_pointer,
         pointer_software_rendering,
-        bulk_decompressor: None,
     }
     .build()
 }
@@ -625,6 +685,12 @@ fn handle_one(
         ActiveStageOutput::PointerPosition { .. } => {}
         ActiveStageOutput::Terminate(reason) => {
             return Ok(Some(format!("serwer zakończył sesję: {reason:?}")));
+        }
+        // Serwer czeka teraz na rozłączenie i nowe połączenie z innym celem; tego nie obsługujemy.
+        ActiveStageOutput::ServerRedirection(_) => {
+            return Ok(Some(
+                "serwer przekierował sesję na inny host (przekierowania nie są obsługiwane)".into(),
+            ));
         }
         _ => {}
     }
@@ -1020,9 +1086,11 @@ fn hostname() -> String {
 /// motywy i cień kursora; nie włącza wygładzania czcionek ani kompozycji pulpitu i nie dotyka bitów
 /// zarezerwowanych. Serwer może te flagi zignorować albo nadpisać własnymi.
 ///
-/// Kompresji danych (`compression_type`) i 16 bitów koloru świadomie NIE włączamy w żadnym profilu:
-/// IronRDP 0.17 dekompresuje tylko fast-path (ścieżka slow-path ma w źródle TODO i dostałaby
-/// skompresowane bajty jako grafikę), a ogłaszana głębia kolorów jest w bibliotece wpisana na stałe.
+/// Kompresji danych (`compression_type`) i 16 bitów koloru świadomie NIE włączamy w żadnym profilu.
+/// Do `ironrdp-session` 0.11 biblioteka dekompresowała tylko fast-path, a ogłaszana głębia kolorów
+/// była wpisana na stałe. Nowszy stos (`ironrdp-session` 0.13, `ironrdp-connector` 0.12) ma
+/// dekompresję obu ścieżek i głębię z konfiguracji, ale ich włączenie to osobna zmiana, której nie
+/// da się sprawdzić bez prawdziwego serwera.
 fn performance_flags(profile: LinkProfile) -> PerformanceFlags {
     match profile {
         LinkProfile::Fast => PerformanceFlags::default(),
@@ -1052,8 +1120,8 @@ fn tune_socket(tcp: &TcpStream) -> io::Result<()> {
     results.into_iter().collect()
 }
 
-fn build_config(p: &ConnectParams) -> connector::Config {
-    connector::Config {
+fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
+    ironrdp_connector::Config {
         credentials: Credentials::UsernamePassword {
             username: p.username.clone(),
             password: p.password.clone(),
@@ -1061,17 +1129,39 @@ fn build_config(p: &ConnectParams) -> connector::Config {
         domain: p.domain.clone().filter(|d| !d.is_empty()),
         enable_tls: false,
         enable_credssp: true,
-        keyboard_type: KeyboardType::IbmEnhanced,
+        keyboard_type: KeyboardType::IBM_ENHANCED,
+        // Pola dodane w ironrdp-connector 0.12 z wartościami, które 0.10 wysyłał na stałe: jeden
+        // monitor bez opisu fizycznego, łącze LAN, zwykły pulpit (bez RemoteApp), bez mikrofonu
+        // i bez potoku graficznego EGFX (nie rejestrujemy jego kanału).
+        monitor_layout: None,
+        monitor_extended_layout: None,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        relative_mouse_input: false,
+        enable_standard_rdp_security: false,
+        connection_type: ConnectionType::Lan,
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::empty(),
+        enable_audio_capture: false,
+        support_dyn_vc_gfx_protocol: false,
         keyboard_subtype: 0,
         keyboard_layout: 0,
         keyboard_functional_keys_count: 12,
         ime_file_name: String::new(),
         dig_product_id: String::new(),
-        desktop_size: connector::DesktopSize {
+        desktop_size: ironrdp_connector::DesktopSize {
             width: p.width,
             height: p.height,
         },
-        bitmap: None,
+        // `ironrdp-connector` 0.10 przy `bitmap: None` i tak ogłaszał polecenia powierzchni z kodekiem
+        // RemoteFX i potwierdzanie ramek; od 0.12 brak tej konfiguracji oznacza same zwykłe bitmapy.
+        // Podajemy ją jawnie, żeby serwer wysyłał obraz tak samo jak dotąd.
+        bitmap: Some(BitmapConfig {
+            lossy_compression: false,
+            color_depth: 32,
+            codecs: client_codecs_capabilities(&[]).unwrap_or_else(|_| BitmapCodecs(Vec::new())),
+        }),
         client_build: 0,
         client_name: "keja".to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
@@ -1145,7 +1235,7 @@ fn smartcard_channels(
 }
 
 fn connect(
-    config: &connector::Config,
+    config: &ironrdp_connector::Config,
     p: &ConnectParams,
     kerberos: Option<KerberosConfig>,
     rx: &Receiver<ToWorker>,
@@ -1186,7 +1276,7 @@ fn connect(
     if let Some(listener) = webauthn {
         dynamic = dynamic.with_listener(listener);
     }
-    let mut connector = connector::ClientConnector::new(config.clone(), client_addr)
+    let mut connector = ironrdp_connector::ClientConnector::new(config.clone(), client_addr)
         .with_static_channel(dynamic)
         .with_static_channel(clip::ClipChannel::new(clip::ClipBackend { tx: clip_tx }));
     if let Some((cards, sound)) = smartcard {
@@ -1299,13 +1389,13 @@ fn parse_cert(cert: &[u8]) -> anyhow::Result<(Vec<u8>, String)> {
     use x509_cert::der::Decode as _;
     let cert = x509_cert::Certificate::from_der(cert)?;
     let key = cert
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .as_bytes()
         .context("klucz publiczny nie jest wyrównany do bajtów")?
         .to_owned();
-    Ok((key, cert.tbs_certificate.subject.to_string()))
+    Ok((key, cert.tbs_certificate().subject().to_string()))
 }
 
 /// Weryfikator certyfikatu serwera RDP. Samego certyfikatu nie ocenia: serwery RDP mają zwykle
@@ -1675,7 +1765,7 @@ mod tests {
 
     #[test]
     fn only_pointer_decode_errors_are_recognised() {
-        use ironrdp::session::SessionErrorExt as _;
+        use ironrdp_session::SessionErrorExt as _;
         let pointer = SessionError::custom(
             "failed to decode pointer attribute",
             PointerError::NotSupportedBpp { bpp: 8 },
