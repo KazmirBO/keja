@@ -21,7 +21,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Instalacja na starszą wersję zachowuje plik z hostami i ustawienia.
 - [ ] Przejście z "Menedżera sesji" na Keję: po instalacji Keja otwiera dotychczasowy plik z hostami i ma dotychczasowe ustawienia. Windows: stary "Menedżer sesji" odinstalowany ręcznie, bez zaznaczania usuwania danych programu.
 - [ ] Pierwsze uruchomienie: utworzenie pliku z hasłem głównym (za krótkie hasło jest odrzucane).
-- [ ] Pierwsze uruchomienie: pod wstępem jest wskazówka dla osoby, która ma już plik na innym komputerze, a opisana w niej droga działa (nowy plik, folder synchronizacji, "Zachowaj zdalną", odblokowanie hasłem tamtego pliku).
+- [ ] Pierwsze uruchomienie z istniejącym plikiem: "Mam już plik z hostami..." i wskazanie `hosts.mrm` z innego komputera pokazuje ekran odblokowania, a hasło główne z tamtego komputera otwiera hosty (plik z kluczem sprzętowym albo kodami pyta o nie jak zwykle). Wskazany plik zostaje bez zmian. Plik innego rodzaju (np. eksport `.mrmx`, dowolny tekst) jest odrzucany z komunikatem i nic nie powstaje w katalogu danych.
+- [ ] Pierwsze uruchomienie z istniejącym plikiem, złe hasło: "To nie ten plik" wraca do pierwszego uruchomienia, a w katalogu danych zostaje `hosts.mrm.odrzucony-<czas>`; potem da się wskazać inny plik albo utworzyć nowy. Po udanym odblokowaniu i blokadzie pliku przycisku już nie ma.
 - [ ] Puste drzewo po utworzeniu pliku: wskazówka o katalogach i przyciski "Nowy host", "Nowy katalog" i "Importuj hosty..." (ten otwiera Ustawienia na imporcie); obszar sesji podpowiada dodanie pierwszego hosta. W oknie węższym niż 900 px zostają same ikony przycisków.
 - [ ] Drugie uruchomienie programu nie otwiera drugiego okna, tylko pokazuje pierwsze.
 - [ ] Ikona w zasobniku zmienia się zależnie od blokady i liczby otwartych sesji.
