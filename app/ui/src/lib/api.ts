@@ -168,6 +168,17 @@ export interface LinkView {
 export const api = {
   vaultState: () => call<VaultState>('vault_state'),
   createVault: (password: string) => call<void>('create_vault', { password }),
+  // Pierwsze uruchomienie z plikiem z innego komputera: zaszyfrowane bajty idą surowym ciałem,
+  // interfejs ich nie interpretuje. Plik zostaje zablokowany i czeka na zwykłe odblokowanie.
+  adoptVault: async (data: Uint8Array): Promise<void> => {
+    try {
+      await invoke<void>('adopt_vault', data);
+    } catch (e) {
+      throw typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
+    }
+  },
+  /** Odkłada świeżo przyjęty plik (zły plik albo nieznane hasło); zwraca jego nową ścieżkę. */
+  discardAdopted: () => call<string>('discard_adopted'),
   unlock: (password: string) => call<void>('unlock', { password }),
   /** Drugi krok odblokowania pliku, który wymaga kodu TOTP albo kodu zapasowego. */
   unlockTotp: (code: string) => call<void>('unlock_totp', { code }),

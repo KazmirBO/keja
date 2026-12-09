@@ -71,6 +71,10 @@ pub struct AppState {
     /// Dziennik diagnostyczny w pamięci. Nigdy nie trafiają tu hasła ani klucze.
     pub diag: Mutex<VecDeque<String>>,
     pub pending_link: Mutex<Option<String>>,
+    /// Plik przyjęty przy pierwszym uruchomieniu (`commands::adopt_vault`): skrót jego treści
+    /// i licznik blokad z tej chwili. Dopóki oba się zgadzają, plik nie był jeszcze odblokowany
+    /// i można go odłożyć (`commands::discard_adopted`).
+    pub adopted: Mutex<Option<(String, u64)>>,
     pub inner: tokio::sync::Mutex<Option<Unlocked>>,
     /// Plik odszyfrowany hasłem, który czeka na kod dodatkowego składnika. Żadna komenda poza
     /// `unlock_totp` nie ma do niego dostępu.
@@ -130,6 +134,7 @@ impl AppState {
             config_save: Mutex::new(()),
             diag: Mutex::new(VecDeque::new()),
             pending_link: Mutex::new(None),
+            adopted: Mutex::new(None),
             inner: tokio::sync::Mutex::new(None),
             pending_unlock: Mutex::new(None),
             totp_enroll: Mutex::new(None),

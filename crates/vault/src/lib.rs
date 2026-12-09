@@ -1193,6 +1193,12 @@ pub fn looks_like_vault(data: &[u8]) -> bool {
     data.len() >= 4 && &data[..4] == MAGIC
 }
 
+/// Czy dane zaczynają się znacznikiem pakietu eksportu hostów (do komunikatu, gdy ktoś wskaże
+/// pakiet eksportu tam, gdzie program czeka na plik z hostami).
+pub fn looks_like_export(data: &[u8]) -> bool {
+    data.starts_with(EXPORT_MAGIC)
+}
+
 /// Ścieżka kopii o numerze `n` (1 = najnowsza).
 pub fn backup_file(path: &Path, n: usize) -> PathBuf {
     backup_path(path, n)
@@ -1226,20 +1232,7 @@ pub fn promote_backup(path: &Path, n: usize) -> Result<Option<PathBuf>> {
     validate_bytes(&data)?;
     let tmp = write_tmp(path, &data)?;
     let aside = if path.exists() {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let mut name = path.as_os_str().to_owned();
-        name.push(format!(".uszkodzony-{secs}"));
-        let mut aside = PathBuf::from(&name);
-        let mut k = 1;
-        while aside.exists() {
-            let mut next = name.clone();
-            next.push(format!("-{k}"));
-            aside = PathBuf::from(next);
-            k += 1;
-        }
+        let aside = aside_name(path, "uszkodzony");
         if let Err(e) = fs::rename(path, &aside) {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
@@ -1254,6 +1247,70 @@ pub fn promote_backup(path: &Path, n: usize) -> Result<Option<PathBuf>> {
     }
     sync_dir(path);
     Ok(aside)
+}
+
+/// Wolna nazwa `<plik>.<etykieta>-<czas>` (z dopiskiem `-<n>`, gdy taka już jest) dla pliku
+/// odkładanego na bok.
+fn aside_name(path: &Path, label: &str) -> PathBuf {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{label}-{secs}"));
+    let mut aside = PathBuf::from(&name);
+    let mut k = 1;
+    while aside.exists() {
+        let mut next = name.clone();
+        next.push(format!("-{k}"));
+        aside = PathBuf::from(next);
+        k += 1;
+    }
+    aside
+}
+
+/// Odkłada plik `path` pod nazwę `<plik>.odrzucony-<czas>` i zwraca ją. Niczego nie usuwa:
+/// służy do wycofania pliku przyjętego przez `adopt_bytes`, którego nie udało się odblokować.
+pub fn set_aside(path: &Path) -> Result<PathBuf> {
+    let aside = aside_name(path, "odrzucony");
+    fs::rename(path, &aside)?;
+    sync_dir(path);
+    Ok(aside)
+}
+
+/// Zapisuje gotową treść pliku z hostami (np. przeniesioną z innego komputera) jako `path`, gdy
+/// pliku tam jeszcze nie ma. Treść musi mieć strukturę pliku z hostami (`validate_bytes`) i mieścić
+/// się w `MAX_FILE`; hasła funkcja nie zna, więc sprawdzi je dopiero odblokowanie. Istniejącego
+/// pliku nie zastępuje. Zapis idzie przez plik tymczasowy i `rename`, jak każdy inny.
+pub fn adopt_bytes(path: &Path, data: &[u8]) -> Result<()> {
+    if data.len() as u64 > MAX_FILE {
+        return Err(Error::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "plik jest za duży na plik z hostami (ponad 64 MiB)",
+        )));
+    }
+    validate_bytes(data)?;
+    let exists = || {
+        Error::Io(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "plik już istnieje",
+        ))
+    };
+    if path.exists() {
+        return Err(exists());
+    }
+    let tmp = write_tmp(path, data)?;
+    // Drugie sprawdzenie tuż przed `rename`, który zastąpiłby plik utworzony w międzyczasie.
+    if path.exists() {
+        let _ = fs::remove_file(&tmp);
+        return Err(exists());
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    sync_dir(path);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2267,6 +2324,61 @@ mod tests {
         assert_eq!(fs::read(&*p).unwrap(), before);
         assert!(promote_backup(&p, 4).is_err(), "nie ma takiej kopii");
         assert_eq!(leftovers(&p), 0);
+    }
+
+    #[test]
+    fn adopt_bytes_places_a_valid_file_only_where_none_exists() {
+        // Plik z innego komputera: te same bajty, to samo hasło.
+        let src = tmp("przyjecie-zrodlo");
+        drop(Vault::create(&src, "x", KdfParams::FAST_FOR_TESTS, &doc(3)).unwrap());
+        let data = fs::read(&*src).unwrap();
+        let p = tmp("przyjecie");
+        adopt_bytes(&p, &data).unwrap();
+        assert_eq!(fs::read(&*p).unwrap(), data);
+        assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(3));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&*p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // Istniejącego pliku nie zastępuje, nawet poprawną treścią.
+        let other = tmp("przyjecie-inne");
+        drop(Vault::create(&other, "y", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap());
+        let e = adopt_bytes(&p, &fs::read(&*other).unwrap()).unwrap_err();
+        assert!(matches!(e, Error::Io(ref io) if io.kind() == io::ErrorKind::AlreadyExists));
+        assert_eq!(fs::read(&*p).unwrap(), data);
+        // Treść bez struktury pliku z hostami albo obcięta nie trafia na dysk.
+        let q = tmp("przyjecie-zle");
+        assert!(matches!(
+            adopt_bytes(&q, b"cos innego"),
+            Err(Error::BadMagic)
+        ));
+        assert!(matches!(
+            adopt_bytes(&q, &data[..20]),
+            Err(Error::Truncated)
+        ));
+        assert!(adopt_bytes(&q, &[]).is_err());
+        assert!(!q.exists());
+        assert_eq!(leftovers(&p) + leftovers(&q), 0);
+        // Wycofanie przyjętego pliku niczego nie usuwa: plik dostaje inną nazwę, a miejsce się zwalnia.
+        let aside = set_aside(&p).unwrap();
+        assert!(!p.exists());
+        assert_eq!(fs::read(&aside).unwrap(), data);
+        assert!(
+            aside
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("hosts.mrm.odrzucony-")
+        );
+        adopt_bytes(&p, &data).unwrap();
+        let second = set_aside(&p).unwrap();
+        assert_ne!(
+            second, aside,
+            "druga odłożona wersja nie zastępuje pierwszej"
+        );
+        assert!(set_aside(&p).is_err(), "nie ma czego odkładać");
     }
 
     #[test]
