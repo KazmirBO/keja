@@ -73,6 +73,7 @@ export const hosts = {
   'hosts.fields.key_inherited': 'Key inherited from “{from}”:',
   'hosts.fields.key_path': 'SSH key file',
   'hosts.fields.key_path_placeholder': '/home/me/.ssh/id_ed25519 or ~/.ssh/id_ed25519',
+  'hosts.fields.key_path_placeholder_win': 'C:\\Users\\me\\.ssh\\id_ed25519 or ~\\.ssh\\id_ed25519',
   'hosts.fields.key_path_note': 'The file is read when connecting. An encrypted key needs its passphrase on every connection (it does not work on a bastion: import it or use the agent).',
   'hosts.fields.login_order': 'Login order: key from the hosts file, key file, SSH agent, saved password.',
   'hosts.fields.kerberos': 'Kerberos authentication (RDP)',

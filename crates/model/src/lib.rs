@@ -597,8 +597,11 @@ impl Default for Settings {
             terminal_copy_on_select: false,
             terminal_paste_right_click: false,
             ssh_term: default_ssh_term(),
-            confirm_close_tab: false,
-            confirm_quit: false,
+            // Nowy plik pyta przed rozłączeniem sesji (zamknięcie karty, programu, blokada). Plik
+            // zapisany wcześniej ma te pola wpisane i zachowuje swój wybór, a plik sprzed ich
+            // wprowadzenia dostaje `false` z `serde(default)`.
+            confirm_close_tab: true,
+            confirm_quit: true,
             ssh_keepalive_secs: default_keepalive_secs(),
             auto_lock_minutes: 0,
         }
@@ -950,6 +953,8 @@ mod tests {
         assert!(!old.terminal_copy_on_select && !old.terminal_paste_right_click);
         assert_eq!(old.ssh_term, "xterm-256color");
         assert!(!old.confirm_close_tab && !old.confirm_quit);
+        // Nowy plik pyta przed rozłączeniem sesji; stary zostaje przy swoim (wyżej).
+        assert!(Settings::default().confirm_close_tab && Settings::default().confirm_quit);
         assert_eq!(old.ssh_keepalive_secs, 30);
         assert_eq!(old.auto_lock_minutes, 0);
         assert_eq!(old.terminal_font_size, 14);
