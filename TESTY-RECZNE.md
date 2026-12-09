@@ -125,6 +125,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 Od 9.12.2026 proces RDP działa na nowszym stosie IronRDP. Dopiski "Potwierdzone" w tej sekcji pochodzą sprzed tej zmiany, więc całą sekcję trzeba przejść ponownie.
 
 - [ ] Połączenie z serwerem Windows z NLA; pytanie o certyfikat przy pierwszym połączeniu. Potwierdzone: Linux i Windows (0.0.4).
+- [ ] Stary serwer (Windows Server 2012 R2 lub starszy), z Windows i z Linuksa: połączenie się udaje, pytanie o certyfikat pada raz, a dziennik diagnostyczny ma wpisy "TLS: uzgadnianie nie powiodło się ... druga próba przez Schannel" (na Linuksie "OpenSSL") i "TLS: połączono biblioteką systemową". Dłuższa sesja (obraz, schowek, zmiana rozmiaru okna) działa jak z nowym serwerem.
+- [ ] Nowy serwer (Windows Server 2016 lub nowszy) łączy się jak dotąd: w dzienniku nie ma wpisów "TLS: ...".
 - [ ] Hasło na jedną sesję, gdy host nie ma zapisanego hasła.
 - [ ] Rozdzielczość pulpitu podąża za rozmiarem okna. Potwierdzone: 14.11.2026.
 - [ ] Schowek w obie strony: tekst, obraz, plik i katalog. Potwierdzone: 14.11.2026.

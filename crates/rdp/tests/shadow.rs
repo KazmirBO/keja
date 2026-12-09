@@ -149,6 +149,43 @@ fn start_server() -> Option<Server> {
     None
 }
 
+/// Pośrednik przed serwerem testowym, który w TLS zna tylko stare zestawy szyfrów
+/// (`legacy_tls_proxy.py`). Wymaga `python3`.
+struct LegacyProxy {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for LegacyProxy {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_legacy_proxy(server: &Server) -> Option<LegacyProxy> {
+    let python = which("python3")?;
+    let shadow_dir = server.dir.join("cfg/freerdp/shadow");
+    let mut child = Command::new(python)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/legacy_tls_proxy.py"))
+        .arg(server.port.to_string())
+        .arg(shadow_dir.join("shadow.crt"))
+        .arg(shadow_dir.join("shadow.key"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut line = String::new();
+    let read = std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.take()?),
+        &mut line,
+    );
+    let port = read.ok().and_then(|_| line.trim().parse().ok());
+    let mut proxy = LegacyProxy { child, port: 0 };
+    proxy.port = port?;
+    Some(proxy)
+}
+
 fn params(s: &Server, password: &str) -> ConnectParams {
     params_with(s, password, LinkProfile::Fast)
 }
@@ -412,6 +449,69 @@ async fn slow_profile_connects_and_delivers_frames() {
     eprintln!(
         "wskaźnik od serwera testowego: kształty {shapes}, domyślny {defaults}, ukryty {hidden}"
     );
+    client.send(&ToWorker::Close).unwrap();
+    loop {
+        match next(&mut rx).await {
+            Event::Worker(FromWorker::Closed { .. }) => break,
+            Event::Worker(FromWorker::Error { message }) => {
+                panic!("błąd przy zamykaniu: {message}")
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Serwer bez zestawów szyfrów znanych rustls (jak Windows Server 2012 R2): pierwsze uzgadnianie
+/// TLS się nie udaje, proces łączy się drugi raz i uzgadnia TLS biblioteką systemową, a logowanie
+/// NLA i obraz działają dalej bez zmian.
+#[tokio::test]
+async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
+    let (Some(worker), Some(server)) = (worker(), start_server()) else {
+        return eprintln!(
+            "pominięto: brak procesu rdp-worker, freerdp-shadow-cli, openssl albo DISPLAY"
+        );
+    };
+    let Some(proxy) = start_legacy_proxy(&server) else {
+        return eprintln!("pominięto: brak python3 dla pośrednika ze starymi szyframi");
+    };
+    let mut p = params(&server, &server.password);
+    p.port = proxy.port;
+    let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
+    let client = RdpClient::spawn(&worker, p, tx).unwrap();
+
+    let mut logs = Vec::new();
+    loop {
+        match next(&mut rx).await {
+            Event::Worker(FromWorker::Log { message }) => logs.push(message),
+            Event::Worker(FromWorker::Cert { .. }) => break,
+            Event::Worker(FromWorker::Error { message }) => {
+                panic!("błąd procesu: {message}; dziennik: {logs:?}")
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        logs.iter().any(|l| l.contains("druga próba przez")),
+        "brak wpisu o drugiej próbie: {logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("połączono biblioteką systemową")),
+        "brak wpisu o bibliotece systemowej: {logs:?}"
+    );
+    client.send(&ToWorker::Trust { accept: true }).unwrap();
+
+    let mut connected = false;
+    let mut pixels = 0usize;
+    while !(connected && pixels > 0) {
+        match next(&mut rx).await {
+            Event::Worker(FromWorker::Connected { .. }) => connected = true,
+            Event::Worker(FromWorker::Error { message }) => panic!("błąd procesu: {message}"),
+            Event::Image(img) => pixels += img.rgba.len(),
+            Event::Worker(_) | Event::Clip { .. } | Event::Pointer(_) => {}
+        }
+    }
+    client.send(&ToWorker::MouseMove { x: 10, y: 10 }).unwrap();
     client.send(&ToWorker::Close).unwrap();
     loop {
         match next(&mut rx).await {

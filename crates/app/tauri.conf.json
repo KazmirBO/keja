@@ -49,13 +49,15 @@
         "desktopTemplate": "../../packaging/desktop.hbs",
         "depends": [
           "libc6 (>= 2.35)",
-          "libudev1"
+          "libudev1",
+          "libssl3"
         ]
       },
       "rpm": {
         "desktopTemplate": "../../packaging/desktop.hbs",
         "depends": [
-          "libudev.so.1()(64bit)"
+          "libudev.so.1()(64bit)",
+          "libssl.so.3()(64bit)"
         ]
       }
     }
