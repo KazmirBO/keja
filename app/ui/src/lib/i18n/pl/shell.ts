@@ -240,6 +240,16 @@ export const shell = {
   'shell.files.current': 'Bieżący katalog terminala',
   'shell.files.cwd_unknown': 'Nie udało się ustalić katalogu terminala, pokazano katalog domowy.',
   'shell.files.link': 'dowiązanie',
+  'shell.term.search': 'Szukaj w terminalu',
+  'shell.term.search_placeholder': 'Szukaj...',
+  'shell.term.search_prev': 'Poprzednie (Enter)',
+  'shell.term.search_next': 'Następne (Shift+Enter)',
+  'shell.term.search_case': 'Uwzględniaj wielkość liter',
+  'shell.term.search_close': 'Zamknij szukanie (Esc)',
+  'shell.term.search_none': 'Brak wyników',
+  'shell.term.link_hint': 'Ctrl+klik kopiuje adres:',
+  'shell.term.link_copied': 'Skopiowano adres.',
+  'shell.term.link_control': 'Adres zawiera niewidoczne znaki sterujące, więc nie został skopiowany.',
 
   // Pobieranie z serwera
   'shell.download.menu': 'Pobierz...',

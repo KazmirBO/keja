@@ -150,6 +150,7 @@ export const settings = {
   'settings.action.move_tab_right': 'Przesuń kartę w prawo',
   'settings.action.focus_search': 'Szukaj hosta',
   'settings.action.toggle_files': 'Panel plików na serwerze (SSH)',
+  'settings.action.find_terminal': 'Szukaj w terminalu (SSH)',
   'settings.action.goto_tab': 'Przejdź do karty {n}',
   'settings.action.split_right': 'Podziel w prawo',
   'settings.action.split_down': 'Podziel w dół',

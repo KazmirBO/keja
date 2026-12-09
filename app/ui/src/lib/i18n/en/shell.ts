@@ -238,6 +238,16 @@ export const shell = {
   'shell.files.current': "Terminal's current folder",
   'shell.files.cwd_unknown': "Could not determine the terminal's folder; showing the home folder.",
   'shell.files.link': 'link',
+  'shell.term.search': 'Find in terminal',
+  'shell.term.search_placeholder': 'Find...',
+  'shell.term.search_prev': 'Previous (Enter)',
+  'shell.term.search_next': 'Next (Shift+Enter)',
+  'shell.term.search_case': 'Match case',
+  'shell.term.search_close': 'Close search (Esc)',
+  'shell.term.search_none': 'No results',
+  'shell.term.link_hint': 'Ctrl+click copies the address:',
+  'shell.term.link_copied': 'Address copied.',
+  'shell.term.link_control': 'The address contains invisible control characters, so it was not copied.',
 
   // Pobieranie z serwera
   'shell.download.menu': 'Download...',
