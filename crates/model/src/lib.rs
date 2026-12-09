@@ -655,6 +655,24 @@ impl Document {
         });
         self.trusted_keys.push(key);
     }
+
+    /// Usuwa zapamiętane klucze równe podanym (host bez rozróżniania wielkości liter, reszta
+    /// dokładnie, także odcisk) i zwraca liczbę usuniętych. Następne połączenie z takim hostem
+    /// znów pyta o klucz. Odcisk w porównaniu chroni przed usunięciem klucza, który w międzyczasie
+    /// zastąpił ten pokazany na liście.
+    pub fn forget_trusted(&mut self, keys: &[TrustedKey]) -> usize {
+        let before = self.trusted_keys.len();
+        self.trusted_keys.retain(|k| {
+            !keys.iter().any(|x| {
+                k.protocol == x.protocol
+                    && k.host.eq_ignore_ascii_case(&x.host)
+                    && k.port == x.port
+                    && k.algorithm == x.algorithm
+                    && k.fingerprint == x.fingerprint
+            })
+        });
+        before - self.trusted_keys.len()
+    }
 }
 
 #[cfg(test)]
@@ -839,6 +857,35 @@ mod tests {
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].fingerprint, "SHA256:b");
         assert!(d.trusted(Protocol::Rdp, "srv", 22).is_empty());
+    }
+
+    #[test]
+    fn forget_trusted_removes_only_exact_keys() {
+        let mut d = Document::default();
+        let k = |protocol, host: &str, port: u16, alg: &str, fp: &str| TrustedKey {
+            protocol,
+            host: host.into(),
+            port,
+            algorithm: alg.into(),
+            fingerprint: fp.into(),
+        };
+        d.trust(k(Protocol::Ssh, "srv", 22, "ssh-ed25519", "a"));
+        d.trust(k(Protocol::Ssh, "srv", 22, "ssh-rsa", "b"));
+        d.trust(k(Protocol::Ssh, "srv", 2222, "ssh-ed25519", "a"));
+        d.trust(k(Protocol::Rdp, "srv", 3389, "sha256", "c"));
+        // Inny odcisk, port albo protokół nie pasują; wielkość liter hosta nie ma znaczenia.
+        let removed = d.forget_trusted(&[
+            k(Protocol::Ssh, "SRV", 22, "ssh-ed25519", "a"),
+            k(Protocol::Ssh, "srv", 22, "ssh-rsa", "inny"),
+            k(Protocol::Rdp, "srv", 22, "ssh-ed25519", "a"),
+            k(Protocol::Ssh, "nieznany", 22, "ssh-ed25519", "a"),
+        ]);
+        assert_eq!(removed, 1);
+        assert_eq!(d.trusted_keys.len(), 3);
+        let left = d.trusted(Protocol::Ssh, "srv", 22);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].algorithm, "ssh-rsa");
+        assert_eq!(d.forget_trusted(&[]), 0);
     }
 
     #[test]

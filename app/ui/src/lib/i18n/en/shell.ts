@@ -112,6 +112,21 @@ export const shell = {
   // Hasło na jedną sesję
   'shell.password.title': 'Password for {subject}',
   'shell.password.label': 'Password (for this session only, not saved)',
+  'shell.trusted.title': 'Trusted keys and certificates',
+  'shell.trusted.note': 'Fingerprints accepted when connecting. A changed fingerprint triggers a warning. After an entry is removed, the next connection to that host asks about the key again.',
+  'shell.trusted.loading': 'Loading...',
+  'shell.trusted.empty': 'There are no trusted keys or certificates yet.',
+  'shell.trusted.search': 'Search by address or fingerprint',
+  'shell.trusted.no_match': 'No matching entries.',
+  'shell.trusted.host': 'Host',
+  'shell.trusted.kind': 'Type',
+  'shell.trusted.fingerprint': 'Fingerprint',
+  'shell.trusted.select': 'Select {addr}',
+  'shell.trusted.select_all': 'Select all visible',
+  'shell.trusted.remove': 'Remove selected',
+  'shell.trusted.count': { one: '{n} entry', other: '{n} entries' },
+  'shell.trusted.selected': { one: '{n} selected', other: '{n} selected' },
+  'shell.trusted.removed': { one: 'Removed {n} entry.', other: 'Removed {n} entries.' },
 
   // Zaufanie do klucza hosta i certyfikatu
   'shell.trust.title_rdp_changed': 'The server certificate has changed',

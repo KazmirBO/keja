@@ -146,6 +146,8 @@ fn main() {
             hwkey::key_check,
             commands::change_password,
             commands::get_doc,
+            commands::list_trusted_keys,
+            commands::remove_trusted_keys,
             commands::save_folder,
             commands::save_host,
             commands::delete_folder,
