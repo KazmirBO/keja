@@ -9,11 +9,11 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-russh = "0.65.4"
+russh = "0.66.1"
 russh-sftp = "4.0.0"
 thiserror = "2.0.21"
-tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
-zeroize = "1.9.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
+zeroize = "1.9.2"
 
 [dev-dependencies]
-tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "io-util"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
