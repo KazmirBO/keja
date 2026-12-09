@@ -7,6 +7,7 @@
   import BackupsDialog from './BackupsDialog.svelte';
   import DiagnosticsDialog from './DiagnosticsDialog.svelte';
   import AboutDialog from './AboutDialog.svelte';
+  import TrustedKeysDialog from './TrustedKeysDialog.svelte';
   import LanguageSelect from './LanguageSelect.svelte';
   import { t } from './i18n/index.svelte';
   import SyncPanel from './settings/SyncPanel.svelte';
@@ -19,7 +20,7 @@
   import { binding } from './shortcuts';
   import { applyTheme, notify, refresh, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
-  import { fetchUpdate } from './updateCheck';
+  import { fetchUpdate, parseVersion } from './updateCheck';
 
   let { onclose, initial = 'appearance', exportFolder = null }: {
     onclose: () => void;
@@ -38,7 +39,9 @@
   let error = $state('');
   let invalid = $state<SettingsCategory | null>(null);
   let busy = $state(false);
-  let tool = $state<'backups' | 'diagnostics' | 'about' | null>(null);
+  let tool = $state<'backups' | 'diagnostics' | 'about' | 'trusted' | null>(null);
+  // Liczba zaufanych kluczy rośnie przy łączeniu, bez odświeżania dokumentu w interfejsie.
+  onMount(() => void refresh().catch(() => {}));
   // Wartości konfiguracji lokalnej z chwili wczytania, żeby zapisywać tylko zmienione przełączniki.
   let localLoaded: LocalConfig | null = null;
 
@@ -79,11 +82,19 @@
 
   const items = $derived<TabItem[]>(CATEGORIES.map((c) => ({ ...c, invalid: c.id === invalid })));
 
+  // Numer używanej wersji, gdy jest wydaniem wstępnym (rc): takie wydanie informuje o kolejnych
+  // wydaniach wstępnych niezależnie od opcji, co ustawienia mówią wprost. Poza Tauri zostaje null.
+  let runningPre = $state<string | null>(null);
+
   onMount(() => {
     api.getLocalConfig().then((c) => {
       local = c;
       localLoaded = { ...c };
     }).catch((e) => notify(String(e), true));
+    import('@tauri-apps/api/app')
+      .then(({ getVersion }) => getVersion())
+      .then((v) => { if ((parseVersion(v)?.pre.length ?? 0) > 0) runningPre = v; })
+      .catch(() => { /* poza Tauri nie ma numeru wersji */ });
   });
 
   function fail(category: SettingsCategory, message: string) {
@@ -150,6 +161,8 @@
   <DiagnosticsDialog onclose={() => (tool = null)} />
 {:else if tool === 'about'}
   <AboutDialog onclose={() => (tool = null)} />
+{:else if tool === 'trusted'}
+  <TrustedKeysDialog onclose={() => (tool = null)} />
 {/if}
 
 {#snippet panel(id: string)}
@@ -245,7 +258,10 @@
       </label>
     {/if}
   {:else if id === 'sessions'}
-    <label class="check"><input type="checkbox" bind:checked={settings.confirm_close_tab} /><span>{t('settings.sessions.confirm_close_tab')}</span></label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.confirm_close_tab} />
+      <span>{t('settings.sessions.confirm_close_tab')} <span class="muted">{t('settings.sessions.confirm_close_tab_note')}</span></span>
+    </label>
     <label class="check"><input type="checkbox" bind:checked={settings.confirm_quit} /><span>{t('settings.sessions.confirm_quit')}</span></label>
     <div class="field">
       <label for="s-ka">{t('settings.sessions.keepalive')}</label>
@@ -276,7 +292,10 @@
     <div class="field"><label for="s-old">{t('settings.security.old_password')}</label><input id="s-old" type="password" bind:value={oldPw} autocomplete="off" /></div>
     <div class="field"><label for="s-new">{t('settings.security.new_password')}</label><input id="s-new" type="password" bind:value={newPw} autocomplete="off" /></div>
     <div class="field"><label for="s-new2">{t('settings.security.repeat_password')}</label><input id="s-new2" type="password" bind:value={newPw2} autocomplete="off" /></div>
-    <p class="form-note">{t('settings.security.trusted_count', { n: ui.doc?.trusted_count ?? 0 })}</p>
+    <div class="trusted">
+      <span class="form-note">{t('settings.security.trusted_count', { n: ui.doc?.trusted_count ?? 0 })}</span>
+      <button type="button" class="btn compact" onclick={() => (tool = 'trusted')}><Icon name="shield" size={14} /> {t('settings.security.trusted_show')}</button>
+    </div>
     <KeysPanel />
     <MfaPanel />
   {:else if id === 'sync'}
@@ -300,6 +319,7 @@
         <input type="checkbox" bind:checked={local.prerelease_updates} />
         <span>{t('settings.tools.prerelease_updates')} <span class="muted">{t('settings.tools.prerelease_updates_note')}</span></span>
       </label>
+      {#if runningPre}<p class="form-note">{t('settings.tools.prerelease_running', { current: runningPre })}</p>{/if}
       <p class="form-note">{t('settings.tools.updates_note')}</p>
       <div class="check-now">
         <button type="button" class="btn compact" disabled={updateState?.busy} onclick={checkNow}><Icon name="refresh" size={14} /> {t('settings.tools.check_now')}</button>
@@ -325,4 +345,7 @@
   .update-result { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
   .section-title { margin-top: 8px; }
   @media (max-width: 700px) { .two { grid-template-columns: 1fr; } }
+  .trusted { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
+  .trusted .form-note { margin: 0; }
+  .trusted .btn { display: inline-flex; align-items: center; gap: 6px; }
 </style>

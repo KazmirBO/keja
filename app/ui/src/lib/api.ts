@@ -97,8 +97,8 @@ export const defaultSettings = (): Settings => ({
   theme: 'system', terminal_font_size: 13, terminal_scheme: 'domyslny', shortcuts: {},
   rdp_profile: 'fast', rdp_keys: 'never', terminal_font: 'bundled', terminal_cursor: 'block',
   terminal_cursor_blink: true, terminal_scrollback: 5000, terminal_copy_on_select: false,
-  terminal_paste_right_click: false, ssh_term: 'xterm-256color', confirm_close_tab: false,
-  confirm_quit: false, ssh_keepalive_secs: 30, auto_lock_minutes: 0,
+  terminal_paste_right_click: false, ssh_term: 'xterm-256color', confirm_close_tab: true,
+  confirm_quit: true, ssh_keepalive_secs: 30, auto_lock_minutes: 0,
 });
 /** Stan dodatkowego składnika przy otwieraniu pliku; sekret i kody zapasowe zostają w backendzie. */
 export interface MfaView { totp: boolean; recovery_left: number }
@@ -118,8 +118,17 @@ export interface DocView { folders: FolderView[]; hosts: HostView[]; settings: S
 
 export type VaultState = 'missing' | 'locked' | 'unlocked';
 
+/** Zaufany klucz hosta SSH albo certyfikat RDP z pliku z hostami. */
+export interface TrustedKey { protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string }
+
 export interface TrustRequest {
   id: string; protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string; previous: string | null;
+}
+
+/** Pytanie serwera SSH przy logowaniu (keyboard-interactive). Teksty pochodzą z serwera. */
+export interface ServerPromptRequest {
+  id: string; host: string; port: number; username: string; name: string; instructions: string;
+  fields: { prompt: string; echo: boolean }[];
 }
 
 export type ShellControl = { t: 'exit'; code: number } | { t: 'closed' };
@@ -176,6 +185,9 @@ export const api = {
   lock: () => call<void>('lock'),
   changePassword: (old: string, nw: string) => call<void>('change_password', { old, new: nw }),
   getDoc: () => call<DocView>('get_doc'),
+  listTrustedKeys: () => call<TrustedKey[]>('list_trusted_keys'),
+  /** Usuwa wskazane zaufane klucze; zwraca liczbę usuniętych. */
+  removeTrustedKeys: (keys: TrustedKey[]) => call<number>('remove_trusted_keys', { keys }),
   saveFolder: (input: { id: Id | null; name: string; parent: Id | null; fields: FieldsIo }) =>
     call<Id>('save_folder', { input }),
   saveHost: (input: {
@@ -225,6 +237,8 @@ export const api = {
     call<ImportReport>('import_hosts', { data: Array.from(data), password, format, parts, existing }),
   answerTrust: (id: string, accept: boolean, remember: boolean) =>
     call<void>('answer_trust', { id, accept, remember }),
+  /** Odpowiedzi na pytanie serwera SSH, po jednej na pole; `null` anuluje logowanie. */
+  answerSshPrompt: (id: string, answers: string[] | null) => call<void>('answer_ssh_prompt', { id, answers }),
   sshResize: (id: string, cols: number, rows: number) => call<void>('ssh_resize', { id, cols, rows }),
   sshClose: (id: string) => {
     // Zamknięcie karty nie zawsze kończy się komunikatem sterującym, więc nasłuch widoczności

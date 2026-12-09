@@ -96,6 +96,13 @@ async function useKey(pin: unknown, touches: number) {
 // `?lang=en` zaczyna z angielskim interfejsem (jak zapisany wybór w konfiguracji komputera).
 let uiLanguage = params.get('lang') === 'en' ? 'en' : 'pl';
 const trusted = new Set<string>();
+/** Wpis listy zaufanych kluczy dla elementu `trusted` (adres z portem albo znacznik z importu). */
+function trustedKey(entry: string) {
+  const m = /^(.*):(\d+)$/.exec(entry);
+  const host = m ? m[1] : `${entry}.example`;
+  const port = m ? Number(m[2]) : 22;
+  return { protocol: 'ssh' as const, host, port, algorithm: 'ssh-ed25519', fingerprint: `SHA256:mock${[...entry].map((c) => c.charCodeAt(0).toString(16)).join('').padEnd(39, '0').slice(0, 39)}` };
+}
 
 function seed() {
   const f = (id: string, name: string, parent: string | null, fields: Partial<FieldsIo> = {}): FolderView => ({
@@ -114,6 +121,8 @@ function seed() {
     h('h2', 'db-01', '10.0.5.21', 'ssh', 'f2'),
     h('h3', 'dc01', 'dc01.firma.example', 'rdp', 'f2'),
     h('h4', 'raspberry', '192.168.1.50', 'ssh', null, true),
+    // Serwer, który po zalogowaniu pyta o kod jednorazowy (kod w atrapie: 123456).
+    h('h5', 'vpn-otp', 'otp.firma.example', 'ssh', 'f3'),
   ];
   // Przykładowa notatka i zapisane hasło (podgląd notatki, duplikowanie hosta).
   doc.hosts[3].notes = 'Malinka w szafie serwerowej.\nRestart: zasilacz po lewej.';
@@ -270,6 +279,15 @@ const handlers: Record<string, Handler> = {
     password = a.new;
   },
   get_doc: () => structuredClone({ ...doc, trusted_count: trusted.size, mfa: { totp, recovery_left: recoveryCodes.length } }),
+  list_trusted_keys: () => [...trusted].map(trustedKey).sort((a, b) => a.host.localeCompare(b.host) || a.port - b.port),
+  remove_trusted_keys: ({ keys }) => {
+    let removed = 0;
+    for (const entry of [...trusted]) {
+      const k = trustedKey(entry);
+      if (keys.some((x: { host: string; port: number; fingerprint: string }) => x.host === k.host && x.port === k.port && x.fingerprint === k.fingerprint) && trusted.delete(entry)) removed += 1;
+    }
+    return removed;
+  },
   save_folder: ({ input }) => {
     if (!input.name.trim()) throw 'Nazwa katalogu nie może być pusta.';
     checkTerminalFields(input.fields, false);
@@ -326,6 +344,12 @@ const handlers: Record<string, Handler> = {
     const resolve = pendingTrust.get(id);
     if (resolve) { pendingTrust.delete(id); if (accept && remember) trusted.add('x'); resolve(accept); }
   },
+  answer_ssh_prompt: ({ id, answers }) => {
+    const resolve = pendingPrompts.get(id);
+    if (!resolve) throw 'Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.';
+    pendingPrompts.delete(id);
+    resolve(answers);
+  },
   connect_ssh: async ({ onEvent, hostId, password, keyPassphrase, cli }) => {
     const host = doc.hosts.find((h) => h.id === hostId)!;
     if (cli && host.protocol !== 'rdp') throw 'Konsola CLI jest dostępna tylko dla hostów RDP.';
@@ -344,6 +368,15 @@ const handlers: Record<string, Handler> = {
       const ok = await askTrust({ protocol: 'ssh', host: host.address, port, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:mock0000000000000000000000000000000000000000' });
       if (!ok) throw `klucz hosta ${host.address}:${port} został odrzucony`;
       trusted.add(`${host.address}:${port}`);
+    }
+    // Serwer z kodem jednorazowym: adres zaczynający się od `otp.` (kod w atrapie: 123456).
+    if (host.address.startsWith('otp.')) {
+      const answers = await askServer({
+        host: host.address, port, username: host.fields.username ?? 'admin', name: 'Kod jednorazowy',
+        instructions: 'Podaj kod z aplikacji uwierzytelniającej.', fields: [{ prompt: 'Verification code: ', echo: false }],
+      });
+      if (!answers) throw `logowanie do ${host.address}:${port} przerwane: brak odpowiedzi na pytanie serwera`;
+      if (answers[0] !== '123456') throw `uwierzytelnianie nie powiodło się (użytkownik ${host.fields.username ?? 'admin'}; serwer przyjmuje: keyboard-interactive; próbowano: pytania serwera)`;
     }
     const id = crypto.randomUUID();
     sessions.set(id, send);
@@ -680,6 +713,15 @@ function askTrust(info: { protocol: string; host: string; port: number; algorith
   return new Promise<boolean>((resolve) => {
     pendingTrust.set(id, resolve);
     emitEvent('trust-request', { id, previous: null, ...info });
+  });
+}
+
+const pendingPrompts = new Map<string, (answers: string[] | null) => void>();
+function askServer(q: { host: string; port: number; username: string; name: string; instructions: string; fields: { prompt: string; echo: boolean }[] }) {
+  const id = crypto.randomUUID();
+  return new Promise<string[] | null>((resolve) => {
+    pendingPrompts.set(id, resolve);
+    emitEvent('ssh-prompt-request', { id, ...q });
   });
 }
 

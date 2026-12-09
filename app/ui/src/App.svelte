@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
-  import type { FolderView, HostView, Id, QuitRequest, TrustRequest } from './lib/api';
+  import type { FolderView, HostView, Id, QuitRequest, ServerPromptRequest, TrustRequest } from './lib/api';
   import type { SettingsCategory } from './lib/settings/categories';
   import FolderDialog from './lib/FolderDialog.svelte';
   import HostDialog, { type Prefill } from './lib/HostDialog.svelte';
@@ -15,6 +15,7 @@
   import RdpView from './lib/RdpView.svelte';
   import Terminal from './lib/Terminal.svelte';
   import TrustDialog from './lib/TrustDialog.svelte';
+  import ServerPrompt from './lib/ServerPrompt.svelte';
   import Unlock from './lib/Unlock.svelte';
   import { allowedWithModal, binding, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
@@ -22,7 +23,7 @@
   import SplitOverlay from './lib/SplitOverlay.svelte';
   import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
-  import { answerCloseTabs, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
+  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -33,6 +34,8 @@
     | { kind: 'link'; host: HostView; target: string };
   let dialog = $state<Dialog | null>(null);
   let trustQueue = $state<TrustRequest[]>([]);
+  /** Pytania serwerów SSH przy logowaniu (np. o kod jednorazowy), po jednym naraz. */
+  let promptQueue = $state<ServerPromptRequest[]>([]);
 
   onMount(() => {
     init().catch((e) => notify(String(e), true));
@@ -42,6 +45,11 @@
     // Pytanie o zaufanie wygasło po stronie backendu (120 s): okno znika, połączenie i tak padło.
     const unlistenExpired = listen<string>('trust-expired', (e) => {
       trustQueue = trustQueue.filter((r) => r.id !== e.payload);
+    });
+    const unlistenPrompt = listen<ServerPromptRequest>('ssh-prompt-request', (e) => promptQueue.push(e.payload));
+    // Pytanie serwera wygasło po stronie backendu: okno znika, logowanie i tak zostało przerwane.
+    const unlistenPromptExpired = listen<string>('ssh-prompt-expired', (e) => {
+      promptQueue = promptQueue.filter((r) => r.id !== e.payload);
     });
     // Kolejne uruchomienie z linkiem: odbieramy go od razu, a przy zablokowanym pliku czeka do odblokowania.
     const unlistenLink = listen('open-link', () => {
@@ -57,6 +65,8 @@
       void unlisten.then((f) => f());
       void unlistenLock.then((f) => f());
       void unlistenExpired.then((f) => f());
+      void unlistenPrompt.then((f) => f());
+      void unlistenPromptExpired.then((f) => f());
       void unlistenLink.then((f) => f());
       void unlistenQuit.then((f) => f());
       media.removeEventListener('change', onScheme);
@@ -132,6 +142,7 @@
     if (ui.phase !== 'unlocked') {
       dialog = null;
       trustQueue = [];
+      promptQueue = [];
       // Odłożony link zostaje w backendzie i otworzy się po odblokowaniu.
       linkWaiting = false;
     }
@@ -161,7 +172,7 @@
       case 'new_host': dialog = { kind: 'host', host: null, folder: null }; break;
       case 'next_tab': if (tabs.length) selectTab(tabs[(i + 1) % tabs.length].id); break;
       case 'prev_tab': if (tabs.length) selectTab(tabs[(i - 1 + tabs.length) % tabs.length].id); break;
-      case 'lock': void lockVault(); break;
+      case 'lock': requestLock(); break;
       case 'settings': dialog = { kind: 'settings' }; break;
       case 'reconnect_tab': if (ui.activeTab) reconnect(ui.activeTab); break;
       case 'duplicate_tab': {
@@ -366,7 +377,8 @@
       onSettings={() => (dialog = { kind: 'settings' })}
       onSync={() => (dialog = { kind: 'settings', category: 'sync' })}
       onExportFolder={(folder) => (dialog = { kind: 'settings', category: 'transfer', exportFolder: folder })}
-      onLock={lockVault}
+      onLock={() => requestLock()}
+      onImport={() => (dialog = { kind: 'settings', category: 'transfer' })}
     />
     <main>
       <div class="tabs" role="tablist" aria-label={t('shell.app.sessions')} tabindex="-1" bind:this={tabsEl} onwheel={tabsWheel}
@@ -411,7 +423,14 @@
         {#if ui.tabs.length === 0}
           <div class="welcome muted">
             <Icon name="terminal" size={28} />
-            {#if binding(ui.doc?.settings, 'quick_connect')}
+            {#if (ui.doc?.hosts.length ?? 0) === 0}
+              <!-- Bez hostów podpowiedź o dwukrotnym kliknięciu nie ma do czego się odnosić. -->
+              {#if binding(ui.doc?.settings, 'new_host')}
+                <p>{#each pieces(t('shell.app.welcome_empty_with_key')) as part}{#if part === '{key}'}<kbd>{binding(ui.doc?.settings, 'new_host')}</kbd>{:else}{part}{/if}{/each}</p>
+              {:else}
+                <p>{t('shell.app.welcome_empty')}</p>
+              {/if}
+            {:else if binding(ui.doc?.settings, 'quick_connect')}
               <p>{#each pieces(t('shell.app.welcome_with_key')) as part}{#if part === '{key}'}<kbd>{binding(ui.doc?.settings, 'quick_connect')}</kbd>{:else}{part}{/if}{/each}</p>
             {:else}
               <p>{t('shell.app.welcome')}</p>
@@ -467,6 +486,17 @@
       {/snippet}
     </Modal>
   {/if}
+  {#if ui.lockConfirm !== null}
+    {@const live = ui.lockConfirm}
+    <!-- Przycisk główny dostaje fokus, więc Enter potwierdza blokadę; ponowny skrót blokady też. -->
+    <Modal title={t('shell.app.lock_title')} onclose={() => answerLock(false)} width={460}>
+      <p class="link-q">{t('shell.app.lock_text', { n: live })}</p>
+      {#snippet footer()}
+        <button class="btn" type="button" onclick={() => answerLock(false)}>{t('common.cancel')}</button>
+        <button class="btn primary" type="button" onclick={() => answerLock(true)}><Icon name="lock" /> {t('shell.sidebar.lock')}</button>
+      {/snippet}
+    </Modal>
+  {/if}
   {#if ui.quitConfirm}
     {@const q = ui.quitConfirm}
     <Modal title={t('shell.app.quit_title')} onclose={() => { ui.quitConfirm = null; void api.answerQuit(false); }} width={460}>
@@ -481,6 +511,12 @@
     {@const first = trustQueue[0]}
     {#key first.id}
       <TrustDialog request={first} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== first.id))} />
+    {/key}
+  {:else if promptQueue.length}
+    <!-- Pytanie o klucz hosta ma pierwszeństwo: pytanie serwera czeka, aż zniknie. -->
+    {@const first = promptQueue[0]}
+    {#key first.id}
+      <ServerPrompt request={first} ondone={() => (promptQueue = promptQueue.filter((r) => r.id !== first.id))} />
     {/key}
   {/if}
 {/if}

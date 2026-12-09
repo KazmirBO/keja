@@ -5,6 +5,7 @@ export const unlock = {
   'unlock.title.code': 'Podaj kod jednorazowy',
   'unlock.title.password': 'Odblokuj hasłem głównym',
   'unlock.intro.create': 'Hosty, hasła i klucze będą zapisane w pliku zaszyfrowanym hasłem głównym. Nie da się go odzyskać bez tego hasła.',
+  'unlock.create_existing': 'Masz już plik z hostami na innym komputerze? Utwórz tu nowy, potem w Ustawieniach wskaż folder synchronizacji i wybierz „Zachowaj zdalną”: program pobierze tamten plik i zapyta o jego hasło główne.',
   'unlock.intro.key_app': 'Ten plik otwiera hasło główne razem z kluczem sprzętowym. Włóż klucz, podaj jego PIN i dotknij klucza, gdy zacznie migać. Hasło sprawdzi się dopiero razem z kluczem.',
   'unlock.intro.key_system': 'Ten plik otwiera hasło główne razem z kluczem sprzętowym. Włóż klucz: system zapyta o jego PIN i poprosi o dotknięcie. Hasło sprawdzi się dopiero razem z kluczem.',
   'unlock.intro.code': 'Hasło główne się zgadza. Ten plik wymaga jeszcze kodu z aplikacji uwierzytelniającej. Bez telefonu użyj kodu zapasowego.',

@@ -11,18 +11,18 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow};
-use ironrdp::cliprdr::backend::CliprdrBackend;
-use ironrdp::cliprdr::pdu::{
+use ironrdp_cliprdr::backend::CliprdrBackend;
+use ironrdp_cliprdr::pdu::{
     ClipboardFileAttributes, ClipboardFormat, ClipboardFormatId, ClipboardFormatName,
     ClipboardGeneralCapabilityFlags, FileContentsFlags, FileContentsRequest, FileContentsResponse,
     FileDescriptor, FormatDataRequest, FormatDataResponse, LockDataId,
 };
-use ironrdp::cliprdr::{Client, Cliprdr, CliprdrSvcMessages};
-use ironrdp::core::IntoOwned as _;
-use ironrdp::pdu::PduResult;
-use ironrdp::pdu::gcc::ChannelName;
-use ironrdp::session::ActiveStage;
-use ironrdp::svc::{
+use ironrdp_cliprdr::{Client, Cliprdr, CliprdrSvcMessages};
+use ironrdp_core::IntoOwned as _;
+use ironrdp_pdu::PduResult;
+use ironrdp_pdu::gcc::ChannelName;
+use ironrdp_session::ActiveStage;
+use ironrdp_svc::{
     CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor, SvcProcessorMessages,
 };
 use rdp_proto::clipfmt;
@@ -97,7 +97,7 @@ pub struct ClipBackend {
     pub tx: Sender<ClipEvent>,
 }
 
-ironrdp::core::impl_as_any!(ClipBackend);
+ironrdp_core::impl_as_any!(ClipBackend);
 
 impl CliprdrBackend for ClipBackend {
     fn temporary_directory(&self) -> &str {
@@ -154,7 +154,7 @@ impl ClipChannel {
     }
 }
 
-ironrdp::core::impl_as_any!(ClipChannel);
+ironrdp_core::impl_as_any!(ClipChannel);
 
 impl SvcProcessor for ClipChannel {
     fn channel_name(&self) -> ChannelName {
@@ -2000,7 +2000,7 @@ mod tests {
         assert_eq!(backend.temporary_directory(), "C:\\Windows\\Temp");
         // Mieści się w polu PDU, więc pierwsza lista formatów zawsze wychodzi.
         assert!(
-            ironrdp::cliprdr::pdu::ClientTemporaryDirectory::new(backend.temporary_directory())
+            ironrdp_cliprdr::pdu::ClientTemporaryDirectory::new(backend.temporary_directory())
                 .is_ok()
         );
     }

@@ -1,6 +1,7 @@
 import { api, type DocView, type QuitRequest, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
 import { setLanguage, t, tn } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
+import { loadRecent, pushRecent, saveRecent } from './recent';
 import { dropIndex, moveItem } from './tabOrder';
 import { MAX_PANES, contains, dropResult, neighborPane, nextHiddenTab, normalize, pane, panes, removePane, replacePane, setRatio, splitPane, type Dir, type Layout, type Size, type SplitError, type SplitResult, type Zone } from './split';
 import { checkForUpdate } from './updateCheck';
@@ -67,6 +68,10 @@ export const ui = $state({
   closeConfirm: null as { ids: string[]; live: number } | null,
   /** Pytanie o zakończenie programu (z backendu). */
   quitConfirm: null as QuitRequest | null,
+  /** Pytanie o blokadę pliku przy połączonych sesjach (wartość to ich liczba). */
+  lockConfirm: null as number | null,
+  /** Ostatnio używane hosty (identyfikatory, od najnowszego), pamiętane na tej maszynie. */
+  recent: loadRecent(),
 });
 
 /** Ustawia miejsce panelu sesji RDP i zapamiętuje je na tej maszynie. */
@@ -148,6 +153,7 @@ export function modalOpen(): boolean {
 export function onLocked() {
   ui.closeConfirm = null;
   ui.quitConfirm = null;
+  ui.lockConfirm = null;
   ui.tabs = [];
   ui.activeTab = null;
   ui.layout = null;
@@ -193,6 +199,27 @@ export async function lockVault() {
   await api.lock();
 }
 
+/**
+ * Blokada na życzenie użytkownika (przycisk, skrót). Blokada rozłącza sesje, więc przy opcji
+ * `confirm_close_tab` i połączonych sesjach najpierw pyta (`ui.lockConfirm`). Gdy jest otwarte okno
+ * (`modal`), blokuje od razu: skrót blokady działa przy każdym oknie i nie może utknąć za pytaniem,
+ * a drugie naciśnięcie przy samym pytaniu je potwierdza. Blokada po bezczynności i z zasobnika idzie
+ * przez backend i nie pyta.
+ */
+export function requestLock(modal: boolean = modalOpen()) {
+  const live = ui.tabs.filter((t) => t.live).length;
+  if (live > 0 && !modal && ui.doc?.settings.confirm_close_tab) {
+    ui.lockConfirm = live;
+    return;
+  }
+  void lockVault();
+}
+
+export function answerLock(ok: boolean) {
+  ui.lockConfirm = null;
+  if (ok) void lockVault();
+}
+
 export function host(id: Id): HostView | undefined {
   return ui.doc?.hosts.find((h) => h.id === id);
 }
@@ -207,6 +234,8 @@ let tabSeq = 0;
  */
 export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli = false) {
   const asCli = cli && h.protocol === 'rdp';
+  ui.recent = pushRecent(ui.recent, h.id);
+  saveRecent(ui.recent);
   const titles = new Set(ui.tabs.filter((t) => t.hostId === h.id).map((t) => t.title));
   let title = h.name;
   for (let n = 2; titles.has(title); n++) title = `${h.name} (${n})`;
