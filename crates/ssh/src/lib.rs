@@ -84,6 +84,10 @@ pub enum Error {
     Sftp(String),
     #[error("serwer nie odbiera danych z terminala (zaległe dane przekroczyły limit)")]
     WriteBacklog,
+    /// Użytkownik nie odpowiedział na pytanie serwera z keyboard-interactive (anulował okno albo
+    /// minął czas). Pytanie o hasło nie ma wtedy sensu, więc to osobny błąd, a nie `AuthFailed`.
+    #[error("logowanie do {0} przerwane: brak odpowiedzi na pytanie serwera")]
+    PromptCancelled(String),
 }
 
 impl From<russh::Error> for Error {
@@ -268,6 +272,9 @@ pub enum AuthUsed {
     },
     Agent(KeyInfo),
     Password,
+    /// Odpowiedzi użytkownika na pytania serwera (keyboard-interactive), np. kod jednorazowy.
+    /// Przy logowaniu łańcuchowym (klucz albo hasło, potem pytania) to ostatnia z metod.
+    Interactive,
     /// Serwer wpuścił bez uwierzytelniania (metoda "none").
     None,
 }
@@ -285,6 +292,46 @@ pub struct HostKeyInfo {
 /// Decyzja o zaufaniu kluczowi: `true` = kontynuuj.
 pub type HostKeyVerifier =
     Arc<dyn Fn(HostKeyInfo) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+/// Jedno pole pytania serwera w keyboard-interactive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KbdField {
+    /// Tekst pola od serwera (niezaufany, przycięty do `MAX_KBD_TEXT` znaków).
+    pub prompt: String,
+    /// `false`: odpowiedź jest tajna (hasło, kod) i nie powinna być widoczna przy wpisywaniu.
+    pub echo: bool,
+}
+
+/// Pytanie serwera w keyboard-interactive, na które program nie zna odpowiedzi (np. kod
+/// jednorazowy po haśle albo po kluczu). Teksty pochodzą z serwera i są niezaufane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KbdQuestion {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub name: String,
+    pub instructions: String,
+    /// Od 1 do `MAX_KBD_FIELDS` pól.
+    pub fields: Vec<KbdField>,
+}
+
+/// Odpowiedzi użytkownika na pytanie serwera, po jednej na pole i w kolejności pól; `None`, gdy
+/// użytkownik anulował. Czas czekania nie liczy się do limitu łączenia (osobny limit
+/// `KBD_USER_TIMEOUT`).
+pub type KbdResponder = Arc<
+    dyn Fn(KbdQuestion) -> Pin<Box<dyn Future<Output = Option<Vec<Zeroizing<String>>>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Najwięcej pól w jednym pytaniu serwera; pytanie z większą liczbą kończy próbę.
+pub const MAX_KBD_FIELDS: usize = 8;
+/// Najwięcej pytań do użytkownika w jednej próbie keyboard-interactive (serwer nie może pytać bez końca).
+pub const MAX_KBD_QUESTIONS: usize = 3;
+/// Najdłuższy tekst z serwera (nazwa, instrukcja, pole) przekazywany do pytania, w znakach.
+pub const MAX_KBD_TEXT: usize = 512;
+/// Najdłuższe czekanie na odpowiedź użytkownika na pytanie serwera.
+pub const KBD_USER_TIMEOUT: Duration = Duration::from_secs(120);
 
 struct Client {
     host: String,
@@ -686,9 +733,17 @@ enum AgentKey {
     Cert(Box<russh::keys::Certificate>),
 }
 
+/// Wynik prób z agentem.
+enum AgentOutcome {
+    Success(KeyInfo),
+    /// Serwer przyjął klucz, ale żąda jeszcze jednej z podanych metod.
+    Partial(russh::MethodSet),
+    /// Żaden klucz nie zadziałał albo serwer zerwał połączenie (`att.dropped`).
+    Rejected,
+}
+
 /// Próbuje kluczy agenta, najwyżej `budget` razy: najpierw zwykłych kluczy, potem certyfikatów
 /// (certyfikaty na końcu, żeby nie zabierały prób kluczom, które działały wcześniej).
-/// `Ok(None)`: żaden klucz nie zadziałał albo serwer zerwał połączenie (`att.dropped`).
 async fn try_agent<H: client::Handler>(
     handle: &mut Handle<H>,
     username: &str,
@@ -696,7 +751,7 @@ async fn try_agent<H: client::Handler>(
     asking: &AtomicBool,
     budget: usize,
     att: &mut Attempts,
-) -> Result<Option<KeyInfo>> {
+) -> Result<AgentOutcome> {
     let mut agent = agent(socket).await?;
     // Zablokowany agent może przy liście kluczy poprosić użytkownika o odblokowanie.
     let ids = agent_reply(asking, agent.request_identities())
@@ -752,64 +807,181 @@ async fn try_agent<H: client::Handler>(
             // Pętla zdarzeń połączenia już nie działa: serwer rozłączył się w trakcie prób.
             Err(SignError::Send(_) | SignError::Agent(AgentAuthError::Send(_))) => {
                 att.dropped = true;
-                return Ok(None);
+                return Ok(AgentOutcome::Rejected);
             }
             Err(other) => return Err(Error::Protocol(other.to_string())),
         };
-        if res.success() {
-            return Ok(Some(info));
+        match res {
+            russh::client::AuthResult::Success => return Ok(AgentOutcome::Success(info)),
+            // Kolejne klucze nie mają już sensu: serwer czeka na następną metodę.
+            russh::client::AuthResult::Failure {
+                remaining_methods,
+                partial_success: true,
+            } => return Ok(AgentOutcome::Partial(remaining_methods)),
+            russh::client::AuthResult::Failure { .. } => {}
         }
     }
-    Ok(None)
+    Ok(AgentOutcome::Rejected)
 }
 
 /// Najwięcej rund keyboard-interactive w jednej próbie (serwery z PAM wysyłają czasem puste
-/// rundy przed właściwym pytaniem o hasło).
-const KBD_ROUNDS: usize = 4;
+/// rundy przed właściwym pytaniem o hasło i po nim, a po haśle bywa jeszcze pytanie o kod).
+const KBD_ROUNDS: usize = 8;
 
-/// Hasło metodą keyboard-interactive dla serwerów, które nie przyjmują metody "password" (częste
-/// w urządzeniach sieciowych). Odpowiada hasłem tylko raz i tylko na rundę z jednym ukrytym
-/// polem; rundy bez pól odpowiadają pustą listą, a każde inne pytanie (np. kod jednorazowy) kończy
-/// próbę niepowodzeniem, bo nie znamy na nie odpowiedzi.
+/// Wynik próby keyboard-interactive.
+enum KbdOutcome {
+    Success,
+    Failure,
+    /// Serwer przyjął odpowiedzi, ale żąda jeszcze jednej z podanych metod.
+    Partial(russh::MethodSet),
+}
+
+/// Dlaczego próba keyboard-interactive się nie odbyła do końca.
+enum KbdError {
+    Russh(russh::Error),
+    /// Użytkownik nie odpowiedział na pytanie serwera.
+    Cancelled,
+}
+
+impl From<russh::Error> for KbdError {
+    fn from(e: russh::Error) -> Self {
+        KbdError::Russh(e)
+    }
+}
+
+/// Pytanie użytkownika o odpowiedzi dla serwera (patrz `KbdResponder`).
+struct KbdAsk<'a> {
+    responder: &'a KbdResponder,
+    asking: &'a AtomicBool,
+    hop: &'a Hop,
+}
+
+/// Tekst z serwera przycięty do `MAX_KBD_TEXT` znaków.
+fn clip(text: &str) -> String {
+    text.chars().take(MAX_KBD_TEXT).collect()
+}
+
+/// Co zrobić z rundą keyboard-interactive.
+#[derive(Debug, PartialEq, Eq)]
+enum KbdRound {
+    /// Runda bez pól: pusta odpowiedź.
+    Empty,
+    /// Jedno ukryte pole, a hasło jeszcze nie było użyte: odpowiedzią jest hasło.
+    Password,
+    /// Pytanie, na które program nie zna odpowiedzi: pyta użytkownika.
+    Ask,
+}
+
+fn kbd_round(prompts: &[russh::client::Prompt], password_left: bool) -> KbdRound {
+    match prompts {
+        [] => KbdRound::Empty,
+        [p] if !p.echo && password_left => KbdRound::Password,
+        _ => KbdRound::Ask,
+    }
+}
+
+/// Logowanie metodą keyboard-interactive. `password` (dla serwerów, które nie przyjmują metody
+/// "password", częste w urządzeniach sieciowych) jest odpowiedzią tylko raz i tylko na rundę
+/// z jednym ukrytym polem; rundy bez pól odpowiadają pustą listą. Każde inne pytanie (np. kod
+/// jednorazowy) idzie do użytkownika przez `ask`, a bez `ask` kończy próbę niepowodzeniem, bo
+/// nie znamy na nie odpowiedzi.
 async fn try_keyboard_interactive<H: client::Handler>(
     handle: &mut Handle<H>,
     username: &str,
-    password: &str,
-) -> std::result::Result<bool, russh::Error> {
+    password: Option<&str>,
+    ask: Option<&KbdAsk<'_>>,
+) -> std::result::Result<KbdOutcome, KbdError> {
     use russh::client::KeyboardInteractiveAuthResponse as Kbd;
     let mut res = handle
         .authenticate_keyboard_interactive_start(username.to_owned(), None)
         .await?;
-    let mut answered = false;
+    let mut password = password;
+    let mut asked = 0;
     for _ in 0..KBD_ROUNDS {
         let answers = match res {
-            Kbd::Success => return Ok(true),
-            Kbd::Failure { .. } => return Ok(false),
-            Kbd::InfoRequest { prompts, .. } => match prompts.as_slice() {
-                [] => Vec::new(),
-                [p] if !p.echo && !answered => {
-                    answered = true;
-                    vec![password.to_owned()]
+            Kbd::Success => return Ok(KbdOutcome::Success),
+            Kbd::Failure {
+                remaining_methods,
+                partial_success: true,
+            } => return Ok(KbdOutcome::Partial(remaining_methods)),
+            Kbd::Failure { .. } => return Ok(KbdOutcome::Failure),
+            Kbd::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => match kbd_round(&prompts, password.is_some()) {
+                KbdRound::Empty => Vec::new(),
+                KbdRound::Password => vec![password.take().unwrap_or_default().to_owned()],
+                KbdRound::Ask => {
+                    let Some(ask) = ask else {
+                        return Ok(KbdOutcome::Failure);
+                    };
+                    if asked >= MAX_KBD_QUESTIONS || prompts.len() > MAX_KBD_FIELDS {
+                        return Ok(KbdOutcome::Failure);
+                    }
+                    asked += 1;
+                    let question = KbdQuestion {
+                        host: ask.hop.host.clone(),
+                        port: ask.hop.port,
+                        username: username.to_owned(),
+                        name: clip(&name),
+                        instructions: clip(&instructions),
+                        fields: prompts
+                            .iter()
+                            .map(|p| KbdField {
+                                prompt: clip(&p.prompt),
+                                echo: p.echo,
+                            })
+                            .collect(),
+                    };
+                    let fields = question.fields.len();
+                    // Czas odpowiedzi użytkownika nie liczy się do limitu łączenia (jak pytanie
+                    // o klucz hosta); osobny limit chroni przed oknem, na które nikt nie odpowie.
+                    ask.asking.store(true, Ordering::Relaxed);
+                    let reply =
+                        tokio::time::timeout(KBD_USER_TIMEOUT, (ask.responder)(question)).await;
+                    ask.asking.store(false, Ordering::Relaxed);
+                    match reply {
+                        Ok(Some(answers)) if answers.len() == fields => {
+                            answers.iter().map(|a| a.as_str().to_owned()).collect()
+                        }
+                        _ => return Err(KbdError::Cancelled),
+                    }
                 }
-                _ => return Ok(false),
             },
         };
         res = handle
             .authenticate_keyboard_interactive_respond(answers)
             .await?;
     }
-    Ok(matches!(res, Kbd::Success))
+    Ok(match res {
+        Kbd::Success => KbdOutcome::Success,
+        Kbd::Failure {
+            remaining_methods,
+            partial_success: true,
+        } => KbdOutcome::Partial(remaining_methods),
+        _ => KbdOutcome::Failure,
+    })
 }
 
 /// Próbuje metod przystanku po kolei, najwyżej `MAX_AUTH_ATTEMPTS` prób. Agentowi zostawia się
 /// po jednej próbie na każdą późniejszą metodę, żeby agent z wieloma kluczami nie wyczerpał
 /// limitu przed kluczem albo hasłem. Niedostępny agent (albo agent bez kluczy) jest pomijany,
 /// gdy na liście jest inna metoda; jako jedyna metoda zgłasza swój błąd.
+///
+/// Logowanie łańcuchowe: gdy serwer przyjmie metodę, ale żąda następnej (częściowy sukces, np.
+/// `AuthenticationMethods publickey,keyboard-interactive` w OpenSSH), dalsze próby idą według
+/// nowej listy serwera. Pytania keyboard-interactive, na które program nie zna odpowiedzi (kod
+/// jednorazowy), trafiają do użytkownika przez `responder`; bez niego takie logowanie kończy się
+/// niepowodzeniem jak dotąd.
 async fn authenticate<H: client::Handler>(
     handle: &mut Handle<H>,
     hop: &Hop,
     asking: &AtomicBool,
+    responder: Option<&KbdResponder>,
 ) -> Result<AuthUsed> {
+    use russh::MethodKind;
+    use russh::client::AuthResult;
     if hop.methods.is_empty() {
         return Err(Error::Protocol("brak metod uwierzytelniania".into()));
     }
@@ -823,46 +995,76 @@ async fn authenticate<H: client::Handler>(
     // pozostałe. Urządzenia sieciowe często przyjmują samo hasło i rozłączają już po kilku nieudanych
     // próbach, więc klucze z agenta wysłane przed hasłem wyczerpywały limit, zanim hasło dotarło.
     // Pusta lista (serwer jej nie podał) oznacza: próbujemy wszystkiego jak dotąd.
-    let offered = match handle.authenticate_none(hop.username.clone()).await? {
-        russh::client::AuthResult::Success => return Ok(AuthUsed::None),
-        russh::client::AuthResult::Failure {
+    let mut offered = match handle.authenticate_none(hop.username.clone()).await? {
+        AuthResult::Success => return Ok(AuthUsed::None),
+        AuthResult::Failure {
             remaining_methods, ..
         } => remaining_methods,
     };
-    let allows = |kind: russh::MethodKind| offered.is_empty() || offered.contains(&kind);
-    // Hasło idzie metodą "password", a gdy serwer jej nie przyjmuje, przez keyboard-interactive.
-    let password_possible =
-        allows(russh::MethodKind::Password) || allows(russh::MethodKind::KeyboardInteractive);
+    let allows = |offered: &russh::MethodSet, kind: MethodKind| {
+        offered.is_empty() || offered.contains(&kind)
+    };
+    let ask = responder.map(|responder| KbdAsk {
+        responder,
+        asking,
+        hop,
+    });
+    let target = || format!("{}:{}", hop.host, hop.port);
     let mut tried: Vec<&str> = Vec::new();
     let mut skipped: Option<Error> = None;
+    // Użytkownik odpowiadał już w tej próbie na pytania serwera zadane bez hasła.
+    let mut questioned = false;
     for (i, method) in hop.methods.iter().enumerate() {
         if att.used >= MAX_AUTH_ATTEMPTS || att.dropped {
             break;
         }
+        // Hasło idzie metodą "password", a gdy serwer jej nie przyjmuje, przez keyboard-interactive.
         let allowed = match method {
-            Auth::Password(_) => password_possible,
-            _ => allows(russh::MethodKind::PublicKey),
+            Auth::Password(_) => {
+                allows(&offered, MethodKind::Password)
+                    || allows(&offered, MethodKind::KeyboardInteractive)
+            }
+            _ => allows(&offered, MethodKind::PublicKey),
         };
         if !allowed {
             continue;
         }
+        // Lista metod serwera po częściowym sukcesie tej metody.
+        let mut partial: Option<russh::MethodSet> = None;
         match method {
             Auth::Password(p) => {
                 tried.push("hasło");
                 att.used += 1;
-                let res = if allows(russh::MethodKind::Password) {
-                    handle
+                if allows(&offered, MethodKind::Password) {
+                    match handle
                         .authenticate_password(hop.username.clone(), p.as_str())
                         .await
-                        .map(|r| r.success())
+                    {
+                        Ok(AuthResult::Success) => return Ok(AuthUsed::Password),
+                        Ok(AuthResult::Failure {
+                            remaining_methods,
+                            partial_success: true,
+                        }) => partial = Some(remaining_methods),
+                        Ok(AuthResult::Failure { .. }) => {}
+                        Err(e) if connection_lost(&e) => att.dropped = true,
+                        Err(e) => return Err(e.into()),
+                    }
                 } else {
-                    try_keyboard_interactive(handle, &hop.username, p.as_str()).await
-                };
-                match res {
-                    Ok(true) => return Ok(AuthUsed::Password),
-                    Ok(false) => {}
-                    Err(e) if connection_lost(&e) => att.dropped = true,
-                    Err(e) => return Err(e.into()),
+                    let kbd = try_keyboard_interactive(
+                        handle,
+                        &hop.username,
+                        Some(p.as_str()),
+                        ask.as_ref(),
+                    )
+                    .await;
+                    match kbd {
+                        Ok(KbdOutcome::Success) => return Ok(AuthUsed::Password),
+                        Ok(KbdOutcome::Partial(remaining)) => partial = Some(remaining),
+                        Ok(KbdOutcome::Failure) => {}
+                        Err(KbdError::Cancelled) => return Err(Error::PromptCancelled(target())),
+                        Err(KbdError::Russh(e)) if connection_lost(&e) => att.dropped = true,
+                        Err(KbdError::Russh(e)) => return Err(e.into()),
+                    }
                 }
             }
             Auth::Key { key, origin } => {
@@ -881,7 +1083,7 @@ async fn authenticate<H: client::Handler>(
                     .authenticate_publickey(hop.username.clone(), signed)
                     .await
                 {
-                    Ok(r) if r.success() => {
+                    Ok(AuthResult::Success) => {
                         let info = key.info();
                         return Ok(match origin {
                             KeyOrigin::Stored => AuthUsed::StoredKey(info),
@@ -891,7 +1093,11 @@ async fn authenticate<H: client::Handler>(
                             },
                         });
                     }
-                    Ok(_) => {}
+                    Ok(AuthResult::Failure {
+                        remaining_methods,
+                        partial_success: true,
+                    }) => partial = Some(remaining_methods),
+                    Ok(AuthResult::Failure { .. }) => {}
                     Err(e) if connection_lost(&e) => att.dropped = true,
                     Err(e) => return Err(e.into()),
                 }
@@ -912,8 +1118,12 @@ async fn authenticate<H: client::Handler>(
                     _ => None,
                 };
                 match try_agent(handle, &hop.username, socket, asking, budget, &mut att).await {
-                    Ok(Some(info)) => return Ok(AuthUsed::Agent(info)),
-                    Ok(None) => tried.push("agent SSH"),
+                    Ok(AgentOutcome::Success(info)) => return Ok(AuthUsed::Agent(info)),
+                    Ok(AgentOutcome::Partial(remaining)) => {
+                        tried.push("agent SSH");
+                        partial = Some(remaining);
+                    }
+                    Ok(AgentOutcome::Rejected) => tried.push("agent SSH"),
                     Err(e @ (Error::AgentUnavailable(_) | Error::NoIdentities))
                         if hop.methods.len() > 1 =>
                     {
@@ -923,6 +1133,55 @@ async fn authenticate<H: client::Handler>(
                 }
             }
         }
+        let Some(remaining) = partial else {
+            continue;
+        };
+        // Częściowy sukces: serwer żąda kolejnej metody. Późniejsze metody z listy idą już według
+        // jego nowej listy, a pytania keyboard-interactive od razu do użytkownika. Zapisane hasło
+        // nie jest tu odpowiedzią: po kluczu serwer pyta zwykle o kod jednorazowy, też w ukrytym polu.
+        offered = remaining;
+        if ask.is_none()
+            || questioned
+            || att.dropped
+            || att.used >= MAX_AUTH_ATTEMPTS
+            || !offered.contains(&MethodKind::KeyboardInteractive)
+        {
+            continue;
+        }
+        questioned = true;
+        tried.push("pytania serwera");
+        att.used += 1;
+        match try_keyboard_interactive(handle, &hop.username, None, ask.as_ref()).await {
+            Ok(KbdOutcome::Success) => return Ok(AuthUsed::Interactive),
+            Ok(KbdOutcome::Partial(remaining)) => offered = remaining,
+            Ok(KbdOutcome::Failure) => {}
+            Err(KbdError::Cancelled) => return Err(Error::PromptCancelled(target())),
+            Err(KbdError::Russh(e)) if connection_lost(&e) => att.dropped = true,
+            Err(KbdError::Russh(e)) => return Err(e.into()),
+        }
+    }
+    // Serwer przyjmuje hasło tylko przez keyboard-interactive, a hasła nie ma na liście metod:
+    // zamiast pytać o hasło "w ciemno", pokazujemy użytkownikowi pytania serwera (hasło, kod).
+    let has_password = hop.methods.iter().any(|m| matches!(m, Auth::Password(_)));
+    if ask.is_some()
+        && !questioned
+        && !has_password
+        && !att.dropped
+        && att.used < MAX_AUTH_ATTEMPTS
+        && offered.contains(&MethodKind::KeyboardInteractive)
+        && !offered.contains(&MethodKind::Password)
+    {
+        questioned = true;
+        tried.push("pytania serwera");
+        att.used += 1;
+        match try_keyboard_interactive(handle, &hop.username, None, ask.as_ref()).await {
+            Ok(KbdOutcome::Success) => return Ok(AuthUsed::Interactive),
+            Ok(KbdOutcome::Partial(remaining)) => offered = remaining,
+            Ok(KbdOutcome::Failure) => {}
+            Err(KbdError::Cancelled) => return Err(Error::PromptCancelled(target())),
+            Err(KbdError::Russh(e)) if connection_lost(&e) => att.dropped = true,
+            Err(KbdError::Russh(e)) => return Err(e.into()),
+        }
     }
     // Żadna próba się nie odbyła, bo jedyne metody to niedostępni agenci: ich błąd jest
     // czytelniejszy niż ogólne "uwierzytelnianie nie powiodło się".
@@ -930,6 +1189,11 @@ async fn authenticate<H: client::Handler>(
         Some(e) if att.used == 0 && hop.methods.iter().all(Auth::is_agent) => Err(e),
         _ => {
             tried.dedup();
+            // Po pytaniach serwera, na które użytkownik już odpowiadał, pytanie o hasło nic nie
+            // wnosi: ponowne połączenie zada te same pytania.
+            let password_possible = !questioned
+                && (allows(&offered, MethodKind::Password)
+                    || allows(&offered, MethodKind::KeyboardInteractive));
             Err(Error::AuthFailed {
                 user: hop.username.clone(),
                 offered: method_names(&offered),
@@ -1221,11 +1485,30 @@ impl Session {
         Self::connect_with_timeout(hops, verifier, CONNECT_TIMEOUT).await
     }
 
+    /// Jak `connect`, ale pytania serwera z keyboard-interactive, na które program nie zna
+    /// odpowiedzi (np. kod jednorazowy), trafiają do użytkownika przez `responder`.
+    pub async fn connect_interactive(
+        hops: &[Hop],
+        verifier: HostKeyVerifier,
+        responder: KbdResponder,
+    ) -> Result<Self> {
+        Self::connect_inner(hops, verifier, Some(responder), CONNECT_TIMEOUT).await
+    }
+
     /// Jak `connect`, z własnym limitem czasu na przystanek. Serwer, który przyjmuje połączenie TCP
     /// i milczy, kończy się błędem `Timeout` zamiast wiecznego "Łączenie...".
     pub async fn connect_with_timeout(
         hops: &[Hop],
         verifier: HostKeyVerifier,
+        limit: Duration,
+    ) -> Result<Self> {
+        Self::connect_inner(hops, verifier, None, limit).await
+    }
+
+    async fn connect_inner(
+        hops: &[Hop],
+        verifier: HostKeyVerifier,
+        responder: Option<KbdResponder>,
         limit: Duration,
     ) -> Result<Self> {
         let mut handles: Vec<Handle<Client>> = Vec::new();
@@ -1271,7 +1554,8 @@ impl Session {
                     }
                 }
             };
-            let used = within(authenticate(&mut handle, hop, &asking), limit, &asking)
+            let authenticating = authenticate(&mut handle, hop, &asking, responder.as_ref());
+            let used = within(authenticating, limit, &asking)
                 .await
                 .unwrap_or_else(|| Err(Error::Timeout(target.clone())))
                 .map_err(|e| {
@@ -1430,6 +1714,31 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_interactive_round_uses_the_password_once_and_asks_for_the_rest() {
+        let field = |echo| russh::client::Prompt {
+            prompt: "pole".into(),
+            echo,
+        };
+        assert_eq!(kbd_round(&[], true), KbdRound::Empty);
+        assert_eq!(kbd_round(&[field(false)], true), KbdRound::Password);
+        // Hasło już użyte albo go nie ma: kolejne ukryte pole to np. kod jednorazowy.
+        assert_eq!(kbd_round(&[field(false)], false), KbdRound::Ask);
+        // Pole jawne i runda z kilkoma polami nigdy nie dostają hasła.
+        assert_eq!(kbd_round(&[field(true)], true), KbdRound::Ask);
+        assert_eq!(
+            kbd_round(&[field(false), field(false)], true),
+            KbdRound::Ask
+        );
+    }
+
+    #[test]
+    fn server_text_is_clipped_by_characters() {
+        let long = "ż".repeat(MAX_KBD_TEXT + 10);
+        assert_eq!(clip(&long).chars().count(), MAX_KBD_TEXT);
+        assert_eq!(clip("Kod: "), "Kod: ");
+    }
 
     #[test]
     fn ecdh_follows_curve25519_and_precedes_dh_groups() {

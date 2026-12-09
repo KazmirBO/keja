@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use model::{Id, Protocol, TrustedKey};
 use serde::Serialize;
-use ssh::{Auth, AuthUsed, Hop, HostKeyInfo, HostKeyVerifier, KeyOrigin, ShellEvent};
+use ssh::{
+    Auth, AuthUsed, Hop, HostKeyInfo, HostKeyVerifier, KbdQuestion, KbdResponder, KeyOrigin,
+    ShellEvent,
+};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
@@ -16,7 +19,7 @@ use std::io::Write as _;
 
 use crate::flow::{Flow, SSH_WINDOW};
 use crate::session_log;
-use crate::state::{AppState, Live, TrustAnswer};
+use crate::state::{AppState, Live, PromptAnswer, TrustAnswer};
 
 #[derive(Serialize, Clone)]
 struct TrustRequest {
@@ -244,6 +247,146 @@ pub async fn answer_trust(
         .remove(&id)
         .ok_or("Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.")?;
     let _ = tx.send(TrustAnswer { accept, remember });
+    Ok(())
+}
+
+#[derive(Serialize, Clone)]
+struct PromptField {
+    prompt: String,
+    echo: bool,
+}
+
+/// Pytanie serwera SSH dla interfejsu. Teksty pochodzą z serwera (niezaufane, przycięte w `ssh`).
+#[derive(Serialize, Clone)]
+struct PromptRequest {
+    id: Uuid,
+    host: String,
+    port: u16,
+    username: String,
+    name: String,
+    instructions: String,
+    fields: Vec<PromptField>,
+}
+
+/// Sprząta pytanie serwera, które skończyło się bez odpowiedzi z interfejsu: `ssh` porzuca
+/// oczekiwanie po `ssh::KBD_USER_TIMEOUT`, a wtedy okno w interfejsie musi zniknąć.
+struct PromptGuard {
+    app: AppHandle,
+    id: Uuid,
+    subject: String,
+}
+
+impl Drop for PromptGuard {
+    fn drop(&mut self) {
+        let state = self.app.state::<AppState>();
+        let pending = state
+            .prompts
+            .lock()
+            .expect("prompts")
+            .remove(&self.id)
+            .is_some();
+        if pending {
+            state.log(format!("{}: brak odpowiedzi w czasie", self.subject));
+            let _ = self.app.emit("ssh-prompt-expired", self.id);
+        }
+    }
+}
+
+/// Pyta użytkownika o odpowiedzi na pytanie serwera z keyboard-interactive (np. kod jednorazowy).
+/// Do dziennika trafia tylko liczba pól i wynik: treść pytania pochodzi z serwera, a odpowiedzi
+/// to hasła i kody. Jak przy kluczu hosta, pytanie z połączenia sprzed przeładowania interfejsu
+/// nie trafia do nowego interfejsu.
+async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> PromptAnswer {
+    let state = app.state::<AppState>();
+    if state.reloads.load(Ordering::SeqCst) != reloads {
+        return None;
+    }
+    let subject = format!(
+        "SSH: {}:{}: pytanie serwera przy logowaniu",
+        question.host, question.port
+    );
+    state.log(format!("{subject} (pól: {})", question.fields.len()));
+    let id = Uuid::new_v4();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.prompts.lock().expect("prompts").insert(id, tx);
+    let guard = PromptGuard {
+        app: app.clone(),
+        id,
+        subject,
+    };
+    // Blokada pliku mogła przejść przed wstawieniem pytania do mapy (patrz `ask_trust`).
+    if state.inner.lock().await.is_none() {
+        state.prompts.lock().expect("prompts").remove(&id);
+        state.log(format!(
+            "{}: przerwane (plik z hostami został zablokowany)",
+            guard.subject
+        ));
+        return None;
+    }
+    let request = PromptRequest {
+        id,
+        host: question.host,
+        port: question.port,
+        username: question.username,
+        name: question.name,
+        instructions: question.instructions,
+        fields: question
+            .fields
+            .into_iter()
+            .map(|f| PromptField {
+                prompt: f.prompt,
+                echo: f.echo,
+            })
+            .collect(),
+    };
+    if app.emit("ssh-prompt-request", request).is_err() {
+        state.prompts.lock().expect("prompts").remove(&id);
+        state.log(format!("{}: nie dotarło do interfejsu", guard.subject));
+        return None;
+    }
+    let reloaded = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if state.reloads.load(Ordering::SeqCst) != reloads {
+                return;
+            }
+        }
+    };
+    let answer = tokio::select! {
+        // Błąd odbioru: pytanie anulowała blokada pliku albo zamknięcie sesji.
+        a = rx => a.ok(),
+        () = reloaded => None,
+    };
+    if answer.is_none() {
+        // Przerwane pytanie nie jest już "bez odpowiedzi w czasie": wpis znika tutaj, nie w `PromptGuard`.
+        state.prompts.lock().expect("prompts").remove(&id);
+    }
+    state.log(format!(
+        "{}: {}",
+        guard.subject,
+        match &answer {
+            Some(Some(_)) => "odpowiedziano",
+            Some(None) => "anulowano w oknie pytania",
+            None => "przerwane (blokada pliku albo przeładowanie interfejsu)",
+        }
+    ));
+    answer.flatten()
+}
+
+#[tauri::command]
+pub async fn answer_ssh_prompt(
+    state: State<'_, AppState>,
+    id: Uuid,
+    answers: Option<Vec<String>>,
+) -> Result<(), String> {
+    let answers: PromptAnswer = answers.map(|a| a.into_iter().map(Zeroizing::new).collect());
+    let tx = state
+        .prompts
+        .lock()
+        .expect("prompts")
+        .remove(&id)
+        .ok_or("Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.")?;
+    let _ = tx.send(answers);
     Ok(())
 }
 
@@ -643,7 +786,13 @@ pub async fn connect_ssh(
         Box::pin(ask_ssh_trust(app, info, reloads))
     });
 
-    let session = match ssh::Session::connect(&hops, verifier).await {
+    let app3 = app.clone();
+    let responder: KbdResponder = Arc::new(move |question| {
+        let app = app3.clone();
+        Box::pin(ask_ssh_prompt(app, question, reloads))
+    });
+
+    let session = match ssh::Session::connect_interactive(&hops, verifier, responder).await {
         Ok(s) => s,
         Err(e) => {
             state.log(format!("SSH: {host_name}: {e}"));
@@ -707,6 +856,7 @@ pub async fn connect_ssh(
                 "hasłem podanym przy łączeniu".to_string()
             }
             AuthUsed::Password => "hasłem zapisanym w pliku z hostami".to_string(),
+            AuthUsed::Interactive => "odpowiedziami na pytania serwera".to_string(),
             AuthUsed::None => "bez uwierzytelniania (serwer nie wymagał)".to_string(),
         };
         state.log(format!("SSH: {host_name}: {hop}: uwierzytelniono {how}"));

@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use clap::Parser;
-use ironrdp::connector::credssp::KerberosConfig;
-use ironrdp::connector::{self, ConnectionResult, Credentials};
-use ironrdp::pdu::gcc::KeyboardType;
-use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
-use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
-use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStageBuilder, ActiveStageOutput};
+use ironrdp_connector::credssp::KerberosConfig;
+use ironrdp_connector::{BitmapConfig, ConnectionResult, Credentials};
 use ironrdp_graphics::image_processing::PixelFormat;
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::rdp::capability_sets::{
+    BitmapCodecs, MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
+};
+use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_session::image::DecodedImage;
+use ironrdp_session::{ActiveStageBuilder, ActiveStageOutput};
 use sspi::network_client::reqwest_network_client::ReqwestNetworkClient;
 use tokio_rustls::rustls;
 
@@ -61,7 +63,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     let started = Instant::now();
-    let config = connector::Config {
+    let config = ironrdp_connector::Config {
         credentials: Credentials::UsernamePassword {
             username: cli.user.clone(),
             password,
@@ -69,17 +71,39 @@ fn main() -> anyhow::Result<()> {
         domain: cli.domain.clone(),
         enable_tls: false,
         enable_credssp: true,
-        keyboard_type: KeyboardType::IbmEnhanced,
+        keyboard_type: KeyboardType::IBM_ENHANCED,
+        // Pola dodane w ironrdp-connector 0.12 z wartościami, które 0.10 wysyłał na stałe: jeden
+        // monitor bez opisu fizycznego, łącze LAN, zwykły pulpit (bez RemoteApp), bez mikrofonu
+        // i bez potoku graficznego EGFX (nie rejestrujemy jego kanału).
+        monitor_layout: None,
+        monitor_extended_layout: None,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        relative_mouse_input: false,
+        enable_standard_rdp_security: false,
+        connection_type: ConnectionType::Lan,
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::empty(),
+        enable_audio_capture: false,
+        support_dyn_vc_gfx_protocol: false,
         keyboard_subtype: 0,
         keyboard_layout: 0,
         keyboard_functional_keys_count: 12,
         ime_file_name: String::new(),
         dig_product_id: String::new(),
-        desktop_size: connector::DesktopSize {
+        desktop_size: ironrdp_connector::DesktopSize {
             width: cli.width,
             height: cli.height,
         },
-        bitmap: None,
+        // `ironrdp-connector` 0.10 przy `bitmap: None` i tak ogłaszał polecenia powierzchni z kodekiem
+        // RemoteFX i potwierdzanie ramek; od 0.12 brak tej konfiguracji oznacza same zwykłe bitmapy.
+        // Podajemy ją jawnie, żeby serwer wysyłał obraz tak samo jak dotąd.
+        bitmap: Some(BitmapConfig {
+            lossy_compression: false,
+            color_depth: 32,
+            codecs: client_codecs_capabilities(&[]).unwrap_or_else(|_| BitmapCodecs(Vec::new())),
+        }),
         client_build: 0,
         client_name: "keja-probe".to_owned(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".to_owned(),
@@ -148,7 +172,7 @@ fn hostname() -> String {
 }
 
 fn connect(
-    config: connector::Config,
+    config: ironrdp_connector::Config,
     host: &str,
     port: u16,
     kerberos: Option<KerberosConfig>,
@@ -161,7 +185,7 @@ fn connect(
     tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
     let client_addr = tcp.local_addr()?;
     let mut framed = ironrdp_blocking::Framed::new(tcp);
-    let mut connector = connector::ClientConnector::new(config, client_addr);
+    let mut connector = ironrdp_connector::ClientConnector::new(config, client_addr);
     let should_upgrade =
         ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("faza początkowa")?;
 
@@ -179,7 +203,10 @@ fn connect(
         server_public_key,
         kerberos,
     )
-    .context("CredSSP / finalizacja")?;
+    .context("CredSSP / finalizacja")?
+    // Sonda nie podąża za przekierowaniem na inny serwer.
+    .into_connected()
+    .context("przekierowanie")?;
     Ok((result, framed))
 }
 
@@ -214,8 +241,8 @@ fn public_key_of(cert: &[u8]) -> anyhow::Result<Vec<u8>> {
     use x509_cert::der::Decode as _;
     let cert = x509_cert::Certificate::from_der(cert)?;
     Ok(cert
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .as_bytes()
         .context("klucz publiczny nie jest wyrównany do bajtów")?
@@ -262,7 +289,8 @@ fn read_first_frame(
             }
             Err(e) => return Err(anyhow::Error::new(e).context("odczyt ramki")),
         };
-        for out in stage.process(image, action, &payload)? {
+        let received_at = framed.last_read_at();
+        for out in stage.process(image, action, &payload, received_at)? {
             match out {
                 ActiveStageOutput::ResponseFrame(frame) => framed.write_all(&frame)?,
                 ActiveStageOutput::GraphicsUpdate(_) => updates += 1,

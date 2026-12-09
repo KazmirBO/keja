@@ -6,6 +6,7 @@
   import PathPickButton from './PathPickButton.svelte';
   import { SCHEMES } from './terminalThemes';
   import { t } from './i18n/index.svelte';
+  import { isWindows } from './platform';
 
   let {
     fields = $bindable(),
@@ -143,7 +144,7 @@
     <label for="f-key-path">{t('hosts.fields.key_path')}</label>
     <div class="path-row">
       <input id="f-key-path" type="text" class="mono" bind:value={fields.ssh_key_path} autocomplete="off"
-        placeholder={t('hosts.fields.key_path_placeholder')} />
+        placeholder={t(isWindows() ? 'hosts.fields.key_path_placeholder_win' : 'hosts.fields.key_path_placeholder')} />
       <PathPickButton kind="file" title={t('hosts.fields.key_path')} current={fields.ssh_key_path ?? ''} onpick={(p) => (fields.ssh_key_path = p)} />
     </div>
     {#if !fields.ssh_key_path && hint('ssh_key_path')}<span class="hint"><Icon name="route" size={12} /> {hint('ssh_key_path')}</span>{/if}

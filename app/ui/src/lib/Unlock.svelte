@@ -158,6 +158,7 @@
     <div class="logo"><Icon name={icon} size={28} /></div>
     <h1>{title}</h1>
     <p class="muted">{intro}</p>
+    {#if creating && step === 'password'}<p class="muted existing">{t('unlock.create_existing')}</p>{/if}
     {#if step === 'password' && rescue}
       <div class="rescue" role="note">
         <span>{rescue.missing ? t('unlock.rescue.missing') : t('unlock.rescue.damaged')}</span>
@@ -232,6 +233,8 @@
   .logo { width: 56px; height: 56px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-menu); margin-bottom: 16px; }
   h1 { font-size: 20px; margin: 0 0 8px; font-weight: 600; }
   p { margin: 0 0 20px; font-size: 13px; }
+  /* Druga, mniej ważna wskazówka pierwszego uruchomienia: bliżej wstępu, mniejszym pismem. */
+  .existing { margin-top: -12px; font-size: 12px; }
   .row { display: flex; gap: 8px; align-items: center; }
   .back { margin-top: 8px; }
   .lang { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: center; justify-content: flex-end; font-size: 12px; }

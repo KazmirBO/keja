@@ -6,6 +6,7 @@
   import { inFolder } from '../pathPick';
   import ImportDialog from './ImportDialog.svelte';
   import { t } from '../i18n/index.svelte';
+  import { isWindows } from '../platform';
   import { notify, refresh, ui } from '../store.svelte';
   import {
     MAX_IMPORT_FILE, PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat,
@@ -120,7 +121,7 @@
 <div class="field">
   <label for="tr-path">{t('data.transfer_panel.export_file')}</label>
   <div class="row">
-    <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t('data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
+    <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t(isWindows() ? 'data.transfer_panel.export_path_placeholder_win' : 'data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
     <!-- Okno wskazuje folder, a nazwa pliku zostaje z pola: eksport nie nadpisuje istniejących plików. -->
     <PathPickButton kind="folder" title={t('data.transfer_panel.export_file')} current={path} onpick={(p) => (path = inFolder(p, path, 'hosty.mrmx'))} disabled={exporting} />
   </div>

@@ -21,6 +21,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Instalacja na starszą wersję zachowuje plik z hostami i ustawienia.
 - [ ] Przejście z "Menedżera sesji" na Keję: po instalacji Keja otwiera dotychczasowy plik z hostami i ma dotychczasowe ustawienia. Windows: stary "Menedżer sesji" odinstalowany ręcznie, bez zaznaczania usuwania danych programu.
 - [ ] Pierwsze uruchomienie: utworzenie pliku z hasłem głównym (za krótkie hasło jest odrzucane).
+- [ ] Pierwsze uruchomienie: pod wstępem jest wskazówka dla osoby, która ma już plik na innym komputerze, a opisana w niej droga działa (nowy plik, folder synchronizacji, "Zachowaj zdalną", odblokowanie hasłem tamtego pliku).
+- [ ] Puste drzewo po utworzeniu pliku: wskazówka o katalogach i przyciski "Nowy host", "Nowy katalog" i "Importuj hosty..." (ten otwiera Ustawienia na imporcie); obszar sesji podpowiada dodanie pierwszego hosta. W oknie węższym niż 900 px zostają same ikony przycisków.
 - [ ] Drugie uruchomienie programu nie otwiera drugiego okna, tylko pokazuje pierwsze.
 - [ ] Ikona w zasobniku zmienia się zależnie od blokady i liczby otwartych sesji.
 - [ ] Okno 640 x 480: wszystko jest dostępne, poniżej 900 px pasek boczny zwija się do ikon.
@@ -29,6 +31,7 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 
 - [ ] Odblokowanie dobrym hasłem działa, złe hasło daje czytelny błąd.
 - [ ] Blokada pliku (przycisk i skrót) zamyka sesje i chowa drzewo hostów.
+- [ ] Blokada przy połączonej sesji i włączonym pytaniu przed zamknięciem karty: przycisk i skrót pytają, Enter albo ponowny skrót blokuje, "Anuluj" zostawia sesje. Bez połączonych sesji, przy wyłączonej opcji, z zasobnika i po bezczynności blokada jest natychmiastowa. Podpowiedź przycisku blokady podaje liczbę połączonych sesji.
 - [ ] Zmiana hasła głównego: stare hasło przestaje działać, nowe działa po ponownym uruchomieniu.
 - [ ] Automatyczna blokada po bezczynności blokuje po ustawionym czasie, także gdy fokus ma sesja.
 - [ ] Kody jednorazowe (TOTP): włączenie z prawdziwą aplikacją uwierzytelniającą (sekret wpisany ręcznie i przez adres konfiguracji), potem odblokowanie wymaga hasła i kodu; zły kod nie odblokowuje, a po 5 błędach program wraca do hasła. Potwierdzone: 30.11.2026.
@@ -75,8 +78,13 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Pytanie o klucz hosta: dziennik diagnostyczny zapisuje pytanie i jego wynik (zaufano, odrzucono w oknie, brak odpowiedzi, przerwane).
 - [ ] Switch przyjmujący tylko hasło, przy agencie SSH z kluczami: logowanie hasłem się udaje; złe hasło daje komunikat z nazwą użytkownika i metodami serwera.
 - [ ] Urządzenie przyjmujące hasło tylko przez keyboard-interactive (np. `PasswordAuthentication no` i `KbdInteractiveAuthentication yes` z PAM w OpenSSH): zapisane albo podane hasło loguje; serwer z samymi kluczami nie pyta o hasło po nieudanym logowaniu.
+- [ ] Kod jednorazowy po haśle (OpenSSH z PAM, np. `auth required pam_google_authenticator.so` po `@include common-auth`, `KbdInteractiveAuthentication yes`, `PasswordAuthentication no`): host z zapisanym hasłem pyta tylko o kod w oknie "Pytanie serwera przy logowaniu" i łączy się; zły kod daje błąd logowania bez pytania o hasło; Anuluj i Escape kończą łączenie komunikatem o przerwanym logowaniu. Dziennik diagnostyczny ma wpisy o pytaniu serwera bez jego treści i bez odpowiedzi.
+- [ ] Klucz i kod (`AuthenticationMethods publickey,keyboard-interactive`): po kluczu (z pliku z hostami, z pliku albo z agenta) pojawia się pytanie serwera o kod, a zapisane hasło hosta nie jest do niego wysyłane. To samo przez bastion: okno podaje adres przystanku, który pyta.
+- [ ] Host bez zapisanego hasła na serwerze przyjmującym tylko keyboard-interactive: zamiast pytania programu o hasło pojawia się pytanie serwera ("Password:"), a po nim ewentualne pytanie o kod.
+- [ ] Pytanie serwera bez odpowiedzi przez 2 minuty: okno znika samo, a karta pokazuje przerwane logowanie. Blokada pliku w trakcie pytania zamyka okno.
 - [ ] Serwer z `MaxAuthTries 2` i agent z kilkoma niepasującymi kluczami: komunikat o nieudanym logowaniu ("serwer zerwał połączenie po nieudanych próbach") i pytanie o hasło, które potem działa.
 - [ ] Certyfikat użytkownika w agencie (`ssh-keygen -s ca`, serwer z `TrustedUserCAKeys`): logowanie certyfikatem, dziennik diagnostyczny podaje "(certyfikat)" przy algorytmie.
+- [ ] Lista zaufanych kluczy (Ustawienia, Bezpieczeństwo, "Pokaż i usuń..."): po połączeniach z zapamiętaniem lista ma wpisy SSH i RDP z odciskami zgodnymi z oknem zaufania, a liczba przy przycisku zgadza się z listą. Wyszukiwanie zawęża listę, "Usuń zaznaczone" usuwa wybrane wpisy, otwarta sesja z tym hostem działa dalej, a następne połączenie znów pyta o klucz jak przy pierwszym. Po usunięciu plik synchronizuje się jak po każdej zmianie.
 - [ ] Zmiana algorytmu klucza hosta (np. serwer z samym RSA, potem z samym Ed25519): ostrzeżenie o zmianie, a po akceptacji z zapamiętaniem lista zaufanych kluczy w ustawieniach ma tylko nowy klucz tego hosta.
 - [ ] Terminal: szybkie drobne wyjście (np. `yes`, `top` z krótkim odstępem, `cat` dużego pliku) wyświetla się płynnie, a echo pisanych znaków nie ma zauważalnego opóźnienia; po `exit` karta pokazuje kod wyjścia.
 - [ ] Polecenie po zalogowaniu wykonuje się po otwarciu powłoki.
@@ -110,6 +118,8 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 
 ## RDP
 
+Od 9.12.2026 proces RDP działa na nowszym stosie IronRDP. Dopiski "Potwierdzone" w tej sekcji pochodzą sprzed tej zmiany, więc całą sekcję trzeba przejść ponownie.
+
 - [ ] Połączenie z serwerem Windows z NLA; pytanie o certyfikat przy pierwszym połączeniu. Potwierdzone: Linux i Windows (0.0.4).
 - [ ] Hasło na jedną sesję, gdy host nie ma zapisanego hasła.
 - [ ] Rozdzielczość pulpitu podąża za rozmiarem okna. Potwierdzone: 14.11.2026.
@@ -131,16 +141,20 @@ Rzeczy, których nie sprawdzają testy automatyczne: działanie w prawdziwym okn
 - [ ] Kerberos z prawdziwym KDC.
 - [ ] Długa sesja (godzina pracy) bez zerwania i bez rosnącego zużycia pamięci.
 - [ ] Zakończenie programu przy otwartej sesji RDP (także w trakcie łączenia, zaraz po akceptacji certyfikatu): po kilku sekundach nie ma procesu `keja-rdp-worker` (Linux: `pgrep -f rdp-worker`, Windows: Menedżer zadań).
+- [ ] Po zmianie stosu IronRDP: serwer z rolą usług pulpitu zdalnego (RDS, licencjonowanie) łączy się bez błędu w fazie licencji.
+- [ ] Po zmianie stosu IronRDP: obraz bez artefaktów przy przewijaniu, odtwarzaniu filmu i przeciąganiu okien, także po zmianie rozmiaru okna i po zablokowaniu oraz odblokowaniu zdalnej sesji (serwer może używać kodeka RemoteFX).
+- [ ] Po zmianie stosu IronRDP: dziennik diagnostyczny po godzinie pracy nie ma wpisów `obraz: odrzucono wadliwą bitmapę`.
 
 ## Karty i skróty
 
 - [ ] Kilka sesji naraz, przełączanie kart myszą i skrótami, zamykanie karty, pozostałych i wszystkich.
 - [ ] Środkowy przycisk myszy na karcie zamyka ją i nie włącza przy tym przewijania ani wklejania (Windows i Linux). Potwierdzone: 30.11.2026 (0.1.1-rc5, zgłoszenie #24).
 - [ ] Przestawianie kart: przeciąganie na pasku (kreska pokazuje miejsce), pozycje menu "Przesuń w lewo" i "Przesuń w prawo". Sesja po przestawieniu działa dalej.
-- [ ] Pytanie przed zamknięciem karty i przed zamknięciem programu z otwartymi sesjami (po włączeniu w Ustawieniach).
+- [ ] Pytanie przed zamknięciem karty i przed zamknięciem programu z otwartymi sesjami: w nowym pliku z hostami włączone od początku, w pliku utworzonym wcześniej zostaje dotychczasowe ustawienie; wyłączenie w Ustawieniach (Sesje) działa.
 - [ ] Skróty: zmiana skrótu w Ustawieniach działa; klawisz przypisany do skrótu nie trafia do sesji, a nieprzypisany trafia.
 - [ ] Skróty: zajęta kombinacja daje komunikat w ramce pod edytowanym wierszem, akcja z tym skrótem jest obramowana, a "Pokaż" przewija do niej.
 - [ ] Szybkie łączenie (domyślnie Ctrl+Shift+K) otwiera sesję z wpisanego adresu.
+- [ ] Szybkie łączenie bez wpisanego tekstu zaczyna listę od ostatnio używanych hostów (ikona zegara), od najnowszego; lista zostaje po ponownym uruchomieniu programu, a usunięty host z niej znika.
 
 ## Podział ekranu
 
@@ -179,6 +193,8 @@ Serwer: Windows z włączonym OpenSSH Server (Windows Server 2025: Server Manage
 - [ ] Język: zmiana na angielski w Ustawieniach (Wygląd) i na ekranie odblokowania działa od razu, zostaje po ponownym uruchomieniu i nie zmienia języka na drugim komputerze z tym samym plikiem. Okno 640 x 480 po angielsku mieści wszystkie teksty.
 - [ ] Błędna wartość (np. rozmiar czcionki 200) daje błąd i przenosi do właściwej kategorii.
 - [ ] Dziennik diagnostyczny pokazuje wpisy i nie zawiera haseł.
+- [ ] Windows: przykłady ścieżek w polach (folder synchronizacji, plik eksportu, plik klucza SSH) mają postać `C:\...`, na Linuksie `/...`.
+- [ ] Wydanie wstępne (rc): Ustawienia, Narzędzia mówią pod opcją wydań wstępnych, że program informuje o kolejnych wydaniach wstępnych niezależnie od niej; w wydaniu stabilnym tej uwagi nie ma.
 - [ ] Nowa wersja: program starszy od najnowszego wydania pokazuje po uruchomieniu powiadomienie, a "O programie" podaje numer; przycisk "Strona wydań" otwiera przeglądarkę. Po wyłączeniu w Ustawieniach (Narzędzia) powiadomienia nie ma. Zapytanie idzie na `api.github.com/repos/KazmirBO/keja`, a "Strona wydań" otwiera `github.com/KazmirBO/keja/releases`; sprawdzić w WebView2 i WebKitGTK, że polityka treści przepuszcza zapytanie.
 
 ## Synchronizacja

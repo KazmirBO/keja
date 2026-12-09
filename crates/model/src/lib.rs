@@ -597,8 +597,11 @@ impl Default for Settings {
             terminal_copy_on_select: false,
             terminal_paste_right_click: false,
             ssh_term: default_ssh_term(),
-            confirm_close_tab: false,
-            confirm_quit: false,
+            // Nowy plik pyta przed rozłączeniem sesji (zamknięcie karty, programu, blokada). Plik
+            // zapisany wcześniej ma te pola wpisane i zachowuje swój wybór, a plik sprzed ich
+            // wprowadzenia dostaje `false` z `serde(default)`.
+            confirm_close_tab: true,
+            confirm_quit: true,
             ssh_keepalive_secs: default_keepalive_secs(),
             auto_lock_minutes: 0,
         }
@@ -651,6 +654,24 @@ impl Document {
                 && k.port == key.port)
         });
         self.trusted_keys.push(key);
+    }
+
+    /// Usuwa zapamiętane klucze równe podanym (host bez rozróżniania wielkości liter, reszta
+    /// dokładnie, także odcisk) i zwraca liczbę usuniętych. Następne połączenie z takim hostem
+    /// znów pyta o klucz. Odcisk w porównaniu chroni przed usunięciem klucza, który w międzyczasie
+    /// zastąpił ten pokazany na liście.
+    pub fn forget_trusted(&mut self, keys: &[TrustedKey]) -> usize {
+        let before = self.trusted_keys.len();
+        self.trusted_keys.retain(|k| {
+            !keys.iter().any(|x| {
+                k.protocol == x.protocol
+                    && k.host.eq_ignore_ascii_case(&x.host)
+                    && k.port == x.port
+                    && k.algorithm == x.algorithm
+                    && k.fingerprint == x.fingerprint
+            })
+        });
+        before - self.trusted_keys.len()
     }
 }
 
@@ -839,6 +860,35 @@ mod tests {
     }
 
     #[test]
+    fn forget_trusted_removes_only_exact_keys() {
+        let mut d = Document::default();
+        let k = |protocol, host: &str, port: u16, alg: &str, fp: &str| TrustedKey {
+            protocol,
+            host: host.into(),
+            port,
+            algorithm: alg.into(),
+            fingerprint: fp.into(),
+        };
+        d.trust(k(Protocol::Ssh, "srv", 22, "ssh-ed25519", "a"));
+        d.trust(k(Protocol::Ssh, "srv", 22, "ssh-rsa", "b"));
+        d.trust(k(Protocol::Ssh, "srv", 2222, "ssh-ed25519", "a"));
+        d.trust(k(Protocol::Rdp, "srv", 3389, "sha256", "c"));
+        // Inny odcisk, port albo protokół nie pasują; wielkość liter hosta nie ma znaczenia.
+        let removed = d.forget_trusted(&[
+            k(Protocol::Ssh, "SRV", 22, "ssh-ed25519", "a"),
+            k(Protocol::Ssh, "srv", 22, "ssh-rsa", "inny"),
+            k(Protocol::Rdp, "srv", 22, "ssh-ed25519", "a"),
+            k(Protocol::Ssh, "nieznany", 22, "ssh-ed25519", "a"),
+        ]);
+        assert_eq!(removed, 1);
+        assert_eq!(d.trusted_keys.len(), 3);
+        let left = d.trusted(Protocol::Ssh, "srv", 22);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].algorithm, "ssh-rsa");
+        assert_eq!(d.forget_trusted(&[]), 0);
+    }
+
+    #[test]
     fn trust_only_drops_other_algorithms_of_the_same_host() {
         let mut d = Document::default();
         let k = |host: &str, port: u16, alg: &str, fp: &str| TrustedKey {
@@ -950,6 +1000,8 @@ mod tests {
         assert!(!old.terminal_copy_on_select && !old.terminal_paste_right_click);
         assert_eq!(old.ssh_term, "xterm-256color");
         assert!(!old.confirm_close_tab && !old.confirm_quit);
+        // Nowy plik pyta przed rozłączeniem sesji; stary zostaje przy swoim (wyżej).
+        assert!(Settings::default().confirm_close_tab && Settings::default().confirm_quit);
         assert_eq!(old.ssh_keepalive_secs, 30);
         assert_eq!(old.auto_lock_minutes, 0);
         assert_eq!(old.terminal_font_size, 14);

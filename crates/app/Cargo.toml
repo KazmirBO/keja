@@ -18,10 +18,10 @@ custom-protocol = ["tauri/custom-protocol"]
 workspace = true
 
 [build-dependencies]
-tauri-build = { version = "2.6", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2.12.4", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.13.0", features = ["tray-icon", "image-png"] }
 model = { path = "../model" }
 vault = { path = "../vault" }
 ssh = { path = "../ssh" }
@@ -36,11 +36,10 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 tauri-plugin-single-instance = "2"
 # Systemowe okna wyboru pliku i folderu (tylko API Rusta, komendy wtyczki nie mają uprawnień w oknie).
-# Linia 2.8 (najnowsza zgodna): 2.9 wymaga Tauri 2.13 i gtk 0.19, a tu jest Tauri 2.12 z gtk 0.18.
-tauri-plugin-dialog = "~2.8.4"
+tauri-plugin-dialog = "2.9"
 arboard = { version = "3", features = ["wayland-data-control"] }
 
 # Przejęcie klawiatury przez GDK (Linux). Ta sama wersja i cecha co w tauri, więc bez nowych pakietów;
 # `gdk` jest dostępne jako `gtk::gdk`.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = { version = "0.18", features = ["v3_24"] }
+gtk = { version = "0.19", features = ["v3_24"] }
