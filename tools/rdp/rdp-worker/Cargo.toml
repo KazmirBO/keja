@@ -35,6 +35,12 @@ x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 [target.'cfg(windows)'.dependencies]
 ironrdp-rdpewa-native = "0.2"
 pcsc = "2.9"
+schannel = "0.1"
+
+# Zapasowy TLS biblioteką systemową dla serwerów bez szyfrów znanych rustls (moduł `tls`):
+# OpenSSL poza Windows, Schannel na Windows.
+[target.'cfg(not(windows))'.dependencies]
+openssl = "0.10"
 
 [dev-dependencies]
 socket2 = { version = "0.6", features = ["all"] }
