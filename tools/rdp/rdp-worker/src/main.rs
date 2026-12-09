@@ -1299,13 +1299,13 @@ fn parse_cert(cert: &[u8]) -> anyhow::Result<(Vec<u8>, String)> {
     use x509_cert::der::Decode as _;
     let cert = x509_cert::Certificate::from_der(cert)?;
     let key = cert
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .as_bytes()
         .context("klucz publiczny nie jest wyrównany do bajtów")?
         .to_owned();
-    Ok((key, cert.tbs_certificate.subject.to_string()))
+    Ok((key, cert.tbs_certificate().subject().to_string()))
 }
 
 /// Weryfikator certyfikatu serwera RDP. Samego certyfikatu nie ocenia: serwery RDP mają zwykle
