@@ -97,8 +97,8 @@ export const defaultSettings = (): Settings => ({
   theme: 'system', terminal_font_size: 13, terminal_scheme: 'domyslny', shortcuts: {},
   rdp_profile: 'fast', rdp_keys: 'never', terminal_font: 'bundled', terminal_cursor: 'block',
   terminal_cursor_blink: true, terminal_scrollback: 5000, terminal_copy_on_select: false,
-  terminal_paste_right_click: false, ssh_term: 'xterm-256color', confirm_close_tab: false,
-  confirm_quit: false, ssh_keepalive_secs: 30, auto_lock_minutes: 0,
+  terminal_paste_right_click: false, ssh_term: 'xterm-256color', confirm_close_tab: true,
+  confirm_quit: true, ssh_keepalive_secs: 30, auto_lock_minutes: 0,
 });
 /** Stan dodatkowego składnika przy otwieraniu pliku; sekret i kody zapasowe zostają w backendzie. */
 export interface MfaView { totp: boolean; recovery_left: number }

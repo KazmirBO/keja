@@ -22,7 +22,7 @@
   import SplitOverlay from './lib/SplitOverlay.svelte';
   import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
-  import { answerCloseTabs, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, lockVault, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
+  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -161,7 +161,7 @@
       case 'new_host': dialog = { kind: 'host', host: null, folder: null }; break;
       case 'next_tab': if (tabs.length) selectTab(tabs[(i + 1) % tabs.length].id); break;
       case 'prev_tab': if (tabs.length) selectTab(tabs[(i - 1 + tabs.length) % tabs.length].id); break;
-      case 'lock': void lockVault(); break;
+      case 'lock': requestLock(); break;
       case 'settings': dialog = { kind: 'settings' }; break;
       case 'reconnect_tab': if (ui.activeTab) reconnect(ui.activeTab); break;
       case 'duplicate_tab': {
@@ -365,7 +365,8 @@
       onSettings={() => (dialog = { kind: 'settings' })}
       onSync={() => (dialog = { kind: 'settings', category: 'sync' })}
       onExportFolder={(folder) => (dialog = { kind: 'settings', category: 'transfer', exportFolder: folder })}
-      onLock={lockVault}
+      onLock={() => requestLock()}
+      onImport={() => (dialog = { kind: 'settings', category: 'transfer' })}
     />
     <main>
       <div class="tabs" role="tablist" aria-label={t('shell.app.sessions')} tabindex="-1" bind:this={tabsEl} onwheel={tabsWheel}
@@ -410,7 +411,14 @@
         {#if ui.tabs.length === 0}
           <div class="welcome muted">
             <Icon name="terminal" size={28} />
-            {#if binding(ui.doc?.settings, 'quick_connect')}
+            {#if (ui.doc?.hosts.length ?? 0) === 0}
+              <!-- Bez hostów podpowiedź o dwukrotnym kliknięciu nie ma do czego się odnosić. -->
+              {#if binding(ui.doc?.settings, 'new_host')}
+                <p>{#each pieces(t('shell.app.welcome_empty_with_key')) as part}{#if part === '{key}'}<kbd>{binding(ui.doc?.settings, 'new_host')}</kbd>{:else}{part}{/if}{/each}</p>
+              {:else}
+                <p>{t('shell.app.welcome_empty')}</p>
+              {/if}
+            {:else if binding(ui.doc?.settings, 'quick_connect')}
               <p>{#each pieces(t('shell.app.welcome_with_key')) as part}{#if part === '{key}'}<kbd>{binding(ui.doc?.settings, 'quick_connect')}</kbd>{:else}{part}{/if}{/each}</p>
             {:else}
               <p>{t('shell.app.welcome')}</p>
@@ -463,6 +471,17 @@
       {#snippet footer()}
         <button class="btn" type="button" onclick={() => answerCloseTabs(false)}>{t('common.cancel')}</button>
         <button class="btn primary" type="button" onclick={() => answerCloseTabs(true)}>{t('common.close')}</button>
+      {/snippet}
+    </Modal>
+  {/if}
+  {#if ui.lockConfirm !== null}
+    {@const live = ui.lockConfirm}
+    <!-- Przycisk główny dostaje fokus, więc Enter potwierdza blokadę; ponowny skrót blokady też. -->
+    <Modal title={t('shell.app.lock_title')} onclose={() => answerLock(false)} width={460}>
+      <p class="link-q">{t('shell.app.lock_text', { n: live })}</p>
+      {#snippet footer()}
+        <button class="btn" type="button" onclick={() => answerLock(false)}>{t('common.cancel')}</button>
+        <button class="btn primary" type="button" onclick={() => answerLock(true)}><Icon name="lock" /> {t('shell.sidebar.lock')}</button>
       {/snippet}
     </Modal>
   {/if}
