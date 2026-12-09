@@ -36,7 +36,6 @@ use sha2::{Digest as _, Sha256};
 use sspi::network_client::reqwest_network_client::ReqwestNetworkClient;
 use tokio_rustls::rustls;
 
-type Tls = rustls::StreamOwned<rustls::ClientConnection, sock::Sock>;
 mod clip;
 mod finalize;
 mod memlimit;
@@ -46,7 +45,10 @@ mod scard;
 #[cfg(windows)]
 mod scard_pcsc;
 mod sock;
+mod tls;
 mod webauthn;
+
+use tls::Tls;
 
 type Framed = ironrdp_blocking::Framed<Tls>;
 
@@ -1065,11 +1067,15 @@ fn no_data_yet(e: &io::Error, pending_reads: u32) -> bool {
 }
 
 fn set_polling(framed: &mut Framed) -> io::Result<()> {
-    framed.get_inner_mut().0.sock.set_polling()
+    framed.get_inner_mut().0.sock_mut().set_polling()
 }
 
 fn set_blocking(framed: &mut Framed, read_timeout: Duration) -> io::Result<()> {
-    framed.get_inner_mut().0.sock.set_blocking(read_timeout)
+    framed
+        .get_inner_mut()
+        .0
+        .sock_mut()
+        .set_blocking(read_timeout)
 }
 
 fn hostname() -> String {
@@ -1247,29 +1253,8 @@ fn connect(
         .to_socket_addrs()
         .with_context(|| format!("nie można rozwiązać adresu {}", p.host))?
         .collect();
-    // Kolejne adresy z DNS: np. przy niedziałającej trasie IPv6 próbujemy jeszcze IPv4.
-    let mut last_err = None;
-    let mut tcp = None;
-    for addr in &addrs {
-        match TcpStream::connect_timeout(addr, Duration::from_secs(10)) {
-            Ok(s) => {
-                tcp = Some(s);
-                break;
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let tcp = match (tcp, last_err) {
-        (Some(t), _) => t,
-        (None, Some(e)) => return Err(anyhow::Error::new(e).context("połączenie TCP")),
-        (None, None) => anyhow::bail!("brak adresu hosta"),
-    };
-    tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
-    if let Err(e) = tune_socket(&tcp) {
-        log(format!("gniazdo: nie udało się ustawić opcji: {e}"));
-    }
+    let tcp = open_tcp(&addrs)?;
     let client_addr = tcp.local_addr()?;
-    let mut framed = ironrdp_blocking::Framed::new(tcp);
     // Kanał dynamiczny Display Control pozwala zmieniać rozmiar pulpitu bez ponownego łączenia.
     let mut dynamic =
         DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
@@ -1284,11 +1269,61 @@ fn connect(
             .with_static_channel(sound)
             .with_static_channel(cards);
     }
-    let should_upgrade =
-        ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("negocjacja")?;
-
-    let (tls, server_public_key) =
-        tls_upgrade(framed.into_inner_no_leftover(), &p.host, rx).context("TLS")?;
+    // Zwykle wystarcza jedno połączenie i rustls. Serwer bez wspólnej z nim wersji TLS albo zestawu
+    // szyfrów (Windows Server 2012 R2 i starsze) zrywa uzgadnianie; wtedy łączymy się drugi raz
+    // i uzgadniamy TLS biblioteką systemową (patrz moduł `tls`). Negocjacja przed TLS zaczyna się
+    // wtedy od nowa na nowym połączeniu, a kanały zarejestrowane w `connector` zostają.
+    let mut tcp = Some(tcp);
+    let mut first_failure = None;
+    let (should_upgrade, tls, cert) = loop {
+        let stream = match tcp.take() {
+            Some(stream) => stream,
+            None => open_tcp(&addrs)?,
+        };
+        let mut framed = ironrdp_blocking::Framed::new(stream);
+        let should_upgrade =
+            ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("negocjacja")?;
+        let stream = framed.into_inner_no_leftover();
+        let Some(rustls_error) = first_failure.take() else {
+            match tls_handshake(stream, &p.host) {
+                Ok((tls, cert)) => break (should_upgrade, tls, cert),
+                Err(e) if tls::wants_system_tls(&e) => {
+                    log(format!(
+                        "TLS: uzgadnianie nie powiodło się ({e}); serwer może nie mieć nowoczesnych szyfrów, druga próba przez {}",
+                        tls::SYSTEM_NAME
+                    ));
+                    first_failure = Some(e);
+                    connector.state =
+                        ironrdp_connector::ClientConnectorState::ConnectionInitiationSendRequest;
+                    continue;
+                }
+                Err(e) => return Err(handshake_error(e).context("TLS")),
+            }
+        };
+        let sock = sock::Sock::new(stream, WRITE_TIMEOUT);
+        match tls::connect_system(sock, &p.host) {
+            Ok(system) => {
+                log(format!(
+                    "TLS: połączono biblioteką systemową ({})",
+                    system.summary
+                ));
+                break (
+                    should_upgrade,
+                    Tls::System(Box::new(system.stream)),
+                    system.cert,
+                );
+            }
+            Err(e) => {
+                return Err(e
+                    .context(format!(
+                        "serwer odrzucił uzgadnianie także przez {} (pierwsza próba: {rustls_error}); zwykle oznacza to brak wspólnej wersji TLS albo zestawu szyfrów",
+                        tls::SYSTEM_NAME
+                    ))
+                    .context("TLS"));
+            }
+        }
+    };
+    let server_public_key = confirm_certificate(&cert, rx).context("TLS")?;
     let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_blocking::Framed::new(tls);
     let mut network = ReqwestNetworkClient;
@@ -1348,23 +1383,56 @@ fn handshake_error(e: io::Error) -> anyhow::Error {
     }
 }
 
-/// Nawiązuje TLS i prosi aplikację o decyzję o certyfikacie, zanim wyśle jakiekolwiek poświadczenia.
-fn tls_upgrade(
-    stream: TcpStream,
-    host: &str,
-    rx: &Receiver<ToWorker>,
-) -> anyhow::Result<(Tls, Vec<u8>)> {
-    let client =
-        rustls::ClientConnection::new(Arc::new(tls_client_config()), host.to_owned().try_into()?)?;
+/// Otwiera połączenie TCP z serwerem i ustawia opcje gniazda.
+fn open_tcp(addrs: &[std::net::SocketAddr]) -> anyhow::Result<TcpStream> {
+    // Kolejne adresy z DNS: np. przy niedziałającej trasie IPv6 próbujemy jeszcze IPv4.
+    let mut last_err = None;
+    let mut tcp = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(addr, Duration::from_secs(10)) {
+            Ok(s) => {
+                tcp = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = match (tcp, last_err) {
+        (Some(t), _) => t,
+        (None, Some(e)) => return Err(anyhow::Error::new(e).context("połączenie TCP")),
+        (None, None) => anyhow::bail!("brak adresu hosta"),
+    };
+    tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+    if let Err(e) = tune_socket(&tcp) {
+        log(format!("gniazdo: nie udało się ustawić opcji: {e}"));
+    }
+    Ok(tcp)
+}
+
+/// Uzgadnia TLS przez rustls. Zwraca połączenie i certyfikat serwera (DER).
+fn tls_handshake(stream: TcpStream, host: &str) -> io::Result<(Tls, Vec<u8>)> {
+    let name = host
+        .to_owned()
+        .try_into()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let client = rustls::ClientConnection::new(Arc::new(tls_client_config()), name)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let mut tls = rustls::StreamOwned::new(client, sock::Sock::new(stream, WRITE_TIMEOUT));
-    tls.flush().map_err(handshake_error)?;
+    tls.flush()?;
     let cert = tls
         .conn
         .peer_certificates()
         .and_then(|c| c.first())
-        .context("brak certyfikatu serwera")?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "brak certyfikatu serwera"))?
+        .as_ref()
+        .to_vec();
+    Ok((Tls::Rustls(Box::new(tls)), cert))
+}
 
-    let fingerprint = Sha256::digest(cert.as_ref())
+/// Prosi aplikację o decyzję o certyfikacie, zanim proces wyśle jakiekolwiek poświadczenia.
+/// Zwraca klucz publiczny serwera (dla CredSSP).
+fn confirm_certificate(cert: &[u8], rx: &Receiver<ToWorker>) -> anyhow::Result<Vec<u8>> {
+    let fingerprint = Sha256::digest(cert)
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()
@@ -1382,7 +1450,7 @@ fn tls_upgrade(
             Ok(_) => {}
         }
     }
-    Ok((tls, key))
+    Ok(key)
 }
 
 fn parse_cert(cert: &[u8]) -> anyhow::Result<(Vec<u8>, String)> {
@@ -1952,13 +2020,13 @@ mod tests {
         }
     }
 
-    /// Uzgadnianie TLS klienta RDP z lokalnym serwerem, który przedstawia `cert`, a podpisuje
-    /// kluczem `key`. Zwraca wynik po stronie klienta.
-    fn handshake_with(
+    /// Lokalny serwer TLS, który przedstawia `cert`, a podpisuje kluczem `key`. Przyjmuje jedno
+    /// połączenie.
+    fn tls_server(
         version: &'static rustls::SupportedProtocolVersion,
         cert: rustls::pki_types::CertificateDer<'static>,
         key: &rustls::pki_types::PrivateKeyDer<'static>,
-    ) -> io::Result<()> {
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(key).unwrap();
         let certified = Arc::new(rustls::sign::CertifiedKey::new(vec![cert], signing));
@@ -1983,18 +2051,47 @@ mod tests {
                 }
             }
         });
+        (addr, server)
+    }
+
+    fn tls_client_stream(addr: std::net::SocketAddr) -> TcpStream {
         let stream = TcpStream::connect(addr).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
+        stream
+    }
+
+    /// Uzgadnianie TLS klienta RDP (rustls) z lokalnym serwerem, który przedstawia `cert`,
+    /// a podpisuje kluczem `key`. Zwraca wynik po stronie klienta.
+    fn handshake_with(
+        version: &'static rustls::SupportedProtocolVersion,
+        cert: rustls::pki_types::CertificateDer<'static>,
+        key: &rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> io::Result<()> {
+        let (addr, server) = tls_server(version, cert, key);
         let client = rustls::ClientConnection::new(
             Arc::new(tls_client_config()),
             "localhost".try_into().unwrap(),
         )
         .unwrap();
-        let mut tls = rustls::StreamOwned::new(client, stream);
+        let mut tls = rustls::StreamOwned::new(client, tls_client_stream(addr));
         let result = tls.flush();
         drop(tls);
+        server.join().unwrap();
+        result
+    }
+
+    /// To samo uzgadnianie drogą zapasową, czyli biblioteką systemową.
+    #[cfg(not(windows))]
+    fn system_handshake_with(
+        version: &'static rustls::SupportedProtocolVersion,
+        cert: rustls::pki_types::CertificateDer<'static>,
+        key: &rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> anyhow::Result<Vec<u8>> {
+        let (addr, server) = tls_server(version, cert, key);
+        let sock = sock::Sock::new(tls_client_stream(addr), Duration::from_secs(5));
+        let result = tls::connect_system(sock, "localhost").map(|system| system.cert);
         server.join().unwrap();
         result
     }
@@ -2025,6 +2122,36 @@ mod tests {
             };
             let shown = handshake_error(e).to_string();
             assert!(shown.contains("klucz prywatny"), "{version:?}: {shown}");
+        }
+    }
+
+    /// Droga zapasowa (biblioteka systemowa) nie ocenia łańcucha certyfikatu, więc ta sama zasada
+    /// musi obowiązywać i tam: serwer bez klucza prywatnego z certyfikatu nie przechodzi.
+    /// Na Windows test pomijamy: Schannel jako klient zależy od ustawień systemu, a serwer testowy
+    /// jest ten sam.
+    #[cfg(not(windows))]
+    #[test]
+    fn system_tls_handshake_requires_key_matching_the_certificate() {
+        let dir = std::env::temp_dir().join(format!("mrm-tls-sys-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pairs = (
+            openssl_pair(&dir, "serwer"),
+            openssl_pair(&dir, "posrednik"),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let (Some((server_cert, server_key)), Some((_, intruder_key))) = pairs else {
+            eprintln!("pominięto: brak polecenia openssl");
+            return;
+        };
+        for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+            let seen = system_handshake_with(version, server_cert.clone(), &server_key)
+                .unwrap_or_else(|e| panic!("{version:?}: właściwy serwer odrzucony: {e:#}"));
+            assert_eq!(seen, server_cert.as_ref(), "{version:?}");
+            assert!(
+                system_handshake_with(version, server_cert.clone(), &intruder_key).is_err(),
+                "{version:?}: przyjęto serwer bez klucza prywatnego z certyfikatu"
+            );
         }
     }
 }
