@@ -2,6 +2,36 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.3-rc3 - 2026-12-09
+
+Wydanie wstępne, trzeci kandydat do wersji 0.1.3: pakiety są niepodpisane. Nowe funkcje SSH, terminala i ustawień, wszystkie zależności na aktualnych wersjach oraz proces RDP na nowszym stosie IronRDP. Sprawdzone testami (w tym z lokalnym serwerem testowym FreeRDP), ale jeszcze nie w oknie programu ani z serwerem Windows. Poprawki RDP z rc1 i SSH z rc2 bez zmian.
+
+### Nowe
+
+- SSH: pytania serwera przy logowaniu. Serwer, który po haśle albo po kluczu pyta o coś jeszcze (np. kod jednorazowy), dostaje odpowiedź z okna z pytaniem zamiast nieudanej próby. Działa też logowanie łańcuchowe (klucz, potem kod). Serwer może zadać najwyżej 3 pytania na próbę, a na odpowiedź jest 120 s.
+- Terminal: szukanie w buforze. Pasek otwiera przycisk lupy, pozycja "Szukaj w terminalu" w menu karty albo akcja skrótów (bez klawisza domyślnego). Enter szuka wstecz, Shift+Enter w przód, Esc zamyka.
+- Terminal: odnośniki. Ctrl+klik kopiuje adres do schowka, a pasek na dole pokazuje pełny adres pod kursorem. Program nie otwiera adresów z serwera w przeglądarce.
+- Pierwsze uruchomienie: "Mam już plik z hostami..." przyjmuje istniejący plik `hosts.mrm` z innego komputera i od razu pyta o jego hasło. "To nie ten plik" wraca do wyboru, a wskazany plik odkłada jako `hosts.mrm.odrzucony-<czas>`.
+- Ustawienia, Bezpieczeństwo: lista zaufanych kluczy hostów i certyfikatów RDP z wyszukiwaniem i usuwaniem ("Pokaż i usuń...").
+- Wybór ścieżek systemowym oknem: przycisk przy folderze synchronizacji, pliku klucza SSH, pliku eksportu i celu pobierania.
+- Szybkie łączenie bez wpisanego tekstu zaczyna od ostatnio używanych hostów (pamiętane na tym komputerze, poza plikiem z hostami).
+- Blokada pliku z przycisku i ze skrótu pyta, gdy są połączone sesje i włączone jest pytanie przed zamknięciem karty. Blokada po bezczynności i z zasobnika nie pyta.
+- Puste drzewo i pusty obszar sesji podpowiadają pierwsze kroki (nowy host, nowy katalog, import hostów).
+
+### Zmiany
+
+- RDP: proces RDP działa na nowszym stosie IronRDP (`ironrdp-connector` 0.12, `ironrdp-session` 0.13, `sspi` 0.23). Wadliwa bitmapa z serwera nie kończy już sesji: program ją odrzuca, prosi serwer o narysowanie pulpitu od nowa i zostawia wpis w dzienniku diagnostycznym. Nowe `sspi` poprawia logowanie NTLM i Kerberos. Niesprawdzone z serwerem Windows: Kerberos, licencjonowanie usług pulpitu zdalnego, schowek, zmiana rozdzielczości, karty i WebAuthn.
+- Zależności: Tauri 2.13.0, russh 0.66.1, Svelte 5.60.2, Vite 8.4.1 i pozostałe paczki na najnowszych zgodnych wersjach; budowa wymaga Rusta 1.94. Z `tools/rdp` znika `curve25519-dalek` 5.0.0-rc.1 (porada RUSTSEC-2026-0620), jest 5.1.0.
+- Nowy plik z hostami ma włączone pytania przed zamknięciem karty z połączoną sesją i przed zamknięciem programu. Istniejące pliki zachowują swoje ustawienie.
+- Przykłady ścieżek w polach zależą od systemu, a Ustawienia wyjaśniają, że wydanie wstępne informuje o kolejnych wydaniach wstępnych niezależnie od opcji.
+- Pakiet deb: wpis w menu ma kategorie `Network;RemoteAccess`.
+
+### Pakiety
+
+- `keja_0.1.3-rc3_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.3-rc3_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.3-rc2 - 2026-12-08
 
 Wydanie wstępne, drugi kandydat do wersji 0.1.3: pakiety są niepodpisane. Poprawki SSH dla starszych urządzeń sieciowych; sprawdzone testami (w tym z serwerem testowym, który podaje grupę DH 1024 bity), ale jeszcze nie z urządzeniami, na których występował błąd. Poprawki RDP z rc1 bez zmian.
