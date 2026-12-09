@@ -36,8 +36,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 tauri-plugin-single-instance = "2"
 # Systemowe okna wyboru pliku i folderu (tylko API Rusta, komendy wtyczki nie mają uprawnień w oknie).
-# Wersja przypięta: 2.9 wymaga Tauri 2.13 i gtk 0.19, a tu jest Tauri 2.12 z gtk 0.18.
-tauri-plugin-dialog = "=2.8.0"
+# Linia 2.8 (najnowsza zgodna): 2.9 wymaga Tauri 2.13 i gtk 0.19, a tu jest Tauri 2.12 z gtk 0.18.
+tauri-plugin-dialog = "~2.8.4"
 arboard = { version = "3", features = ["wayland-data-control"] }
 
 # Przejęcie klawiatury przez GDK (Linux). Ta sama wersja i cecha co w tauri, więc bez nowych pakietów;
