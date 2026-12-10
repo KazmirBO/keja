@@ -234,6 +234,7 @@ export const shell = {
   'shell.files.more': { one: 'i {n} inna pozycja', few: 'i {n} inne pozycje', many: 'i {n} innych pozycji', other: 'i {n} innych pozycji' },
   'shell.files.upload_here': 'Wyślij pliki tutaj...',
   'shell.files.refresh': 'Odśwież',
+  'shell.files.refresh_all': 'Odśwież listę',
   'shell.files.copy_path': 'Kopiuj ścieżkę',
   'shell.files.copied': 'Skopiowano ścieżkę.',
   'shell.files.copy_control': 'Ścieżka zawiera niewidoczne znaki sterujące, więc nie została skopiowana.',

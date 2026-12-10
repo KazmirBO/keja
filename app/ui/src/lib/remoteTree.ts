@@ -112,6 +112,35 @@ export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHid
   return out;
 }
 
+/** Rozwinięte katalogi widoczne na liście, w kolejności wierszy (rodzic przed swoimi dziećmi). */
+export function openDirs(list: Row[]): string[] {
+  return list.flatMap((r) => (r.type === 'entry' && r.expanded ? [r.path] : []));
+}
+
+/** Czy dwa odczyty katalogu pokazują to samo: te same nazwy, rodzaje i rozmiary, w dowolnej kolejności. */
+export function sameListing(a: { entries: RemoteEntry[]; more: number }, b: { entries: RemoteEntry[]; more: number }): boolean {
+  if (a.more !== b.more || a.entries.length !== b.entries.length) return false;
+  const key = (e: RemoteEntry) => `${e.kind}\0${e.size ?? ''}\0${e.name}`;
+  const seen = new Map<string, number>();
+  for (const e of a.entries) seen.set(key(e), (seen.get(key(e)) ?? 0) + 1);
+  for (const e of b.entries) {
+    const n = seen.get(key(e));
+    if (!n) return false;
+    seen.set(key(e), n - 1);
+  }
+  return true;
+}
+
+/**
+ * Katalogi do odświeżenia w jednym przebiegu: wszystkie widoczne, a przy limicie najpierw droga do
+ * bieżącego katalogu terminala (tam najczęściej coś się zmienia), potem reszta w kolejności wierszy.
+ */
+export function refreshOrder(open: string[], current: string | null, limit = Infinity): string[] {
+  if (open.length <= limit) return open;
+  const near = new Set(current ? ancestors(current) : []);
+  return [...open.filter((p) => near.has(p)), ...open.filter((p) => !near.has(p))].slice(0, limit);
+}
+
 /**
  * Katalog z sekwencji OSC 7 (`file://host/ścieżka`, ścieżka zakodowana jak w adresie URL), którą
  * część powłok wysyła po każdej zmianie katalogu. `null` dla innej treści. Sekwencję może wysłać
