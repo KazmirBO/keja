@@ -1,638 +1,638 @@
-# Zmiany
+# Changelog
 
-Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `release`).
+Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
 ## 0.1.3 - 2026-12-10
 
-Wydanie stabilne. Zbiera zmiany z wydań wstępnych 0.1.3-rc1 do 0.1.3-rc5; ich szczegółowe opisy są niżej. Kod jest ten sam co w rc5, zmienia się tylko numer wersji. Pakiety są niepodpisane, więc Windows przy instalacji ostrzega o nieznanym wydawcy.
+A stable release. It gathers the changes from the pre-releases 0.1.3-rc1 to 0.1.3-rc5; their detailed descriptions are below. The code is the same as in rc5, only the version number changes. The packages are unsigned, so Windows warns about an unknown publisher during installation.
 
-Potwierdzone w działającym programie (zgłoszenia z 10.12.2026): połączenie RDP ze starszym serwerem Windows, czyli druga próba TLS przez Schannel i pomiar łącza po licencjonowaniu, oraz połączenie SSH ze starszym przełącznikiem. Nowe funkcje z rc3 i sesja RDP na nowszym stosie IronRDP (schowek, zmiana rozdzielczości) mają zgłoszenie ogólne, bez rozpisania na kroki. Niepotwierdzone z prawdziwym serwerem: druga próba TLS z Linuksa (OpenSSL), poprawki RDP z rc1 (licencjonowanie usług pulpitu zdalnego, długie sesje na Windows), Kerberos, karty i WebAuthn przez RDP.
+Confirmed in the running program (reports from 2026-12-10): an RDP connection to an older Windows server, that is the second TLS attempt through Schannel and the link measurement after licensing, and an SSH connection to an older switch. The new features from rc3 and the RDP session on the newer IronRDP stack (clipboard, resolution change) have a general report, not broken down into steps. Not confirmed with a real server: the second TLS attempt from Linux (OpenSSL), the RDP fixes from rc1 (licensing of Remote Desktop Services, long sessions on Windows), Kerberos, smart cards and WebAuthn over RDP.
 
-### Przed aktualizacją
+### Before updating
 
-- Format pliku z hostami się nie zmienił: wersja 0.1.2 otwiera plik zapisany przez 0.1.3 i odwrotnie.
-- Pakiet deb zależy teraz także od `libssl3` (jest w Ubuntu 22.04 i w Debianie 12).
-- Budowa ze źródeł wymaga Rusta 1.94, a na Linuksie nagłówków OpenSSL (`libssl-dev`).
+- The format of the hosts file did not change: version 0.1.2 opens a file saved by 0.1.3 and the other way round.
+- The deb package now also depends on `libssl3` (it is in Ubuntu 22.04 and in Debian 12).
+- Building from source requires Rust 1.94, and on Linux the OpenSSL headers (`libssl-dev`).
 
-### Zmiany względem 0.1.2
+### Changes since 0.1.2
 
-- RDP, starsze serwery Windows: druga próba TLS biblioteką systemu (Schannel na Windows, OpenSSL na Linuksie), gdy serwer nie ma nowoczesnych szyfrów (rc4), oraz odpowiedź na pomiar łącza, który serwer wysyła w trakcie licencjonowania i po nim (rc1, rc5).
-- RDP: długie sesje na Windows nie urywają się już błędem "cannot decrypt peer's message" (rc1). Proces RDP działa na nowszym stosie IronRDP, a wadliwa bitmapa z serwera nie kończy sesji (rc3).
-- SSH i urządzenia sieciowe: połączenie ze starszymi przełącznikami, które przy wymianie kluczy group-exchange podają małą grupę DH, dokładniejsze komunikaty o brakujących algorytmach i o niedostępnym agencie na Windows (rc2).
-- SSH: pytania serwera przy logowaniu, np. o kod jednorazowy, także w logowaniu łańcuchowym (klucz, potem kod) (rc3).
-- Terminal: szukanie w buforze i odnośniki kopiowane przez Ctrl+klik (rc3).
-- Plik z hostami i ustawienia: przyjęcie istniejącego pliku przy pierwszym uruchomieniu, lista zaufanych kluczy hostów i certyfikatów RDP z usuwaniem, wybór ścieżek systemowym oknem, ostatnio używane hosty w szybkim łączeniu, pytanie przed blokadą pliku przy połączonych sesjach i podpowiedzi pierwszych kroków w pustym drzewie (rc3).
-- Dziennik diagnostyczny: wpisy o pytaniach o zaufanie i ich wyniku (rc2) oraz o drugiej próbie TLS (rc4).
-- Zależności: Tauri 2.13.0, russh 0.66.1, Svelte 5.60.2, Vite 8.4.1 i pozostałe paczki na najnowszych zgodnych wersjach (rc3). Usunięte porady bezpieczeństwa: RUSTSEC-2026-0649 i RUSTSEC-2026-0650 (`serde_json`, rc1), RUSTSEC-2026-0620 (`curve25519-dalek`, rc3), RUSTSEC-2026-0662 (`p521` i `ecdsa`, rc5).
-- Pakiet deb: wpis w menu ma kategorie `Network;RemoteAccess` (rc3).
+- RDP, older Windows servers: a second TLS attempt with the system library (Schannel on Windows, OpenSSL on Linux) when the server has no modern ciphers (rc4), and an answer to the link measurement the server sends during licensing and after it (rc1, rc5).
+- RDP: long sessions on Windows no longer break with the error "cannot decrypt peer's message" (rc1). The RDP process runs on a newer IronRDP stack, and a faulty bitmap from the server does not end the session (rc3).
+- SSH and network devices: connecting to older switches that give a small DH group in the group-exchange key exchange, more precise messages about missing algorithms and about an unavailable agent on Windows (rc2).
+- SSH: server questions during login, e.g. for a one-time code, also in chained login (key, then code) (rc3).
+- Terminal: search in the buffer and links copied with Ctrl+click (rc3).
+- Hosts file and settings: adopting an existing file on the first run, the list of trusted host keys and RDP certificates with removal, choosing paths with the system dialog, recently used hosts in quick connect, a question before locking the file with connected sessions and first-step hints in an empty tree (rc3).
+- Diagnostic log: entries about trust questions and their result (rc2) and about the second TLS attempt (rc4).
+- Dependencies: Tauri 2.13.0, russh 0.66.1, Svelte 5.60.2, Vite 8.4.1 and the other packages on the newest compatible versions (rc3). Security advisories removed: RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (`serde_json`, rc1), RUSTSEC-2026-0620 (`curve25519-dalek`, rc3), RUSTSEC-2026-0662 (`p521` and `ecdsa`, rc5).
+- deb package: the menu entry has the categories `Network;RemoteAccess` (rc3).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.3_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.3_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.3_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.3_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.3-rc5 - 2026-12-10
 
-Wydanie wstępne, piąty kandydat do wersji 0.1.3: pakiety są niepodpisane. Dwie zmiany względem rc4: poprawka łączenia RDP ze starszym serwerem Windows i aktualizacja dwóch paczek kryptograficznych po poradzie bezpieczeństwa. Poprawka RDP jest sprawdzona testami jednostkowymi i czeka na próbę z prawdziwym serwerem. Druga próba TLS przez Schannel z rc4 zadziałała na prawdziwym serwerze (2026-12-10).
+A pre-release, the fifth candidate for version 0.1.3: the packages are unsigned. Two changes since rc4: a fix for RDP connections to an older Windows server and an update of two cryptographic packages after a security advisory. The RDP fix is checked with unit tests and waits for a trial with a real server. The second TLS attempt through Schannel from rc4 worked with a real server (2026-12-10).
 
-### Poprawki
+### Fixes
 
-- RDP: połączenie ze starszym serwerem Windows kończyło się po zaufaniu certyfikatowi błędem "uwierzytelnianie (NLA) i licencjonowanie: ... MultitransportRequestPdu ... received 10 bytes, expected 28 bytes". Serwer wysyła pomiar łącza (auto-detekcję) także po licencjonowaniu, a biblioteka RDP przyjmowała w tym miejscu tylko żądanie transportu UDP. Program odpowiada teraz na taki pomiar do końca zestawiania sesji, tak jak od rc1 robi to w trakcie licencjonowania.
+- RDP: a connection to an older Windows server ended, after trusting the certificate, with the error "uwierzytelnianie (NLA) i licencjonowanie: ... MultitransportRequestPdu ... received 10 bytes, expected 28 bytes". The server sends the link measurement (auto-detection) also after licensing, and the RDP library accepted only a UDP transport request at that point. The program now answers such a measurement until the end of setting up the session, as it has done during licensing since rc1.
 
-### Zmiany
+### Changes
 
-- Zależności: `p521` 0.14.1 i `ecdsa` 0.17.1 w programie i w procesie RDP (porada RUSTSEC-2026-0662 o podpisie ECDSA P-521).
+- Dependencies: `p521` 0.14.1 and `ecdsa` 0.17.1 in the program and in the RDP process (advisory RUSTSEC-2026-0662 about the ECDSA P-521 signature).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.3-rc5_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.3-rc5_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.3-rc5_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.3-rc5_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.3-rc4 - 2026-12-09
 
-Wydanie wstępne, czwarty kandydat do wersji 0.1.3: pakiety są niepodpisane. Jedna zmiana względem rc3: druga próba TLS dla starszych serwerów RDP. Sprawdzona testami na Linuksie (OpenSSL); droga dla Windows (Schannel) nie była jeszcze uruchamiana i czeka na próbę z prawdziwym serwerem.
+A pre-release, the fourth candidate for version 0.1.3: the packages are unsigned. One change since rc3: a second TLS attempt for older RDP servers. Checked with tests on Linux (OpenSSL); the path for Windows (Schannel) has not been run yet and waits for a trial with a real server.
 
-### Poprawki
+### Fixes
 
-- RDP: połączenie ze starszym serwerem, który nie ma nowoczesnych szyfrów TLS (np. Windows Server 2012 R2 z certyfikatem RSA), kończyło się od razu błędem "połączenie: TLS: ... (os error 10054)". Gdy pierwsze uzgadnianie TLS kończy się brakiem wspólnej wersji albo szyfru, program łączy się od nowa i używa biblioteki TLS systemu: Schannel na Windows, OpenSSL na Linuksie. Wersje i szyfry wyznaczają wtedy ustawienia systemu. Pytanie o certyfikat serwera pojawia się jak dotąd, jeden raz. Dziennik diagnostyczny dostaje wpisy "TLS: ..." z powodem drugiej próby i jej wynikiem.
+- RDP: a connection to an older server that has no modern TLS ciphers (e.g. Windows Server 2012 R2 with an RSA certificate) ended at once with the error "połączenie: TLS: ... (os error 10054)". When the first TLS handshake ends with no common version or cipher, the program connects again and uses the TLS library of the system: Schannel on Windows, OpenSSL on Linux. The versions and ciphers are then set by the system settings. The question about the server certificate appears as before, once. The diagnostic log gets "TLS: ..." entries with the reason for the second attempt and its result.
 
-### Zmiany
+### Changes
 
-- Pakiet deb zależy od `libssl3`, a budowa na Linuksie wymaga nagłówków OpenSSL (`libssl-dev`).
+- The deb package depends on `libssl3`, and building on Linux requires the OpenSSL headers (`libssl-dev`).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.3-rc4_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.3-rc4_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.3-rc4_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.3-rc4_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.3-rc3 - 2026-12-09
 
-Wydanie wstępne, trzeci kandydat do wersji 0.1.3: pakiety są niepodpisane. Nowe funkcje SSH, terminala i ustawień, wszystkie zależności na aktualnych wersjach oraz proces RDP na nowszym stosie IronRDP. Sprawdzone testami (w tym z lokalnym serwerem testowym FreeRDP), ale jeszcze nie w oknie programu ani z serwerem Windows. Poprawki RDP z rc1 i SSH z rc2 bez zmian.
+A pre-release, the third candidate for version 0.1.3: the packages are unsigned. New SSH, terminal and settings features, all dependencies on current versions and the RDP process on a newer IronRDP stack. Checked with tests (including a local FreeRDP test server), but not yet in the program window or with a Windows server. The RDP fixes from rc1 and the SSH fixes from rc2 are unchanged.
 
-### Nowe
+### New
 
-- SSH: pytania serwera przy logowaniu. Serwer, który po haśle albo po kluczu pyta o coś jeszcze (np. kod jednorazowy), dostaje odpowiedź z okna z pytaniem zamiast nieudanej próby. Działa też logowanie łańcuchowe (klucz, potem kod). Serwer może zadać najwyżej 3 pytania na próbę, a na odpowiedź jest 120 s.
-- Terminal: szukanie w buforze. Pasek otwiera przycisk lupy, pozycja "Szukaj w terminalu" w menu karty albo akcja skrótów (bez klawisza domyślnego). Enter szuka wstecz, Shift+Enter w przód, Esc zamyka.
-- Terminal: odnośniki. Ctrl+klik kopiuje adres do schowka, a pasek na dole pokazuje pełny adres pod kursorem. Program nie otwiera adresów z serwera w przeglądarce.
-- Pierwsze uruchomienie: "Mam już plik z hostami..." przyjmuje istniejący plik `hosts.mrm` z innego komputera i od razu pyta o jego hasło. "To nie ten plik" wraca do wyboru, a wskazany plik odkłada jako `hosts.mrm.odrzucony-<czas>`.
-- Ustawienia, Bezpieczeństwo: lista zaufanych kluczy hostów i certyfikatów RDP z wyszukiwaniem i usuwaniem ("Pokaż i usuń...").
-- Wybór ścieżek systemowym oknem: przycisk przy folderze synchronizacji, pliku klucza SSH, pliku eksportu i celu pobierania.
-- Szybkie łączenie bez wpisanego tekstu zaczyna od ostatnio używanych hostów (pamiętane na tym komputerze, poza plikiem z hostami).
-- Blokada pliku z przycisku i ze skrótu pyta, gdy są połączone sesje i włączone jest pytanie przed zamknięciem karty. Blokada po bezczynności i z zasobnika nie pyta.
-- Puste drzewo i pusty obszar sesji podpowiadają pierwsze kroki (nowy host, nowy katalog, import hostów).
+- SSH: server questions during login. A server that asks for something more after the password or the key (e.g. a one-time code) gets an answer from a window with the question instead of a failed attempt. Chained login (key, then code) works too. The server can ask at most 3 questions per attempt, and there are 120 s for the answer.
+- Terminal: search in the buffer. The bar is opened by the magnifier button, the "Find in terminal" item in the tab menu or a shortcut action (without a default key). Enter searches backward, Shift+Enter forward, Esc closes.
+- Terminal: links. Ctrl+click copies the address to the clipboard, and a bar at the bottom shows the full address under the cursor. The program does not open addresses from the server in a browser.
+- First run: "I already have a hosts file..." adopts an existing `hosts.mrm` file from another computer and asks for its password right away. "Not this file" goes back to the choice and sets the adopted copy aside as `hosts.mrm.odrzucony-<time>`.
+- Settings, Security: the list of trusted host keys and RDP certificates with search and removal ("Show and remove...").
+- Choosing paths with the system dialog: a button next to the sync folder, the SSH key file, the export file and the download target.
+- Quick connect without typed text starts with the recently used hosts (remembered on this computer, outside the hosts file).
+- Locking the file from the button and from the shortcut asks when there are connected sessions and the question before closing a tab is turned on. Locking after inactivity and from the tray does not ask.
+- An empty tree and an empty session area hint at the first steps (new host, new folder, import of hosts).
 
-### Zmiany
+### Changes
 
-- RDP: proces RDP działa na nowszym stosie IronRDP (`ironrdp-connector` 0.12, `ironrdp-session` 0.13, `sspi` 0.23). Wadliwa bitmapa z serwera nie kończy już sesji: program ją odrzuca, prosi serwer o narysowanie pulpitu od nowa i zostawia wpis w dzienniku diagnostycznym. Nowe `sspi` poprawia logowanie NTLM i Kerberos. Niesprawdzone z serwerem Windows: Kerberos, licencjonowanie usług pulpitu zdalnego, schowek, zmiana rozdzielczości, karty i WebAuthn.
-- Zależności: Tauri 2.13.0, russh 0.66.1, Svelte 5.60.2, Vite 8.4.1 i pozostałe paczki na najnowszych zgodnych wersjach; budowa wymaga Rusta 1.94. Z `tools/rdp` znika `curve25519-dalek` 5.0.0-rc.1 (porada RUSTSEC-2026-0620), jest 5.1.0.
-- Nowy plik z hostami ma włączone pytania przed zamknięciem karty z połączoną sesją i przed zamknięciem programu. Istniejące pliki zachowują swoje ustawienie.
-- Przykłady ścieżek w polach zależą od systemu, a Ustawienia wyjaśniają, że wydanie wstępne informuje o kolejnych wydaniach wstępnych niezależnie od opcji.
-- Pakiet deb: wpis w menu ma kategorie `Network;RemoteAccess`.
+- RDP: the RDP process runs on a newer IronRDP stack (`ironrdp-connector` 0.12, `ironrdp-session` 0.13, `sspi` 0.23). A faulty bitmap from the server no longer ends the session: the program rejects it, asks the server to draw the desktop again and leaves an entry in the diagnostic log. The new `sspi` improves NTLM and Kerberos login. Not checked with a Windows server: Kerberos, licensing of Remote Desktop Services, the clipboard, the resolution change, smart cards and WebAuthn.
+- Dependencies: Tauri 2.13.0, russh 0.66.1, Svelte 5.60.2, Vite 8.4.1 and the other packages on the newest compatible versions; building requires Rust 1.94. `curve25519-dalek` 5.0.0-rc.1 disappears from `tools/rdp` (advisory RUSTSEC-2026-0620), 5.1.0 is there instead.
+- A new hosts file has the questions before closing a tab with a connected session and before closing the program turned on. Existing files keep their setting.
+- Path examples in the fields depend on the system, and Settings explain that a pre-release tells about the next pre-releases regardless of the option.
+- deb package: the menu entry has the categories `Network;RemoteAccess`.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.3-rc3_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.3-rc3_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.3-rc3_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.3-rc3_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.3-rc2 - 2026-12-08
 
-Wydanie wstępne, drugi kandydat do wersji 0.1.3: pakiety są niepodpisane. Poprawki SSH dla starszych urządzeń sieciowych; sprawdzone testami (w tym z serwerem testowym, który podaje grupę DH 1024 bity), ale jeszcze nie z urządzeniami, na których występował błąd. Poprawki RDP z rc1 bez zmian.
+A pre-release, the second candidate for version 0.1.3: the packages are unsigned. SSH fixes for older network devices; checked with tests (including a test server that gives a 1024-bit DH group), but not yet with the devices on which the error occurred. The RDP fixes from rc1 are unchanged.
 
-### Poprawki
+### Fixes
 
-- SSH: połączenie z częścią starszych przełączników kończyło się błędem "Key exchange init failed" mimo włączonej opcji "Starsze algorytmy SSH". Przyczyna: przy wymianie kluczy group-exchange urządzenie podaje grupę DH mniejszą, niż przyjmuje biblioteka russh (dotąd co najmniej 3072 bity), a lista starszych algorytmów stawia group-exchange przed stałymi grupami. Teraz przy starszych algorytmach program przyjmuje grupy od 2048 bitów, a gdy wymiana kluczy mimo to się nie uda, łączy się ponownie bez group-exchange (ze stałą grupą DH) i zapamiętuje to dla tego serwera do zamknięcia programu. Dziennik diagnostyczny odnotowuje takie połączenie.
-- SSH: gdy serwer oferuje tylko starsze algorytmy, a host nie ma włączonej opcji "Starsze algorytmy SSH", błąd podaje teraz, czego brakuje i co oferuje serwer, oraz podpowiada włączenie tej opcji (zamiast samego "No common Kex algorithm").
-- SSH na Windows: komunikat "agent SSH jest niedostępny: early eof" mówi teraz wprost, że agent zamknął połączenie, co zwykle znaczy, że nie działa ani usługa agenta OpenSSH, ani Pageant. Dziennik odnotowuje też, że program w takiej sytuacji pyta o hasło i łączy ponownie.
-- Dziennik diagnostyczny: pytanie o zaufanie do klucza hosta albo certyfikatu RDP zostawia wpis o pytaniu i o jego wyniku (zaufano, odrzucono w oknie, brak odpowiedzi w ciągu 120 s, przerwano), więc po wpisie "klucz hosta ... został odrzucony" widać, skąd wzięła się odmowa.
+- SSH: a connection to some older switches ended with the error "Key exchange init failed" despite the "Legacy SSH algorithms" option being on. The cause: in the group-exchange key exchange the device gives a DH group smaller than the russh library accepts (so far at least 3072 bits), and the list of legacy algorithms puts group-exchange before the fixed groups. Now with legacy algorithms the program accepts groups from 2048 bits, and when the key exchange still fails, it connects again without group-exchange (with a fixed DH group) and remembers that for this server until the program is closed. The diagnostic log records such a connection.
+- SSH: when the server offers only legacy algorithms and the host does not have the "Legacy SSH algorithms" option on, the error now says what is missing and what the server offers, and suggests turning the option on (instead of a bare "No common Kex algorithm").
+- SSH on Windows: the message "agent SSH jest niedostępny: early eof" now says directly that the agent closed the connection, which usually means that neither the OpenSSH agent service nor Pageant is running. The log also records that in this situation the program asks for a password and connects again.
+- Diagnostic log: a question about trusting a host key or an RDP certificate leaves an entry about the question and about its result (trusted, rejected in the window, no answer within 120 s, interrupted), so after the entry "klucz hosta ... został odrzucony" it is visible where the refusal came from.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.3-rc2_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.3-rc2_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.3-rc2_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.3-rc2_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.3-rc1 - 2026-12-07
 
-Wydanie wstępne, pierwszy kandydat do wersji 0.1.3: pakiety są niepodpisane. Dwie poprawki RDP; obie sprawdzone testami, ale jeszcze nie z serwerem, na którym występował błąd.
+A pre-release, the first candidate for version 0.1.3: the packages are unsigned. Two RDP fixes; both checked with tests, but not yet with the server on which the error occurred.
 
-### Poprawki
+### Fixes
 
-- RDP: połączenie z częścią serwerów usług pulpitu zdalnego (z serwerem licencji) kończyło się błędem "decode during SERVER_NEW_LICENSE/LicenseExchangeState::UpgradeLicense ... decode error" (czasem "...PlatformChallenge"), a kolejna próba bywała udana. Prawdopodobna przyczyna: serwer wysyła w trakcie wymiany licencji pomiar sieci (auto-detekcję), który biblioteka IronRDP próbowała odczytać jako komunikat licencji. Teraz taki komunikat dostaje odpowiedź albo jest pomijany. Gdy licencjonowanie mimo to się nie uda, dziennik diagnostyczny pokazuje nagłówki ramki (bez treści), a błąd podaje pełny łańcuch przyczyn zamiast samego "decode error".
-- RDP na Windows: długie sesje urywały się po kilkudziesięciu minutach błędem "odczyt z serwera: cannot decrypt peer's message". Proces RDP sprawdzał sieć odczytem z limitem czasu 5 ms, a po upływie takiego limitu Windows nie gwarantuje poprawnego stanu połączenia. W trakcie sesji gniazdo jest teraz nieblokujące.
-- Zależności: serde_json 1.0.157 (porady bezpieczeństwa RUSTSEC-2026-0649 i RUSTSEC-2026-0650).
+- RDP: a connection to some Remote Desktop Services servers (with a license server) ended with the error "decode during SERVER_NEW_LICENSE/LicenseExchangeState::UpgradeLicense ... decode error" (sometimes "...PlatformChallenge"), and the next attempt was often successful. The probable cause: during the license exchange the server sends a network measurement (auto-detection), which the IronRDP library tried to read as a license message. Now such a message gets an answer or is skipped. When licensing still fails, the diagnostic log shows the frame headers (without content), and the error gives the full chain of causes instead of a bare "decode error".
+- RDP on Windows: long sessions broke after several dozen minutes with the error "odczyt z serwera: cannot decrypt peer's message". The RDP process checked the network with a read with a 5 ms time limit, and after such a limit expires Windows does not guarantee a correct state of the connection. During the session the socket is now non-blocking.
+- Dependencies: serde_json 1.0.157 (security advisories RUSTSEC-2026-0649 and RUSTSEC-2026-0650).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.3-rc1_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.3-rc1_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.3-rc1_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.3-rc1_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.2 - 2026-12-04
 
-Wydanie stabilne. Zbiera zmiany z wydań wstępnych 0.1.2-rc1 do 0.1.2-rc12; ich szczegółowe opisy są niżej. Pakiety są niepodpisane, więc Windows przy instalacji ostrzega o nieznanym wydawcy.
+A stable release. It gathers the changes from the pre-releases 0.1.2-rc1 to 0.1.2-rc12; their detailed descriptions are below. The packages are unsigned, so Windows warns about an unknown publisher during installation.
 
-Zmiany sprawdzono testami (w tym na lokalnym serwerze OpenSSH) i w atrapie interfejsu. Potwierdzeń w działającym programie jeszcze nie mają, w szczególności podział ekranu, panel plików, pobieranie, logowanie do switchy i konsola CLI z prawdziwym serwerem Windows; lista rzeczy do przejścia ręcznie jest w `TESTY-RECZNE.md`.
+The changes were checked with tests (including a local OpenSSH server) and in the interface stand-in. They have no confirmations in the running program yet, in particular the screen split, the file panel, downloading, logging in to switches and the CLI console with a real Windows server; the list of things to go through by hand is in `TESTY-RECZNE.md`.
 
-### Przed aktualizacją
+### Before updating
 
-- Format pliku z hostami się nie zmienił: wersja 0.1.1 otwiera plik zapisany przez 0.1.2 i odwrotnie. Przy synchronizacji z komputerem, na którym zostaje 0.1.1, ustawienia konsoli CLI (port i powłoka) znikają z pliku, gdy 0.1.1 go zapisze, a schemat terminala "Kolorowy" wygląda tam jak domyślny. Najlepiej zaktualizować program na wszystkich komputerach.
-- Wersje 0.1.2-rc1 do 0.1.2-rc9 nie widzą wydań rc10-rc12, ale to wydanie wykrywają normalnie, tak samo jak 0.1.1.
+- The format of the hosts file did not change: version 0.1.1 opens a file saved by 0.1.2 and the other way round. When syncing with a computer that stays on 0.1.1, the CLI console settings (port and shell) disappear from the file when 0.1.1 saves it, and the "Color" terminal scheme looks like the default one there. It is best to update the program on all computers.
+- Versions 0.1.2-rc1 to 0.1.2-rc9 do not see the releases rc10-rc12, but they detect this release normally, just like 0.1.1.
 
-### Zmiany względem 0.1.1
+### Changes since 0.1.1
 
-- Pliki w sesji SSH (SFTP, w tym samym połączeniu, także przez bastion): wysyłanie plików przeciągnięciem na terminal albo z menu karty (rc2), panel plików na serwerze z drzewem od `/` rozwiniętym do bieżącego katalogu terminala (rc3) oraz pobieranie plików i katalogów bez nadpisywania czegokolwiek lokalnie (rc4).
-- Podział ekranu: do 4 sesji SSH i RDP widocznych naraz, z menu karty albo przeciągnięciem karty na krawędź widoku (rc9).
-- Konsola CLI hostów Windows: "Połącz do CLI" w menu hosta RDP otwiera PowerShell (albo inną powłokę z listy) przez SSH tym samym kontem co RDP (rc12).
-- SSH i urządzenia sieciowe: wymiana kluczy ECDH na krzywych NIST (rc6), logowanie tylko metodami, które przyjmuje serwer, hasło metodą keyboard-interactive i dokładniejszy komunikat o nieudanym logowaniu (rc7, rc8), certyfikaty OpenSSH z agenta (rc8), biblioteka `russh` 0.65.4 (rc8).
-- Terminal: kolorowy schemat z prawdziwymi kolorami ANSI (rc6); wklejany tekst traci znaki sterujące (rc8).
-- Import hostów w osobnym oknie z podglądem (rc5), wyraźniejszy komunikat o zajętym skrócie (rc5), ręczne sprawdzanie aktualizacji i opcja informowania o wydaniach wstępnych (rc5) oraz poprawne porównanie numerów `rc10` i dalszych (rc11).
-- Odporność na wrogi albo zawieszony serwer SSH, SFTP i RDP, zawieszony folder synchronizacji i podrzucone pliki: limity pamięci, czasu i rozmiaru, zamykanie sesji bez czekania na zawieszone połączenie, ochrona przed podmianą pliku z hostami przy synchronizacji i imporcie, przywracanie kopii zapasowej przy uszkodzonym pliku (rc1, rc8).
-- Pakiety: deb dla Ubuntu 22.04 i Debiana 12 z poprawnie zadeklarowanymi zależnościami, proces RDP na Windows bez pakietu Visual C++ Redistributable, plik `SHA256SUMS` i atestacja pochodzenia (rc8).
-- Repozytorium nazywa się `KazmirBO/keja` (rc1).
+- Files in an SSH session (SFTP, in the same connection, also through a bastion): sending files by dropping them on the terminal or from the tab menu (rc2), a panel of files on the server with a tree from `/` expanded to the current directory of the terminal (rc3) and downloading files and directories without overwriting anything locally (rc4).
+- Screen split: up to 4 SSH and RDP sessions visible at once, from the tab menu or by dragging a tab to the edge of the view (rc9).
+- CLI console of Windows hosts: "Connect to CLI" in the menu of an RDP host opens PowerShell (or another shell from the list) over SSH with the same account as RDP (rc12).
+- SSH and network devices: ECDH key exchange on NIST curves (rc6), login only with the methods the server accepts, the password through the keyboard-interactive method and a more precise message about a failed login (rc7, rc8), OpenSSH certificates from the agent (rc8), the `russh` library 0.65.4 (rc8).
+- Terminal: a color scheme with real ANSI colors (rc6); pasted text loses control characters (rc8).
+- Import of hosts in a separate window with a preview (rc5), a clearer message about a taken shortcut (rc5), a manual update check and an option to be told about pre-releases (rc5) and a correct comparison of the numbers `rc10` and further (rc11).
+- Resistance to a hostile or hung SSH, SFTP and RDP server, a hung sync folder and planted files: limits of memory, time and size, closing sessions without waiting for a hung connection, protection against swapping the hosts file during sync and import, restoring a backup when the file is damaged (rc1, rc8).
+- Packages: a deb for Ubuntu 22.04 and Debian 12 with correctly declared dependencies, the RDP process on Windows without the Visual C++ Redistributable package, a `SHA256SUMS` file and a provenance attestation (rc8).
+- The repository is called `KazmirBO/keja` (rc1).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.2_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.2-rc12 - 2026-12-04
 
-Wydanie wstępne, dwunasty kandydat do wersji 0.1.2: pakiety są niepodpisane. Konsola CLI hostów Windows przez SSH ("Połącz do CLI"); sprawdzona testami i w atrapie interfejsu, ale jeszcze nie z prawdziwym serwerem Windows.
+A pre-release, the twelfth candidate for version 0.1.2: the packages are unsigned. The CLI console of Windows hosts over SSH ("Connect to CLI"); checked with tests and in the interface stand-in, but not yet with a real Windows server.
 
-### Zmiany
+### Changes
 
-- Konsola CLI hostów Windows: menu hosta RDP (prawy przycisk) ma pozycję "Połącz do CLI", która otwiera kartę terminala z konsolą PowerShell na tym samym serwerze. Połączenie idzie przez SSH, więc na serwerze Windows musi działać OpenSSH Server (Windows Server 2025 ma go zainstalowanego, ale wyłączonego; starsze wersje doinstalowują go jako funkcję opcjonalną). Logowanie tym samym kontem co RDP: z domeną hosta (`DOMENA\użytkownik`) i zapisanym hasłem albo hasłem podanym na tę sesję. Nowe pola hosta i katalogu (Połączenie): "Port konsoli CLI (SSH)", domyślnie 22, i "Powłoka konsoli CLI": Windows PowerShell (domyślna), PowerShell 7, wiersz polecenia albo domyślna powłoka serwera. Bastion można teraz ustawić także dla hosta RDP; dotyczy tylko konsoli CLI. Karta konsoli ma na pasku oznaczenie "CLI" i działa jak karta SSH (wysyłanie plików, ponowne łączenie, podział ekranu). Polecenie po zalogowaniu odziedziczone z katalogu nie jest wysyłane do konsoli CLI. Sprawdzone testami i w atrapie interfejsu, niesprawdzone z prawdziwym serwerem Windows.
+- CLI console of Windows hosts: the menu of an RDP host (right button) has the item "Connect to CLI", which opens a terminal tab with a PowerShell console on the same server. The connection goes over SSH, so OpenSSH Server must be running on the Windows server (Windows Server 2025 has it installed but turned off; older versions install it as an optional feature). Login with the same account as RDP: with the domain of the host (`DOMAIN\user`) and the saved password or a password given for this session. New fields of a host and a folder (Connection): "CLI console port (SSH)", 22 by default, and "CLI console shell": Windows PowerShell (the default), PowerShell 7, the command prompt or the default shell of the server. A bastion can now also be set for an RDP host; it applies only to the CLI console. The console tab has the "CLI" mark on the bar and works like an SSH tab (sending files, reconnecting, screen split). A command after login inherited from a folder is not sent to the CLI console. Checked with tests and in the interface stand-in, not checked with a real Windows server.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc12_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc12_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.2-rc12_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc12_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.2-rc11 - 2026-12-03
 
-Wydanie wstępne, jedenasty kandydat do wersji 0.1.2: pakiety są niepodpisane. Poprawka sprawdzania aktualizacji.
+A pre-release, the eleventh candidate for version 0.1.2: the packages are unsigned. A fix of the update check.
 
-### Zmiany
+### Changes
 
-- Sprawdzanie aktualizacji: wydanie `0.1.2-rc10` i nowsze były uznawane za starsze od `0.1.2-rc9`, bo przyrostek `rc10` był porównywany jak tekst. Teraz liczba na końcu przyrostka jest porównywana jako liczba. Wersje do 0.1.2-rc9 mają ten błąd na stałe i nie pokażą wydań od rc10 do kolejnych kandydatów 0.1.2, więc rc11 trzeba zainstalować ręcznie; wydanie 0.1.2 i nowsze numery wykryją poprawnie.
+- Update check: release `0.1.2-rc10` and newer were considered older than `0.1.2-rc9`, because the `rc10` suffix was compared as text. Now the number at the end of the suffix is compared as a number. Versions up to 0.1.2-rc9 have this bug for good and will not show the releases from rc10 to the further 0.1.2 candidates, so rc11 has to be installed by hand; they will detect release 0.1.2 and newer numbers correctly.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc11_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc11_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.2-rc11_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc11_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.2-rc10 - 2026-12-03
 
-Wydanie wstępne, dziesiąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Program bez zmian względem 0.1.2-rc9; nowsze wersje akcji GitHuba w budowie i wydaniu.
+A pre-release, the tenth candidate for version 0.1.2: the packages are unsigned. The program is unchanged since 0.1.2-rc9; newer versions of the GitHub actions in the build and the release.
 
-### Zmiany
+### Changes
 
-- Budowa i wydanie: akcje `actions/checkout` 7.0.1, `actions/setup-node` 7.1.0, `pnpm/action-setup` 6.1.1, `actions/upload-artifact` 7.0.2 i `actions/download-artifact` 8.0.2 (zamiast wersji 4, które działały na wycofywanym Node.js 20).
+- Build and release: the actions `actions/checkout` 7.0.1, `actions/setup-node` 7.1.0, `pnpm/action-setup` 6.1.1, `actions/upload-artifact` 7.0.2 and `actions/download-artifact` 8.0.2 (instead of the versions 4, which ran on the Node.js 20 being retired).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc10_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc10_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.2-rc10_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc10_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.2-rc9 - 2026-12-02
 
-Wydanie wstępne, dziewiąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Podział ekranu na kilka sesji SSH i RDP; sprawdzony testami i w atrapie interfejsu, ale jeszcze nie w działającym programie (przeciąganie w oknie programu, przechwytywanie klawiszy i schowek RDP przy kilku widocznych sesjach).
+A pre-release, the ninth candidate for version 0.1.2: the packages are unsigned. A split of the screen into several SSH and RDP sessions; checked with tests and in the interface stand-in, but not yet in the running program (dragging in the program window, key capture and the RDP clipboard with several sessions visible).
 
-### Zmiany
+### Changes
 
-- Podział ekranu sesji: do 4 sesji SSH i RDP widocznych naraz. Panel dzieli się w prawo albo w dół z menu karty (prawy przycisk na karcie: "Podziel w prawo", "Podziel w dół", "Usuń z podziału", "Zakończ podział") albo przeciągnięciem karty na krawędź widoku; upuszczenie karty na środek panelu pokazuje ją w tym panelu. Granice paneli przesuwa się myszą albo strzałkami na uchwycie. Panel z fokusem ma obramowanie, a karty widoczne w panelach mają na pasku numer panelu. Kliknięcie karty spoza układu pokazuje ją w panelu z fokusem, a zamknięcie sesji w panelu oddaje jego miejsce sąsiadowi. Pełny ekran RDP w panelu najpierw powiększa panel na cały widok. Nowe akcje w Ustawieniach (Skróty): podział w prawo i w dół, następny i poprzedni panel, powiększenie panelu i zakończenie podziału, domyślnie bez klawiszy. Układ nie jest zapisywany: znika przy blokadzie pliku. Bez podziału program działa jak dotąd.
+- Split of the session screen: up to 4 SSH and RDP sessions visible at once. A pane is split to the right or down from the tab menu (right button on a tab: "Split right", "Split down", "Remove from split", "End split") or by dragging a tab to the edge of the view; dropping a tab on the middle of a pane shows it in that pane. The borders of the panes are moved with the mouse or with the arrows on the handle. The pane with focus has a border, and the tabs visible in panes have the pane number on the bar. Clicking a tab from outside the layout shows it in the pane with focus, and closing a session in a pane gives its place to the neighbor. RDP full screen in a pane first enlarges the pane to the whole view. New actions in Settings (Shortcuts): split right and down, next and previous pane, enlarging a pane and ending the split, without keys by default. The layout is not saved: it disappears when the file is locked. Without a split the program works as before.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc9_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc9_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.2-rc9_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc9_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.2-rc8 - 2026-12-02
 
-Wydanie wstępne, ósmy kandydat do wersji 0.1.2: pakiety są niepodpisane. Poprawki po audycie stabilności i bezpieczeństwa (wrogi serwer SSH, SFTP i RDP, wklejanie do terminala, synchronizacja, import, plik z hostami), nowsza biblioteka `russh` oraz pakiet deb dla starszych systemów; połączenie ze switchem po zmianie `russh` jeszcze niesprawdzone.
+A pre-release, the eighth candidate for version 0.1.2: the packages are unsigned. Fixes after an audit of stability and security (a hostile SSH, SFTP and RDP server, pasting into the terminal, sync, import, the hosts file), a newer `russh` library and a deb package for older systems; the connection to a switch after the `russh` change is not checked yet.
 
-### Zmiany
+### Changes
 
-- Pakiet deb: budowany na Ubuntu 22.04 i deklaruje wymagane `libc6 (>= 2.35)` oraz `libudev1`. Wcześniej pakiet z wydania wymagał glibc 2.38 bez deklaracji, więc na Debianie 12 i Ubuntu 22.04 instalował się, ale program nie startował. Pakiet rpm deklaruje `libudev.so.1`.
-- Windows: proces RDP ma wbudowane środowisko Visual C++ (jak sama aplikacja), więc połączenia RDP działają na czystym Windows bez pakietu "Microsoft Visual C++ Redistributable".
-- Wydanie na GitHubie ma plik `SHA256SUMS` z sumami pakietów i atestację pochodzenia; pobrany plik sprawdza `sha256sum -c --ignore-missing SHA256SUMS` albo `gh attestation verify <plik> --repo KazmirBO/keja`.
-- SSH: biblioteka `russh` 0.65.4 (z `rsa` 0.10.0) zamiast 0.64.1; nowsza wersja sprawdza, czy podpis klucza hosta używa wynegocjowanego algorytmu (jak OpenSSH), i przyjmuje podpisy ECDSA z nadmiarowymi zerami (np. urządzenia Huawei). Zależności `url`, `cookie` i `curve25519-dalek` podniesione do wersji z poprawkami opublikowanych porad bezpieczeństwa.
-- Terminal: wklejany tekst (prawy przycisk, skrót, środkowy przycisk) traci ESC i pozostałe znaki sterujące poza tabulacją i końcem wiersza. Tekst ze schowka zdalnego pulpitu albo ścieżka z nazw z serwera nie mogą już zakończyć trybu bracketed paste przed czasem i wykonać polecenia w powłoce.
-- Panel plików: "Kopiuj ścieżkę" odmawia ścieżki z niewidocznymi znakami sterującymi (np. końcem wiersza w nazwie pliku), a nazwy ze znakami sterującymi i znakami kierunku tekstu (np. U+202E, który pokazuje `fakturaexe.pdf` zamiast `faktura...fdp.exe`) panel i okno pobierania pokazują jako widoczny zapis `\u202E`. Pobrany plik ma w miejscu takiego znaku `_`.
-- Upuszczenie pliku albo linku poza miejscami, które je przyjmują (np. na pulpit RDP albo ekran odblokowania), nic nie robi. Wcześniej okno programu otwierało upuszczony plik albo stronę zamiast interfejsu, a wszystkie sesje się zamykały. Dodatkowo okno nie przechodzi pod żaden adres spoza aplikacji.
-- Link `ssh://` albo `rdp://` przekazany przy otwartym oknie (formularz hosta, ustawienia, import) nie zamyka już tego okna razem z niezapisanymi zmianami albo jednorazowo pokazanymi kodami zapasowymi; otwiera się po jego zamknięciu.
-- SSH: program odrzuca kanały, które próbuje otworzyć serwer (przekierowania, X11, agent). Wcześniej każdy taki kanał zostawał w pamięci do końca połączenia, więc wrogi serwer mógł zająć nimi pamięć całego programu.
-- SSH: serwer zalewający terminal drobnymi pakietami albo powtarzanym kodem wyjścia nie zatyka już okna programu: wyjście idzie do interfejsu w większych porcjach, a kod wyjścia tylko raz.
-- SSH: serwer, który po zalogowaniu nie otwiera powłoki, kończy próbę błędem po limicie czasu łączenia (30 s) zamiast wiecznego "Łączenie...".
-- SSH: dane z klawiatury czekające na serwer, który ich nie odbiera, mają limit (8 MiB); po jego przekroczeniu kolejne są odrzucane, a dziennik diagnostyczny dostaje jeden wpis.
-- SSH: akceptacja zmienionego klucza hosta z zapamiętaniem usuwa wszystkie stare klucze tego hosta, także klucz innego algorytmu (np. stary RSA po przejściu na Ed25519).
-- SSH: serwer, który rozłącza po kilku odrzuconych kluczach (niski `MaxAuthTries`), daje komunikat o nieudanym logowaniu i pytanie o hasło zamiast błędu protokołu "Could not reach the event loop".
-- SSH: serwery przyjmujące hasło tylko metodą keyboard-interactive (częste w urządzeniach sieciowych) dostają hasło tą metodą; serwer, który hasła nie przyjmuje wcale, nie wywołuje już bezużytecznego pytania o hasło.
-- SSH: certyfikaty OpenSSH z agenta (np. krótkotrwałe certyfikaty z firmowego CA) działają przy logowaniu; próbowane są po zwykłych kluczach agenta.
-- Blokada pliku (także automatyczna), przeładowanie interfejsu i zamknięcie karty nie zawieszają się już na serwerze SSH, który przestał odbierać dane: sesje zamykają się równolegle, każda z limitem czasu, a pozostałe sesje i ekran blokady nie czekają na zawieszoną.
-- Wysyłanie plików: blokada pliku, przeładowanie interfejsu, zamknięcie karty, koniec sesji i zakończenie programu przerywają trwające wysyłki przed rozłączeniem, więc w katalogu docelowym nie zostaje ukryty plik `.keja-*.part`.
-- Blokada pliku w trakcie odblokowania (np. "Zablokuj" w zasobniku tuż po wpisaniu hasła, w czasie czekania na klucz sprzętowy albo kod) przerywa odblokowanie; wcześniej plik mógł zostać odblokowany mimo blokady.
-- Panel plików i pobieranie: katalogi są czytane z limitem w osobnym kanale SFTP, więc serwer, który nigdy nie kończy listy katalogu, nie zajmie już całej pamięci programu. Powtórzone nazwy (np. dwa pliki z nazwami w ISO-8859-2, które po zamianie na tekst wyglądają tak samo), nazwy puste i z `/` są pomijane i liczone w dopisku "i N innych pozycji" zamiast zatrzymywać odświeżanie panelu.
-- Panel plików: katalog zgłoszony sekwencją OSC 7 jest przyjmowany tylko jako zwykła ścieżka bez `.` i `..`, najwyżej 64 poziomy; wyświetlony w terminalu plik z podstawioną sekwencją nie zawiesza już panelu setkami odczytów.
-- Pobieranie: plik, który serwer przysyła znacznie większy, niż podał przy przeglądzie, przerywa pobieranie zamiast zapełniać dysk; przycisk przerwania działa od razu także wtedy, gdy serwer przestał odpowiadać (wcześniej czekał do minuty i kończył się komunikatem o błędzie); plik, który powstał lokalnie w trakcie pobierania, nigdy nie jest zastępowany; ukryte pliki `.keja-*.part` znikają także po zakończeniu programu w trakcie pobierania; dopisek " (1)" przy bardzo długiej nazwie skraca ją zamiast przerywać pobieranie; na Windows nazwy `COM¹`, `LPT¹`, `CONIN$` i podobne dostają `_` na początku.
-- Wysyłanie plików: nadpisywany plik o zawężonych uprawnieniach (np. 0600) nie jest w trakcie wysyłki czytelny dla innych użytkowników serwera; nazwa pliku z `\` jest odrzucana (na serwerze Windows byłaby ścieżką poza katalogiem docelowym).
-- Dziennik diagnostyczny przy nieudanym wysyłaniu albo pobieraniu zapisuje tylko etap i rodzaj błędu, bez lokalnych ścieżek i nazw plików z serwera.
-- RDP: proces sesji kończy się sam najwyżej 5 s po zamknięciu sesji albo programu, także gdy serwer przeciąga łączenie albo reaktywację; wcześniej po zakończeniu programu w takiej chwili zostawał w tle.
-- RDP: serwer, który w kółko przełącza kształt kursora, nie zamraża już programu: kształt kursora zmienia się najwyżej 20 razy na sekundę (liczy się ostatni).
-- Schowek RDP: serwer dostaje odpowiedź na jedną prośbę o dane naraz (kolejne do czasu odpowiedzi dostają odmowę), więc zalewanie prośbami nie wstrzymuje już odblokowania pliku, łączenia SSH ani innych sesji.
-- Schowek RDP: dane i pliki ze zdalnego schowka, które przyszły po przejściu do innego programu, nie podmieniają już schowka lokalnego: program pokazuje powiadomienie, a pobrane dane trafiają do schowka po powrocie do sesji, bez ponownego pobierania (chyba że w międzyczasie skopiowano coś nowego lokalnie albo w sesji). Odpowiedź serwera spóźniona o ponad 2 minuty jest pomijana.
-- Schowek RDP: wynik zmiany fokusu sesji nie może się już wyprzedzić z poprzednim (wcześniej szybkie przejście focus i blur mogło zostawić ogłaszanie lokalnego schowka włączone bez fokusu).
-- Schowek RDP: powiadomienie "Skopiowano do schowka elementy ze zdalnej sesji" pojawia się dopiero po wstawieniu plików; gdy schowek systemowy odmówi, program mówi o tym, a przyczyna trafia do dziennika diagnostycznego.
-- Schowek RDP: zniekształcony komunikat schowka od serwera jest pomijany z wpisem w dzienniku zamiast kończyć sesję; serwer nie dostaje już ścieżki lokalnego katalogu tymczasowego (na Windows z nazwą konta).
-- Schowek RDP: pliki ze zdalnego schowka leżą w katalogu dostępnym tylko dla właściciela (Linux: 0700, pliki 0600).
-- Schowek RDP: ogłoszenie skopiowanego katalogu z wieloma plikami (np. na wolnym udziale sieciowym) nie wstrzymuje już obrazu i wejścia sesji.
-- RDP (Windows): wyłączenie przechwytywania klawiszy z zewnątrz (kliknięcie poza pulpitem, okno modalne, inna karta, Win+L) zwalnia w zdalnej sesji klawisze, które zostały w niej wciśnięte, np. Win po zablokowaniu komputera.
-- Synchronizacja: folder, który przestał odpowiadać (np. udział NFS, sshfs albo SMB po utracie sieci), nie zawiesza już programu: zapis hosta czeka na niego najwyżej kilka sekund i zapisuje plik bez wysyłki, blokada pliku (także automatyczna) i zamknięcie programu działają, a okno synchronizacji pokazuje "Folder synchronizacji nie odpowiada".
-- Synchronizacja: plik w folderze większy niż 64 MiB (obcy albo uszkodzony) jest odrzucany przed odczytem zamiast zajmować całą pamięć przy każdym sprawdzeniu stanu.
-- Synchronizacja: pobranie zapisuje dokładnie tę wersję pliku z folderu, którą sprawdził program; plik zmieniany w tej samej chwili przez inną maszynę nie podmieni jej już wersją obciętą. Wysyłka nie nadpisuje pliku, który zmienił się w folderze po decyzji, tylko prosi o ponowienie.
-- Synchronizacja: folder trzeba podać jako ścieżkę bezwzględną. Ścieżka względna wskazywała inny folder zależnie od tego, skąd uruchomiono program; taka ścieżka w `config.json` jest pomijana z wpisem w dzienniku diagnostycznym.
-- Ustawienia: liczba kopii zapasowych spoza zakresu 1-20 wpisana ręcznie w `config.json` jest przycinana przy uruchomieniu (wcześniej np. bardzo duża liczba zawieszała każdy zapis).
-- Synchronizacja: pobranie odmawia pliku z folderu, który nie wymaga klucza sprzętowego albo kodów jednorazowych chroniących plik na tym komputerze (np. podrzuconej starszej wersji sprzed ich dodania, która otwierałaby się samym hasłem). Celowo zdjęty na innym komputerze składnik trzeba najpierw zdjąć także tutaj, a potem wybrać wersję zdalną.
-- Synchronizacja: plik z folderu sprzed dodania klucza sprzętowego (ta sama sól) jest przed pobraniem w pełni uwierzytelniany; uszkodzony w środku nie zastępuje już pliku lokalnego.
-- Kopie zapasowe: nieudane zapisy (np. plik chwilowo zajęty przez antywirus albo klienta chmury na Windows) nie wypychają już starszych kopii `.bakN`; wcześniej każda kolejna próba kasowała najstarszą kopię.
-- Ekran odblokowania: gdy pliku z hostami nie ma, a obok leżą jego kopie zapasowe, albo gdy plik jest uszkodzony (nie ma struktury pliku z hostami), program proponuje przywrócenie najnowszej kopii; uszkodzony plik zostaje obok z końcówką `.uszkodzony-<czas>`. Plik zapisany przez nowszą wersję programu nie jest uznawany za uszkodzony i nie dostaje takiej propozycji. Błąd odblokowania (złe hasło albo uszkodzony plik) podaje też ścieżkę najnowszej kopii zapasowej.
-- Plik z hostami: klucz w obiekcie szyfru oraz stan Argon2, HKDF i HMAC są zerowane w pamięci przy zwalnianiu (cecha `zeroize` bibliotek kryptograficznych); pliki większe niż 64 MiB są odrzucane przed odczytem.
-- Ustawienia: błąd zapisu `config.json` (np. pełny dysk) jest zgłaszany przy zmianie ustawień tej maszyny (folder synchronizacji, język, kopie zapasowe, dziennik sesji, schowek RDP, sprawdzanie wersji) zamiast cichego sukcesu, po którym zmiana znikała przy ponownym uruchomieniu.
-- Import: zaufany klucz z pliku nie trafia już do hosta, dla którego masz zaufany klucz innego algorytmu (np. RSA z pliku przy zapamiętanym Ed25519); wcześniej taki klucz przechodził jako nowy i połączenie z podstawionym serwerem RSA nie pytało o klucz. Pominięcie liczy się w wyniku importu jako "inny zaufany klucz". Dla hosta, którego jeszcze nie znasz, plik przenosi wszystkie jego klucze (np. RSA i Ed25519), więc import własnego eksportu na nowym komputerze nie gubi żadnego z nich.
-- Import: host, któremu plik przy "Zaktualizuj" zmienia adres albo protokół, traci zapisane lokalnie hasło, klucz SSH i ścieżkę klucza (chyba że te dane bierzesz z pliku), żeby nie poszły do innego serwera; wynik importu podaje liczbę takich hostów. Host, który dziedziczy hasło, klucz albo ścieżkę klucza z lokalnego katalogu albo z ustawień domyślnych, zostaje przy dotychczasowym adresie i protokole (pozostałe zmiany z pliku wchodzą), a wynik importu podaje, ilu hostów to dotyczy.
-- Import: ścieżki kluczy wskazujące udział sieciowy (`\\serwer\udział`, `//serwer/udział`, także po `~/`, np. `~/\\serwer\udział`) są pomijane; na Windows samo łączenie z hostem wysłałoby do takiego serwera skrót hasła konta Windows (NTLM). Ścieżkę sieciową wpisaną ręcznie w formularzu program nadal przyjmuje.
-- Import: plik z katalogami zagnieżdżonymi głębiej niż 32 poziomy jest odrzucany, a długi łańcuch katalogów albo cykl jest wykrywany od razu; wcześniej taki plik blokował program na wiele minut. Lista CSV z bardzo głęboką ścieżką katalogu albo z ponad 20000 hostów i katalogów kończy się błędem od razu, zamiast zająć gigabajty pamięci.
+- deb package: built on Ubuntu 22.04 and declares the required `libc6 (>= 2.35)` and `libudev1`. Earlier the package from the release required glibc 2.38 without declaring it, so on Debian 12 and Ubuntu 22.04 it installed, but the program did not start. The rpm package declares `libudev.so.1`.
+- Windows: the RDP process has the Visual C++ runtime built in (like the application itself), so RDP connections work on a clean Windows without the "Microsoft Visual C++ Redistributable" package.
+- The release on GitHub has a `SHA256SUMS` file with the checksums of the packages and a provenance attestation; a downloaded file is checked with `sha256sum -c --ignore-missing SHA256SUMS` or `gh attestation verify <file> --repo KazmirBO/keja`.
+- SSH: the `russh` library 0.65.4 (with `rsa` 0.10.0) instead of 0.64.1; the newer version checks whether the host key signature uses the negotiated algorithm (like OpenSSH), and accepts ECDSA signatures with redundant zeros (e.g. Huawei devices). The dependencies `url`, `cookie` and `curve25519-dalek` raised to versions with fixes for published security advisories.
+- Terminal: pasted text (right button, shortcut, middle button) loses ESC and the other control characters except the tab and the line end. Text from the clipboard of a remote desktop or a path made of names from the server can no longer end the bracketed paste mode early and run a command in the shell.
+- File panel: "Copy path" refuses a path with invisible control characters (e.g. a line end in a file name), and names with control characters and text direction characters (e.g. U+202E, which shows `fakturaexe.pdf` instead of `faktura...fdp.exe`) are shown by the panel and the download window as the visible notation `‮`. A downloaded file has `_` in place of such a character.
+- Dropping a file or a link outside the places that accept them (e.g. on the RDP desktop or the unlock screen) does nothing. Earlier the program window opened the dropped file or page instead of the interface, and all sessions closed. In addition the window does not navigate to any address outside the application.
+- An `ssh://` or `rdp://` link passed while a window is open (the host form, settings, import) no longer closes that window together with unsaved changes or backup codes shown once; it opens after the window is closed.
+- SSH: the program rejects channels the server tries to open (forwarding, X11, agent). Earlier every such channel stayed in memory until the end of the connection, so a hostile server could take up the memory of the whole program with them.
+- SSH: a server flooding the terminal with tiny packets or a repeated exit code no longer clogs the program window: the output goes to the interface in larger chunks, and the exit code only once.
+- SSH: a server that does not open a shell after login ends the attempt with an error after the connection time limit (30 s) instead of an endless "Connecting...".
+- SSH: keyboard data waiting for a server that does not receive it has a limit (8 MiB); after it is exceeded further data is dropped, and the diagnostic log gets one entry.
+- SSH: accepting a changed host key with remembering removes all old keys of that host, also a key of another algorithm (e.g. an old RSA one after moving to Ed25519).
+- SSH: a server that disconnects after a few rejected keys (a low `MaxAuthTries`) gives a message about a failed login and a password question instead of the protocol error "Could not reach the event loop".
+- SSH: servers accepting the password only through the keyboard-interactive method (common in network devices) get the password through that method; a server that does not accept a password at all no longer causes a useless password question.
+- SSH: OpenSSH certificates from the agent (e.g. short-lived certificates from a company CA) work at login; they are tried after the ordinary keys of the agent.
+- Locking the file (also automatic), reloading the interface and closing a tab no longer hang on an SSH server that stopped receiving data: sessions close in parallel, each with a time limit, and the other sessions and the lock screen do not wait for the hung one.
+- Sending files: locking the file, reloading the interface, closing a tab, the end of a session and quitting the program abort the uploads in progress before disconnecting, so no hidden `.keja-*.part` file stays in the target directory.
+- Locking the file during unlocking (e.g. "Lock" in the tray right after typing the password, while waiting for the hardware key or the code) aborts the unlocking; earlier the file could end up unlocked despite the lock.
+- File panel and downloading: directories are read with a limit in a separate SFTP channel, so a server that never ends a directory listing will no longer take up the whole memory of the program. Repeated names (e.g. two files with names in ISO-8859-2 that look the same after conversion to text), empty names and names with `/` are skipped and counted in the "and N other entries" note instead of stopping the refresh of the panel.
+- File panel: a directory reported with the OSC 7 sequence is accepted only as a plain path without `.` and `..`, at most 64 levels; a file with a planted sequence displayed in the terminal no longer hangs the panel with hundreds of reads.
+- Downloading: a file the server sends much larger than it said during the scan aborts the download instead of filling the disk; the abort button works at once also when the server stopped responding (earlier it waited up to a minute and ended with an error message); a file that appeared locally during the download is never replaced; hidden `.keja-*.part` files disappear also after the program quits during a download; the " (1)" suffix on a very long name shortens it instead of aborting the download; on Windows the names `COM¹`, `LPT¹`, `CONIN$` and the like get `_` at the start.
+- Sending files: an overwritten file with narrowed permissions (e.g. 0600) is not readable by other users of the server during the upload; a file name with `\` is rejected (on a Windows server it would be a path outside the target directory).
+- The diagnostic log on a failed upload or download records only the stage and the kind of error, without local paths and file names from the server.
+- RDP: the session process ends by itself at most 5 s after the session or the program is closed, also when the server drags out connecting or reactivation; earlier after quitting the program at such a moment it stayed in the background.
+- RDP: a server that keeps switching the cursor shape no longer freezes the program: the cursor shape changes at most 20 times a second (the last one counts).
+- RDP clipboard: the server gets an answer to one data request at a time (further ones get a refusal until the answer), so flooding with requests no longer holds up unlocking the file, SSH connections or other sessions.
+- RDP clipboard: data and files from the remote clipboard that arrived after switching to another program no longer replace the local clipboard: the program shows a notification, and the fetched data goes to the clipboard after returning to the session, without fetching again (unless something new was copied locally or in the session in the meantime). A server answer late by more than 2 minutes is skipped.
+- RDP clipboard: the result of a focus change of a session can no longer overtake the previous one (earlier a quick focus and blur could leave announcing the local clipboard on without focus).
+- RDP clipboard: the notification about items copied from the remote session appears only after the files are put in; when the system clipboard refuses, the program says so, and the cause goes to the diagnostic log.
+- RDP clipboard: a malformed clipboard message from the server is skipped with a log entry instead of ending the session; the server no longer gets the path of the local temporary directory (on Windows with the account name).
+- RDP clipboard: files from the remote clipboard lie in a directory accessible only to the owner (Linux: 0700, files 0600).
+- RDP clipboard: announcing a copied directory with many files (e.g. on a slow network share) no longer holds up the image and input of the session.
+- RDP (Windows): turning key capture off from outside (a click outside the desktop, a modal window, another tab, Win+L) releases in the remote session the keys that stayed pressed in it, e.g. Win after locking the computer.
+- Sync: a folder that stopped responding (e.g. an NFS, sshfs or SMB share after losing the network) no longer hangs the program: saving a host waits for it at most a few seconds and saves the file without sending, locking the file (also automatic) and closing the program work, and the sync window shows that the sync folder does not respond.
+- Sync: a file in the folder larger than 64 MiB (foreign or damaged) is rejected before reading instead of taking up the whole memory on every state check.
+- Sync: a pull saves exactly the version of the file from the folder that the program checked; a file being changed at the same moment by another machine will no longer replace it with a truncated version. A send does not overwrite a file that changed in the folder after the decision, it asks to retry instead.
+- Sync: the folder must be given as an absolute path. A relative path pointed at a different folder depending on where the program was started from; such a path in `config.json` is skipped with an entry in the diagnostic log.
+- Settings: a number of backups outside the range 1-20 typed by hand into `config.json` is clamped at start (earlier e.g. a very large number hung every save).
+- Sync: a pull refuses a file from the folder that does not require the hardware key or the one-time codes protecting the file on this computer (e.g. a planted older version from before they were added, which would open with the password alone). A component removed on purpose on another computer first has to be removed here too, and then the remote version chosen.
+- Sync: a file from the folder from before adding a hardware key (the same salt) is fully authenticated before the pull; one damaged in the middle no longer replaces the local file.
+- Backups: failed saves (e.g. the file briefly held by an antivirus or a cloud client on Windows) no longer push out the older `.bakN` copies; earlier every further attempt deleted the oldest copy.
+- Unlock screen: when the hosts file is missing and its backups lie next to it, or when the file is damaged (it does not have the structure of a hosts file), the program offers to restore the newest backup; the damaged file stays next to it with the `.uszkodzony-<time>` suffix. A file saved by a newer version of the program is not considered damaged and gets no such offer. An unlock error (a wrong password or a damaged file) also gives the path of the newest backup.
+- Hosts file: the key in the cipher object and the state of Argon2, HKDF and HMAC are zeroed in memory on release (the `zeroize` feature of the cryptographic libraries); files larger than 64 MiB are rejected before reading.
+- Settings: an error saving `config.json` (e.g. a full disk) is reported when changing the settings of this machine (sync folder, language, backups, session log, RDP clipboard, version check) instead of a silent success after which the change disappeared on the next start.
+- Import: a trusted key from the file no longer goes to a host for which you have a trusted key of another algorithm (e.g. RSA from the file with a remembered Ed25519); earlier such a key passed as new and a connection to a planted RSA server did not ask about the key. The skip is counted in the import result as "another trusted key". For a host you do not know yet, the file carries all its keys (e.g. RSA and Ed25519), so importing your own export on a new computer loses none of them.
+- Import: a host whose address or protocol the file changes with "Update" loses the locally saved password, SSH key and key path (unless you take this data from the file), so that they do not go to another server; the import result gives the number of such hosts. A host that inherits the password, the key or the key path from a local folder or from the default settings stays at its previous address and protocol (the other changes from the file come in), and the import result says how many hosts this concerns.
+- Import: key paths pointing at a network share (`\\server\share`, `//server/share`, also after `~/`, e.g. `~/\\server\share`) are skipped; on Windows merely connecting to the host would send the hash of the Windows account password (NTLM) to such a server. The program still accepts a network path typed by hand in the form.
+- Import: a file with folders nested deeper than 32 levels is rejected, and a long chain of folders or a cycle is detected at once; earlier such a file blocked the program for many minutes. A CSV list with a very deep folder path or with over 20000 hosts and folders ends with an error at once, instead of taking up gigabytes of memory.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc8_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc8_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
-- `SHA256SUMS` - sumy kontrolne pakietów.
+- `keja_0.1.2-rc8_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc8_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.1.2-rc7 - 2026-12-02
 
-Wydanie wstępne, siódmy kandydat do wersji 0.1.2: pakiety są niepodpisane. Logowanie SSH do urządzeń, które przyjmują tylko hasło, i dokładniejszy komunikat o nieudanym logowaniu; sprawdzone testami, ale jeszcze nie na prawdziwym switchu.
+A pre-release, the seventh candidate for version 0.1.2: the packages are unsigned. SSH login to devices that accept only a password, and a more precise message about a failed login; checked with tests, but not yet on a real switch.
 
-### Zmiany
+### Changes
 
-- SSH: przed logowaniem program pyta serwer, jakie metody przyjmuje (jak OpenSSH), i pomija pozostałe. Switche, które przyjmują samo hasło i rozłączają po kilku nieudanych próbach, dostają od razu hasło zamiast najpierw kluczy z agenta.
-- SSH: nieudane logowanie podaje nazwę użytkownika, metody, które przyjmuje serwer, i metody, których próbował program (w komunikacie i w dzienniku diagnostycznym; bez haseł i kluczy).
+- SSH: before login the program asks the server which methods it accepts (like OpenSSH), and skips the others. Switches that accept a password alone and disconnect after a few failed attempts get the password at once instead of keys from the agent first.
+- SSH: a failed login gives the user name, the methods the server accepts and the methods the program tried (in the message and in the diagnostic log; without passwords and keys).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc7_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc7_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.2-rc7_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc7_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.2-rc6 - 2026-12-02
 
-Wydanie wstępne, szósty kandydat do wersji 0.1.2: pakiety są niepodpisane. Połączenia z serwerami SSH, które znają tylko ECDH na krzywych NIST, i kolorowy schemat terminala; sprawdzone testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
+A pre-release, the sixth candidate for version 0.1.2: the packages are unsigned. Connections to SSH servers that know only ECDH on NIST curves, and a color terminal scheme; checked with tests on an OpenSSH server and in the interface stand-in, but not yet in the running program.
 
-### Zmiany
+### Changes
 
-- SSH: wymiana kluczy `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384` i `ecdh-sha2-nistp521`. Połączenie z serwerem, który oferuje tylko je (np. urządzenia sieciowe, systemy w trybie FIPS), kończyło się błędem "No common Kex algorithm". Algorytmy stoją w tym samym miejscu co w OpenSSH, zaraz po `curve25519`, więc serwer, który zna `curve25519`, nadal go wybierze. Nie trzeba włączać opcji starszych algorytmów.
-- Terminal: nowy schemat kolorów "Kolorowy" (Ustawienia, Terminal, albo dla katalogu i hosta) z prawdziwymi kolorami ANSI w wersji dla motywu ciemnego i jasnego. Kolorowe `ls`, `git diff` i podświetlanie składni nie są już szare. Dotychczasowe schematy w skali szarości zostają, a interfejs programu nadal jest bez barwy.
+- SSH: the key exchanges `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384` and `ecdh-sha2-nistp521`. A connection to a server that offers only these (e.g. network devices, systems in FIPS mode) ended with the error "No common Kex algorithm". The algorithms stand in the same place as in OpenSSH, right after `curve25519`, so a server that knows `curve25519` will still choose it. The legacy algorithms option does not have to be turned on.
+- Terminal: a new color scheme "Color" (Settings, Terminal, or for a folder and a host) with real ANSI colors in a version for the dark and the light theme. A colored `ls`, `git diff` and syntax highlighting are no longer gray. The existing grayscale schemes stay, and the interface of the program is still without hue.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc6_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc6_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.2-rc6_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc6_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.2-rc5 - 2026-12-02
 
-Wydanie wstępne, piąty kandydat do wersji 0.1.2: pakiety są niepodpisane. Wygodniejszy import hostów, wyraźniejszy komunikat o zajętym skrócie oraz ręczne sprawdzanie aktualizacji z opcją wydań wstępnych; sprawdzone w atrapie interfejsu, ale jeszcze nie w działającym programie.
+A pre-release, the fifth candidate for version 0.1.2: the packages are unsigned. A more convenient import of hosts, a clearer message about a taken shortcut and a manual update check with a pre-release option; checked in the interface stand-in, but not yet in the running program.
 
-### Zmiany
+### Changes
 
-- Import hostów w osobnym oknie: po wybraniu pliku (Ustawienia, Import i eksport, "Importuj z pliku...") otwiera się okno, które najpierw pyta o hasło pliku (Enter przechodzi dalej), a potem pokazuje zawartość, wybór importowanych danych i przycisk importu. Lista CSV nie ma hasła, więc od razu pokazuje podgląd.
-- Zajęty skrót klawiszowy: komunikat pojawia się w ramce pod edytowanym wierszem (a nie pod całą listą), akcja, która ma już ten skrót, jest obramowana, a przycisk "Pokaż" przewija do niej.
-- Aktualizacje: przycisk "Sprawdź aktualizacje" w Ustawieniach (Narzędzia) od razu mówi, czy jest nowsza wersja, a gdy jest, pokazuje przycisk strony wydań. Nowe ustawienie "Informuj także o wydaniach wstępnych (rc)" pozwala dostawać informację o wersjach rc także przy wersji stabilnej (dotąd dostawał ją tylko ktoś, kto już używa wersji rc).
+- Import of hosts in a separate window: after choosing a file (Settings, Import and export, "Import from file...") a window opens that first asks for the password of the file (Enter goes on), and then shows the content, the choice of imported data and the import button. A CSV list has no password, so it shows the preview at once.
+- Taken keyboard shortcut: the message appears in a frame under the edited row (not under the whole list), the action that already has this shortcut gets a border, and the "Show" button scrolls to it.
+- Updates: the "Check for updates" button in Settings (Tools) says at once whether there is a newer version, and when there is, shows the button of the releases page. The new setting "Also notify about pre-releases (rc)" lets you be told about rc versions also on a stable version (so far only someone already using an rc version was told).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc5_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc5_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.2-rc5_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc5_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.2-rc4 - 2026-12-02
 
-Wydanie wstępne, czwarty kandydat do wersji 0.1.2: pakiety są niepodpisane. Pobieranie plików i katalogów z serwera SSH; sprawdzone testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
+A pre-release, the fourth candidate for version 0.1.2: the packages are unsigned. Downloading files and directories from an SSH server; checked with tests on an OpenSSH server and in the interface stand-in, but not yet in the running program.
 
-### Zmiany
+### Changes
 
-- Pobieranie plików i całych katalogów z serwera SSH: "Pobierz..." w menu pliku albo katalogu w panelu plików na serwerze. Okno pokazuje, co zostanie pobrane (liczba plików, rozmiar, pominięte dowiązania), i ścieżkę zapisu, domyślnie w folderze pobranych plików. Nic na dysku nie jest nadpisywane: gdy nazwa jest zajęta, program proponuje wolną, np. `raport (1).pdf`. Postęp i przycisk przerwania widać nad terminalem. Dowiązania symboliczne wewnątrz katalogu są pomijane, a nazwy niedozwolone w Windows są zamieniane na bezpieczne. Limit jednego pobrania to 20000 elementów.
+- Downloading files and whole directories from an SSH server: "Download..." in the menu of a file or a directory in the panel of files on the server. The window shows what will be downloaded (number of files, size, skipped links) and the save path, by default in the downloads folder. Nothing on the disk is overwritten: when a name is taken, the program proposes a free one, e.g. `raport (1).pdf`. The progress and the abort button are visible above the terminal. Symbolic links inside a directory are skipped, and names not allowed on Windows are replaced with safe ones. The limit of one download is 20000 items.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc4_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc4_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.2-rc4_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc4_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.2-rc3 - 2026-12-02
 
-Wydanie wstępne, trzeci kandydat do wersji 0.1.2: pakiety są niepodpisane. Panel plików na serwerze w sesji SSH; sprawdzony testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
+A pre-release, the third candidate for version 0.1.2: the packages are unsigned. A panel of files on the server in an SSH session; checked with tests on an OpenSSH server and in the interface stand-in, but not yet in the running program.
 
-### Zmiany
+### Changes
 
-- Panel plików na serwerze w sesji SSH: wysuwa się z prawej strony terminala (przycisk w rogu terminala albo "Pliki na serwerze" w menu karty) i pokazuje drzewo katalogów i plików od `/`, rozwinięte do bieżącego katalogu terminala. Katalog terminala program odczytuje sam na serwerach z Linuksem (także gdy działa w nim inny program, np. podpowłoka); gdzie się nie da, pokazuje katalog domowy. Przycisk w panelu ponownie ustala bieżący katalog. Pliki ukryte pokazuje przełącznik. Upuszczenie plików na katalog w drzewie albo "Wyślij pliki tutaj..." w jego menu wysyła je do tego katalogu. Panel tylko przegląda: plików nie da się z niego pobrać, usunąć ani zmienić.
+- Panel of files on the server in an SSH session: it slides out from the right side of the terminal (the button in the corner of the terminal or "Files on the server" in the tab menu) and shows the tree of directories and files from `/`, expanded to the current directory of the terminal. The program reads the directory of the terminal by itself on Linux servers (also when another program runs in it, e.g. a subshell); where that is not possible, it shows the home directory. A button in the panel determines the current directory again. Hidden files are shown by a switch. Dropping files on a directory in the tree or "Upload files here..." in its menu sends them to that directory. The panel only browses: files cannot be downloaded, deleted or changed from it.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc3_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc3_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.2-rc3_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc3_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.2-rc2 - 2026-12-01
 
-Wydanie wstępne, drugi kandydat do wersji 0.1.2: pakiety są niepodpisane. Wysyłanie plików do sesji SSH przez SFTP; sprawdzone testami na serwerze OpenSSH i w atrapie interfejsu, ale jeszcze nie w działającym programie.
+A pre-release, the second candidate for version 0.1.2: the packages are unsigned. Sending files to an SSH session over SFTP; checked with tests on an OpenSSH server and in the interface stand-in, but not yet in the running program.
 
-### Zmiany
+### Changes
 
-- Wysyłanie plików do sesji SSH przez SFTP, w tym samym połączeniu co terminal (bez ponownego logowania, także przez bastion). Pliki wybiera się przeciągnięciem na terminal albo pozycją "Wyślij pliki..." w menu karty. Okno pyta o katalog docelowy (domyślnie katalog domowy, potem ostatnio użyty dla hosta), a przy istniejącym pliku o zastąpienie, pominięcie albo przerwanie. Postęp i przycisk przerwania widać nad terminalem, który działa w tym czasie normalnie. Plik pojawia się pod właściwą nazwą dopiero po odebraniu całości, a zastąpiony plik zachowuje swoje uprawnienia. Na razie tylko pojedyncze pliki, bez katalogów i bez pobierania z serwera. Serwer musi mieć włączony podsystem SFTP (OpenSSH ma go domyślnie).
+- Sending files to an SSH session over SFTP, in the same connection as the terminal (without logging in again, also through a bastion). Files are chosen by dropping them on the terminal or with the "Upload files..." item in the tab menu. The window asks for the target directory (by default the home directory, then the one last used for the host), and for an existing file whether to replace, skip or abort. The progress and the abort button are visible above the terminal, which works normally in the meantime. A file appears under its proper name only after the whole of it is received, and a replaced file keeps its permissions. For now only single files, without directories and without downloading from the server. The server must have the SFTP subsystem turned on (OpenSSH has it by default).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc2_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc2_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.2-rc2_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc2_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.2-rc1 - 2026-12-01
 
-Wydanie wstępne, pierwszy kandydat do wersji 0.1.2: pakiety są niepodpisane. Nowa nazwa repozytorium i poprawki z przeglądu całego kodu; zmiany sprawdzono testami, ale nie w działającym programie.
+A pre-release, the first candidate for version 0.1.2: the packages are unsigned. A new name of the repository and fixes from a review of the whole code; the changes were checked with tests, but not in the running program.
 
-### Zmiany
+### Changes
 
-- Repozytorium nazywa się teraz `KazmirBO/keja` (dotąd `KazmirBO/remotemanager`). Sprawdzanie nowej wersji i przycisk "Strona wydań" używają nowego adresu. Wersje do 0.1.1 korzystają ze starego adresu, który GitHub przekierowuje na nowy.
-- Konserwacja (przegląd całego kodu przez 24 agentów, poprawki tylko drobne i potwierdzone). Zmiany zauważalne w programie:
-  - Przywrócenie kopii zapasowej nie zmienia już kodów jednorazowych: kopia sprzed ich włączenia nie wyłącza ich bez kodu i nie przywraca zużytych kodów zapasowych.
-  - Synchronizacja odmawia pracy z dowiązaniem symbolicznym, potokiem albo urządzeniem w miejscu pliku z hostami (w folderze synchronizacji i lokalnie), zamiast czytać jego cel.
-  - Eksport, którego plik przekroczyłby limity importu (np. bardzo długa notatka), kończy się czytelnym błędem i pliku nie zapisuje.
-  - Import CSV przyjmuje pliki z końcami wierszy w starym stylu (samo CR), a katalogi różniące się tylko wielkością liter traktuje jako jeden katalog.
-  - Porzucony krok kodu albo klucza przy odblokowaniu wygasa po 5 minutach także wtedy, gdy program nie jest używany; odszyfrowany plik nie czeka wtedy w pamięci.
-  - Zmiana motywu systemu przełącza od razu także kolory terminala; Escape zamyka podgląd notatki hosta; blokada pliku czyści historię powiadomień.
-  - Schowek RDP: powiadomienie o pominiętych plikach wymienia też zbyt głębokie zagnieżdżenie i katalogi, których nie da się odczytać.
+- The repository is now called `KazmirBO/keja` (so far `KazmirBO/remotemanager`). The check for a new version and the "Releases page" button use the new address. Versions up to 0.1.1 use the old address, which GitHub redirects to the new one.
+- Maintenance (a review of the whole code by 24 agents, only small and confirmed fixes). Changes noticeable in the program:
+  - Restoring a backup no longer changes the one-time codes: a backup from before they were turned on does not turn them off without a code and does not bring back used backup codes.
+  - Sync refuses to work with a symbolic link, a pipe or a device in place of the hosts file (in the sync folder and locally), instead of reading its target.
+  - An export whose file would exceed the import limits (e.g. a very long note) ends with a readable error and does not save the file.
+  - CSV import accepts files with old-style line ends (a bare CR), and treats folders differing only in letter case as one folder.
+  - An abandoned code or key step during unlocking expires after 5 minutes also when the program is not used; the decrypted file does not wait in memory then.
+  - A change of the system theme also switches the terminal colors at once; Escape closes the preview of a host note; locking the file clears the notification history.
+  - RDP clipboard: the notification about skipped files also names too deep nesting and directories that cannot be read.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.2-rc1_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.2-rc1_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.2-rc1_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.2-rc1_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.1 - 2026-12-01
 
-Wydanie stabilne. Zbiera zmiany z wydań wstępnych 0.1.1-rc1 do 0.1.1-rc6; ich szczegółowe opisy są niżej. Pakiety są niepodpisane, więc Windows przy instalacji ostrzega o nieznanym wydawcy.
+A stable release. It gathers the changes from the pre-releases 0.1.1-rc1 to 0.1.1-rc6; their detailed descriptions are below. The packages are unsigned, so Windows warns about an unknown publisher during installation.
 
-Potwierdzone w działającym programie: import pliku `.mrmx`, kody jednorazowe (TOTP), klucz sprzętowy na Windows 11 (dodanie i odblokowanie), pole hasła klucza SSH widoczne od razu i zamykanie karty środkowym przyciskiem myszy. Pozostałe zmiany sprawdzono testami i w atrapie interfejsu; lista rzeczy do przejścia ręcznie jest w `TESTY-RECZNE.md`.
+Confirmed in the running program: import of an `.mrmx` file, one-time codes (TOTP), the hardware key on Windows 11 (adding and unlocking), the SSH key passphrase field visible at once and closing a tab with the middle mouse button. The other changes were checked with tests and in the interface stand-in; the list of things to go through by hand is in `TESTY-RECZNE.md`.
 
-### Przed aktualizacją
+### Before updating
 
-- Program nazywa się teraz Keja, a polecenie to `keja`. Na Windows instaluje się obok "Menedżera sesji": starą wersję odinstaluj ręcznie, bez zaznaczania usuwania danych programu. Plik z hostami, kopie zapasowe i ustawienia zostają na miejscu.
-- Pakiet deb z wersji 0.1.0 i wcześniejszych nie dawał się zainstalować (znak spoza ASCII w nazwie pakietu); pakiet `keja` z tego wydania instaluje się normalnie.
-- Plik z włączonymi kodami jednorazowymi albo kluczem sprzętowym ma wersję 2 formatu, której wersje sprzed 0.1.1 nie otworzą. Przy synchronizacji zaktualizuj program na wszystkich komputerach, zanim włączysz któryś z tych składników.
+- The program is now called Keja, and the command is `keja`. On Windows it installs next to "Menedżer sesji": uninstall the old version by hand, without selecting the removal of the program data. The hosts file, the backups and the settings stay in place.
+- The deb package of version 0.1.0 and earlier could not be installed (a non-ASCII character in the package name); the `keja` package from this release installs normally.
+- A file with one-time codes or a hardware key turned on has version 2 of the format, which versions before 0.1.1 will not open. When syncing, update the program on all computers before you turn on either of these components.
 
-### Zmiany względem 0.1.0
+### Changes since 0.1.0
 
-- Eksport i import hostów do zaszyfrowanego pliku `.mrmx` z wyborem przenoszonych danych (rc1) oraz import listy hostów z pliku CSV, np. z Active Directory (rc2).
-- Synchronizacja: podgląd różnic między wersją lokalną a plikiem z folderu (rc2).
-- Dodatkowe składniki przy otwieraniu pliku z hostami: kody jednorazowe TOTP z kodami zapasowymi (rc2) i klucz sprzętowy FIDO2 jako część szyfrowania, do 4 kluczy (rc3).
-- Powiadomienie o nowej wersji po uruchomieniu, z możliwością wyłączenia (rc2).
-- Nowa nazwa Keja i polecenie `keja` (rc4).
-- Wybór języka interfejsu: polski albo angielski; komunikaty błędów i dziennik diagnostyczny zostają po polsku (rc4).
-- Drobniejsze usprawnienia ze zgłoszeń: przycisk czyszczenia wyszukiwania, pole hasła klucza SSH widoczne od razu, wyraźniejszy komunikat błędu zapisu, zamykanie karty środkowym przyciskiem myszy (rc5), duplikowanie hosta i podgląd notatki hosta (rc6).
+- Export and import of hosts to an encrypted `.mrmx` file with a choice of the data carried over (rc1) and import of a host list from a CSV file, e.g. from Active Directory (rc2).
+- Sync: a preview of the differences between the local version and the file from the folder (rc2).
+- Additional components when opening the hosts file: TOTP one-time codes with backup codes (rc2) and a FIDO2 hardware key as part of the encryption, up to 4 keys (rc3).
+- A notification about a new version after start, which can be turned off (rc2).
+- The new name Keja and the command `keja` (rc4).
+- A choice of the interface language: Polish or English; error messages and the diagnostic log stay in Polish (rc4).
+- Smaller improvements from reports: a button clearing the search, the SSH key passphrase field visible at once, a clearer message of a save error, closing a tab with the middle mouse button (rc5), duplicating a host and a preview of a host note (rc6).
 
-### Pakiety
+### Packages
 
-- `keja_0.1.1_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.1_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.1_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.1_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.1-rc6 - 2026-11-30
 
-Wydanie wstępne, szósty kandydat do wersji 0.1.1: pakiety są niepodpisane. Dwie nowe funkcje ze zgłoszeń; nie były jeszcze sprawdzone w działającym programie.
+A pre-release, the sixth candidate for version 0.1.1: the packages are unsigned. Two new features from reports; they have not been checked in the running program yet.
 
-### Zmiany
+### Changes
 
-- Duplikowanie hosta (zgłoszenie #26): pozycja "Duplikuj" w menu hosta otwiera okno nowego hosta z jego danymi (nazwa z dopiskiem "(kopia)", adres, katalog, notatka, wszystkie ustawienia). Zapisane hasło i klucz SSH przechodzą do kopii, chyba że w oknie je zmienisz albo usuniesz. Kopia nie jest ulubiona.
-- Podgląd notatki hosta (zgłoszenie #27): host z notatką ma w drzewie ikonę notatki, a po chwili najechania myszą (albo od razu po przejściu na niego klawiaturą) obok wiersza pojawia się okienko z nazwą, adresem i treścią notatki.
+- Duplicating a host (report #26): the "Duplicate" item in the host menu opens the window of a new host with its data (the name with the suffix "(copy)", address, folder, note, all settings). The saved password and SSH key pass to the copy, unless you change or remove them in the window. The copy is not a favorite.
+- Preview of a host note (report #27): a host with a note has a note icon in the tree, and after hovering over it for a moment (or at once after moving to it with the keyboard) a small window with the name, the address and the text of the note appears next to the row.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.1-rc6_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.1-rc6_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.1-rc6_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.1-rc6_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.1-rc5 - 2026-11-30
 
-Wydanie wstępne, piąty kandydat do wersji 0.1.1: pakiety są niepodpisane. Drobne usprawnienia interfejsu ze zgłoszeń; nie były jeszcze sprawdzone w działającym programie.
+A pre-release, the fifth candidate for version 0.1.1: the packages are unsigned. Small interface improvements from reports; they have not been checked in the running program yet.
 
-### Zmiany
+### Changes
 
-- Pole wyszukiwania hostów ma przycisk czyszczenia (x), widoczny, gdy w polu jest tekst. Po wyczyszczeniu fokus zostaje w polu.
-- Hasło klucza SSH można podać od razu (zgłoszenie #23): pole "Hasło klucza" w oknie hosta i katalogu jest widoczne, gdy tylko klucz jest wklejony albo wczytany z pliku, a nie dopiero po nieudanym zapisie.
-- Komunikat błędu zapisu w oknach hosta, katalogu i ustawień jest wyraźniejszy (zgłoszenie #23): ma ramkę, ikonę ostrzeżenia i większy, pogrubiony tekst, tak jak na ekranie odblokowania.
-- Kliknięcie karty środkowym przyciskiem myszy zamyka ją (zgłoszenie #24), z pytaniem o potwierdzenie, jeśli jest włączone w Ustawieniach.
+- The host search field has a clear button (x), visible when there is text in the field. After clearing, the focus stays in the field.
+- The SSH key passphrase can be given at once (report #23): the "Key passphrase" field in the host and folder window is visible as soon as the key is pasted or loaded from a file, and not only after a failed save.
+- The message of a save error in the host, folder and settings windows is clearer (report #23): it has a border, a warning icon and larger, bold text, like on the unlock screen.
+- Clicking a tab with the middle mouse button closes it (report #24), with a confirmation question if it is turned on in Settings.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.1-rc5_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.1-rc5_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.1-rc5_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.1-rc5_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.1-rc4 - 2026-11-30
 
-Wydanie wstępne, czwarty kandydat do wersji 0.1.1: pakiety są niepodpisane. Pierwsze wydanie pod nazwą Keja i pierwsze z pakietem deb, który da się zainstalować. Nowa nazwa, wybór języka i klucz sprzętowy nie były jeszcze sprawdzone w działającym programie; lista rzeczy do przejścia ręcznie jest w `TESTY-RECZNE.md`.
+A pre-release, the fourth candidate for version 0.1.1: the packages are unsigned. The first release under the name Keja and the first with a deb package that can be installed. The new name, the language choice and the hardware key have not been checked in the running program yet; the list of things to go through by hand is in `TESTY-RECZNE.md`.
 
-### Zmiany
+### Changes
 
-- Wybór języka interfejsu: polski (domyślny) albo angielski. Język wybiera się na ekranie odblokowania i w Ustawieniach (Wygląd); zmiana działa od razu i jest zapamiętana dla tego komputera, więc osoby korzystające ze wspólnego, synchronizowanego pliku mogą mieć różne języki. Przetłumaczone są stałe teksty interfejsu: okna, przyciski, etykiety, podpowiedzi, nazwy skrótów. Komunikaty błędów, pytania o zaufanie do klucza hosta, teksty ikony w zasobniku i dziennik diagnostyczny zostają po polsku także przy angielskim interfejsie.
-- Program nazywa się teraz Keja (w mowie żeglarzy: nabrzeże, przy którym się cumuje), a polecenie to `keja`; dotąd były to robocze "Menedżer sesji" i `multiremotemanager`. Zmieniają się nazwa okna, ikony w zasobniku i wpisu w menu, plik wykonywalny, proces sesji RDP (`keja-rdp-worker`) oraz nazwy plików wydania (`keja_<wersja>_...`). Plik z hostami, kopie zapasowe i ustawienia zostają tam, gdzie były: katalog danych zachowuje dawny identyfikator. Format pliku i zarejestrowane klucze sprzętowe nie zmieniają się.
-- Przejście ze starszej wersji: na Windows Keja instaluje się obok "Menedżera sesji", więc starą wersję trzeba odinstalować ręcznie (bez zaznaczania usuwania danych programu). Nowe konta w aplikacji uwierzytelniającej (TOTP) dostają wystawcę "Keja"; istniejące działają dalej pod starą nazwą.
-- Naprawiony pakiet deb: dotychczasowe pakiety miały w nazwie pakietu znak spoza ASCII (`menedżer-sesji`), przez co `dpkg` odmawiał ich instalacji. Pakiet nazywa się teraz `keja`.
+- A choice of the interface language: Polish (the default) or English. The language is chosen on the unlock screen and in Settings (Appearance); the change works at once and is remembered for this computer, so people using a shared, synced file can have different languages. The fixed interface texts are translated: windows, buttons, labels, hints, shortcut names. Error messages, questions about trust in a host key, the texts of the tray icon and the diagnostic log stay in Polish also with the English interface.
+- The program is now called Keja (in Polish sailors' speech: the quay you moor at), and the command is `keja`; until now these were the working "Menedżer sesji" and `multiremotemanager`. The name of the window, of the tray icon and of the menu entry, the executable, the RDP session process (`keja-rdp-worker`) and the names of the release files (`keja_<version>_...`) change. The hosts file, the backups and the settings stay where they were: the data directory keeps the old identifier. The file format and the registered hardware keys do not change.
+- Moving from an older version: on Windows Keja installs next to "Menedżer sesji", so the old version has to be uninstalled by hand (without selecting the removal of the program data). New accounts in an authenticator app (TOTP) get the issuer "Keja"; the existing ones keep working under the old name.
+- Fixed deb package: the packages so far had a non-ASCII character in the package name (`menedżer-sesji`), because of which `dpkg` refused to install them. The package is now called `keja`.
 
-### Pakiety
+### Packages
 
-- `keja_0.1.1-rc4_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `keja_0.1.1-rc4_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `keja_0.1.1-rc4_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.1.1-rc4_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.1-rc3 - 2026-11-27
 
-Wydanie wstępne, trzeci kandydat do wersji 0.1.1: pakiety są niepodpisane. Klucz sprzętowy nie był jeszcze sprawdzony z prawdziwym kluczem ani na Linuksie, ani na Windows (testy używają programowej atrapy klucza). Zanim włączysz go na właściwym pliku z hostami, przejdź punkty z `TESTY-RECZNE.md` na osobnym pliku testowym.
+A pre-release, the third candidate for version 0.1.1: the packages are unsigned. The hardware key has not been checked with a real key yet, neither on Linux nor on Windows (the tests use a software stand-in for the key). Before you turn it on for your real hosts file, go through the points from `TESTY-RECZNE.md` on a separate test file.
 
-### Zmiany
+### Changes
 
-- Klucz sprzętowy FIDO2 przy otwieraniu pliku z hostami (zgłoszenie #17; Ustawienia, Bezpieczeństwo). Po dodaniu klucza plik otwiera hasło główne razem z kluczem: sekret, który klucz zwraca (rozszerzenie hmac-secret), jest częścią szyfrowania, więc sam plik i hasło nie wystarczą, także w innym narzędziu. Można zarejestrować do 4 kluczy i każdy otwiera plik samodzielnie. Nie ma kodu odzyskiwania: drugi klucz jest jedyną drogą odzyskania dostępu po utracie pierwszego, a po utracie jedynego klucza pliku nie da się otworzyć.
-- Klucz zawsze sprawdza PIN, więc musi mieć go ustawionego. Na Linuksie program rozmawia z kluczem po USB i sam pyta o PIN (PIN nie jest zapisywany); na Windows o PIN i dotknięcie pyta okno systemu. Dodanie klucza wymaga trzech dotknięć (rejestracja i dwukrotny odczyt sekretu, który musi wyjść taki sam).
-- Usunięcie klucza: ostatni klucz trzeba przy tym dotknąć, a gdy zostają inne, plik dostaje nowy klucz szyfrujący i każdy pozostający klucz trzeba dotknąć dwa razy (program prowadzi po kolei przez kolejne klucze). Przycisk "Sprawdź klucz" mówi, czy podłączony klucz otworzy plik, niczego nie zmieniając; służy też do potwierdzenia, że klucz zarejestrowany na jednym systemie działa na drugim.
-- Kolejność przy otwieraniu: hasło główne, klucz sprzętowy, kod jednorazowy (jeśli włączony). Hasła nie da się sprawdzić bez klucza, więc błędne hasło wychodzi dopiero po użyciu klucza. Zmiana hasła głównego nie wymaga klucza.
-- Plik z kluczem ma wersję 2 formatu z listą kluczy w nagłówku; wersje programu starsze niż ta go nie otworzą. Przy synchronizacji wszystkie komputery muszą mieć tę wersję programu, zanim dodasz klucz, a po zmianie listy kluczy na jednym komputerze pozostałe po pobraniu pliku odblokowują go ponownie. Kopie zapasowe sprzed dodania klucza nadal otwiera samo hasło; kopię z tą samą listą kluczy co otwarty plik program przywraca bez dotykania klucza, a kopii z inną listą kluczy nie odczyta.
-- Budowa ze źródeł na Linuksie wymaga teraz nagłówków libudev (w Debianie i Ubuntu pakiet `libudev-dev`).
+- A FIDO2 hardware key when opening the hosts file (report #17; Settings, Security). After a key is added, the file is opened by the master password together with the key: the secret that the key returns (the hmac-secret extension) is part of the encryption, so the file and the password alone are not enough, also in another tool. Up to 4 keys can be registered and each opens the file on its own. There is no recovery code: a second key is the only way to regain access after losing the first one, and after losing the only key the file cannot be opened.
+- The key always checks the PIN, so it must have one set. On Linux the program talks to the key over USB and asks for the PIN itself (the PIN is not saved); on Windows a system window asks for the PIN and the touch. Adding a key takes three touches (registration and reading the secret twice, which must come out the same).
+- Removing a key: the last key has to be touched for that, and when others stay, the file gets a new encryption key and every remaining key has to be touched twice (the program leads through the keys one by one). The "Check key" button says whether the connected key will open the file, without changing anything; it also serves to confirm that a key registered on one system works on the other.
+- The order when opening: master password, hardware key, one-time code (if turned on). The password cannot be checked without the key, so a wrong password shows up only after the key is used. Changing the master password does not need the key.
+- A file with a key has version 2 of the format, with the list of keys in the header; versions of the program older than this one will not open it. When syncing, all computers must have this version of the program before you add a key, and after the list of keys changes on one computer the others unlock the file again after downloading it. Backups from before the key was added are still opened by the password alone; a backup with the same list of keys as the open file is restored without touching the key, and a backup with a different list of keys cannot be read.
+- Building from source on Linux now needs the libudev headers (the `libudev-dev` package in Debian and Ubuntu).
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.1.1-rc3_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.1.1-rc3_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.1.1-rc3_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.1.1-rc3_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.1-rc2 - 2026-11-27
 
-Wydanie wstępne, drugi kandydat do wersji 0.1.1: pakiety są niepodpisane. Nowe funkcje z tego wydania nie były jeszcze sprawdzone w działającym programie; lista rzeczy do przejścia ręcznie jest w `TESTY-RECZNE.md`.
+A pre-release, the second candidate for version 0.1.1: the packages are unsigned. The new features of this release have not been checked in the running program yet; the list of things to go through by hand is in `TESTY-RECZNE.md`.
 
-### Zmiany
+### Changes
 
-- Kody jednorazowe przy otwieraniu pliku z hostami (TOTP, zgłoszenie #17): po włączeniu w Ustawieniach (Bezpieczeństwo) program po haśle głównym pyta jeszcze o kod z aplikacji uwierzytelniającej. Włączenie wymaga potwierdzenia pierwszym kodem i daje 8 jednorazowych kodów zapasowych na wypadek braku telefonu; po 5 błędnych kodach trzeba ponownie podać hasło. To zabezpieczenie otwierania pliku w programie, a nie część szyfrowania: kto ma plik i hasło główne, odszyfruje go innym narzędziem. Składnikiem szyfrowania będzie dopiero klucz sprzętowy (w przygotowaniu).
-- Nowa wersja formatu pliku z hostami (2) dla plików z włączonym dodatkowym składnikiem. Starsze wersje programu takiego pliku nie otworzą i pokażą błąd o nieobsługiwanej wersji, więc nie pominą wymogu kodu. Pliki bez dodatkowego składnika zostają w wersji 1 i nic się dla nich nie zmienia. Przy synchronizacji wszystkie komputery muszą mieć wersję programu z tą zmianą, zanim włączysz kody.
-- Powiadomienie o nowej wersji: po uruchomieniu program pyta GitHuba o listę wydań i pokazuje powiadomienie, gdy jest nowsze wydanie; okno "O programie" podaje wtedy numer i ma przycisk otwierający stronę wydań. Program niczego sam nie pobiera ani nie instaluje. Wydania wstępne widzi tylko ten, kto sam używa wydania wstępnego. Sprawdzanie wyłącza się w Ustawieniach (Narzędzia); ustawienie dotyczy jednej maszyny.
-- Import listy hostów z pliku CSV (Ustawienia, "Import i eksport"): kolumny `nazwa`, `adres`, `protokol` (`ssh` albo `rdp`) i opcjonalnie `katalog` (ścieżka rozdzielona ukośnikiem); separator to przecinek, średnik albo tabulator. Lista nie ma hasła i niesie tylko nazwy, adresy, protokół i strukturę katalogów. Identyfikatory wynikają z adresu hosta i ścieżki katalogu, więc import odświeżonej listy aktualizuje te same hosty zamiast je dublować. README ma przykład zrzutu komputerów z jednostki Active Directory.
-- Synchronizacja: przycisk "Pokaż różnice" w Ustawieniach (kategoria Synchronizacja) przy zmianach lokalnych, zmianach zdalnych i konflikcie. Lista pokazuje hosty i katalogi, które są tylko u Ciebie, tylko w folderze albo różnią się po obu stronach, a dla różniących się wymienia, co się zmieniło: nazwę, adres, protokół i położenie z obiema wartościami, pozostałe dane jako nazwy (np. hasło, opcje połączenia, notatki), bez ich treści. Osobno podaje różnice w ustawieniach domyślnych drzewa, zaufanych kluczach i ustawieniach programu. Lista jest tylko do oglądania: synchronizacja nadal dotyczy całego pliku. Gdy plik w folderze ma inne hasło główne, porównanie nie jest możliwe i program to mówi.
+- One-time codes when opening the hosts file (TOTP, report #17): after turning them on in Settings (Security) the program asks, after the master password, for a code from an authenticator app as well. Turning them on needs a confirmation with the first code and gives 8 single-use backup codes for when the phone is not at hand; after 5 wrong codes the password has to be given again. This protects opening the file in the program and is not part of the encryption: whoever has the file and the master password will decrypt it with another tool. Only the hardware key (in preparation) will be a component of the encryption.
+- A new version of the hosts file format (2) for files with an additional component turned on. Older versions of the program will not open such a file and will show an error about an unsupported version, so they will not skip the code requirement. Files without an additional component stay in version 1 and nothing changes for them. When syncing, all computers must have a version of the program with this change before you turn the codes on.
+- Notification about a new version: after start the program asks GitHub for the list of releases and shows a notification when there is a newer release; the "About" window then gives the number and has a button opening the releases page. The program downloads and installs nothing by itself. Pre-releases are seen only by someone who uses a pre-release. The check is turned off in Settings (Tools); the setting applies to one machine.
+- Import of a host list from a CSV file (Settings, "Import and export"): the columns `nazwa`, `adres`, `protokol` (`ssh` or `rdp`) and optionally `katalog` (a path separated with slashes); the separator is a comma, a semicolon or a tab. The list has no password and carries only names, addresses, the protocol and the folder structure. The identifiers follow from the host address and the folder path, so importing a refreshed list updates the same hosts instead of duplicating them. The README has an example of dumping the computers of an Active Directory unit.
+- Sync: a "Show differences" button in Settings (the Sync category) for local changes, remote changes and a conflict. The list shows the hosts and folders that are only on your side, only in the folder or differ on both sides, and for the differing ones it names what changed: the name, address, protocol and location with both values, the other data as names (e.g. password, connection options, notes), without their content. Separately it gives the differences in the default settings of the tree, the trusted keys and the program settings. The list is for viewing only: sync still applies to the whole file. When the file in the folder has a different master password, the comparison is not possible and the program says so.
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.1.1-rc2_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.1.1-rc2_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.1.1-rc2_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.1.1-rc2_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.1-rc1 - 2026-11-20
 
-Wydanie wstępne, kandydat do wersji 0.1.1: pakiety są niepodpisane.
+A pre-release, a candidate for version 0.1.1: the packages are unsigned.
 
-### Zmiany
+### Changes
 
-- Eksport i import hostów (Ustawienia, kategoria "Import i eksport"; eksport jednego katalogu także z jego menu). Eksport zapisuje katalogi i hosty do osobnego pliku `.mrmx`, zaszyfrowanego hasłem podanym przy eksporcie (ten sam szyfr co plik z hostami). Przy eksporcie wybierasz, które dane trafiają do pliku, a przy imporcie, które z niego bierzesz: nazwy użytkowników i domeny, hasła, klucze prywatne SSH, ścieżki plików kluczy, opcje połączenia, polecenie po zalogowaniu, notatki, zaufane klucze hostów. Hasła, klucze i ścieżki kluczy są domyślnie odznaczone, a przy imporcie także polecenie po zalogowaniu i zaufane klucze. Import pokazuje najpierw podgląd (ile hostów i katalogów jest nowych, a ile już masz) i scala po identyfikatorach: nowe elementy dodaje w tej samej strukturze katalogów, istniejące pomija albo aktualizuje, zmieniając tylko zaznaczone dane, więc własne loginy i hasła zostają. Ponowny import tego samego pliku nie tworzy duplikatów. Ustawienia programu nie są przenoszone.
+- Export and import of hosts (Settings, the "Import and export" category; export of one folder also from its menu). Export saves folders and hosts to a separate `.mrmx` file, encrypted with a password given at export (the same cipher as the hosts file). At export you choose which data goes into the file, and at import which of it you take: user names and domains, passwords, SSH private keys, key file paths, connection options, the command after login, notes, trusted host keys. Passwords, keys and key paths are unselected by default, and at import also the command after login and the trusted keys. Import first shows a preview (how many hosts and folders are new and how many you already have) and merges by identifiers: it adds new items in the same folder structure, and skips or updates the existing ones, changing only the selected data, so your own logins and passwords stay. Importing the same file again creates no duplicates. The program settings are not carried over.
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.1.1-rc1_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.1.1-rc1_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.1.1-rc1_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.1.1-rc1_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.1.0 - 2026-11-20
 
-Pierwsze zwykłe wydanie. Pakiety nadal są niepodpisane. Wcześniejsze wydania wstępne zostały przenumerowane z 0.1.0-0.1.5 na 0.0.0-0.0.5 (tagi, tytuły, opisy i nazwy plików); same ich instalatory nadal zgłaszają dawne numery. Na systemie z zainstalowanym wydaniem wstępnym o dawnym numerze wyższym niż 0.1.0 (np. 0.1.5) menedżer pakietów potraktuje instalację jako cofnięcie wersji.
+The first regular release. The packages are still unsigned. The earlier pre-releases were renumbered from 0.1.0-0.1.5 to 0.0.0-0.0.5 (tags, titles, descriptions and file names); their installers themselves still report the old numbers. On a system with an installed pre-release whose old number is higher than 0.1.0 (e.g. 0.1.5) the package manager will treat the installation as a downgrade.
 
-### Zmiany
+### Changes
 
-- SSH: logowanie kluczem prywatnym. Klucz można wkleić albo wczytać z pliku do pliku hostów (wtedy jest odszyfrowywany przy imporcie, więc hasło klucza podajesz raz i nie jest zapisywane) albo wskazać ścieżką do pliku czytanego przy łączeniu (zaszyfrowany klucz wymaga wtedy hasła przy każdym połączeniu). Obie możliwości dziedziczą się z katalogu na host; obsługiwane formaty to OpenSSH, PKCS#8, PEM i PuTTY .ppk, limit 64 KiB. Kolejność prób: klucz z pliku hostów, plik klucza, agent SSH, zapisane hasło, na końcu pytanie o hasło; liczba prób na przystanek jest ograniczona do 5.
-- Budowa ze źródeł na Windows nie wymaga już asemblera NASM (`.cargo/config.toml`).
-- Zależności zaktualizowane do najnowszych zgodnych wersji.
-- SSH dla starych serwerów (zgłoszenie #12): pole "Typ terminala (SSH)" ustawia nazwę wysyłaną serwerowi jako TERM (np. `vt100`, `vt220`, `aixterm` zamiast domyślnego `xterm-256color`), a pole "Starsze algorytmy SSH" dopuszcza wymianę kluczy i skróty oparte na SHA-1 oraz szyfry CBC dla serwerów, które nie znają nowych algorytmów. Oba pola są dla hosta albo katalogu, dziedziczone i domyślnie niczego nie zmieniają. Bez Telnetu i bez emulacji terminali innych niż zgodne z xterm.
-- Bezpieczeństwo RDP: aplikacja sprawdza podpis w uzgadnianiu TLS. Wcześniej zapamiętany odcisk certyfikatu nie dowodził, że serwer ma klucz prywatny z tego certyfikatu, więc pośrednik w sieci mógł przedstawić cudzy certyfikat i zostać przyjęty bez pytania. Serwer, który nie przejdzie tej kontroli, jest odrzucany z komunikatem o możliwym podsłuchu.
-- Konserwacja: plik z hostami, jego kopie i plik w folderze synchronizacji są zapisywane przez plik tymczasowy o unikalnej nazwie i z uprawnieniami tylko dla właściciela (Unix: 0600); wcześniej stała nazwa pliku tymczasowego pozwalała dowiązaniu w folderze synchronizacji przekierować zapis. Zdalny plik z niepoprawnymi parametrami KDF nie jest już pobierany.
-- Konserwacja: linki `ssh://` i `rdp://` odrzucają znaki formatujące Unicode i zakodowane znaki struktury adresu; pytanie o klucz hosta nie przechodzi do interfejsu po jego przeładowaniu ani po zablokowaniu pliku; zamknięcie sesji RDP nie zawiesza się na procesie, który przestał czytać; drobne poprawki tekstów interfejsu.
-- Nowy układ ustawień: okno Ustawienia ma listę kategorii (Wygląd, Terminal, RDP, Sesje, Bezpieczeństwo, Synchronizacja, Skróty, Narzędzia) i jeden przycisk Zapisz, a synchronizacja i skróty są kategoriami zamiast osobnych okien. Okna hosta i katalogu mają zakładki Ogólne, Logowanie, Połączenie, Terminal i Przekierowania, a błąd zapisu jest widoczny w każdej zakładce i wskazuje tę, w której leży pole. Zakładki i lista kategorii obsługują strzałki.
-- Nowe opcje: krój czcionki, kształt i miganie kursora, historia przewijania, kopiowanie po zaznaczeniu, wklejanie prawym przyciskiem i domyślny TERM (terminal); pytanie przed zamknięciem karty i programu oraz odstęp podtrzymywania SSH (sesje); automatyczna blokada po bezczynności i liczba kopii zapasowych (bezpieczeństwo); dla hosta i katalogu rozmiar czcionki terminala i polecenie po zalogowaniu (SSH, tylko cel połączenia). Domyślnie program działa jak dotąd, a stare pliki z hostami czytają się bez zmian.
-- Karty sesji można przestawiać: przeciąganiem na pasku kart (kreska przy krawędzi karty pokazuje miejsce wstawienia, upuszczenie na wolnym miejscu paska przenosi na koniec), pozycjami Przesuń w lewo i Przesuń w prawo w menu karty oraz dwiema nowymi akcjami skrótów (bez domyślnych kombinacji, do przypisania w Ustawieniach). Przestawienie nie przerywa sesji.
+- SSH: logging in with a private key. The key can be pasted or loaded from a file into the hosts file (it is then decrypted at import, so you give the key passphrase once and it is not saved) or pointed at with a path to a file read when connecting (an encrypted key then needs the passphrase at every connection). Both options are inherited from a folder by a host; the supported formats are OpenSSH, PKCS#8, PEM and PuTTY .ppk, the limit is 64 KiB. The order of attempts: the key from the hosts file, the key file, the SSH agent, the saved password, and finally a question about the password; the number of attempts per hop is limited to 5.
+- Building from source on Windows no longer needs the NASM assembler (`.cargo/config.toml`).
+- Dependencies updated to the newest compatible versions.
+- SSH for old servers (report #12): the "Terminal type (SSH)" field sets the name sent to the server as TERM (e.g. `vt100`, `vt220`, `aixterm` instead of the default `xterm-256color`), and the "Legacy SSH algorithms" field allows key exchange and digests based on SHA-1 and CBC ciphers for servers that do not know the new algorithms. Both fields are for a host or a folder, inherited, and change nothing by default. No Telnet and no emulation of terminals other than xterm-compatible ones.
+- RDP security: the application checks the signature in the TLS handshake. Before, a remembered certificate fingerprint did not prove that the server has the private key of that certificate, so an intermediary in the network could present someone else's certificate and be accepted without a question. A server that does not pass this check is rejected with a message about possible eavesdropping.
+- Maintenance: the hosts file, its backups and the file in the sync folder are saved through a temporary file with a unique name and with permissions for the owner only (Unix: 0600); before, the fixed name of the temporary file let a link in the sync folder redirect the save. A remote file with invalid KDF parameters is no longer downloaded.
+- Maintenance: `ssh://` and `rdp://` links reject Unicode formatting characters and encoded characters of the address structure; a question about a host key does not pass to the interface after it reloads or after the file is locked; closing an RDP session does not hang on a process that stopped reading; small fixes of interface texts.
+- A new layout of the settings: the Settings window has a list of categories (Appearance, Terminal, RDP, Sessions, Security, Sync, Shortcuts, Tools) and one Save button, and sync and shortcuts are categories instead of separate windows. The host and folder windows have the tabs General, Login, Connection, Terminal and Redirection, and a save error is visible in every tab and points at the one where the field lies. The tabs and the list of categories support the arrow keys.
+- New options: font family, cursor shape and blinking, scrollback, copy on selection, paste with the right button and the default TERM (terminal); a question before closing a tab and the program, and the SSH keepalive interval (sessions); automatic lock after inactivity and the number of backups (security); for a host and a folder the terminal font size and the command after login (SSH, only the target of the connection). By default the program works as before, and old hosts files are read without changes.
+- Session tabs can be rearranged: by dragging on the tab bar (a line at the edge of a tab shows the place of insertion, dropping on the free part of the bar moves to the end), with the items Move left and Move right in the tab menu and with two new shortcut actions (without default combinations, to be assigned in Settings). Rearranging does not interrupt a session.
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.1.0_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.1.0_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.1.0_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.1.0_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.0.5 - 2026-11-17
 
-Wydanie nadal wstępne: pakiety są niepodpisane.
+Still a pre-release: the packages are unsigned.
 
-### Zmiany
+### Changes
 
-- Windows: sesje RDP nie urywają się już czasami błędem "Pokrywająca się operacja We/Wy jest w toku (os error 997)".
-- Drzewo hostów: podczas przeciągania hosta albo katalogu lista przewija się sama, gdy wskaźnik jest przy jej górnej albo dolnej krawędzi.
-- RDP na Windows: przekierowanie czytników kart inteligentnych do zdalnego pulpitu (zgłoszenie #3), włączane dla hosta albo katalogu polem "Karty inteligentne (RDP)", domyślnie wyłączone. Zdalny system widzi czytniki tego komputera, także klucz sprzętowy z interfejsem kart (np. YubiKey z włączonym CCID): certyfikaty PIV, logowanie kartą. Wariant "pod neutralnymi nazwami" jest dla programów, które pomijają czytniki z "YubiKey" w nazwie (KeePassXC). Serwer z włączonym przekierowaniem może wysyłać do karty dowolne polecenia, więc funkcja jest dla zaufanych serwerów. Nie była jeszcze sprawdzona z prawdziwym czytnikiem i serwerem; nie wiadomo, czy klucz podłączony po USB odpowie tą drogą na wyzwanie KeePassXC.
-- Skróty klawiszowe: nowe akcje do przypisania (połącz ponownie, duplikuj kartę, szukaj hosta, przejście do karty 1-9), edytowalny skrót kopiowania w terminalu SSH oraz możliwość wyłączenia skrótu. Nowe akcje nie mają skrótów domyślnych.
+- Windows: RDP sessions no longer break off now and then with the error "Pokrywająca się operacja We/Wy jest w toku (os error 997)" (overlapped I/O operation is in progress).
+- Host tree: while a host or a folder is dragged, the list scrolls by itself when the pointer is at its upper or lower edge.
+- RDP on Windows: redirection of smart card readers to the remote desktop (report #3), turned on for a host or a folder with the "Smart cards (RDP)" field, off by default. The remote system sees the readers of this computer, including a hardware key with a card interface (e.g. a YubiKey with CCID enabled): PIV certificates, logging in with a card. The "under neutral names" variant is for programs that skip readers with "YubiKey" in the name (KeePassXC). A server with the redirection turned on can send any command to the card, so the feature is for trusted servers. It has not been checked with a real reader and server yet; it is not known whether a key connected over USB will answer a KeePassXC challenge this way.
+- Keyboard shortcuts: new actions to assign (reconnect, duplicate tab, search for a host, go to tab 1-9), an editable shortcut for copying in the SSH terminal and the possibility of turning a shortcut off. The new actions have no default shortcuts.
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.0.5_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.0.5_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.0.5_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.0.5_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.0.4 - 2026-11-17
 
-Wydanie poprawkowe, nadal wstępne: pakiety są niepodpisane.
+A fix release, still a pre-release: the packages are unsigned.
 
-### Zmiany
+### Changes
 
-- Terminal SSH: po zakończeniu sesji (np. po `exit`) przyciski "Połącz ponownie" i "Zamknij kartę" znowu reagują na kliknięcia; wcześniej kliknięcie trafiało w terminal pod spodem.
-- Windows: przechwytywanie klawiszy w sesji RDP (Alt+Tab, klawisz Windows) działa od wersji 0.0.3, co potwierdził test na prawdziwej maszynie.
-- Windows: w trybie przechwytywania klawiszy prawy Shift działa w sesji RDP; wcześniej trafiał do sesji jako inny klawisz, więc np. prawy Shift+1 dawał 1.
-- Prawy przycisk myszy nie pokazuje już menu przeglądarki (Wstecz, Odśwież, Drukuj); zostaje ono w polach tekstowych i w terminalu, gdzie daje kopiowanie i wklejanie.
-- Karty sesji mają własne menu pod prawym przyciskiem myszy: połącz ponownie, duplikuj kartę, zamknij kartę, zamknij pozostałe, zamknij wszystkie.
-- Pasek kart przy wielu sesjach nie dostaje suwaków: karty zwężają się, a gdy się nie mieszczą, pasek przewija się kółkiem myszy.
-- Terminal SSH: Ctrl+Shift+C kopiuje zaznaczenie.
-- RDP na Windows: przekierowanie kluczy bezpieczeństwa FIDO2/WebAuthn (np. YubiKey) do zdalnego pulpitu, włączane dla hosta albo katalogu polem "Klucze bezpieczeństwa FIDO2 (RDP)", domyślnie wyłączone. Każde użycie klucza potwierdza się w oknie systemu. Funkcja nie była jeszcze sprawdzona z prawdziwym kluczem i serwerem.
+- SSH terminal: after a session ends (e.g. after `exit`) the "Reconnect" and "Close tab" buttons react to clicks again; before, a click landed in the terminal underneath.
+- Windows: capturing keys in an RDP session (Alt+Tab, the Windows key) works from version 0.0.3, which a test on a real machine confirmed.
+- Windows: in the key capture mode the right Shift works in an RDP session; before, it reached the session as a different key, so e.g. right Shift+1 gave 1.
+- The right mouse button no longer shows the browser menu (Back, Reload, Print); it stays in text fields and in the terminal, where it gives copying and pasting.
+- Session tabs have their own menu under the right mouse button: reconnect, duplicate tab, close tab, close the others, close all.
+- The tab bar gets no scrollbars with many sessions: the tabs get narrower, and when they do not fit, the bar scrolls with the mouse wheel.
+- SSH terminal: Ctrl+Shift+C copies the selection.
+- RDP on Windows: redirection of FIDO2/WebAuthn security keys (e.g. a YubiKey) to the remote desktop, turned on for a host or a folder with the "FIDO2 security keys (RDP)" field, off by default. Every use of the key is confirmed in a system window. The feature has not been checked with a real key and server yet.
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.0.4_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.0.4_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.0.4_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.0.4_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.0.3 - 2026-11-17
 
-Wydanie poprawkowe, nadal wstępne: pakiety są niepodpisane.
+A fix release, still a pre-release: the packages are unsigned.
 
-### Zmiany
+### Changes
 
-- Windows: aplikacja nie rejestruje już surowego wejścia klawiatury i myszy. Liczniki z wersji 0.0.2 pokazały, że system w ogóle nie wołał haka klawiatury w trybie przechwytywania; przyczyną jest ta rejestracja, którą biblioteka okna robi domyślnie i przy której system pomija hak własnego procesu, gdy jego okno jest aktywne.
+- Windows: the application no longer registers raw keyboard and mouse input. The counters from version 0.0.2 showed that the system did not call the keyboard hook at all in the capture mode; the cause is this registration, which the window library does by default and with which the system skips the hook of its own process when its window is active.
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.0.3_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.0.3_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.0.3_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.0.3_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.0.2 - 2026-11-17
 
-Wydanie diagnostyczne, nadal wstępne: pakiety są niepodpisane. Poprawka haka z wersji 0.0.1 nie pomogła: na Windows w trybie przechwytywania Alt+Tab dalej działa lokalnie, a przyczyna nie jest jeszcze znana.
+A diagnostic release, still a pre-release: the packages are unsigned. The hook fix from version 0.0.1 did not help: on Windows in the capture mode Alt+Tab still works locally, and the cause is not known yet.
 
-### Zmiany
+### Changes
 
-- Dziennik diagnostyczny dostaje przy zdjęciu haka wpis `RDP: klawisze systemowe: liczniki haka: ...` (wywołań, zatrzymanych, przepuszczonych, bez scancodu, wstrzykniętych; bez treści klawiszy). Zero wywołań oznacza, że system nie woła funkcji haka.
-- Windows: klawisz, który przychodzi bez scancodu (wstrzyknięty przez program samym kodem wirtualnym), dostaje scancode z układu klawiatury i trafia do sesji; wcześniej hak przepuszczał go do systemu.
+- When the hook is removed, the diagnostic log gets an entry `RDP: klawisze systemowe: liczniki haka: ...` (calls, stopped, passed through, without a scancode, injected; without the content of the keys). Zero calls means that the system does not call the hook function.
+- Windows: a key that arrives without a scancode (injected by a program with the virtual code alone) gets a scancode from the keyboard layout and reaches the session; before, the hook passed it through to the system.
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.0.2_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.0.2_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.0.2_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.0.2_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.0.1 - 2026-11-17
 
-Wydanie poprawkowe, nadal wstępne: pakiety są niepodpisane. Lista rzeczy niesprawdzonych w działaniu z wersji 0.0.0 pozostaje aktualna.
+A fix release, still a pre-release: the packages are unsigned. The list of things not checked in operation from version 0.0.0 still holds.
 
-### Zmiany
+### Changes
 
-- Panel z przyciskami w widoku RDP można przesunąć uchwytem po jego lewej stronie; wcześniej zasłaniał elementy zdalnego pulpitu. Położenie jest wspólne dla kart i zapamiętane na danej maszynie, a dwukrotne kliknięcie uchwytu przywraca miejsce domyślne.
-- Windows: hak klawiatury trybu przechwytywania działa we własnym wątku. To poprawka do zgłoszenia, że w tym trybie Alt+Tab działał lokalnie, a klawisz Windows po obu stronach naraz. Nie została jeszcze potwierdzona na Windows.
-- Dziennik diagnostyczny ma wpisy `RDP: klawisze systemowe: ...` (hak założony, zwolniony z powodem, zdjęty), bez treści klawiszy.
+- The panel with buttons in the RDP view can be moved with the handle on its left side; before, it covered elements of the remote desktop. The position is shared by the tabs and remembered on the given machine, and a double click on the handle restores the default place.
+- Windows: the keyboard hook of the capture mode runs in its own thread. This is a fix for the report that in this mode Alt+Tab worked locally, and the Windows key on both sides at once. It has not been confirmed on Windows yet.
+- The diagnostic log has entries `RDP: klawisze systemowe: ...` (hook installed, released with the reason, removed), without the content of the keys.
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.0.1_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
-- `multiremotemanager_0.0.1_amd64.deb` - pakiet dla Debiana i Ubuntu.
+- `multiremotemanager_0.0.1_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `multiremotemanager_0.0.1_amd64.deb` - package for Debian and Ubuntu.
 
 ## 0.0.0 - 2026-11-16
 
-Pierwsze wydanie wstępne. Wczesna wersja rozwojowa: pakiety są niepodpisane i nie były dotąd uruchamiane poza środowiskiem budowania, a część funkcji czeka na sprawdzenie w działaniu (lista niżej).
+The first pre-release. An early development version: the packages are unsigned and have not been run outside the build environment so far, and some of the features wait for a check in operation (the list is below).
 
-### Pakiety
+### Packages
 
-- `multiremotemanager_0.0.0_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity). Windows SmartScreen pokaże ostrzeżenie, bo plik nie jest podpisany. Wymaga WebView2 (wbudowany w Windows 10 od wersji 1803 i w Windows 11).
-- `multiremotemanager_0.0.0_amd64.deb` - pakiet dla Debiana i Ubuntu, zbudowany na Ubuntu 24.04.
+- `multiremotemanager_0.0.0_x64-setup.exe` - installer for Windows (NSIS, 64-bit). Windows SmartScreen will show a warning, because the file is not signed. It needs WebView2 (built into Windows 10 from version 1803 and into Windows 11).
+- `multiremotemanager_0.0.0_amd64.deb` - package for Debian and Ubuntu, built on Ubuntu 24.04.
 
-Oba pakiety zawierają proces RDP jako osobny plik obok aplikacji.
+Both packages contain the RDP process as a separate file next to the application.
 
-### Możliwości
+### Features
 
-- Drzewo hostów z katalogami, ulubionymi, wyszukiwaniem i przeciąganiem; port, użytkownik, domena, hasło, bastion, schemat terminala i profil łącza RDP dziedziczą się z katalogu.
-- Zaszyfrowany plik hostów (Argon2id i XChaCha20-Poly1305), zapis atomowy, rotowane kopie zapasowe z przywracaniem. Hasła nie trafiają do warstwy interfejsu.
-- SSH: terminal w karcie z rendererem WebGL, agent SSH albo hasło, bastiony (także łańcuchy), zapamiętywanie kluczy hostów, opcjonalny dziennik sesji.
-- RDP: pulpit w karcie z NLA (CredSSP), rozdzielczość podążająca za oknem, pełny ekran, Ctrl+Alt+Del, schowek w obie strony (tekst, HTML, obrazy, pliki i katalogi), kształty kursora z serwera, profil łącza (szybkie albo wolne), przechwytywanie klawiszy z ustawieniem i przyciskiem, także klawiszy systemowych (Windows oraz Linux na Waylandzie).
-- Szybkie łączenie (Ctrl+Shift+K) i linki `ssh://` oraz `rdp://`.
-- Synchronizacja zaszyfrowanego pliku przez folder z wykrywaniem konfliktów.
-- Ikona w zasobniku, blokada pliku, edytowalne skróty, motyw jasny i ciemny, dziennik diagnostyczny bez sekretów.
+- A host tree with folders, favorites, search and dragging; the port, user, domain, password, bastion, terminal scheme and RDP link profile are inherited from the folder.
+- An encrypted hosts file (Argon2id and XChaCha20-Poly1305), atomic save, rotated backups with restoring. Passwords do not reach the interface layer.
+- SSH: a terminal in a tab with the WebGL renderer, the SSH agent or a password, bastions (also chains), remembering host keys, an optional session log.
+- RDP: a desktop in a tab with NLA (CredSSP), a resolution following the window, full screen, Ctrl+Alt+Del, a clipboard in both directions (text, HTML, images, files and directories), cursor shapes from the server, a link profile (fast or slow), capturing keys with a setting and a button, also system keys (Windows and Linux on Wayland).
+- Quick connect (Ctrl+Shift+K) and `ssh://` and `rdp://` links.
+- Sync of the encrypted file through a folder with conflict detection.
+- A tray icon, locking the file, editable shortcuts, a light and a dark theme, a diagnostic log without secrets.
 
-### Niesprawdzone w działaniu
+### Not checked in operation
 
-- Aplikacja na Windows: dotąd tylko kompilacja i testy w CI.
-- Hak klawiatury na Windows i przejęcie klawiszy na Waylandzie.
-- Kształty kursora i profil wolny z serwerem Windows.
-- Renderer WebGL w WebKitGTK i WebView2.
-- Kerberos z prawdziwym KDC.
+- The application on Windows: so far only compilation and tests in CI.
+- The keyboard hook on Windows and taking over keys on Wayland.
+- Cursor shapes and the slow profile with a Windows server.
+- The WebGL renderer in WebKitGTK and WebView2.
+- Kerberos with a real KDC.
 
-### Znane ograniczenia
+### Known limitations
 
-- Rejestracja linków `ssh://` i `rdp://` działa tylko w pakiecie deb; na Windows jej nie ma.
-- Na X11 tryb przechwytywania obejmuje same skróty aplikacji, bez klawiszy systemowych.
-- Brak wielu monitorów w RDP, listy ostatnio używanych hostów i aktualizacji.
+- Registration of `ssh://` and `rdp://` links works only in the deb package; on Windows there is none.
+- On X11 the capture mode covers only the application shortcuts, without system keys.
+- No multiple monitors in RDP, no list of recently used hosts and no updates.
