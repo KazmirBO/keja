@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { defaultSettings } from './api';
+import { setLanguage } from './i18n/index.svelte';
 import { backupCountError, fontSizeError, passwordChangeError, settingsError } from './validation';
+
+// Oczekiwane teksty są tu po polsku (także polskie formy liczby), a językiem domyślnym jest angielski.
+setLanguage('pl');
 
 describe('fontSizeError', () => {
   it('akceptuje liczby całkowite od 9 do 32', () => {

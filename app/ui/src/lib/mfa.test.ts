@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { setLanguage } from './i18n/index.svelte';
 import { groupSecret, looksLikeCode, pinMode, pinReady, touchLabel, unlockStep } from './mfa';
+
+// Oczekiwane teksty są tu po polsku (także polskie formy liczby), a językiem domyślnym jest angielski.
+setLanguage('pl');
 
 describe('unlockStep', () => {
   it('rozpoznaje odpowiedzi backendu po przedrostku', () => {

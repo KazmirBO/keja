@@ -156,7 +156,9 @@ export interface SyncView { folder: string | null; status: SyncStatus | null; er
 export interface BackupInfo { n: number; modified: number; size: number }
 /** Kopia proponowana na ekranie odblokowania, gdy pliku z hostami nie ma (`missing`) albo jest uszkodzony. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }
-export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean; language: string }
+export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean;
+  /** Zapisany wybór języka (`en` albo `pl`); `null`, gdy użytkownik jeszcze nie wybierał. */
+  language: string | null }
 export interface QuitRequest { sessions: number }
 export interface LinkView {
   protocol: Protocol; host: string; port: number | null; username: string | null;

@@ -1,19 +1,22 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { en } from './en';
-import { isLang, language, LANGS, setLanguage, t, tn } from './index.svelte';
+import { DEFAULT_LANG, isLang, language, LANGS, resolveLanguage, setLanguage, systemLanguage, t, tn } from './index.svelte';
 import { pl } from './pl';
 import type { Plural } from './types';
 
 const params = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 const forms = (entry: string | Plural) => (typeof entry === 'string' ? [entry] : Object.values(entry) as string[]);
 
-afterEach(() => setLanguage('pl'));
+afterEach(() => {
+  setLanguage(DEFAULT_LANG);
+  vi.unstubAllGlobals();
+});
 
 describe('słowniki', () => {
-  const keys = Object.keys(pl) as (keyof typeof pl)[];
+  const keys = Object.keys(en) as (keyof typeof en)[];
 
-  it('angielski ma dokładnie te same klucze co polski', () => {
-    expect(Object.keys(en).sort()).toEqual([...keys].sort());
+  it('polski ma dokładnie te same klucze co angielski', () => {
+    expect(Object.keys(pl).sort()).toEqual([...keys].sort());
   });
 
   it('żaden tekst nie jest pusty, a oba języki mają ten sam rodzaj wpisu', () => {
@@ -56,24 +59,57 @@ describe('słowniki', () => {
 });
 
 describe('wybór języka', () => {
-  it('domyślnie polski, nieznana wartość wraca do polskiego', () => {
-    expect(language()).toBe('pl');
-    setLanguage('en');
+  it('domyślnie angielski, nieznana wartość wraca do angielskiego', () => {
     expect(language()).toBe('en');
+    setLanguage('pl');
+    expect(language()).toBe('pl');
     setLanguage('de');
-    expect(language()).toBe('pl');
+    expect(language()).toBe('en');
+    setLanguage('pl');
     setLanguage(null);
-    expect(language()).toBe('pl');
+    expect(language()).toBe('en');
     expect(isLang('en')).toBe(true);
     expect(isLang('EN')).toBe(false);
-    expect(LANGS.map((l) => l.id)).toEqual(['pl', 'en']);
+    expect(LANGS.map((l) => l.id)).toEqual(['en', 'pl']);
+  });
+
+  it('język systemu to polski tylko wtedy, gdy pierwszy język okna jest polski', () => {
+    const system = (languages: string[] | undefined, single?: string) => {
+      vi.stubGlobal('navigator', { languages, language: single });
+      return systemLanguage();
+    };
+    expect(system(['pl-PL', 'en'])).toBe('pl');
+    expect(system(['pl'])).toBe('pl');
+    expect(system(['PL-pl'])).toBe('pl');
+    expect(system(['en-US', 'pl'])).toBe('en');
+    expect(system(['de-DE'])).toBe('en');
+    // Kod zaczynający się od tych samych liter to inny język.
+    expect(system(['pla'])).toBe('en');
+    expect(system(undefined, 'pl-PL')).toBe('pl');
+    expect(system([], 'pl-PL')).toBe('pl');
+    expect(system(undefined, undefined)).toBe('en');
+    vi.stubGlobal('navigator', undefined);
+    expect(systemLanguage()).toBe('en');
+  });
+
+  it('zapisany wybór ma pierwszeństwo, bez niego obowiązuje język systemu', () => {
+    vi.stubGlobal('navigator', { languages: ['pl-PL'] });
+    expect(resolveLanguage('en')).toBe('en');
+    expect(resolveLanguage('pl')).toBe('pl');
+    expect(resolveLanguage(null)).toBe('pl');
+    expect(resolveLanguage(undefined)).toBe('pl');
+    expect(resolveLanguage('de')).toBe('pl');
+    vi.stubGlobal('navigator', { languages: ['fr-FR'] });
+    expect(resolveLanguage(null)).toBe('en');
+    expect(resolveLanguage('pl')).toBe('pl');
   });
 
   it('t zwraca tekst w bieżącym języku i podstawia parametry', () => {
+    expect(t('common.cancel')).toBe('Cancel');
+    setLanguage('pl');
     expect(t('common.cancel')).toBe('Anuluj');
     expect(t('unlock.touch_key_step', { step: 2, of: 3 })).toBe('Dotknij klucza (2 z 3)...');
     setLanguage('en');
-    expect(t('common.cancel')).toBe('Cancel');
     expect(t('unlock.touch_key_step', { step: 2, of: 3 })).toBe('Touch the key (2 of 3)...');
     // Brak parametru zostawia znacznik, żeby pomyłka była widoczna.
     expect(t('unlock.touch_key_step', { step: 2 })).toBe('Touch the key (2 of {of})...');
@@ -90,6 +126,7 @@ describe('liczba mnoga', () => {
     const b = en[key] as unknown as Plural;
     const fill = (text: string, n: number) => text.replace('{n}', String(n));
     const call = tn as (k: string, n: number) => string;
+    setLanguage('pl');
     expect(call(key, 1)).toBe(fill(a.one, 1));
     expect(call(key, 3)).toBe(fill(a.few, 3));
     expect(call(key, 5)).toBe(fill(a.many, 5));

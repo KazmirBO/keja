@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { setLanguage } from './i18n/index.svelte';
 import { changeText, diffCount, diffGroups, diffIntro, diffIsEmpty, extraLines, type DiffItem, type DocDiff } from './syncDiff';
+
+// Oczekiwane teksty są tu po polsku (także polskie formy liczby), a językiem domyślnym jest angielski.
+setLanguage('pl');
 
 const item = (over: Partial<DiffItem>): DiffItem => ({
   id: 'x', name: 'db', path: 'Firma', address: '10.0.0.5', protocol: 'ssh', side: 'changed', changes: [], ...over,
