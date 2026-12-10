@@ -2,6 +2,20 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.3-rc5 - 2026-12-10
+
+Wydanie wstępne, piąty kandydat do wersji 0.1.3: pakiety są niepodpisane. Jedna zmiana względem rc4: poprawka łączenia RDP ze starszym serwerem Windows. Sprawdzona testami jednostkowymi; czeka na próbę z prawdziwym serwerem. Druga próba TLS przez Schannel z rc4 zadziałała na prawdziwym serwerze (2026-12-10).
+
+### Poprawki
+
+- RDP: połączenie ze starszym serwerem Windows kończyło się po zaufaniu certyfikatowi błędem "uwierzytelnianie (NLA) i licencjonowanie: ... MultitransportRequestPdu ... received 10 bytes, expected 28 bytes". Serwer wysyła pomiar łącza (auto-detekcję) także po licencjonowaniu, a biblioteka RDP przyjmowała w tym miejscu tylko żądanie transportu UDP. Program odpowiada teraz na taki pomiar do końca zestawiania sesji, tak jak od rc1 robi to w trakcie licencjonowania.
+
+### Pakiety
+
+- `keja_0.1.3-rc5_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.3-rc5_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.3-rc4 - 2026-12-09
 
 Wydanie wstępne, czwarty kandydat do wersji 0.1.3: pakiety są niepodpisane. Jedna zmiana względem rc3: druga próba TLS dla starszych serwerów RDP. Sprawdzona testami na Linuksie (OpenSSL); droga dla Windows (Schannel) nie była jeszcze uruchamiana i czeka na próbę z prawdziwym serwerem.
