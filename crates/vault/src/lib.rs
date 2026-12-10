@@ -1,25 +1,25 @@
-//! Zaszyfrowany plik z danymi aplikacji.
+//! Encrypted file with the application data.
 //!
-//! Format (wszystkie liczby little-endian):
-//! `magic "MRMV" | wersja u8 | m_cost u32 | t_cost u32 | p_cost u32 | sol[16] | nonce[24] | szyfrogram`.
-//! Nagłówek (bajty przed szyfrogramem) jest uwierzytelniany jako AAD, więc jego modyfikacja
-//! jest wykrywana. Klucz wynika z hasła głównego przez Argon2id, szyfr to XChaCha20-Poly1305.
+//! Format (all numbers little-endian): `magic "MRMV" | version u8 | m_cost u32 | t_cost u32 |
+//! p_cost u32 | salt[16] | nonce[24] | ciphertext`. The header (the bytes before the ciphertext) is
+//! authenticated as AAD, so a modification of it is detected. The key is derived from the master
+//! password with Argon2id, the cipher is XChaCha20-Poly1305.
 //!
-//! Wersja 2 ma ten sam początek, a po nonce jeszcze `flagi u8 | dlugosc_rozszerzenia u16 |
-//! rozszerzenie`. Zapisuje ją plik "chroniony" (`Vault::set_protected`), czyli taki, którego
-//! dokument wymaga dodatkowego składnika przy otwieraniu: program sprzed wersji 2 takiego pliku
-//! nie otworzy, więc nie pominie tego wymogu ani nie zapisze pliku bez niego. Flagi i rozszerzenie
-//! opisują składniki szyfrowania; plik z nieznaną flagą jest odrzucany.
+//! Version 2 starts the same way and has `flags u8 | extension_length u16 | extension` after the
+//! nonce. It is written by a "protected" file (`Vault::set_protected`), that is one whose document
+//! requires an additional factor when it is opened: a program from before version 2 will not open
+//! such a file, so it will not skip that requirement or save the file without it. The flags and the
+//! extension describe the encryption factors; a file with an unknown flag is rejected.
 //!
-//! Klucze sprzętowe (flaga 1). Rozszerzenie ma wtedy postać `sol_wyzwania[32] | liczba u8 |
-//! wpisy`, a wpis to `dlugosc_id u16 | id_poswiadczenia | nonce[24] | opakowany_klucz[48] |
-//! dlugosc_nazwy u8 | nazwa`. Plik ma losowy klucz danych. Każdy zarejestrowany klucz sprzętowy
-//! zwraca dla soli wyzwania własny sekret (rozszerzenie hmac-secret w FIDO2), którym klucz danych
-//! jest opakowany w jego wpisie, więc każdy klucz otwiera plik samodzielnie. Klucz szyfrujący treść
-//! powstaje z klucza hasła i klucza danych (HKDF-SHA256), czyli do odszyfrowania potrzebne są
-//! i hasło, i któryś z kluczy sprzętowych. Zmiana hasła nie wymaga klucza sprzętowego, dodanie
-//! kolejnego klucza nie wymaga pozostałych, a usunięcie klucza zmienia klucz danych i sól, więc
-//! wymaga sekretów kluczy, które zostają.
+//! Security keys (flag 1). The extension then has the form `challenge_salt[32] | count u8 |
+//! entries`, and an entry is `id_length u16 | credential_id | nonce[24] | wrapped_key[48] |
+//! name_length u8 | name`. The file has a random data key. Every registered security key returns
+//! its own secret for the challenge salt (the hmac-secret extension of FIDO2), and the data key is
+//! wrapped with that secret in the key's entry, so every key opens the file on its own. The key
+//! that encrypts the content is derived from the password key and the data key (HKDF-SHA256), so
+//! decryption needs both the password and one of the security keys. Changing the password does not
+//! need a security key, adding another key does not need the other keys, and removing a key changes
+//! the data key and the salt, so it needs the secrets of the keys that stay.
 
 use std::fs;
 use std::io::{self, Write};
@@ -35,41 +35,41 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 4] = b"MRMV";
-/// Znacznik pakietu eksportu hostów. Układ nagłówka i szyfr są takie same jak w pliku z hostami,
-/// ale inny znacznik sprawia, że pakietu nie da się otworzyć, przywrócić ani zsynchronizować jako
-/// pliku z hostami, a pliku z hostami nie da się zaimportować jako pakietu.
+/// Marker of a hosts export package. The header layout and the cipher are the same as in the hosts
+/// file, but the different marker means that a package cannot be opened, restored or synchronized
+/// as a hosts file, and a hosts file cannot be imported as a package.
 const EXPORT_MAGIC: &[u8; 4] = b"MRMX";
-/// Podstawowa wersja formatu pliku (plik bez dodatkowego składnika).
+/// Basic version of the file format (a file without an additional factor).
 pub const FORMAT_VERSION: u8 = 1;
-/// Wersja formatu pliku chronionego dodatkowym składnikiem.
+/// Version of the format of a file protected with an additional factor.
 pub const FORMAT_PROTECTED: u8 = 2;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
 const HEADER_LEN: usize = 4 + 1 + 12 + SALT_LEN + NONCE_LEN;
-/// Stała część nagłówka wersji 2 po nonce: flagi i długość rozszerzenia.
+/// Fixed part of the version 2 header after the nonce: the flags and the extension length.
 const V2_TAIL: usize = 1 + 2;
-/// Flaga nagłówka wersji 2: rozszerzenie zawiera listę kluczy sprzętowych.
+/// Version 2 header flag: the extension holds the list of security keys.
 const FLAG_KEYS: u8 = 1;
-/// Długość sekretu z klucza sprzętowego i soli wyzwania.
+/// Length of the secret from a security key and of the challenge salt.
 pub const KEY_SECRET_LEN: usize = 32;
-/// Najwięcej zarejestrowanych kluczy sprzętowych.
+/// Maximum number of registered security keys.
 pub const MAX_KEYS: usize = 4;
-/// Najdłuższy identyfikator poświadczenia klucza sprzętowego.
+/// Longest credential identifier of a security key.
 const MAX_CREDENTIAL: usize = 1024;
-/// Najdłuższa nazwa klucza sprzętowego (w bajtach).
+/// Longest name of a security key (in bytes).
 pub const MAX_KEY_NAME: usize = 64;
-/// Opakowany klucz danych: 32 bajty i znacznik uwierzytelnienia.
+/// Wrapped data key: 32 bytes and the authentication tag.
 const WRAP_LEN: usize = 32 + 16;
-/// Górne limity parametrów Argon2id przyjmowanych z nagłówka (pamięć w KiB: 1 GiB). Muszą
-/// zostać z zapasem powyżej `KdfParams::DEFAULT`, bo nagłówek bywa spreparowany (import,
-/// folder synchronizacji), a limit chroni przed alokacją gigabajtów i minutami liczenia.
+/// Upper limits of the Argon2id parameters accepted from the header (memory in KiB: 1 GiB). They
+/// must stay well above `KdfParams::DEFAULT`, because the header may be crafted (import, sync
+/// folder), and the limit protects against allocating gigabytes and minutes of computation.
 const MAX_M_COST: u32 = 1024 * 1024;
 const MAX_T_COST: u32 = 10;
 const MAX_P_COST: u32 = 16;
-/// Domyślna liczba zachowywanych kopii zapasowych.
+/// Default number of backups kept.
 pub const DEFAULT_BACKUPS: usize = 5;
-/// Największy plik, który vault czyta do pamięci. Prawdziwy plik z hostami ma kilka-kilkaset KiB;
-/// większy (obcy albo uszkodzony, np. z folderu synchronizacji) jest odrzucany przed odczytem.
+/// Largest file the vault reads into memory. A real hosts file has from a few to a few hundred KiB;
+/// a larger one (foreign or damaged, e.g. from the sync folder) is rejected before it is read.
 pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -108,23 +108,23 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Parametry Argon2id zapisywane w nagłówku.
+/// Argon2id parameters stored in the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KdfParams {
-    /// Pamięć w KiB.
+    /// Memory in KiB.
     pub m_cost: u32,
     pub t_cost: u32,
     pub p_cost: u32,
 }
 
 impl KdfParams {
-    /// Wartości domyślne (64 MiB, 3 przebiegi, 1 wątek). Do przestrojenia benchmarkiem na obu platformach.
+    /// Default values (64 MiB, 3 passes, 1 thread). To be tuned with a benchmark on both platforms.
     pub const DEFAULT: Self = Self {
         m_cost: 64 * 1024,
         t_cost: 3,
         p_cost: 1,
     };
-    /// Tanie parametry wyłącznie do testów.
+    /// Cheap parameters for tests only.
     pub const FAST_FOR_TESTS: Self = Self {
         m_cost: 8,
         t_cost: 1,
@@ -132,16 +132,17 @@ impl KdfParams {
     };
 }
 
-/// Wynik `Vault::verify_file`.
+/// Result of `Vault::verify_file`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verified {
-    /// Ten sam klucz, plik uwierzytelniony.
+    /// The same key, the file is authenticated.
     SameKey,
-    /// Inna sól (zmiana hasła głównego gdzie indziej): nie da się sprawdzić bez hasła.
+    /// A different salt (the master password was changed elsewhere): cannot be checked without the
+    /// password.
     OtherKey,
 }
 
-/// Zarejestrowany klucz sprzętowy: poświadczenie, nazwa i klucz danych opakowany jego sekretem.
+/// Registered security key: the credential, the name and the data key wrapped with its secret.
 #[derive(Clone, PartialEq, Eq)]
 struct KeySlot {
     credential: Vec<u8>,
@@ -150,7 +151,7 @@ struct KeySlot {
     wrapped: [u8; WRAP_LEN],
 }
 
-/// Lista kluczy sprzętowych z nagłówka: wspólna sól wyzwania i wpisy.
+/// List of security keys from the header: the shared challenge salt and the entries.
 #[derive(Clone, PartialEq, Eq)]
 struct KeySection {
     salt: [u8; KEY_SECRET_LEN],
@@ -173,8 +174,8 @@ impl KeySection {
         out
     }
 
-    /// Czyta listę z rozszerzenia nagłówka. Dane pochodzą z niezaufanego pliku, więc każda
-    /// długość jest sprawdzana, a po ostatnim wpisie nie może zostać ani bajt.
+    /// Reads the list from the header extension. The data comes from an untrusted file, so every
+    /// length is checked and not a single byte may remain after the last entry.
     fn parse(ext: &[u8]) -> Result<Self> {
         fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
             if rest.len() < n {
@@ -185,7 +186,7 @@ impl KeySection {
             Ok(head)
         }
         let mut rest = ext;
-        let salt = take(&mut rest, KEY_SECRET_LEN)?.try_into().expect("sól");
+        let salt = take(&mut rest, KEY_SECRET_LEN)?.try_into().expect("salt");
         let count = usize::from(take(&mut rest, 1)?[0]);
         if count == 0 || count > MAX_KEYS {
             return Err(Error::BadKeys);
@@ -200,7 +201,7 @@ impl KeySection {
             }
             let credential = take(&mut rest, id_len)?.to_vec();
             let nonce = take(&mut rest, NONCE_LEN)?.try_into().expect("nonce");
-            let wrapped = take(&mut rest, WRAP_LEN)?.try_into().expect("klucz");
+            let wrapped = take(&mut rest, WRAP_LEN)?.try_into().expect("key");
             let name_len = usize::from(take(&mut rest, 1)?[0]);
             if name_len > MAX_KEY_NAME {
                 return Err(Error::BadKeys);
@@ -235,15 +236,16 @@ impl KeySection {
     }
 }
 
-/// Zarejestrowany klucz sprzętowy widziany z zewnątrz.
+/// Registered security key as seen from outside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyInfo {
-    /// Identyfikator poświadczenia, po którym klucz rozpoznaje, że pytanie jest do niego.
+    /// Credential identifier by which the key recognises that the question is meant for it.
     pub credential: Vec<u8>,
     pub name: String,
 }
 
-/// Klucz szyfrujący treść pliku z kluczem sprzętowym: zależy od klucza hasła i klucza danych.
+/// Key that encrypts the content of a file with a security key: it depends on the password key and
+/// the data key.
 fn content_key(
     pass_key: &[u8; 32],
     data_key: &[u8; 32],
@@ -255,21 +257,21 @@ fn content_key(
     let mut key = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(Some(salt), ikm.as_ref())
         .expand(b"mrm-content-key-v1", key.as_mut())
-        .expect("32 bajty to poprawna długość wyjścia HKDF");
+        .expect("32 bytes is a valid HKDF output length");
     key
 }
 
-/// Klucz opakowujący klucz danych, wyprowadzony z sekretu klucza sprzętowego.
+/// Key that wraps the data key, derived from the secret of the security key.
 fn wrapping_key(secret: &[u8; KEY_SECRET_LEN], salt: &[u8; KEY_SECRET_LEN]) -> Zeroizing<[u8; 32]> {
     let mut key = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(Some(salt), secret)
         .expand(b"mrm-key-wrap-v1", key.as_mut())
-        .expect("32 bajty to poprawna długość wyjścia HKDF");
+        .expect("32 bytes is a valid HKDF output length");
     key
 }
 
-/// Opakowuje klucz danych sekretem klucza sprzętowego. Identyfikator poświadczenia jest AAD,
-/// więc wpisu nie da się przypiąć do innego poświadczenia.
+/// Wraps the data key with the secret of a security key. The credential identifier is the AAD, so
+/// an entry cannot be attached to a different credential.
 fn wrap_data_key(
     secret: &[u8; KEY_SECRET_LEN],
     salt: &[u8; KEY_SECRET_LEN],
@@ -291,7 +293,8 @@ fn wrap_data_key(
     Ok((nonce, wrapped.try_into().map_err(|_| Error::Encrypt)?))
 }
 
-/// Odpakowuje klucz danych; zły sekret (inny klucz sprzętowy albo inny PIN) daje `KeyRejected`.
+/// Unwraps the data key; a wrong secret (a different security key or a different PIN) gives
+/// `KeyRejected`.
 fn unwrap_data_key(
     secret: &[u8; KEY_SECRET_LEN],
     salt: &[u8; KEY_SECRET_LEN],
@@ -315,35 +318,38 @@ fn unwrap_data_key(
     Ok(key)
 }
 
-/// Otwarty plik: trzyma klucz, więc zapis nie wymaga ponownego KDF.
+/// Open file: it holds the key, so saving does not need another KDF run.
 pub struct Vault {
     path: PathBuf,
-    /// Klucz szyfrujący treść: klucz hasła albo, z kluczem sprzętowym, pochodna hasła i klucza danych.
+    /// Key that encrypts the content: the password key or, with a security key, a derivative of the
+    /// password and the data key.
     key: Zeroizing<[u8; 32]>,
-    /// Klucz wyprowadzony z hasła (Argon2id). Bez klucza sprzętowego równy `key`.
+    /// Key derived from the password (Argon2id). Without a security key it equals `key`.
     pass_key: Zeroizing<[u8; 32]>,
     salt: [u8; SALT_LEN],
     kdf: KdfParams,
     backups: usize,
-    /// Zapis w wersji 2 formatu (plik wymaga dodatkowego składnika przy otwieraniu).
+    /// Saving in version 2 of the format (the file requires an additional factor when it is
+    /// opened).
     protected: bool,
-    /// Zarejestrowane klucze sprzętowe.
+    /// Registered security keys.
     keys: Option<KeySection>,
-    /// Klucz danych pliku z kluczem sprzętowym (odpakowany przy otwieraniu).
+    /// Data key of a file with a security key (unwrapped when the file is opened).
     data_key: Option<Zeroizing<[u8; 32]>>,
 }
 
-/// Wynik pierwszego kroku otwierania pliku.
+/// Result of the first step of opening a file.
 #[allow(clippy::large_enum_variant)]
 pub enum Opened<T> {
-    /// Hasło wystarczyło.
+    /// The password was enough.
     Ready(Vault, T),
-    /// Plik wymaga jeszcze klucza sprzętowego.
+    /// The file also requires a security key.
     NeedsKey(KeyChallenge),
 }
 
-/// Plik z kluczem sprzętowym po podaniu hasła: wie, o co zapytać klucz, i dokańcza otwieranie
-/// z jego odpowiedzią. Celowo bez `Debug`: trzyma klucz wyprowadzony z hasła.
+/// File with a security key after the password was given: it knows what to ask the key and finishes
+/// opening with its answer. Deliberately without `Debug`: it holds the key derived from the
+/// password.
 pub struct KeyChallenge {
     path: PathBuf,
     data: Vec<u8>,
@@ -356,22 +362,23 @@ impl KeyChallenge {
         self.header
             .keys
             .as_ref()
-            .expect("wyzwanie powstaje tylko dla pliku z kluczami")
+            .expect("a challenge is created only for a file with keys")
     }
 
-    /// Zarejestrowane klucze: każdy z nich otwiera plik.
+    /// Registered keys: each of them opens the file.
     pub fn keys(&self) -> Vec<KeyInfo> {
         self.section().infos()
     }
 
-    /// Sól, dla której klucz sprzętowy ma zwrócić sekret.
+    /// Salt for which the security key is to return a secret.
     pub fn salt(&self) -> [u8; KEY_SECRET_LEN] {
         self.section().salt
     }
 
-    /// Dokańcza otwieranie sekretem zwróconym przez klucz o podanym poświadczeniu. `KeyRejected`
-    /// oznacza, że klucz albo jego sekret nie pasuje do pliku, a `Decrypt`, że klucz pasuje, ale
-    /// hasło było złe (bez klucza sprzętowego hasła nie da się sprawdzić) albo plik jest uszkodzony.
+    /// Finishes opening with the secret returned by the key with the given credential.
+    /// `KeyRejected` means that the key or its secret does not match the file, and `Decrypt` that
+    /// the key matches but the password was wrong (without the security key the password cannot be
+    /// checked) or the file is damaged.
     pub fn finish<T: DeserializeOwned>(
         &self,
         credential: &[u8],
@@ -409,7 +416,8 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     Ok(buf)
 }
 
-/// Losowe bajty z generatora systemu (np. sekret TOTP i kody zapasowe w aplikacji).
+/// Random bytes from the system generator (e.g. the TOTP secret and the backup codes in the
+/// application).
 pub fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     random::<N>()
 }
@@ -449,7 +457,7 @@ fn encode_header(
     h
 }
 
-/// Szyfruje dokument do postaci pliku: nagłówek ze znacznikiem `magic` i szyfrogram.
+/// Encrypts a document into the file form: a header with the `magic` marker and the ciphertext.
 fn encrypt<T: Serialize>(
     magic: &[u8; 4],
     version: u8,
@@ -459,8 +467,8 @@ fn encrypt<T: Serialize>(
     keys: Option<&KeySection>,
     doc: &T,
 ) -> Result<Vec<u8>> {
-    // Bufor jawnego JSON-a o z góry znanej pojemności: `to_vec` rosłoby przez realokacje,
-    // a porzucone porcje z hasłami nie byłyby zerowane.
+    // Buffer for the plain JSON with a capacity known in advance: `to_vec` would grow through
+    // reallocations, and the abandoned chunks with passwords would not be zeroed.
     let mut counter = Counter(0);
     serde_json::to_writer(&mut counter, doc)?;
     let mut plain = Zeroizing::new(Vec::with_capacity(counter.0));
@@ -482,7 +490,8 @@ fn encrypt<T: Serialize>(
     Ok(out)
 }
 
-/// Licznik bajtów udający `Write`: pozwala poznać długość serializacji przed właściwym zapisem.
+/// Byte counter that pretends to be `Write`: it gives the length of the serialization before the
+/// real write.
 struct Counter(usize);
 
 impl Write for Counter {
@@ -495,7 +504,7 @@ impl Write for Counter {
     }
 }
 
-/// Unikalna nazwa pliku tymczasowego obok `path`: `.<nazwa>.<losowe>.tmp`.
+/// Unique name of a temporary file next to `path`: `.<name>.<random>.tmp`.
 fn tmp_path(path: &Path) -> PathBuf {
     let mut name = std::ffi::OsString::from(".");
     name.push(path.file_name().unwrap_or_default());
@@ -505,8 +514,8 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Czyta cały plik, jeśli nie jest większy niż `MAX_FILE`. Limit pilnuje też sam odczyt (`take`),
-/// bo plik mógł urosnąć między sprawdzeniem rozmiaru a odczytem.
+/// Reads the whole file if it is not larger than `MAX_FILE`. The read itself also enforces the
+/// limit (`take`), because the file may have grown between the size check and the read.
 fn read_limited(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
     let too_large = || {
@@ -530,10 +539,10 @@ fn read_limited(path: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Pierwsza połowa zapisu atomowego: plik tymczasowy o unikalnej nazwie w tym samym katalogu
-/// (`create_new`, więc bez podążania za dowiązaniem i bez dzielenia pliku z innym procesem;
-/// na Unix tryb 0600) i `fsync`. Zwraca ścieżkę pliku tymczasowego, który potem trafia na miejsce
-/// docelowe przez `rename`. Przy błędzie plik tymczasowy jest usuwany.
+/// First half of an atomic save: a temporary file with a unique name in the same directory
+/// (`create_new`, so without following a link and without sharing the file with another process;
+/// mode 0600 on Unix) and `fsync`. Returns the path of the temporary file, which then goes to the
+/// target place through `rename`. On error the temporary file is removed.
 fn write_tmp(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
     let mut last = None;
     for _ in 0..8 {
@@ -566,7 +575,8 @@ fn write_tmp(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
     }))
 }
 
-/// Utrwala wpis katalogu po `rename` (Unix; błąd ignorowany, to tylko dodatkowa trwałość).
+/// Makes the directory entry durable after `rename` (Unix; an error is ignored, this is only extra
+/// durability).
 fn sync_dir(path: &Path) {
     #[cfg(unix)]
     {
@@ -587,7 +597,7 @@ fn backup_path(path: &Path, n: usize) -> PathBuf {
 }
 
 impl Vault {
-    /// Tworzy nowy plik z zadanym dokumentem. Odmawia nadpisania istniejącego pliku.
+    /// Creates a new file with the given document. Refuses to overwrite an existing file.
     pub fn create<T: Serialize>(
         path: impl Into<PathBuf>,
         password: &str,
@@ -618,8 +628,8 @@ impl Vault {
         Ok(v)
     }
 
-    /// Otwiera plik i odszyfrowuje dokument samym hasłem. Plik z kluczem sprzętowym daje
-    /// `NeedsKey`; do niego służy `open_step`.
+    /// Opens a file and decrypts the document with the password alone. A file with a security key
+    /// gives `NeedsKey`; `open_step` is for such a file.
     pub fn open<T: DeserializeOwned>(
         path: impl Into<PathBuf>,
         password: &str,
@@ -627,7 +637,8 @@ impl Vault {
         let path = path.into();
         let data = read_limited(&path)?;
         let h = parse_header(&data)?;
-        // Plik z kluczem sprzętowym rozpoznajemy przed KDF: wynik i tak byłby odrzucony.
+        // A file with a security key is recognised before the KDF: the result would be rejected
+        // anyway.
         if h.keys.is_some() {
             return Err(Error::NeedsKey);
         }
@@ -637,8 +648,9 @@ impl Vault {
         }
     }
 
-    /// Pierwszy krok otwierania: wylicza klucz z hasła. Zwykły plik jest od razu odszyfrowany,
-    /// a plik z kluczem sprzętowym zwraca wyzwanie, które dokańcza otwieranie odpowiedzią klucza.
+    /// First step of opening: computes the key from the password. An ordinary file is decrypted
+    /// right away, and a file with a security key returns a challenge that finishes opening with
+    /// the answer of the key.
     pub fn open_step<T: DeserializeOwned>(
         path: impl Into<PathBuf>,
         password: &str,
@@ -681,7 +693,7 @@ impl Vault {
         ))
     }
 
-    /// Zarejestrowane klucze sprzętowe (pusta lista, gdy plik ich nie używa).
+    /// Registered security keys (an empty list when the file does not use them).
     pub fn keys(&self) -> Vec<KeyInfo> {
         self.keys
             .as_ref()
@@ -689,21 +701,21 @@ impl Vault {
             .unwrap_or_default()
     }
 
-    /// Sól wyzwania pliku z kluczami sprzętowymi. Nowy klucz musi zwrócić sekret dla tej soli.
+    /// Challenge salt of a file with security keys. A new key must return a secret for this salt.
     pub fn key_salt(&self) -> Option<[u8; KEY_SECRET_LEN]> {
         self.keys.as_ref().map(|k| k.salt)
     }
 
-    /// Nowa losowa sól wyzwania: dla pierwszego klucza i przy usuwaniu klucza.
+    /// New random challenge salt: for the first key and when a key is removed.
     pub fn new_key_salt() -> Result<[u8; KEY_SECRET_LEN]> {
         random::<KEY_SECRET_LEN>()
     }
 
-    /// Rejestruje klucz sprzętowy i zapisuje plik. `secret` to odpowiedź tego klucza na `salt`:
-    /// dla pierwszego klucza sól jest nowa (`new_key_salt`), dla kolejnych musi to być `key_salt`.
-    /// Pierwszy klucz wprowadza losowy klucz danych; kolejne dostają ten sam klucz danych we
-    /// własnym wpisie, więc ich dodanie nie wymaga pozostałych kluczy. Stan w pamięci zmienia się
-    /// dopiero po udanym zapisie.
+    /// Registers a security key and saves the file. `secret` is the answer of that key to `salt`:
+    /// for the first key the salt is new (`new_key_salt`), for the next ones it must be `key_salt`.
+    /// The first key introduces a random data key; the next ones get the same data key in their own
+    /// entry, so adding them does not need the other keys. The state in memory changes only after a
+    /// successful save.
     pub fn add_key<T: Serialize>(
         &mut self,
         doc: &T,
@@ -770,10 +782,11 @@ impl Vault {
         Ok(())
     }
 
-    /// Usuwa klucz sprzętowy i zapisuje plik. Gdy zostają inne klucze, plik dostaje nowy klucz
-    /// danych i nową sól (usunięty klucz nie odpakuje już niczego, czym szyfrowane są nowe wersje),
-    /// więc `remaining` musi zawierać dla każdego pozostającego klucza jego sekret dla `new_salt`.
-    /// Usunięcie ostatniego klucza wyłącza ten składnik: klucz treści wraca do klucza z hasła.
+    /// Removes a security key and saves the file. When other keys stay, the file gets a new data
+    /// key and a new salt (the removed key will no longer unwrap anything that encrypts new
+    /// versions), so `remaining` must hold, for every key that stays, its secret for `new_salt`.
+    /// Removing the last key turns this factor off: the content key goes back to the key from the
+    /// password.
     pub fn remove_key<T: Serialize>(
         &mut self,
         doc: &T,
@@ -793,7 +806,7 @@ impl Vault {
             .filter(|s| s.credential != credential)
             .collect();
         if kept.len() == section.slots.len() {
-            return Err(Error::KeyRequest("nie ma takiego klucza"));
+            return Err(Error::KeyRequest("no such key"));
         }
         if kept.is_empty() {
             let key = self.pass_key.clone();
@@ -841,9 +854,10 @@ impl Vault {
         Ok(())
     }
 
-    /// Odszyfrowuje inny plik podanym hasłem, np. kopię zapasową. Plik bez kluczy sprzętowych
-    /// wymaga tylko hasła. Plik z tą samą listą kluczy co otwarty korzysta z klucza danych
-    /// z pamięci, więc nie trzeba dotykać klucza. Plik z inną listą kluczy daje `NeedsKey`.
+    /// Decrypts another file with the given password, e.g. a backup. A file without security keys
+    /// needs only the password. A file with the same list of keys as the open one uses the data key
+    /// from memory, so the key does not have to be touched. A file with a different list of keys
+    /// gives `NeedsKey`.
     pub fn open_sibling<T: DeserializeOwned>(&self, path: &Path, password: &str) -> Result<T> {
         let data = read_limited(path)?;
         let h = parse_header(&data)?;
@@ -858,9 +872,9 @@ impl Vault {
         decrypt(&key, &data, &h)
     }
 
-    /// Czy podane hasło jest bieżącym hasłem głównym. Porównuje klucz wyprowadzony z hasła
-    /// z kluczem z pamięci, więc działa także dla pliku z kluczem sprzętowym, którego samym
-    /// hasłem nie da się otworzyć.
+    /// Whether the given password is the current master password. Compares the key derived from the
+    /// password with the key in memory, so it also works for a file with a security key, which
+    /// cannot be opened with the password alone.
     pub fn check_password(&self, password: &str) -> Result<bool> {
         let key = derive_key(password.as_bytes(), &self.salt, self.kdf)?;
         let diff = key
@@ -870,8 +884,8 @@ impl Vault {
         Ok(diff == 0)
     }
 
-    /// Czy sekret klucza o podanym poświadczeniu odpakowuje klucz danych tego pliku, czyli czy
-    /// ten klucz sprzętowy otworzyłby plik.
+    /// Whether the secret of the key with the given credential unwraps the data key of this file,
+    /// that is whether this security key would open the file.
     pub fn key_matches(&self, credential: &[u8], secret: &[u8; KEY_SECRET_LEN]) -> bool {
         let (Some(section), Some(data_key)) = (&self.keys, &self.data_key) else {
             return false;
@@ -888,10 +902,11 @@ impl Vault {
         &self.path
     }
 
-    /// Klucz treści, którym da się sprawdzić plik o nagłówku `h`, albo `None`, gdy nie ma czym.
-    /// Ta sama sól i ta sama lista kluczy sprzętowych to klucz treści z pamięci. Ta sama sól
-    /// i plik bez kluczy sprzętowych (np. wersja sprzed dodania klucza, która zachowuje sól) to
-    /// klucz z samego hasła, też w pamięci. Inna sól albo inna lista kluczy w pliku: nie ma czym.
+    /// Content key that can check a file with the header `h`, or `None` when there is nothing to
+    /// check it with. The same salt and the same list of security keys mean the content key from
+    /// memory. The same salt and a file without security keys (e.g. a version from before a key was
+    /// added, which keeps the salt) mean the key from the password alone, also in memory. A
+    /// different salt or a different list of keys in the file: nothing to check it with.
     fn key_for(&self, h: &Header) -> Option<&[u8; 32]> {
         if h.salt != self.salt {
             return None;
@@ -905,21 +920,23 @@ impl Vault {
         }
     }
 
-    /// Sprawdza inny plik kluczem z pamięci, bez pytania o hasło. Gdy sól i parametry KDF w jego
-    /// nagłówku jest taka sama jak w tym sejfie, uwierzytelnia całość (nagłówek z parametrami KDF
-    /// jest AAD, więc inne parametry przy tej samej soli to uszkodzenie) i zwraca `SameKey` albo
-    /// błąd; tak samo plik z tą samą solą bez kluczy sprzętowych (sprawdzany kluczem z hasła).
-    /// Inna sól (zmiana hasła głównego gdzie indziej) albo inna lista kluczy sprzętowych daje
-    /// `OtherKey` bez błędu, bo nie ma czym sprawdzić. Odszyfrowana treść jest zerowana i nie
-    /// opuszcza funkcji.
+    /// Checks another file with the key from memory, without asking for the password. When the salt
+    /// and the KDF parameters in its header are the same as in this vault, it authenticates the
+    /// whole file (the header with the KDF parameters is the AAD, so different parameters with the
+    /// same salt mean damage) and returns `SameKey` or an error; the same goes for a file with the
+    /// same salt and without security keys (checked with the key from the password). A different
+    /// salt (the master password was changed elsewhere) or a different list of security keys gives
+    /// `OtherKey` without an error, because there is nothing to check it with. The decrypted
+    /// content is zeroed and does not leave the function.
     pub fn verify_file(&self, path: &Path) -> Result<Verified> {
         self.verify_bytes(&read_limited(path)?)
     }
 
-    /// `verify_file` dla treści pliku już przeczytanej do pamięci.
+    /// `verify_file` for file content already read into memory.
     pub fn verify_bytes(&self, data: &[u8]) -> Result<Verified> {
         let h = parse_header(data)?;
-        // Inna lista kluczy sprzętowych to inny klucz danych, czyli też inny klucz treści.
+        // A different list of security keys means a different data key, so a different content key
+        // as well.
         let Some(key) = self.key_for(&h) else {
             return Ok(Verified::OtherKey);
         };
@@ -938,15 +955,16 @@ impl Vault {
         Ok(Verified::SameKey)
     }
 
-    /// Odszyfrowuje inny plik kluczem z pamięci, bez pytania o hasło (np. plik z folderu
-    /// synchronizacji, żeby pokazać różnice). Klucz wybiera się jak w `verify_file`: wynik to
-    /// `Some(dokument)`, a uszkodzenie albo inne parametry KDF dają błąd. Inna sól (hasło główne
-    /// zmienione gdzie indziej) albo inna lista kluczy daje `None`, bo nie ma czym odszyfrować.
+    /// Decrypts another file with the key from memory, without asking for the password (e.g. the
+    /// file from the sync folder, to show the differences). The key is chosen as in `verify_file`:
+    /// the result is `Some(document)`, and damage or different KDF parameters give an error. A
+    /// different salt (the master password changed elsewhere) or a different list of keys gives
+    /// `None`, because there is nothing to decrypt it with.
     pub fn read_file<T: DeserializeOwned>(&self, path: &Path) -> Result<Option<T>> {
         self.read_bytes(&read_limited(path)?)
     }
 
-    /// `read_file` dla treści pliku już przeczytanej do pamięci.
+    /// `read_file` for file content already read into memory.
     pub fn read_bytes<T: DeserializeOwned>(&self, data: &[u8]) -> Result<Option<T>> {
         let h = parse_header(data)?;
         let Some(key) = self.key_for(&h) else {
@@ -955,14 +973,14 @@ impl Vault {
         decrypt(key, data, &h).map(Some)
     }
 
-    /// Czy plik jest zapisywany w wersji 2 formatu.
+    /// Whether the file is saved in version 2 of the format.
     pub fn protected(&self) -> bool {
         self.protected
     }
 
-    /// Wybiera wersję formatu dla kolejnych zapisów: `true`, gdy dokument wymaga dodatkowego
-    /// składnika przy otwieraniu (wersja 2, której starszy program nie otworzy), `false` dla
-    /// zwykłego pliku (wersja 1, czytelna także dla starszego programu).
+    /// Chooses the format version for the next saves: `true` when the document requires an
+    /// additional factor on opening (version 2, which an older program will not open), `false` for
+    /// an ordinary file (version 1, readable by an older program too).
     pub fn set_protected(&mut self, protected: bool) {
         self.protected = protected;
     }
@@ -971,14 +989,16 @@ impl Vault {
         self.backups = n;
     }
 
-    /// Zapisuje dokument; przed nadpisaniem rotuje kopie `.bak1` (najnowsza) ... `.bakN`.
+    /// Saves the document; before overwriting it rotates the backups `.bak1` (the newest) ...
+    /// `.bakN`.
     pub fn save<T: Serialize>(&self, doc: &T) -> Result<()> {
         self.write(doc, true)
     }
 
-    /// Zmienia hasło główne: nowa sól, nowy klucz, zapis całego dokumentu. Klucz w pamięci zmienia
-    /// się dopiero po udanym zapisie, więc nieudana zmiana zostawia stare hasło w mocy.
-    /// Z kluczem sprzętowym klucz danych zostaje ten sam, więc zmiana hasła nie wymaga klucza.
+    /// Changes the master password: a new salt, a new key, a save of the whole document. The key in
+    /// memory changes only after a successful save, so a failed change leaves the old password in
+    /// force. With a security key the data key stays the same, so changing the password does not
+    /// need the key.
     pub fn change_password<T: Serialize>(&mut self, new_password: &str, doc: &T) -> Result<()> {
         let salt = random::<SALT_LEN>()?;
         let pass_key = derive_key(new_password.as_bytes(), &salt, self.kdf)?;
@@ -997,11 +1017,12 @@ impl Vault {
         self.write_state(&self.key, &self.salt, self.keys.as_ref(), doc, rotate)
     }
 
-    /// Zapis: szyfrowanie, plik tymczasowy z `fsync`, dopiero potem rotacja kopii i `rename`.
-    /// Błąd przed rotacją (szyfrowanie, plik tymczasowy) nie rusza ani pliku, ani kopii `.bakN`.
-    /// Błąd samego `rename` następuje już po rotacji: plik zostaje bez zmian, kopie są przesunięte,
-    /// a `.bak1` jest kopią bieżącego pliku. Kolejna próba widzi wtedy w `.bak1` tę samą treść
-    /// i nie rotuje ponownie, więc powtarzane niepowodzenia nie wypychają starszych kopii.
+    /// Save: encryption, a temporary file with `fsync`, and only then the rotation of backups and
+    /// `rename`. An error before the rotation (encryption, the temporary file) touches neither the
+    /// file nor the `.bakN` backups. An error of `rename` itself happens after the rotation: the
+    /// file stays unchanged, the backups are shifted, and `.bak1` is a copy of the current file.
+    /// The next attempt then sees the same content in `.bak1` and does not rotate again, so
+    /// repeated failures do not push the older backups out.
     fn write_state<T: Serialize>(
         &self,
         key: &[u8; 32],
@@ -1010,7 +1031,7 @@ impl Vault {
         doc: &T,
         rotate: bool,
     ) -> Result<()> {
-        // Lista kluczy sprzętowych istnieje tylko w wersji 2 formatu.
+        // The list of security keys exists only in version 2 of the format.
         let version = if self.protected || keys.is_some() {
             FORMAT_PROTECTED
         } else {
@@ -1033,8 +1054,8 @@ impl Vault {
     }
 
     fn rotate_backups(&self) -> io::Result<()> {
-        // Szyfrowanie z losowym nonce daje za każdym razem inne bajty, więc `.bak1` równe
-        // bieżącemu plikowi zostaje tylko po nieudanym `rename` poprzedniego zapisu.
+        // Encryption with a random nonce gives different bytes every time, so a `.bak1` equal to
+        // the current file is left only by a failed `rename` of the previous save.
         if self.newest_backup_is_current() {
             return Ok(());
         }
@@ -1052,9 +1073,9 @@ impl Vault {
         Ok(())
     }
 
-    /// Czy `.bak1` ma dokładnie tę samą treść co bieżący plik. Błąd odczytu (np. `.bak1` otwarte
-    /// przez inny proces bez współdzielenia w Windows) znaczy "nie", a nie nieudany zapis: rotacja
-    /// przeniesie wtedy kopię przez `rename`, jak przed tym sprawdzeniem.
+    /// Whether `.bak1` has exactly the same content as the current file. A read error (e.g. `.bak1`
+    /// opened by another process without sharing on Windows) means "no", not a failed save: the
+    /// rotation will then move the backup through `rename`, as before this check.
     fn newest_backup_is_current(&self) -> bool {
         let bak1 = backup_path(&self.path, 1);
         let (Ok(a), Ok(b)) = (fs::metadata(&self.path), fs::metadata(&bak1)) else {
@@ -1070,28 +1091,30 @@ impl Vault {
     }
 }
 
-/// Sprawdza bez hasła, że plik ma strukturę pliku MRMV w obsługiwanej wersji: magic, wersję,
-/// kompletny nagłówek z parametrami KDF w dozwolonych granicach (górnych i dolnych) i szyfrogram co najmniej
-/// długości znacznika uwierzytelnienia. Nie sprawdza, czy hasło pasuje.
+/// Checks without the password that the file has the structure of an MRMV file in a supported
+/// version: the magic, the version, a complete header with KDF parameters within the allowed bounds
+/// (upper and lower) and a ciphertext at least as long as the authentication tag. It does not check
+/// whether the password matches.
 pub fn validate_file(path: &Path) -> Result<()> {
     validate_bytes(&read_limited(path)?)
 }
 
-/// `validate_file` dla treści pliku już przeczytanej do pamięci.
+/// `validate_file` for file content already read into memory.
 pub fn validate_bytes(data: &[u8]) -> Result<()> {
     parse_header(data).map(|_| ())
 }
 
-/// Odczytany nagłówek pliku.
+/// Parsed file header.
 #[derive(Clone)]
 struct Header {
     version: u8,
     kdf: KdfParams,
     salt: [u8; SALT_LEN],
     nonce: [u8; NONCE_LEN],
-    /// Długość całego nagłówka: tyle bajtów jest AAD, od tego miejsca zaczyna się szyfrogram.
+    /// Length of the whole header: that many bytes are the AAD, the ciphertext starts at this
+    /// point.
     len: usize,
-    /// Lista kluczy sprzętowych (tylko wersja 2 z flagą kluczy).
+    /// List of security keys (only version 2 with the keys flag).
     keys: Option<KeySection>,
 }
 
@@ -1118,8 +1141,8 @@ fn parse_header_as(magic: &[u8; 4], data: &[u8]) -> Result<Header> {
                 data[HEADER_LEN + 1],
                 data[HEADER_LEN + 2],
             ]));
-            // Nieznana flaga opisuje składnik szyfrowania, którego ta wersja nie zna: otwarcie
-            // takiego pliku byłoby błędne, a zapis zgubiłby te dane.
+            // An unknown flag describes an encryption factor that this version does not know:
+            // opening such a file would be wrong, and saving it would lose that data.
             if flags & !FLAG_KEYS != 0 {
                 return Err(Error::UnsupportedFeatures);
             }
@@ -1130,7 +1153,7 @@ fn parse_header_as(magic: &[u8; 4], data: &[u8]) -> Result<Header> {
             let keys = if flags & FLAG_KEYS != 0 {
                 Some(KeySection::parse(&data[start..start + ext])?)
             } else if ext != 0 {
-                // Rozszerzenie bez flagi, która by je opisywała.
+                // An extension without a flag that would describe it.
                 return Err(Error::UnsupportedFeatures);
             } else {
                 None
@@ -1145,15 +1168,17 @@ fn parse_header_as(magic: &[u8; 4], data: &[u8]) -> Result<Header> {
         t_cost: u32_at(9),
         p_cost: u32_at(13),
     };
-    // Nagłówek jest uwierzytelniany dopiero po wyliczeniu klucza, więc parametry z niezaufanego pliku
-    // (np. z folderu synchronizacji) ograniczamy przed KDF, żeby nie alokować terabajtów pamięci.
+    // The header is authenticated only after the key is computed, so the parameters from an
+    // untrusted file (e.g. from the sync folder) are limited before the KDF, so as not to allocate
+    // terabytes of memory.
     if kdf.m_cost > MAX_M_COST || kdf.t_cost > MAX_T_COST || kdf.p_cost > MAX_P_COST {
         return Err(Error::BadKdfParams);
     }
-    // Dolne granice (t_cost = 0, p_cost = 0, za mała pamięć) odrzuca dopiero Argon2: sprawdzamy je
-    // tu, żeby plik, którego nie da się otworzyć, nie przeszedł kontroli przed pobraniem.
+    // The lower bounds (t_cost = 0, p_cost = 0, too little memory) are rejected only by Argon2:
+    // they are checked here so that a file that cannot be opened does not pass the check before a
+    // download.
     Params::new(kdf.m_cost, kdf.t_cost, kdf.p_cost, Some(32)).map_err(|_| Error::BadKdfParams)?;
-    let salt = data[17..17 + SALT_LEN].try_into().expect("sól");
+    let salt = data[17..17 + SALT_LEN].try_into().expect("salt");
     let nonce = data[17 + SALT_LEN..HEADER_LEN].try_into().expect("nonce");
     Ok(Header {
         version,
@@ -1181,8 +1206,8 @@ fn decrypt<T: DeserializeOwned>(key: &[u8; 32], data: &[u8], header: &Header) ->
     Ok(serde_json::from_slice(&plain)?)
 }
 
-/// Odczyt dokumentu z kopii zapasowej (np. przy przywracaniu) tym samym hasłem. Kopia z kluczem
-/// sprzętowym daje `NeedsKey`; z otwartego pliku czyta ją `Vault::open_sibling`.
+/// Reads the document from a backup (e.g. when restoring) with the same password. A backup with a
+/// security key gives `NeedsKey`; from an open file it is read by `Vault::open_sibling`.
 pub fn open_backup<T: DeserializeOwned>(backup: &Path, password: &str) -> Result<T> {
     let data = read_limited(backup)?;
     let h = parse_header(&data)?;
@@ -1193,23 +1218,23 @@ pub fn open_backup<T: DeserializeOwned>(backup: &Path, password: &str) -> Result
     decrypt(&key, &data, &h)
 }
 
-/// Szyfruje pakiet eksportu hasłem podanym przy eksporcie (własna sól, Argon2id jak w pliku
-/// z hostami). Zwraca gotową zawartość pliku; zapis należy do wywołującego.
+/// Encrypts an export package with the password given at export (its own salt, Argon2id as in the
+/// hosts file). Returns the finished file content; writing it is up to the caller.
 pub fn seal_export<T: Serialize>(password: &str, kdf: KdfParams, doc: &T) -> Result<Vec<u8>> {
     let salt = random::<SALT_LEN>()?;
     let key = derive_key(password.as_bytes(), &salt, kdf)?;
     encrypt(EXPORT_MAGIC, FORMAT_VERSION, &key, kdf, &salt, None, doc)
 }
 
-/// Odszyfrowuje pakiet eksportu. Dane bez znacznika pakietu (także plik z hostami) dają
-/// `NotExport`, złe hasło albo uszkodzenie `Decrypt`. Parametry KDF z nagłówka przechodzą te same
-/// granice co przy pliku z hostami, bo pakiet pochodzi z zewnątrz.
+/// Decrypts an export package. Data without the package marker (a hosts file too) gives
+/// `NotExport`, a wrong password or damage gives `Decrypt`. The KDF parameters from the header go
+/// through the same bounds as for the hosts file, because the package comes from outside.
 pub fn open_export<T: DeserializeOwned>(data: &[u8], password: &str) -> Result<T> {
     let h = parse_header_as(EXPORT_MAGIC, data).map_err(|e| match e {
         Error::BadMagic => Error::NotExport,
         e => e,
     })?;
-    // Pakiet eksportu nie ma kluczy sprzętowych: chroni go samo hasło pliku.
+    // An export package has no security keys: only the file password protects it.
     if h.keys.is_some() {
         return Err(Error::UnsupportedFeatures);
     }
@@ -1217,33 +1242,34 @@ pub fn open_export<T: DeserializeOwned>(data: &[u8], password: &str) -> Result<T
     decrypt(&key, data, &h)
 }
 
-/// Czy dane zaczynają się jak plik z hostami (do czytelnego komunikatu przy pomyłce plików).
+/// Whether the data starts like a hosts file (for a clear message when files are mixed up).
 pub fn looks_like_vault(data: &[u8]) -> bool {
     data.len() >= 4 && &data[..4] == MAGIC
 }
 
-/// Czy dane zaczynają się znacznikiem pakietu eksportu hostów (do komunikatu, gdy ktoś wskaże
-/// pakiet eksportu tam, gdzie program czeka na plik z hostami).
+/// Whether the data starts with the marker of a hosts export package (for the message shown when
+/// someone points to an export package where the program expects a hosts file).
 pub fn looks_like_export(data: &[u8]) -> bool {
     data.starts_with(EXPORT_MAGIC)
 }
 
-/// Ścieżka kopii o numerze `n` (1 = najnowsza).
+/// Path of the backup with the number `n` (1 = the newest).
 pub fn backup_file(path: &Path, n: usize) -> PathBuf {
     backup_path(path, n)
 }
 
-/// Składniki otwierania widoczne w nagłówku pliku, bez hasła.
+/// Opening factors visible in the file header, without the password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderInfo {
-    /// Plik wymaga klucza sprzętowego (lista kluczy w nagłówku).
+    /// The file requires a security key (a list of keys in the header).
     pub hardware_key: bool,
-    /// Plik ma wersję 2 formatu (klucz sprzętowy albo dodatkowy składnik w dokumencie). Plik
-    /// w wersji 1 zapisuje tylko dokument bez dodatkowego składnika.
+    /// The file has version 2 of the format (a security key or an additional factor in the
+    /// document). A file in version 1 stores only a document without an additional factor.
     pub protected: bool,
 }
 
-/// Czyta z nagłówka, jakie składniki są potrzebne do otwarcia pliku (struktura jak w `validate_bytes`).
+/// Reads from the header which factors are needed to open the file (the structure as in
+/// `validate_bytes`).
 pub fn header_info(data: &[u8]) -> Result<HeaderInfo> {
     let h = parse_header(data)?;
     Ok(HeaderInfo {
@@ -1252,10 +1278,11 @@ pub fn header_info(data: &[u8]) -> Result<HeaderInfo> {
     })
 }
 
-/// Ustawia kopię nr `n` jako plik główny `path` (gdy pliku nie ma albo jest uszkodzony). Kopia
-/// musi mieć strukturę pliku z hostami i zostaje na miejscu. Istniejący plik główny nie jest
-/// usuwany: dostaje nazwę `<plik>.uszkodzony-<czas>`, którą zwraca funkcja. Kopia trafia na miejsce
-/// przez plik tymczasowy i `rename`, więc przerwana operacja nie zostawia połowy pliku.
+/// Sets backup number `n` as the main file `path` (when the file is missing or damaged). The backup
+/// must have the structure of a hosts file and stays in place. An existing main file is not
+/// removed: it gets the name `<file>.uszkodzony-<time>`, which the function returns. The backup
+/// goes into place through a temporary file and `rename`, so an interrupted operation does not
+/// leave half a file.
 pub fn promote_backup(path: &Path, n: usize) -> Result<Option<PathBuf>> {
     let data = read_limited(&backup_path(path, n))?;
     validate_bytes(&data)?;
@@ -1278,8 +1305,8 @@ pub fn promote_backup(path: &Path, n: usize) -> Result<Option<PathBuf>> {
     Ok(aside)
 }
 
-/// Wolna nazwa `<plik>.<etykieta>-<czas>` (z dopiskiem `-<n>`, gdy taka już jest) dla pliku
-/// odkładanego na bok.
+/// Free name `<file>.<label>-<time>` (with the suffix `-<n>` when such a name already exists) for a
+/// file that is set aside.
 fn aside_name(path: &Path, label: &str) -> PathBuf {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1298,8 +1325,8 @@ fn aside_name(path: &Path, label: &str) -> PathBuf {
     aside
 }
 
-/// Odkłada plik `path` pod nazwę `<plik>.odrzucony-<czas>` i zwraca ją. Niczego nie usuwa:
-/// służy do wycofania pliku przyjętego przez `adopt_bytes`, którego nie udało się odblokować.
+/// Sets the file `path` aside under the name `<file>.odrzucony-<time>` and returns it. It removes
+/// nothing: it is for withdrawing a file accepted by `adopt_bytes` that could not be unlocked.
 pub fn set_aside(path: &Path) -> Result<PathBuf> {
     let aside = aside_name(path, "odrzucony");
     fs::rename(path, &aside)?;
@@ -1307,10 +1334,11 @@ pub fn set_aside(path: &Path) -> Result<PathBuf> {
     Ok(aside)
 }
 
-/// Zapisuje gotową treść pliku z hostami (np. przeniesioną z innego komputera) jako `path`, gdy
-/// pliku tam jeszcze nie ma. Treść musi mieć strukturę pliku z hostami (`validate_bytes`) i mieścić
-/// się w `MAX_FILE`; hasła funkcja nie zna, więc sprawdzi je dopiero odblokowanie. Istniejącego
-/// pliku nie zastępuje. Zapis idzie przez plik tymczasowy i `rename`, jak każdy inny.
+/// Writes ready content of a hosts file (e.g. moved from another computer) as `path` when there is
+/// no file there yet. The content must have the structure of a hosts file (`validate_bytes`) and
+/// fit in `MAX_FILE`; the function does not know the password, so only unlocking will check it. It
+/// does not replace an existing file. The write goes through a temporary file and `rename`, like
+/// every other one.
 pub fn adopt_bytes(path: &Path, data: &[u8]) -> Result<()> {
     if data.len() as u64 > MAX_FILE {
         return Err(Error::Io(io::Error::new(
@@ -1332,7 +1360,7 @@ pub fn adopt_bytes(path: &Path, data: &[u8]) -> Result<()> {
         return Err(exists());
     }
     let tmp = write_tmp(path, data)?;
-    // Drugie sprawdzenie tuż przed `rename`, który zastąpiłby plik utworzony w międzyczasie.
+    // Second check right before `rename`, which would replace a file created in the meantime.
     if path.exists() {
         let _ = fs::remove_file(&tmp);
         return Err(exists());
@@ -1361,7 +1389,7 @@ mod tests {
         }
     }
 
-    /// Ścieżka pliku w osobnym katalogu tymczasowym, który znika razem z wartością.
+    /// Path of a file in a separate temporary directory that disappears together with the value.
     struct Tmp {
         dir: PathBuf,
         file: PathBuf,
@@ -1402,7 +1430,8 @@ mod tests {
         }
     }
 
-    /// Chwilowo zabiera katalog pliku, więc zapis kończy się błędem przed `rename` i przed rotacją.
+    /// Takes the file's directory away for a moment, so the save fails before `rename` and before
+    /// the rotation.
     fn block_dir(p: &Tmp) -> PathBuf {
         let moved = p.dir.with_extension("zabrany");
         fs::rename(&p.dir, &moved).unwrap();
@@ -1429,15 +1458,15 @@ mod tests {
     #[test]
     fn round_trip() {
         let p = tmp("rt");
-        Vault::create(&p, "tajne", KdfParams::FAST_FOR_TESTS, &doc(3)).unwrap();
-        let (_, d): (_, Doc) = Vault::open(&p, "tajne").unwrap();
+        Vault::create(&p, "hidden", KdfParams::FAST_FOR_TESTS, &doc(3)).unwrap();
+        let (_, d): (_, Doc) = Vault::open(&p, "hidden").unwrap();
         assert_eq!(d, doc(3));
     }
 
     #[test]
     fn wrong_password() {
         let p = tmp("pw");
-        Vault::create(&p, "tajne", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        Vault::create(&p, "hidden", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         assert!(matches!(
             Vault::open::<Doc>(&p, "inne"),
             Err(Error::Decrypt)
@@ -1460,7 +1489,7 @@ mod tests {
     #[test]
     fn bad_magic_truncated_and_future_version() {
         let p = tmp("hdr");
-        fs::write(&p, b"nie plik").unwrap();
+        fs::write(&p, b"not a file").unwrap();
         assert!(matches!(Vault::open::<Doc>(&p, "x"), Err(Error::BadMagic)));
         fs::write(&p, b"MRMV\x01abc").unwrap();
         assert!(matches!(Vault::open::<Doc>(&p, "x"), Err(Error::Truncated)));
@@ -1511,7 +1540,7 @@ mod tests {
         let blocker = block_dir(&p);
         assert!(v.change_password("nowe", &doc(1)).is_err());
         unblock_dir(&p, blocker);
-        // Kolejny zwykły zapis nadal używa starego hasła.
+        // The next ordinary save still uses the old password.
         v.save(&doc(2)).unwrap();
         assert_eq!(Vault::open::<Doc>(&p, "stare").unwrap().1, doc(2));
         assert!(Vault::open::<Doc>(&p, "nowe").is_err());
@@ -1530,7 +1559,7 @@ mod tests {
         unblock_dir(&p, blocker);
         assert!(
             !backup_file(&p, 2).exists(),
-            "nieudane zapisy nie rotują kopii"
+            "failed saves do not rotate the backups"
         );
         let b1: Doc = open_backup(&backup_file(&p, 1), "x").unwrap();
         assert_eq!(b1, doc(0));
@@ -1547,7 +1576,7 @@ mod tests {
         assert!(matches!(validate_file(&p), Err(Error::Truncated)));
         fs::write(&p, &data[..HEADER_LEN + 15]).unwrap();
         assert!(matches!(validate_file(&p), Err(Error::Truncated)));
-        fs::write(&p, b"nie mrmv, ale dluzszy niz naglowek i znacznik").unwrap();
+        fs::write(&p, b"not mrmv, but longer than the header and the tag").unwrap();
         assert!(matches!(validate_file(&p), Err(Error::BadMagic)));
         let mut bad = data.clone();
         bad[4] = 9;
@@ -1556,7 +1585,7 @@ mod tests {
             validate_file(&p),
             Err(Error::UnsupportedVersion(9))
         ));
-        assert!(validate_file(&p.with_extension("brak")).is_err());
+        assert!(validate_file(&p.with_extension("missing")).is_err());
     }
 
     #[test]
@@ -1564,24 +1593,24 @@ mod tests {
         let p = tmp("verify");
         let v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(20)).unwrap();
         assert_eq!(v.verify_file(&p).unwrap(), Verified::SameKey);
-        // Zapis zmienia nonce, ale nie sól: plik nadal tym samym kluczem.
+        // A save changes the nonce but not the salt: the file still uses the same key.
         v.save(&doc(21)).unwrap();
         assert_eq!(v.verify_file(&p).unwrap(), Verified::SameKey);
         let data = fs::read(&p).unwrap();
-        // Obcięty w środku szyfrogramu.
+        // Truncated in the middle of the ciphertext.
         let cut = p.with_extension("obciety");
         fs::write(&cut, &data[..HEADER_LEN + (data.len() - HEADER_LEN) / 2]).unwrap();
         assert!(matches!(v.verify_file(&cut), Err(Error::Decrypt)));
-        // Zmieniony bajt szyfrogramu.
+        // A changed byte of the ciphertext.
         let mut bad = data.clone();
         *bad.last_mut().unwrap() ^= 1;
         fs::write(&cut, &bad).unwrap();
         assert!(matches!(v.verify_file(&cut), Err(Error::Decrypt)));
-        // Inne hasło (inna sól): nie da się sprawdzić, ale bez błędu.
+        // A different password (a different salt): cannot be checked, but without an error.
         let other = p.with_extension("inne");
         Vault::create(&other, "y", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         assert_eq!(v.verify_file(&other).unwrap(), Verified::OtherKey);
-        // Uszkodzona struktura to nadal błąd.
+        // A damaged structure is still an error.
         fs::write(&cut, &data[..30]).unwrap();
         assert!(matches!(v.verify_file(&cut), Err(Error::Truncated)));
     }
@@ -1597,7 +1626,7 @@ mod tests {
             Vault::open::<Doc>(&p, "x"),
             Err(Error::BadKdfParams)
         ));
-        // 2 GiB pamięci to więcej niż limit.
+        // 2 GiB of memory is more than the limit.
         let mut data = fs::read(&p).unwrap();
         data[5..9].copy_from_slice(&(2u32 * 1024 * 1024).to_le_bytes());
         fs::write(&p, &data).unwrap();
@@ -1615,7 +1644,7 @@ mod tests {
         let p = tmp("kdf-low");
         let v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(0)).unwrap();
         let orig = fs::read(&p).unwrap();
-        // t_cost = 0, p_cost = 0 i m_cost < 8 * p_cost.
+        // t_cost = 0, p_cost = 0 and m_cost < 8 * p_cost.
         for (range, val) in [(9..13, 0u32), (13..17, 0), (5..9, 7)] {
             let mut bad = orig.clone();
             bad[range].copy_from_slice(&val.to_le_bytes());
@@ -1642,7 +1671,7 @@ mod tests {
         let v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         #[cfg(unix)]
         {
-            // Dawna stała nazwa pliku tymczasowego nie może przekierować zapisu.
+            // The former fixed name of the temporary file must not redirect the save.
             let victim = p.dir.join("ofiara.txt");
             fs::write(&victim, b"nietkniete").unwrap();
             std::os::unix::fs::symlink(&victim, p.dir.join("hosts.mrm.tmp")).unwrap();
@@ -1674,10 +1703,11 @@ mod tests {
     #[test]
     fn protected_file_uses_version_2_and_round_trips() {
         let p = tmp("v2");
-        let mut v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         assert!(!v.protected());
         assert_eq!(fs::read(&p).unwrap()[4], FORMAT_VERSION);
-        // Plik chroniony: wersja 2, puste flagi i rozszerzenie, treść czytelna tym samym hasłem.
+        // Protected file: version 2, empty flags and extension, the content readable with the same
+        // password.
         v.set_protected(true);
         v.save(&doc(2)).unwrap();
         let data = fs::read(&p).unwrap();
@@ -1686,21 +1716,22 @@ mod tests {
         validate_file(&p).unwrap();
         assert_eq!(v.verify_file(&p).unwrap(), Verified::SameKey);
         assert_eq!(v.read_file::<Doc>(&p).unwrap(), Some(doc(2)));
-        let (reopened, back) = Vault::open::<Doc>(&p, "haslo").unwrap();
+        let (reopened, back) = Vault::open::<Doc>(&p, "main-pass").unwrap();
         assert_eq!(back, doc(2));
         assert!(reopened.protected());
-        // Kopia zapasowa sprzed ochrony (wersja 1) nadal się czyta, nowa jest w wersji 2.
+        // A backup from before the protection (version 1) still reads, the new one is in version 2.
         assert_eq!(
-            open_backup::<Doc>(&backup_file(&p, 1), "haslo").unwrap(),
+            open_backup::<Doc>(&backup_file(&p, 1), "main-pass").unwrap(),
             doc(1)
         );
         v.save(&doc(3)).unwrap();
         assert_eq!(fs::read(backup_file(&p, 1)).unwrap()[4], FORMAT_PROTECTED);
         assert_eq!(
-            open_backup::<Doc>(&backup_file(&p, 1), "haslo").unwrap(),
+            open_backup::<Doc>(&backup_file(&p, 1), "main-pass").unwrap(),
             doc(2)
         );
-        // Zmiana hasła zachowuje ochronę, zdjęcie ochrony wraca do wersji 1.
+        // Changing the password keeps the protection, removing the protection goes back to version
+        // 1.
         v.change_password("nowe", &doc(3)).unwrap();
         assert_eq!(fs::read(&p).unwrap()[4], FORMAT_PROTECTED);
         assert_eq!(Vault::open::<Doc>(&p, "nowe").unwrap().1, doc(3));
@@ -1713,16 +1744,16 @@ mod tests {
     #[test]
     fn version_2_tail_is_authenticated_and_unknown_features_are_refused() {
         let p = tmp("v2-tail");
-        let mut v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         v.set_protected(true);
         v.save(&doc(2)).unwrap();
         let good = fs::read(&p).unwrap();
-        // Nieznana flaga i niepuste rozszerzenie: plik wymaga nowszego programu.
+        // An unknown flag and a non-empty extension: the file requires a newer program.
         let mut flagged = good.clone();
         flagged[HEADER_LEN] = 2;
         fs::write(&p, &flagged).unwrap();
         assert!(matches!(
-            Vault::open::<Doc>(&p, "haslo"),
+            Vault::open::<Doc>(&p, "main-pass"),
             Err(Error::UnsupportedFeatures)
         ));
         assert!(matches!(validate_file(&p), Err(Error::UnsupportedFeatures)));
@@ -1730,63 +1761,63 @@ mod tests {
         extended[HEADER_LEN + 1] = 4;
         fs::write(&p, &extended).unwrap();
         assert!(matches!(
-            Vault::open::<Doc>(&p, "haslo"),
+            Vault::open::<Doc>(&p, "main-pass"),
             Err(Error::UnsupportedFeatures)
         ));
-        // Zmiana samego numeru wersji (2 na 1 albo 1 na 2) psuje uwierzytelnienie: nie da się
-        // "zdjąć ochrony" z pliku bez hasła ani jej podrobić.
+        // Changing the version number alone (2 to 1 or 1 to 2) breaks the authentication: the
+        // protection cannot be "removed" from a file without the password, nor forged.
         let mut downgraded = good.clone();
         downgraded[4] = FORMAT_VERSION;
         fs::write(&p, &downgraded).unwrap();
         assert!(matches!(
-            Vault::open::<Doc>(&p, "haslo"),
+            Vault::open::<Doc>(&p, "main-pass"),
             Err(Error::Decrypt)
         ));
-        // Obcięcie w obrębie końcówki nagłówka.
+        // Truncation within the tail of the header.
         fs::write(&p, &good[..HEADER_LEN + V2_TAIL + 15]).unwrap();
         assert!(matches!(
-            Vault::open::<Doc>(&p, "haslo"),
+            Vault::open::<Doc>(&p, "main-pass"),
             Err(Error::Truncated)
         ));
-        // Wersja nieznana obu formatom.
+        // A version unknown to both formats.
         let mut future = good.clone();
         future[4] = 3;
         fs::write(&p, &future).unwrap();
         assert!(matches!(
-            Vault::open::<Doc>(&p, "haslo"),
+            Vault::open::<Doc>(&p, "main-pass"),
             Err(Error::UnsupportedVersion(3))
         ));
-        // Pakiet eksportu zostaje w wersji 1.
-        let sealed = seal_export("haslo-eksportu", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        // An export package stays in version 1.
+        let sealed = seal_export("export-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         assert_eq!(sealed[4], FORMAT_VERSION);
     }
 
     #[test]
     fn read_file_decrypts_same_key_and_declines_other_key() {
         let p = tmp("read-file");
-        let v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
-        // Kopia pliku z późniejszą zawartością (ten sam klucz, jak plik z folderu synchronizacji).
+        let v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        // Copy of the file with later content (the same key, like the file from the sync folder).
         let other = p.dir.join("zdalny.mrm");
         v.save(&doc(3)).unwrap();
         fs::copy(&*p, &other).unwrap();
         v.save(&doc(1)).unwrap();
         assert_eq!(v.read_file::<Doc>(&other).unwrap(), Some(doc(3)));
-        // Uszkodzony bajt treści: błąd, nie pusty wynik.
+        // A damaged byte of the content: an error, not an empty result.
         let mut bytes = fs::read(&other).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         let broken = p.dir.join("uszkodzony.mrm");
         fs::write(&broken, &bytes).unwrap();
         assert!(matches!(v.read_file::<Doc>(&broken), Err(Error::Decrypt)));
-        // Plik z innym hasłem (inna sól): nie da się odczytać bez hasła.
+        // A file with a different password (a different salt): cannot be read without the password.
         let foreign = p.dir.join("obcy.mrm");
         Vault::create(&foreign, "inne", KdfParams::FAST_FOR_TESTS, &doc(2)).unwrap();
         assert_eq!(v.read_file::<Doc>(&foreign).unwrap(), None);
-        // To nie plik z hostami.
+        // This is not a hosts file.
         let junk = p.dir.join("smieci.mrm");
         fs::write(&junk, b"cokolwiek").unwrap();
         assert!(matches!(v.read_file::<Doc>(&junk), Err(Error::BadMagic)));
         assert!(matches!(
-            v.read_file::<Doc>(&p.dir.join("brak.mrm")),
+            v.read_file::<Doc>(&p.dir.join("missing.mrm")),
             Err(Error::Io(_))
         ));
     }
@@ -1794,15 +1825,15 @@ mod tests {
     #[test]
     fn export_round_trip_and_separation_from_vault_files() {
         let doc = doc(2);
-        let sealed = seal_export("haslo-eksportu", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let sealed = seal_export("export-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         assert_eq!(&sealed[..4], b"MRMX");
         assert!(!looks_like_vault(&sealed));
-        let back: Doc = open_export(&sealed, "haslo-eksportu").unwrap();
+        let back: Doc = open_export(&sealed, "export-pass").unwrap();
         assert_eq!(back, doc);
-        // Każdy eksport ma własną sól i nonce.
-        let again = seal_export("haslo-eksportu", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        // Every export has its own salt and nonce.
+        let again = seal_export("export-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         assert_ne!(sealed, again);
-        // Złe hasło, uszkodzony bajt treści i nagłówka.
+        // A wrong password, a damaged byte of the content and of the header.
         assert!(matches!(
             open_export::<Doc>(&sealed, "inne"),
             Err(Error::Decrypt)
@@ -1810,40 +1841,40 @@ mod tests {
         let mut bad = sealed.clone();
         *bad.last_mut().unwrap() ^= 1;
         assert!(matches!(
-            open_export::<Doc>(&bad, "haslo-eksportu"),
+            open_export::<Doc>(&bad, "export-pass"),
             Err(Error::Decrypt)
         ));
         let mut bad = sealed.clone();
         bad[20] ^= 1;
         assert!(matches!(
-            open_export::<Doc>(&bad, "haslo-eksportu"),
+            open_export::<Doc>(&bad, "export-pass"),
             Err(Error::Decrypt)
         ));
         assert!(matches!(
-            open_export::<Doc>(&sealed[..30], "haslo-eksportu"),
+            open_export::<Doc>(&sealed[..30], "export-pass"),
             Err(Error::Truncated)
         ));
-        // Pakiet nie jest plikiem z hostami: nie otworzy się ani nie przejdzie walidacji.
+        // A package is not a hosts file: it will not open or pass validation.
         let path = tmp("eksport-jako-sejf");
         fs::write(&path, &sealed).unwrap();
         assert!(matches!(validate_file(&path), Err(Error::BadMagic)));
         assert!(matches!(
-            Vault::open::<Doc>(&path, "haslo-eksportu"),
+            Vault::open::<Doc>(&path, "export-pass"),
             Err(Error::BadMagic)
         ));
-        // A plik z hostami nie jest pakietem, nawet z tym samym hasłem.
+        // And a hosts file is not a package, even with the same password.
         let path = tmp("sejf-jako-eksport");
-        Vault::create(&path, "haslo-eksportu", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        Vault::create(&path, "export-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let data = fs::read(&*path).unwrap();
         assert!(looks_like_vault(&data));
         assert!(matches!(
-            open_export::<Doc>(&data, "haslo-eksportu"),
+            open_export::<Doc>(&data, "export-pass"),
             Err(Error::NotExport)
         ));
     }
 
-    /// Udawany klucz sprzętowy: sekret zależy od klucza urządzenia, poświadczenia i soli,
-    /// tak jak odpowiedź hmac-secret prawdziwego klucza.
+    /// Pretend security key: the secret depends on the device key, the credential and the salt,
+    /// just like the hmac-secret answer of a real key.
     fn device_secret(
         device: u8,
         credential: &[u8],
@@ -1857,7 +1888,7 @@ mod tests {
         h.finalize().into()
     }
 
-    /// Otwiera plik hasłem i kluczem o podanym urządzeniu i poświadczeniu.
+    /// Opens the file with the password and the key with the given device and credential.
     fn open_with_key(
         p: &Tmp,
         password: &str,
@@ -1865,7 +1896,7 @@ mod tests {
         credential: &[u8],
     ) -> Result<(Vault, Doc)> {
         match Vault::open_step::<Doc>(p, password)? {
-            Opened::Ready(..) => panic!("plik nie wymaga klucza"),
+            Opened::Ready(..) => panic!("the file does not require a key"),
             Opened::NeedsKey(ch) => {
                 let secret = device_secret(device, credential, &ch.salt());
                 ch.finish(credential, &secret)
@@ -1875,8 +1906,8 @@ mod tests {
 
     #[test]
     fn hardware_key_is_required_together_with_password() {
-        let p = tmp("klucz");
-        let mut v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let p = tmp("key");
+        let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         assert!(v.keys().is_empty());
         assert_eq!(v.key_salt(), None);
         let salt = Vault::new_key_salt().unwrap();
@@ -1896,52 +1927,56 @@ mod tests {
                 name: "Niebieski".into()
             }]
         );
-        // Plik ma wersję 2 z flagą kluczy, a sekret ani klucz danych nie leżą w nim jawnie.
+        // The file has version 2 with the keys flag, and neither the secret nor the data key lies
+        // in it in the clear.
         let data = fs::read(&p).unwrap();
         assert_eq!(data[4], FORMAT_PROTECTED);
         assert_eq!(data[HEADER_LEN], FLAG_KEYS);
         let secret = device_secret(1, b"cred-a", &salt);
         assert!(!data.windows(32).any(|w| w == secret));
-        // Samo hasło nie wystarcza, ani przez `open`, ani przez kopię zapasową.
+        // The password alone is not enough, neither through `open` nor through a backup.
         assert!(matches!(
-            Vault::open::<Doc>(&p, "haslo"),
+            Vault::open::<Doc>(&p, "main-pass"),
             Err(Error::NeedsKey)
         ));
         assert!(matches!(
-            open_backup::<Doc>(&p, "haslo"),
+            open_backup::<Doc>(&p, "main-pass"),
             Err(Error::NeedsKey)
         ));
         validate_file(&p).unwrap();
-        // Hasło i klucz otwierają plik, a zapis zachowuje listę kluczy.
-        let (reopened, back) = open_with_key(&p, "haslo", 1, b"cred-a").unwrap();
+        // The password and the key open the file, and a save keeps the list of keys.
+        let (reopened, back) = open_with_key(&p, "main-pass", 1, b"cred-a").unwrap();
         assert_eq!(back, doc(2));
         assert_eq!(reopened.keys(), v.keys());
         assert!(reopened.protected());
         reopened.save(&doc(3)).unwrap();
-        assert_eq!(open_with_key(&p, "haslo", 1, b"cred-a").unwrap().1, doc(3));
-        // Inne urządzenie z tym samym poświadczeniem, nieznane poświadczenie i zły sekret.
+        assert_eq!(
+            open_with_key(&p, "main-pass", 1, b"cred-a").unwrap().1,
+            doc(3)
+        );
+        // A different device with the same credential, an unknown credential and a wrong secret.
         assert!(matches!(
-            open_with_key(&p, "haslo", 2, b"cred-a"),
+            open_with_key(&p, "main-pass", 2, b"cred-a"),
             Err(Error::KeyRejected)
         ));
         assert!(matches!(
-            open_with_key(&p, "haslo", 1, b"cred-x"),
+            open_with_key(&p, "main-pass", 1, b"cred-x"),
             Err(Error::KeyRejected)
         ));
-        // Dobry klucz i złe hasło: klucz pasuje, ale treść się nie odszyfruje.
+        // A good key and a wrong password: the key matches, but the content does not decrypt.
         assert!(matches!(
-            open_with_key(&p, "zle-haslo", 1, b"cred-a"),
+            open_with_key(&p, "wrong-pass", 1, b"cred-a"),
             Err(Error::Decrypt)
         ));
-        // Sprawdzenie klucza i hasła na otwartym pliku.
+        // Checking the key and the password on an open file.
         assert!(reopened.key_matches(b"cred-a", &secret));
         assert!(!reopened.key_matches(b"cred-a", &device_secret(2, b"cred-a", &salt)));
         assert!(!reopened.key_matches(b"cred-x", &secret));
-        assert!(reopened.check_password("haslo").unwrap());
+        assert!(reopened.check_password("main-pass").unwrap());
         assert!(!reopened.check_password("inne").unwrap());
-        // Wyzwanie można wykorzystać ponownie po nieudanej próbie.
-        let Opened::NeedsKey(ch) = Vault::open_step::<Doc>(&p, "haslo").unwrap() else {
-            panic!("plik wymaga klucza");
+        // The challenge can be used again after a failed attempt.
+        let Opened::NeedsKey(ch) = Vault::open_step::<Doc>(&p, "main-pass").unwrap() else {
+            panic!("the file requires a key");
         };
         assert_eq!(ch.keys().len(), 1);
         assert!(matches!(
@@ -1955,7 +1990,7 @@ mod tests {
     #[test]
     fn second_key_password_change_and_key_removal() {
         let p = tmp("klucze");
-        let mut v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         let salt = Vault::new_key_salt().unwrap();
         v.add_key(
             &doc(1),
@@ -1965,7 +2000,7 @@ mod tests {
             &device_secret(1, b"cred-a", &salt),
         )
         .unwrap();
-        // Drugi klucz: sekret dla tej samej soli, bez udziału pierwszego klucza.
+        // Second key: a secret for the same salt, without the first key taking part.
         let other = Vault::new_key_salt().unwrap();
         assert!(matches!(
             v.add_key(
@@ -1986,9 +2021,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v.keys().len(), 2);
-        assert_eq!(open_with_key(&p, "haslo", 1, b"cred-a").unwrap().1, doc(1));
-        assert_eq!(open_with_key(&p, "haslo", 2, b"cred-b").unwrap().1, doc(1));
-        // Powtórna rejestracja, zła nazwa i puste poświadczenie są odrzucane bez zapisu.
+        assert_eq!(
+            open_with_key(&p, "main-pass", 1, b"cred-a").unwrap().1,
+            doc(1)
+        );
+        assert_eq!(
+            open_with_key(&p, "main-pass", 2, b"cred-b").unwrap().1,
+            doc(1)
+        );
+        // A repeated registration, a bad name and an empty credential are rejected without a save.
         let before = fs::read(&p).unwrap();
         for (name, cred) in [("A2", &b"cred-a"[..]), ("", b"cred-c"), ("C", b"")] {
             assert!(matches!(
@@ -1998,18 +2039,18 @@ mod tests {
         }
         assert_eq!(fs::read(&p).unwrap(), before);
 
-        // Zmiana hasła nie wymaga żadnego klucza; stare hasło przestaje działać z każdym kluczem.
+        // Changing the password needs no key; the old password stops working with every key.
         v.change_password("nowe", &doc(2)).unwrap();
         assert_eq!(open_with_key(&p, "nowe", 1, b"cred-a").unwrap().1, doc(2));
         assert_eq!(open_with_key(&p, "nowe", 2, b"cred-b").unwrap().1, doc(2));
         assert!(matches!(
-            open_with_key(&p, "haslo", 1, b"cred-a"),
+            open_with_key(&p, "main-pass", 1, b"cred-a"),
             Err(Error::Decrypt)
         ));
         v.save(&doc(3)).unwrap();
         assert_eq!(open_with_key(&p, "nowe", 2, b"cred-b").unwrap().1, doc(3));
 
-        // Usunięcie klucza A: nowa sól i sekret klucza B dla niej.
+        // Removing key A: a new salt and the secret of key B for it.
         let new_salt = Vault::new_key_salt().unwrap();
         assert!(matches!(
             v.remove_key(
@@ -2043,18 +2084,18 @@ mod tests {
             open_with_key(&p, "nowe", 1, b"cred-a"),
             Err(Error::KeyRejected)
         ));
-        // Klucz danych się zmienił: usunięty klucz odpakowuje stary klucz danych ze starej kopii,
-        // ale nowej wersji pliku nim nie odszyfruje (nowy klucz treści).
-        let old_copy = tmp("klucze-stara-kopia");
+        // The data key changed: the removed key unwraps the old data key from the old backup, but
+        // it will not decrypt the new version of the file (a new content key).
+        let old_copy = tmp("keys-old-backup");
         fs::write(&old_copy, &old_file).unwrap();
         let (old_vault, _) = open_with_key(&old_copy, "nowe", 1, b"cred-a").unwrap();
         assert_eq!(old_vault.verify_file(&p).unwrap(), Verified::OtherKey);
         assert_eq!(old_vault.read_file::<Doc>(&p).unwrap(), None);
-        // Zapis po usunięciu działa dalej.
+        // Saving after the removal still works.
         v.save(&doc(5)).unwrap();
         assert_eq!(open_with_key(&p, "nowe", 2, b"cred-b").unwrap().1, doc(5));
 
-        // Usunięcie ostatniego klucza: wraca samo hasło i wersja 1.
+        // Removing the last key: the password alone and version 1 come back.
         v.remove_key(&doc(6), b"cred-b", &Vault::new_key_salt().unwrap(), &[])
             .unwrap();
         assert!(v.keys().is_empty());
@@ -2068,10 +2109,11 @@ mod tests {
 
     #[test]
     fn key_limit_sibling_files_and_sync_checks() {
-        let p = tmp("klucze-pliki");
-        let mut v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let p = tmp("keys-files");
+        let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         v.save(&doc(2)).unwrap();
-        // Kopia sprzed kluczy pod własną nazwą: kolejne zapisy przesuwają numery kopii.
+        // The backup from before the keys under its own name: the next saves shift the backup
+        // numbers.
         let plain_backup = p.dir.join("sprzed-kluczy.mrm");
         fs::copy(backup_file(&p, 1), &plain_backup).unwrap();
         let salt = Vault::new_key_salt().unwrap();
@@ -2089,30 +2131,31 @@ mod tests {
         assert!(matches!(
             v.add_key(
                 &doc(3),
-                "za dużo",
+                "too many",
                 b"zz",
                 &salt,
                 &device_secret(9, b"zz", &salt)
             ),
             Err(Error::KeyRequest(_))
         ));
-        // Kopia sprzed kluczy czyta się samym hasłem, kopia z tą samą listą kluczy bez dotykania
-        // klucza, a po zmianie listy kluczy starsza kopia wymaga klucza.
+        // A backup from before the keys reads with the password alone, a backup with the same list
+        // of keys without touching the key, and after the list of keys changes an older backup
+        // requires the key.
         assert_eq!(
-            v.open_sibling::<Doc>(&plain_backup, "haslo").unwrap(),
+            v.open_sibling::<Doc>(&plain_backup, "main-pass").unwrap(),
             doc(1)
         );
         v.save(&doc(4)).unwrap();
         let keyed_backup = backup_file(&p, 1);
         assert_eq!(
-            v.open_sibling::<Doc>(&keyed_backup, "haslo").unwrap(),
+            v.open_sibling::<Doc>(&keyed_backup, "main-pass").unwrap(),
             doc(3)
         );
         assert!(matches!(
             v.open_sibling::<Doc>(&keyed_backup, "inne"),
             Err(Error::Decrypt)
         ));
-        // Ten sam plik w folderze synchronizacji: ta sama lista kluczy daje pełną kontrolę.
+        // The same file in the sync folder: the same list of keys gives a full check.
         let remote = p.dir.join("zdalny.mrm");
         fs::copy(&*p, &remote).unwrap();
         assert_eq!(v.verify_file(&remote).unwrap(), Verified::SameKey);
@@ -2122,7 +2165,8 @@ mod tests {
         let bad = p.dir.join("zepsuty.mrm");
         fs::write(&bad, &broken).unwrap();
         assert!(matches!(v.verify_file(&bad), Err(Error::Decrypt)));
-        // Po usunięciu klucza zdalna kopia ma inną listę kluczy: nie da się jej sprawdzić bez klucza.
+        // After a key is removed the remote copy has a different list of keys: it cannot be checked
+        // without the key.
         let new_salt = Vault::new_key_salt().unwrap();
         let remaining: Vec<_> = (1..MAX_KEYS as u8)
             .map(|i| {
@@ -2137,7 +2181,7 @@ mod tests {
         assert_eq!(v.verify_file(&remote).unwrap(), Verified::OtherKey);
         assert_eq!(v.read_file::<Doc>(&remote).unwrap(), None);
         assert!(matches!(
-            v.open_sibling::<Doc>(&keyed_backup, "haslo"),
+            v.open_sibling::<Doc>(&keyed_backup, "main-pass"),
             Err(Error::NeedsKey)
         ));
     }
@@ -2145,11 +2189,11 @@ mod tests {
     #[test]
     fn key_section_in_header_is_validated_and_authenticated() {
         let p = tmp("klucze-naglowek");
-        let mut v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         let salt = Vault::new_key_salt().unwrap();
         v.add_key(
             &doc(1),
-            "Klucz",
+            "Key",
             b"cred-a",
             &salt,
             &device_secret(1, b"cred-a", &salt),
@@ -2162,16 +2206,16 @@ mod tests {
             good[HEADER_LEN + 2],
         ]));
         let write = |bytes: &[u8]| fs::write(&p, bytes).unwrap();
-        let open = || Vault::open_step::<Doc>(&p, "haslo").map(|_| ());
-        // Zmiana nazwy klucza w nagłówku psuje uwierzytelnienie treści.
+        let open = || Vault::open_step::<Doc>(&p, "main-pass").map(|_| ());
+        // Changing the name of a key in the header breaks the authentication of the content.
         let mut renamed = good.clone();
         renamed[ext_at + ext_len - 1] ^= 1;
         write(&renamed);
         assert!(matches!(
-            open_with_key(&p, "haslo", 1, b"cred-a"),
+            open_with_key(&p, "main-pass", 1, b"cred-a"),
             Err(Error::Decrypt)
         ));
-        // Liczba kluczy zero albo ponad limit, obcięte rozszerzenie, nadmiarowy bajt.
+        // A key count of zero or above the limit, a truncated extension, an extra byte.
         let mut zero = good.clone();
         zero[ext_at + KEY_SECRET_LEN] = 0;
         write(&zero);
@@ -2189,13 +2233,13 @@ mod tests {
         long[HEADER_LEN + 1..HEADER_LEN + 3].copy_from_slice(&((ext_len + 1) as u16).to_le_bytes());
         write(&long);
         assert!(matches!(open(), Err(Error::BadKeys)));
-        // Rozszerzenie dłuższe niż plik.
+        // An extension longer than the file.
         let mut huge = good.clone();
         huge[HEADER_LEN + 1..HEADER_LEN + 3].copy_from_slice(&u16::MAX.to_le_bytes());
         write(&huge);
         assert!(matches!(open(), Err(Error::Truncated)));
         assert!(matches!(validate_file(&p), Err(Error::Truncated)));
-        // Rozszerzenie bez flagi kluczy i nieznana flaga obok flagi kluczy.
+        // An extension without the keys flag and an unknown flag next to the keys flag.
         let mut unflagged = good.clone();
         unflagged[HEADER_LEN] = 0;
         write(&unflagged);
@@ -2204,16 +2248,19 @@ mod tests {
         future[HEADER_LEN] = FLAG_KEYS | 2;
         write(&future);
         assert!(matches!(open(), Err(Error::UnsupportedFeatures)));
-        // Pakiet eksportu z listą kluczy jest odrzucany.
+        // An export package with a list of keys is rejected.
         let mut as_export = good.clone();
         as_export[..4].copy_from_slice(EXPORT_MAGIC);
         assert!(matches!(
-            open_export::<Doc>(&as_export, "haslo"),
+            open_export::<Doc>(&as_export, "main-pass"),
             Err(Error::UnsupportedFeatures)
         ));
-        // Poprawny plik nadal się otwiera.
+        // A correct file still opens.
         write(&good);
-        assert_eq!(open_with_key(&p, "haslo", 1, b"cred-a").unwrap().1, doc(1));
+        assert_eq!(
+            open_with_key(&p, "main-pass", 1, b"cred-a").unwrap().1,
+            doc(1)
+        );
     }
 
     #[test]
@@ -2223,17 +2270,18 @@ mod tests {
         v.set_backup_count(3);
         v.save(&doc(1)).unwrap();
         v.save(&doc(2)).unwrap();
-        // Rotacja przed `rename`, który się nie udał (plik zajęty): `.bak1` to kopia bieżącego
-        // pliku. Kolejne próby nie rotują ponownie, więc najstarsza kopia zostaje.
+        // A rotation before a `rename` that failed (the file is busy): `.bak1` is a copy of the
+        // current file. The next attempts do not rotate again, so the oldest backup stays.
         for _ in 0..3 {
             v.rotate_backups().unwrap();
         }
         let read = |n| open_backup::<Doc>(&backup_file(&p, n), "x").unwrap();
         assert_eq!((read(1), read(2), read(3)), (doc(2), doc(1), doc(0)));
-        // Udany zapis po takiej próbie nie dubluje kopii bieżącej wersji.
+        // A successful save after such an attempt does not duplicate the backup of the current
+        // version.
         v.save(&doc(3)).unwrap();
         assert_eq!((read(1), read(2), read(3)), (doc(2), doc(1), doc(0)));
-        // Zwykłe zapisy rotują dalej.
+        // Ordinary saves keep rotating.
         v.save(&doc(4)).unwrap();
         assert_eq!((read(1), read(2), read(3)), (doc(3), doc(2), doc(1)));
     }
@@ -2246,12 +2294,13 @@ mod tests {
         let mut v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(0)).unwrap();
         v.set_backup_count(3);
         v.save(&doc(1)).unwrap();
-        // `.bak1` tej samej długości co plik, ale bez prawa odczytu (jak plik zajęty w Windows).
+        // `.bak1` of the same length as the file, but without read permission (like a busy file on
+        // Windows).
         let bak1 = backup_file(&p, 1);
         fs::copy(&*p, &bak1).unwrap();
         fs::set_permissions(&bak1, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::read(&bak1).is_ok() {
-            // Administrator czyta mimo uprawnień: tego przypadku nie da się tu odtworzyć.
+            // The administrator reads despite the permissions: this case cannot be reproduced here.
             return;
         }
         assert!(!v.newest_backup_is_current());
@@ -2260,7 +2309,7 @@ mod tests {
             open_backup::<Doc>(&backup_file(&p, 1), "x").unwrap(),
             doc(1)
         );
-        // Nieczytelna kopia przesunęła się dalej przez `rename`.
+        // The unreadable backup moved on through `rename`.
         let mode = fs::metadata(backup_file(&p, 2))
             .unwrap()
             .permissions()
@@ -2271,9 +2320,9 @@ mod tests {
 
     #[test]
     fn same_salt_file_without_keys_is_verified_with_password_key() {
-        let p = tmp("bez-kluczy-ta-sama-sol");
-        let mut v = Vault::create(&p, "haslo", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
-        let before = p.dir.join("sprzed-klucza.mrm");
+        let p = tmp("no-keys-same-salt");
+        let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let before = p.dir.join("before-key.mrm");
         fs::copy(&*p, &before).unwrap();
         let info = header_info(&fs::read(&before).unwrap()).unwrap();
         assert_eq!(
@@ -2293,10 +2342,11 @@ mod tests {
         )
         .unwrap();
         assert!(header_info(&fs::read(&p).unwrap()).unwrap().hardware_key);
-        // Wersja sprzed dodania klucza ma tę samą sól: sprawdza ją klucz z hasła.
+        // The version from before the key was added has the same salt: the key from the password
+        // checks it.
         assert_eq!(v.verify_file(&before).unwrap(), Verified::SameKey);
         assert_eq!(v.read_file::<Doc>(&before).unwrap(), Some(doc(1)));
-        // Uszkodzenie w szyfrogramie takiej wersji jest wykrywane, a nie przepuszczane.
+        // Damage in the ciphertext of such a version is detected, not let through.
         let mut broken = fs::read(&before).unwrap();
         let mid = broken.len() - 20;
         broken[mid] ^= 1;
@@ -2330,11 +2380,11 @@ mod tests {
         let v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         v.save(&doc(2)).unwrap();
         drop(v);
-        // Uszkodzony plik główny odchodzi pod własną nazwę, kopia nr 1 zajmuje jego miejsce.
+        // The damaged main file goes away under its own name, backup number 1 takes its place.
         fs::write(&*p, b"MRMV zepsuty").unwrap();
         let aside = promote_backup(&p, 1)
             .unwrap()
-            .expect("uszkodzony plik zachowany");
+            .expect("the damaged file is kept");
         assert_eq!(fs::read(&aside).unwrap(), b"MRMV zepsuty");
         assert!(
             aside
@@ -2344,23 +2394,23 @@ mod tests {
                 .starts_with("hosts.mrm.uszkodzony-")
         );
         assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(1));
-        assert!(backup_file(&p, 1).exists(), "kopia zostaje na miejscu");
-        // Brak pliku głównego: kopia wraca bez odkładania czegokolwiek.
+        assert!(backup_file(&p, 1).exists(), "the backup stays in place");
+        // No main file: the backup comes back without setting anything aside.
         fs::remove_file(&*p).unwrap();
         assert_eq!(promote_backup(&p, 1).unwrap(), None);
         assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(1));
-        // Kopia bez struktury pliku z hostami nie jest przywracana, plik główny zostaje.
+        // A backup without the structure of a hosts file is not restored, the main file stays.
         fs::write(backup_file(&p, 2), b"cos innego").unwrap();
         let before = fs::read(&*p).unwrap();
         assert!(matches!(promote_backup(&p, 2), Err(Error::BadMagic)));
         assert_eq!(fs::read(&*p).unwrap(), before);
-        assert!(promote_backup(&p, 4).is_err(), "nie ma takiej kopii");
+        assert!(promote_backup(&p, 4).is_err(), "no such backup");
         assert_eq!(leftovers(&p), 0);
     }
 
     #[test]
     fn adopt_bytes_places_a_valid_file_only_where_none_exists() {
-        // Plik z innego komputera: te same bajty, to samo hasło.
+        // A file from another computer: the same bytes, the same password.
         let src = tmp("przyjecie-zrodlo");
         drop(Vault::create(&src, "x", KdfParams::FAST_FOR_TESTS, &doc(3)).unwrap());
         let data = fs::read(&*src).unwrap();
@@ -2374,13 +2424,13 @@ mod tests {
             let mode = fs::metadata(&*p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        // Istniejącego pliku nie zastępuje, nawet poprawną treścią.
+        // It does not replace an existing file, even with correct content.
         let other = tmp("przyjecie-inne");
         drop(Vault::create(&other, "y", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap());
         let e = adopt_bytes(&p, &fs::read(&*other).unwrap()).unwrap_err();
         assert!(matches!(e, Error::Io(ref io) if io.kind() == io::ErrorKind::AlreadyExists));
         assert_eq!(fs::read(&*p).unwrap(), data);
-        // Treść bez struktury pliku z hostami albo obcięta nie trafia na dysk.
+        // Content without the structure of a hosts file, or truncated, does not reach the disk.
         let q = tmp("przyjecie-zle");
         assert!(matches!(
             adopt_bytes(&q, b"cos innego"),
@@ -2393,7 +2443,8 @@ mod tests {
         assert!(adopt_bytes(&q, &[]).is_err());
         assert!(!q.exists());
         assert_eq!(leftovers(&p) + leftovers(&q), 0);
-        // Wycofanie przyjętego pliku niczego nie usuwa: plik dostaje inną nazwę, a miejsce się zwalnia.
+        // Withdrawing an accepted file removes nothing: the file gets a different name and the
+        // place becomes free.
         let aside = set_aside(&p).unwrap();
         assert!(!p.exists());
         assert_eq!(fs::read(&aside).unwrap(), data);
@@ -2408,9 +2459,9 @@ mod tests {
         let second = set_aside(&p).unwrap();
         assert_ne!(
             second, aside,
-            "druga odłożona wersja nie zastępuje pierwszej"
+            "the second version set aside does not replace the first"
         );
-        assert!(set_aside(&p).is_err(), "nie ma czego odkładać");
+        assert!(set_aside(&p).is_err(), "nothing to set aside");
     }
 
     #[test]
