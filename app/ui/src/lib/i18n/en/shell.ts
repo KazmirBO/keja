@@ -232,6 +232,7 @@ export const shell = {
   'shell.files.more': { one: 'and {n} more item', other: 'and {n} more items' },
   'shell.files.upload_here': 'Upload files here...',
   'shell.files.refresh': 'Refresh',
+  'shell.files.refresh_all': 'Refresh the list',
   'shell.files.copy_path': 'Copy path',
   'shell.files.copied': 'Path copied.',
   'shell.files.copy_control': 'The path contains invisible control characters, so it was not copied.',

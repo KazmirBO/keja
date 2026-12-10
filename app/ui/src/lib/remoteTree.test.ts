@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ancestors, childPath, decodeOsc7, displayName, parentPath, rows, sortEntries, type DirState, type RemoteEntry } from './remoteTree';
+import { ancestors, childPath, decodeOsc7, displayName, openDirs, parentPath, refreshOrder, rows, sameListing, sortEntries, type DirState, type RemoteEntry } from './remoteTree';
 
 const e = (name: string, kind: RemoteEntry['kind'] = 'file', size: number | null = null): RemoteEntry => ({ name, kind, size });
 
@@ -61,6 +61,41 @@ describe('rows', () => {
   it('pusty katalog ma wiersz informacyjny', () => {
     const d = new Map<string, DirState>([['/', { status: 'ok', entries: [e('.tylko-ukryty')], more: 0 }]]);
     expect(rows(d, new Set(['/']), false).map((x) => x.type)).toEqual(['entry', 'empty']);
+  });
+});
+
+describe('odświeżanie', () => {
+  it('openDirs podaje widoczne rozwinięte katalogi, rodzica przed dziećmi', () => {
+    const dirs = new Map<string, DirState>([
+      ['/', { status: 'ok', entries: [e('home', 'dir'), e('etc', 'dir'), e('.cache', 'dir')], more: 0 }],
+      ['/home', { status: 'ok', entries: [e('ala', 'dir')], more: 0 }],
+      ['/home/ala', { status: 'ok', entries: [], more: 0 }],
+      ['/home/ola', { status: 'ok', entries: [], more: 0 }],
+    ]);
+    // `/home/ola` zniknął z listy rodzica, `/.cache` jest ukryty, a `/etc` nie jest rozwinięty.
+    const expanded = new Set(['/', '/home', '/home/ala', '/home/ola', '/.cache']);
+    expect(openDirs(rows(dirs, expanded, false))).toEqual(['/', '/home', '/home/ala']);
+    expect(openDirs(rows(dirs, expanded, true))).toEqual(['/', '/.cache', '/home', '/home/ala']);
+    expect(openDirs(rows(dirs, new Set(), false))).toEqual([]);
+  });
+
+  it('sameListing porównuje nazwy, rodzaje i rozmiary bez względu na kolejność', () => {
+    const a = { entries: [e('a', 'file', 1), e('b', 'dir')], more: 0 };
+    expect(sameListing(a, { entries: [e('b', 'dir'), e('a', 'file', 1)], more: 0 })).toBe(true);
+    expect(sameListing(a, { entries: [e('a', 'file', 2), e('b', 'dir')], more: 0 })).toBe(false);
+    expect(sameListing(a, { entries: [e('a', 'file', 1), e('b', 'file')], more: 0 })).toBe(false);
+    expect(sameListing(a, { entries: [e('a', 'file', 1), e('c', 'dir')], more: 0 })).toBe(false);
+    expect(sameListing(a, { entries: [e('a', 'file', 1)], more: 0 })).toBe(false);
+    expect(sameListing(a, { entries: [e('a', 'file', 1), e('b', 'dir')], more: 3 })).toBe(false);
+    // Powtórzona nazwa nie może udawać innej pozycji.
+    expect(sameListing({ entries: [e('a'), e('a')], more: 0 }, { entries: [e('a'), e('b')], more: 0 })).toBe(false);
+  });
+
+  it('refreshOrder przy limicie zaczyna od drogi do bieżącego katalogu terminala', () => {
+    const open = ['/', '/etc', '/home', '/home/ala', '/var'];
+    expect(refreshOrder(open, '/home/ala')).toEqual(open);
+    expect(refreshOrder(open, '/home/ala', 4)).toEqual(['/', '/home', '/home/ala', '/etc']);
+    expect(refreshOrder(open, null, 2)).toEqual(['/', '/etc']);
   });
 });
 

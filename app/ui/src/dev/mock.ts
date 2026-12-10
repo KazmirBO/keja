@@ -452,6 +452,18 @@ const handlers: Record<string, Handler> = {
       sessions.delete(id!);
       return;
     }
+    // Proste polecenia zmieniające pliki atrapy w katalogu powłoki, żeby dało się obejrzeć
+    // odświeżanie panelu plików: touch, mkdir i rm z jedną nazwą.
+    const [cmd, name] = line.trim().split(/\s+/);
+    if (name && !name.includes('/')) {
+      const target = `/home/atrapa/projekty/${name}`;
+      if (cmd === 'touch') remoteFiles.set(target, 0);
+      if (cmd === 'mkdir') remoteDirs.add(target);
+      if (cmd === 'rm') {
+        remoteFiles.delete(target);
+        remoteDirs.delete(target);
+      }
+    }
     send(text('\r\n$ '));
   },
   // Wysyłanie plików przez SFTP: pliki "na serwerze" to mapa ścieżka -> rozmiar. Porcje są lekko

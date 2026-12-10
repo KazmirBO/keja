@@ -280,9 +280,16 @@
     term.parser.registerOscHandler(7, (data) => {
       const path = decodeOsc7(data);
       if (path) oscCwd = path;
+      // Powłoka wysyła OSC 7 przy każdym znaku zachęty: otwarty panel plików odświeża wtedy listę.
+      files?.promptSeen();
       return true;
     });
-    term.onData((s) => sessionId && void sshWrite(sessionId, encoder.encode(s)));
+    term.onData((s) => {
+      if (!sessionId) return;
+      void sshWrite(sessionId, encoder.encode(s));
+      // Enter zwykle kończy polecenie, które mogło zmienić pliki: panel odświeży listę po nim.
+      if (s.includes('\r') || s.includes('\n')) files?.commandSent();
+    });
     term.onBinary((s) => sessionId && void sshWrite(sessionId, Uint8Array.from(s, (c) => c.charCodeAt(0))));
 
     // Kopiowanie po zaznaczeniu: po puszczeniu przycisku myszy, gdy jest zaznaczenie.
@@ -331,7 +338,10 @@
         password,
         keyPassphrase,
         // Wywołanie zwrotne potwierdza backendowi przetworzone bajty (kontrola przepływu).
-        (bytes, done) => term?.write(bytes, done),
+        (bytes, done) => {
+          term?.write(bytes, done);
+          files?.outputSeen();
+        },
         (c) => {
           // Po `exit` zawsze przychodzi jeszcze `closed`; komunikat z kodem wyjścia zostaje.
           if (c.t !== 'exit' && status === 'closed') return;
