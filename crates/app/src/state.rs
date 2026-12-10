@@ -191,8 +191,11 @@ impl AppState {
         let _serial = self.config_save.lock().expect("config_save");
         let cfg = self.config.lock().expect("config").clone();
         cfg.save(&self.data_dir.join("config.json")).map_err(|e| {
-            self.log(format!("nie udało się zapisać konfiguracji: {e}"));
-            format!("Nie udało się zapisać konfiguracji: {e}")
+            self.log(format!("could not save the configuration: {e}"));
+            lang::tr!(
+                "Could not save the configuration: {e}",
+                "Nie udało się zapisać konfiguracji: {e}"
+            )
         })
     }
 
@@ -211,8 +214,15 @@ impl AppState {
         });
         match tokio::time::timeout(limit, task).await {
             Ok(Ok(v)) => Ok(v),
-            Ok(Err(e)) => Err(format!("Błąd operacji na folderze synchronizacji: {e}")),
-            Err(_) => Err("Folder synchronizacji nie odpowiada.".into()),
+            Ok(Err(e)) => Err(lang::tr!(
+                "Sync folder operation failed: {e}",
+                "Błąd operacji na folderze synchronizacji: {e}"
+            )),
+            Err(_) => Err(lang::pick(
+                "The sync folder does not respond.",
+                "Folder synchronizacji nie odpowiada.",
+            )
+            .into()),
         }
     }
 
@@ -238,9 +248,7 @@ impl AppState {
         match res {
             Ok(hash) => hash.map(|h| (folder, h)),
             Err(e) => {
-                self.log(format!(
-                    "synchronizacja: pominięto automatyczną wysyłkę: {e}"
-                ));
+                self.log(format!("sync: automatic upload skipped: {e}"));
                 None
             }
         }
@@ -266,14 +274,12 @@ impl AppState {
             Ok(Ok(hash)) => hash,
             Ok(Err(st)) => {
                 self.log(format!(
-                    "synchronizacja: pominięto automatyczną wysyłkę, stan po zapisie: {st:?}"
+                    "sync: automatic upload skipped, state after saving: {st:?}"
                 ));
                 return;
             }
             Err(e) => {
-                self.log(format!(
-                    "synchronizacja: automatyczna wysyłka nie powiodła się: {e}"
-                ));
+                self.log(format!("sync: automatic upload failed: {e}"));
                 return;
             }
         };
@@ -288,9 +294,9 @@ impl AppState {
         if same {
             // Błąd zapisu jest już w dzienniku; utracona baza daje najwyżej ostrożny konflikt.
             let _ = self.save_config();
-            self.log("synchronizacja: plik wysłany automatycznie");
+            self.log("sync: file uploaded automatically");
         } else {
-            self.log("synchronizacja: folder zmieniono w trakcie wysyłki, bazy nie zapisano");
+            self.log("sync: the folder was changed during the upload, the base was not saved");
         }
     }
 
@@ -300,7 +306,10 @@ impl AppState {
         f: impl FnOnce(&mut Document) -> Result<R, String>,
     ) -> Result<R, String> {
         let mut guard = self.inner.lock().await;
-        let u = guard.as_mut().ok_or("Plik z hostami jest zablokowany")?;
+        let u = guard.as_mut().ok_or(lang::pick(
+            "The hosts file is locked",
+            "Plik z hostami jest zablokowany",
+        ))?;
         let mut next = u.doc.clone();
         let out = f(&mut next)?;
         // Mutacja bez zmian nie zapisuje pliku: każdy zapis rotuje kopie `.bak` i wysyła plik
@@ -337,7 +346,10 @@ impl AppState {
         f: impl FnOnce(&Document) -> Result<R, String>,
     ) -> Result<R, String> {
         let guard = self.inner.lock().await;
-        let u = guard.as_ref().ok_or("Plik z hostami jest zablokowany")?;
+        let u = guard.as_ref().ok_or(lang::pick(
+            "The hosts file is locked",
+            "Plik z hostami jest zablokowany",
+        ))?;
         f(&u.doc)
     }
 }
@@ -571,7 +583,9 @@ mod tests {
         drop(doc_lock);
         let diag = state.diag.lock().unwrap().clone();
         assert_eq!(
-            diag.iter().filter(|l| l.contains("nie odpowiada")).count(),
+            diag.iter()
+                .filter(|l| l.contains("does not respond"))
+                .count(),
             2,
             "{diag:?}"
         );

@@ -49,14 +49,14 @@ pub async fn connect_rdp(
     let reloads = state.reloads.load(Ordering::SeqCst);
     let params = state
         .read(|doc| {
-            let host = doc.tree.host(host_id).ok_or("Nie ma takiego hosta")?;
+            let host = doc.tree.host(host_id).ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
             if host.protocol != Protocol::Rdp {
-                return Err("Ten host nie używa RDP.".to_string());
+                return Err(lang::pick("This host does not use RDP.", "Ten host nie używa RDP.").to_string());
             }
             let r = doc.tree.resolve(host_id).map_err(|e| e.to_string())?;
             let username = r.fields.username.clone().ok_or_else(|| {
-                format!(
-                    "Host {} nie ma ustawionego użytkownika. Ustaw go w edycji hosta.",
+                lang::tr!(
+                    "Host {} has no user set. Set it in the host editor.", "Host {} nie ma ustawionego użytkownika. Ustaw go w edycji hosta.",
                     host.name
                 )
             })?;
@@ -66,8 +66,8 @@ pub async fn connect_rdp(
                 .filter(|p| !p.is_empty())
                 .or_else(|| r.fields.password.clone())
                 .ok_or_else(|| {
-                    format!(
-                        "NEEDS_PASSWORD:Host {} nie ma zapisanego hasła, a RDP z NLA go wymaga.",
+                    lang::tr!(
+                        "NEEDS_PASSWORD:Host {} has no saved password, and RDP with NLA requires one.", "NEEDS_PASSWORD:Host {} nie ma zapisanego hasła, a RDP z NLA go wymaga.",
                         host.name
                     )
                 })?;
@@ -88,25 +88,26 @@ pub async fn connect_rdp(
         })
         .await?;
     let (host, port) = (params.host.clone(), params.port);
-    state.log(format!("RDP: łączenie z {host}:{port}"));
+    state.log(format!("RDP: connecting to {host}:{port}"));
 
     let worker = rdp::find_worker().ok_or_else(|| {
         let msg = if cfg!(debug_assertions) {
-            "Nie znaleziono procesu RDP (rdp-worker w tools/rdp/target/<profil>). Zbuduj go: cargo build --manifest-path tools/rdp/Cargo.toml, albo ustaw MRM_RDP_WORKER."
+            lang::pick("RDP process not found (rdp-worker in tools/rdp/target/<profile>). Build it: cargo build --manifest-path tools/rdp/Cargo.toml, or set MRM_RDP_WORKER.", "Nie znaleziono procesu RDP (rdp-worker w tools/rdp/target/<profil>). Zbuduj go: cargo build --manifest-path tools/rdp/Cargo.toml, albo ustaw MRM_RDP_WORKER.")
         } else {
-            "Nie znaleziono procesu RDP (keja-rdp-worker) obok aplikacji. Zainstaluj aplikację ponownie, a przy budowie ze źródeł skopiuj proces obok pliku aplikacji albo wskaż go zmienną MRM_RDP_WORKER."
+            lang::pick("RDP process (keja-rdp-worker) not found next to the application. Install the application again, or when building from source copy the process next to the application file or point to it with the MRM_RDP_WORKER variable.", "Nie znaleziono procesu RDP (keja-rdp-worker) obok aplikacji. Zainstaluj aplikację ponownie, a przy budowie ze źródeł skopiuj proces obok pliku aplikacji albo wskaż go zmienną MRM_RDP_WORKER.")
         };
         state.log(format!("RDP: {host}:{port}: {msg}"));
         msg.to_string()
     })?;
     // Ścieżka procesu w dzienniku pozwala od razu zobaczyć, która binarka obsługuje sesję.
-    state.log(format!("RDP: proces {}", worker.display()));
+    state.log(format!("RDP: process {}", worker.display()));
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params, tx).map_err(|e| {
-        state.log(format!(
-            "RDP: {host}:{port}: nie można uruchomić procesu: {e}"
-        ));
-        format!("Nie można uruchomić procesu RDP: {e}")
+        state.log(format!("RDP: {host}:{port}: cannot start the process: {e}"));
+        lang::tr!(
+            "Cannot start the RDP process: {e}",
+            "Nie można uruchomić procesu RDP: {e}"
+        )
     })?;
     let id = Uuid::new_v4();
     state.rdp.lock().expect("rdp").insert(id, client.clone());
@@ -225,7 +226,8 @@ pub async fn connect_rdp(
                             Protocol::Rdp,
                             host,
                             port,
-                            "certyfikat TLS (SHA-256)".into(),
+                            lang::pick("TLS certificate (SHA-256)", "certyfikat TLS (SHA-256)")
+                                .into(),
                             fingerprint,
                             async move {
                                 let _ = ended.recv().await;
@@ -305,10 +307,10 @@ pub async fn connect_rdp(
                         matches!(other, FromWorker::Closed { .. } | FromWorker::Error { .. });
                     if let FromWorker::Error { message } = &other {
                         app.state::<AppState>()
-                            .log(format!("RDP {host}: zakończono sesję: {message}"));
+                            .log(format!("RDP {host}: session ended: {message}"));
                     } else if done {
                         app.state::<AppState>()
-                            .log(format!("RDP {host}: zakończono sesję"));
+                            .log(format!("RDP {host}: session ended"));
                     }
                     let json = serde_json::to_string(&other).unwrap_or_default();
                     if on_event.send(InvokeResponseBody::Json(json)).is_err() || done {
@@ -344,7 +346,7 @@ impl SessionClip {
     fn log(&self, e: &str) {
         self.app
             .state::<AppState>()
-            .log(format!("RDP {}: schowek: {e}", self.host));
+            .log(format!("RDP {}: clipboard: {e}", self.host));
     }
 
     fn notice(&self, message: &str) {
@@ -367,10 +369,10 @@ impl SessionClip {
                 tauri::async_runtime::spawn_blocking(move || clip.put(ready));
             }
             Arrived::Held => self.notice(&match files {
-                Some(count) => format!(
-                    "Pobrano elementy ze schowka zdalnej sesji ({count}). Trafią do schowka po powrocie do okna sesji."
+                Some(count) => lang::tr!(
+                    "Items from the remote session clipboard were downloaded ({count}). They will go to the clipboard when you return to the session window.", "Pobrano elementy ze schowka zdalnej sesji ({count}). Trafią do schowka po powrocie do okna sesji."
                 ),
-                None => "Dane ze schowka zdalnej sesji trafią do schowka po powrocie do okna sesji."
+                None => lang::pick("Data from the remote session clipboard will go to the clipboard when you return to the session window.", "Dane ze schowka zdalnej sesji trafią do schowka po powrocie do okna sesji.")
                     .to_string(),
             }),
             Arrived::Superseded => {}
@@ -390,10 +392,17 @@ impl SessionClip {
             Ready::Files(paths) => {
                 let count = paths.len();
                 let message = match self.sync.apply_files(paths) {
-                    Ok(()) => format!("Skopiowano do schowka elementy ze zdalnej sesji ({count})."),
+                    Ok(()) => lang::tr!(
+                        "Items from the remote session were copied to the clipboard ({count}).",
+                        "Skopiowano do schowka elementy ze zdalnej sesji ({count})."
+                    ),
                     Err(e) => {
                         self.log(&e);
-                        "Nie udało się wstawić do schowka elementów ze zdalnej sesji.".to_string()
+                        lang::pick(
+                            "Could not put the items from the remote session into the clipboard.",
+                            "Nie udało się wstawić do schowka elementów ze zdalnej sesji.",
+                        )
+                        .to_string()
                     }
                 };
                 self.notice(&message);
@@ -463,7 +472,9 @@ fn client(state: &AppState, id: Uuid) -> Result<RdpClient, String> {
         .expect("rdp")
         .get(&id)
         .cloned()
-        .ok_or_else(|| "Sesja już nie istnieje.".to_string())
+        .ok_or_else(|| {
+            lang::pick("The session no longer exists.", "Sesja już nie istnieje.").to_string()
+        })
 }
 
 /// Wejście z klawiatury i myszy. Frontend może wysłać tylko wejście, Ctrl+Alt+Del i zmianę
@@ -477,7 +488,11 @@ fn client(state: &AppState, id: Uuid) -> Result<RdpClient, String> {
 #[tauri::command]
 pub fn rdp_send(state: State<'_, AppState>, id: Uuid, cmd: ToWorker) -> Result<(), String> {
     if !frontend_allowed(&cmd) {
-        return Err("To polecenie jest zarezerwowane dla aplikacji.".into());
+        return Err(lang::pick(
+            "This command is reserved for the application.",
+            "To polecenie jest zarezerwowane dla aplikacji.",
+        )
+        .into());
     }
     client(&state, id)?.send(&cmd).map_err(|e| e.to_string())
 }
@@ -520,7 +535,10 @@ pub fn rdp_clipboard_focus(
         .expect("clip")
         .get(&id)
         .cloned()
-        .ok_or("Sesja już nie istnieje.")?;
+        .ok_or(lang::pick(
+            "The session no longer exists.",
+            "Sesja już nie istnieje.",
+        ))?;
     clip.sync.watching.store(focused, Ordering::Relaxed);
     if focused && state.config.lock().expect("config").rdp_clipboard {
         // Zmiana lokalna z czasu bez fokusu jest ogłaszana i wygrywa z odłożoną zdalną; jeśli jej nie

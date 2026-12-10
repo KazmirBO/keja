@@ -108,9 +108,14 @@ impl std::fmt::Debug for FieldsIo {
     }
 }
 
-pub(crate) const TERM_ERROR: &str = "Typ terminala może mieć najwyżej 64 znaki: litery, cyfry oraz - _ . + (np. vt100, aixterm, xterm-256color).";
+pub(crate) fn term_error() -> &'static str {
+    lang::pick(
+        "The terminal type can have at most 64 characters: letters, digits and - _ . + (e.g. vt100, aixterm, xterm-256color).",
+        "Typ terminala może mieć najwyżej 64 znaki: litery, cyfry oraz - _ . + (np. vt100, aixterm, xterm-256color).",
+    )
+}
 /// Przyjmuje dowolną liczbę z formularza (ułamek, liczba ujemna, ponad 65535): wartość, która nie
-/// jest liczbą całkowitą z zakresu u16, zamienia na `u16::MAX`, żeby `prepare` zgłosił `FONT_ERROR`
+/// jest liczbą całkowitą z zakresu u16, zamienia na `u16::MAX`, żeby `prepare` zgłosił `font_error()`
 /// zamiast angielskiego błędu deserializacji bez wskazania pola.
 fn lenient_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
     let v: Option<f64> = serde::Deserialize::deserialize(d)?;
@@ -123,10 +128,30 @@ fn lenient_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u1
     }))
 }
 
-pub(crate) const FONT_ERROR: &str = "Rozmiar czcionki terminala musi być liczbą od 9 do 32.";
-pub(crate) const COMMAND_ERROR: &str = "Polecenie po zalogowaniu może mieć najwyżej 1024 znaki i nie może zawierać znaków sterujących poza tabulatorem.";
-pub(crate) const CLI_PORT_ERROR: &str = "Port konsoli CLI musi być liczbą od 1 do 65535.";
-pub(crate) const PATH_ERROR: &str = "Ścieżka klucza musi być bezwzględna albo zaczynać się od ~/.";
+pub(crate) fn font_error() -> &'static str {
+    lang::pick(
+        "The terminal font size must be a number from 9 to 32.",
+        "Rozmiar czcionki terminala musi być liczbą od 9 do 32.",
+    )
+}
+pub(crate) fn command_error() -> &'static str {
+    lang::pick(
+        "The command after login can have at most 1024 characters and cannot contain control characters other than tab.",
+        "Polecenie po zalogowaniu może mieć najwyżej 1024 znaki i nie może zawierać znaków sterujących poza tabulatorem.",
+    )
+}
+pub(crate) fn cli_port_error() -> &'static str {
+    lang::pick(
+        "The CLI console port must be a number from 1 to 65535.",
+        "Port konsoli CLI musi być liczbą od 1 do 65535.",
+    )
+}
+pub(crate) fn path_error() -> &'static str {
+    lang::pick(
+        "The key path must be absolute or start with ~/.",
+        "Ścieżka klucza musi być bezwzględna albo zaczynać się od ~/.",
+    )
+}
 
 /// Sprawdza ścieżkę klucza: `~/` albo ścieżka bezwzględna, bez znaków sterujących. Plik hostów bywa
 /// zsynchronizowany między Linuksem a Windows, więc na każdym systemie przechodzą obie konwencje
@@ -209,7 +234,7 @@ impl FieldsIo {
         if let Some(p) = &path
             && !valid_key_path(p)
         {
-            return Err(PATH_ERROR.into());
+            return Err(path_error().into());
         }
         self.ssh_key_path = path;
         let term = self
@@ -220,16 +245,16 @@ impl FieldsIo {
         if let Some(t) = &term
             && !ssh::valid_term(t)
         {
-            return Err(TERM_ERROR.into());
+            return Err(term_error().into());
         }
         self.ssh_term = term;
         if let Some(n) = self.terminal_font_size
             && !(9..=32).contains(&n)
         {
-            return Err(FONT_ERROR.into());
+            return Err(font_error().into());
         }
         if self.cli_port == Some(0) {
-            return Err(CLI_PORT_ERROR.into());
+            return Err(cli_port_error().into());
         }
         let cmd = self
             .ssh_login_command
@@ -239,7 +264,7 @@ impl FieldsIo {
         if let Some(c) = &cmd
             && !ssh::valid_login_command(c)
         {
-            return Err(COMMAND_ERROR.into());
+            return Err(command_error().into());
         }
         self.ssh_login_command = cmd;
         // Usunięcie zapisanego klucza wygrywa z wklejonym tekstem: nie importujemy go (błąd
@@ -261,17 +286,17 @@ impl FieldsIo {
                 fingerprint: info.fingerprint,
             })),
             Err(ssh::KeyError::NeedsPassphrase) => Err(
-                "KEY_NEEDS_PASSPHRASE:Klucz jest zaszyfrowany. Podaj hasło klucza, aby go zaimportować."
+                lang::pick("KEY_NEEDS_PASSPHRASE:The key is encrypted. Enter the key passphrase to import it.", "KEY_NEEDS_PASSPHRASE:Klucz jest zaszyfrowany. Podaj hasło klucza, aby go zaimportować.")
                     .into(),
             ),
             Err(ssh::KeyError::WrongPassphrase) => {
-                Err("KEY_BAD_PASSPHRASE:Nieprawidłowe hasło klucza.".into())
+                Err(lang::pick("KEY_BAD_PASSPHRASE:Wrong key passphrase.", "KEY_BAD_PASSPHRASE:Nieprawidłowe hasło klucza.").into())
             }
             Err(ssh::KeyError::TooLarge) => {
-                Err("KEY_INVALID:Klucz jest za duży (limit 64 KiB).".into())
+                Err(lang::pick("KEY_INVALID:The key is too large (the limit is 64 KiB).", "KEY_INVALID:Klucz jest za duży (limit 64 KiB).").into())
             }
             Err(ssh::KeyError::Invalid(d) | ssh::KeyError::Unreadable(d)) => {
-                Err(format!("KEY_INVALID:Nie można odczytać klucza: {d}"))
+                Err(lang::tr!("KEY_INVALID:Cannot read the key: {d}", "KEY_INVALID:Nie można odczytać klucza: {d}"))
             }
         }
     }
@@ -600,7 +625,7 @@ mod tests {
             "{json}"
         );
         let mut zero: FieldsIo = serde_json::from_str(r#"{"cli_port":0}"#).unwrap();
-        assert_eq!(zero.prepare().unwrap_err(), CLI_PORT_ERROR);
+        assert_eq!(zero.prepare().unwrap_err(), cli_port_error());
         assert!(serde_json::from_str::<FieldsIo>(r#"{"cli_shell":"bash -c x"}"#).is_err());
     }
 
@@ -628,7 +653,7 @@ mod tests {
                 ssh_term: Some(bad.into()),
                 ..Default::default()
             };
-            assert_eq!(io.prepare().unwrap_err(), TERM_ERROR, "{bad:?}");
+            assert_eq!(io.prepare().unwrap_err(), term_error(), "{bad:?}");
         }
     }
 
@@ -668,21 +693,21 @@ mod tests {
         for raw in ["12.5", "-1", "70000", "1e3"] {
             let mut io: FieldsIo =
                 serde_json::from_str(&format!(r#"{{"terminal_font_size":{raw}}}"#)).unwrap();
-            assert_eq!(io.prepare().unwrap_err(), FONT_ERROR, "{raw}");
+            assert_eq!(io.prepare().unwrap_err(), font_error(), "{raw}");
         }
         for bad in [8u16, 33, 300] {
             let mut io = FieldsIo {
                 terminal_font_size: Some(bad),
                 ..Default::default()
             };
-            assert_eq!(io.prepare().unwrap_err(), FONT_ERROR, "{bad}");
+            assert_eq!(io.prepare().unwrap_err(), font_error(), "{bad}");
         }
         for bad in ["ls\nrm".to_owned(), "a".repeat(1025)] {
             let mut io = FieldsIo {
                 ssh_login_command: Some(bad),
                 ..Default::default()
             };
-            assert_eq!(io.prepare().unwrap_err(), COMMAND_ERROR);
+            assert_eq!(io.prepare().unwrap_err(), command_error());
         }
         let mut blank = FieldsIo {
             ssh_login_command: Some("  ".into()),
@@ -740,7 +765,7 @@ mod tests {
                 ..Default::default()
             };
             let e = io.prepare().unwrap_err();
-            assert!(e.starts_with("Ścieżka klucza"), "{p}: {e}");
+            assert!(e.starts_with("The key path"), "{p}: {e}");
         }
         let mut long = FieldsIo {
             ssh_key_path: Some(format!("/{}", "a".repeat(4096))),
@@ -813,5 +838,20 @@ mod tests {
             !d.contains("tajne-haslo") && !d.contains("tajny-klucz") && !d.contains("tajna-fraza")
         );
         assert!(d.contains("***"));
+    }
+
+    /// Początki tych komunikatów zna interfejs (`errorTab` w `hostTabs.ts`), w obu językach.
+    #[test]
+    fn field_errors_follow_the_language() {
+        assert!(path_error().starts_with("The key path"));
+        assert!(term_error().starts_with("The terminal type"));
+        assert!(font_error().starts_with("The terminal font size"));
+        assert!(command_error().starts_with("The command after login"));
+        lang::with(lang::Lang::Pl, || {
+            assert!(path_error().starts_with("Ścieżka klucza"));
+            assert!(term_error().starts_with("Typ terminala"));
+            assert!(font_error().starts_with("Rozmiar czcionki terminala"));
+            assert!(command_error().starts_with("Polecenie po zalogowaniu"));
+        });
     }
 }

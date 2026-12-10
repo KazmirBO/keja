@@ -36,11 +36,30 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+/// Teksty pozycji menu w bieżącym języku: pokaż okno, zablokuj plik, zakończ.
+fn labels() -> [&'static str; 3] {
+    [
+        lang::pick("Show window", "Pokaż okno"),
+        lang::pick("Lock the file", "Zablokuj plik"),
+        lang::pick("Quit", "Zakończ"),
+    ]
+}
+
+fn tooltip(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Locked => lang::pick("Keja: file locked", "Keja: plik zablokowany"),
+        Kind::Active => lang::pick("Keja: active sessions", "Keja: aktywne sesje"),
+        Kind::Idle => "Keja",
+    }
+}
+
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Pokaż okno", true, None::<&str>)?;
-    let lock = MenuItem::with_id(app, "lock", "Zablokuj plik", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Zakończ", true, None::<&str>)?;
+    let [show_text, lock_text, quit_text] = labels();
+    let show = MenuItem::with_id(app, "show", show_text, true, None::<&str>)?;
+    let lock = MenuItem::with_id(app, "lock", lock_text, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &lock, &quit])?;
+    let items = [show, lock, quit];
     TrayIconBuilder::with_id("main")
         .icon(icon(Kind::Locked)?)
         .tooltip("Keja")
@@ -52,12 +71,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let state = app.state::<AppState>();
-                    crate::commands::lock_all(
-                        &app,
-                        &state,
-                        "zablokowano plik z hostami (zasobnik)",
-                    )
-                    .await;
+                    crate::commands::lock_all(&app, &state, "hosts file locked (tray)").await;
                 });
             }
             "quit" => {
@@ -79,9 +93,11 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
 
     // Stan ikony wynika z blokady i liczby sesji; sprawdzany co sekundę, ikona zmienia się tylko przy zmianie.
+    // Ta sama pętla przepisuje teksty menu i podpowiedzi, gdy zmieni się język interfejsu.
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut last: Option<Kind> = None;
+        let mut shown = lang::current();
         loop {
             let state = handle.state::<AppState>();
             let unlocked = state.inner.lock().await.is_some();
@@ -94,16 +110,23 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             } else {
                 Kind::Idle
             };
-            if last != Some(kind) {
-                if let (Some(tray), Ok(img)) = (handle.tray_by_id("main"), icon(kind)) {
-                    let _ = tray.set_icon(Some(img));
-                    let _ = tray.set_tooltip(Some(match kind {
-                        Kind::Locked => "Keja: plik zablokowany",
-                        Kind::Active => "Keja: aktywne sesje",
-                        Kind::Idle => "Keja",
-                    }));
+            let language = lang::current();
+            if language != shown {
+                for (item, text) in items.iter().zip(labels()) {
+                    let _ = item.set_text(text);
+                }
+            }
+            if last != Some(kind) || language != shown {
+                if let Some(tray) = handle.tray_by_id("main") {
+                    if last != Some(kind)
+                        && let Ok(img) = icon(kind)
+                    {
+                        let _ = tray.set_icon(Some(img));
+                    }
+                    let _ = tray.set_tooltip(Some(tooltip(kind)));
                 }
                 last = Some(kind);
+                shown = language;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }

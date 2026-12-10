@@ -13,7 +13,11 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 /// Mapuje błędy vaulta na komunikaty dla użytkownika.
 fn vault_err(e: vault::Error) -> String {
     match e {
-        vault::Error::Decrypt => "Nieprawidłowe hasło główne albo uszkodzony plik.".into(),
+        vault::Error::Decrypt => lang::pick(
+            "Wrong master password or a damaged file.",
+            "Nieprawidłowe hasło główne albo uszkodzony plik.",
+        )
+        .into(),
         other => other.to_string(),
     }
 }
@@ -39,7 +43,8 @@ pub(crate) fn unlock_err(e: vault::Error, path: &std::path::Path) -> String {
     }
     let copy = sync::pre_pull_copy(path);
     if copy.exists() {
-        msg.push_str(&format!(
+        msg.push_str(&lang::tr!(
+            " The version from before the last sync download is in the file: {}",
             " Wersja sprzed ostatniego pobrania przy synchronizacji leży w pliku: {}",
             copy.display()
         ));
@@ -50,12 +55,15 @@ pub(crate) fn unlock_err(e: vault::Error, path: &std::path::Path) -> String {
     {
         // Błąd odszyfrowania to najczęściej pomyłka w haśle, więc kopia jest tylko podpowiedzią.
         let lead = if decrypt {
-            " Jeśli hasło jest poprawne, plik mógł zostać uszkodzony. "
+            lang::pick(
+                " If the password is correct, the file may be damaged. ",
+                " Jeśli hasło jest poprawne, plik mógł zostać uszkodzony. ",
+            )
         } else {
             " "
         };
-        msg.push_str(&format!(
-            "{lead}Najnowsza kopia zapasowa leży w pliku: {} (aby jej użyć, zamknij program i nadaj jej nazwę pliku z hostami).",
+        msg.push_str(&lang::tr!(
+            "{lead}The newest backup is in the file: {} (to use it, close the program and give it the name of the hosts file).", "{lead}Najnowsza kopia zapasowa leży w pliku: {} (aby jej użyć, zamknij program i nadaj jej nazwę pliku z hostami).",
             backup.display()
         ));
     }
@@ -74,8 +82,12 @@ pub async fn vault_state(state: State<'_, AppState>) -> Result<&'static str, Str
 }
 
 /// Komunikat dla odblokowania (albo utworzenia pliku) przerwanego blokadą pliku.
-pub(crate) const UNLOCK_INTERRUPTED: &str =
-    "Odblokowanie przerwano, bo plik zablokowano w trakcie. Podaj hasło główne ponownie.";
+pub(crate) fn unlock_interrupted() -> &'static str {
+    lang::pick(
+        "Unlocking was interrupted because the file was locked meanwhile. Enter the master password again.",
+        "Odblokowanie przerwano, bo plik zablokowano w trakcie. Podaj hasło główne ponownie.",
+    )
+}
 
 /// Blokada dokumentu na koniec odblokowania rozpoczętego przy liczniku blokad `locks`. `None`,
 /// gdy w trakcie (np. podczas liczenia Argon2 albo czekania na klucz) przyszła blokada pliku:
@@ -93,7 +105,11 @@ pub(crate) async fn unlock_guard(
 #[tauri::command]
 pub async fn create_vault(state: State<'_, AppState>, password: String) -> Result<(), String> {
     if password.chars().count() < 8 {
-        return Err("Hasło główne musi mieć co najmniej 8 znaków.".into());
+        return Err(lang::pick(
+            "The master password must be at least 8 characters long.",
+            "Hasło główne musi mieć co najmniej 8 znaków.",
+        )
+        .into());
     }
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
     let path = state.path.clone();
@@ -107,7 +123,7 @@ pub async fn create_vault(state: State<'_, AppState>, password: String) -> Resul
     let mut vault = vault;
     vault.set_backup_count(state.config.lock().expect("config").backup_count);
     let Some(mut inner) = unlock_guard(&state, locks).await else {
-        return Err(UNLOCK_INTERRUPTED.into());
+        return Err(unlock_interrupted().into());
     };
     *inner = Some(Unlocked { vault, doc });
     drop(inner);
@@ -122,7 +138,7 @@ pub async fn create_vault(state: State<'_, AppState>, password: String) -> Resul
 #[tauri::command]
 pub async fn adopt_vault(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else {
-        return Err("Oczekiwano surowych danych.".into());
+        return Err(lang::pick("Raw data expected.", "Oczekiwano surowych danych.").into());
     };
     adopt_in(&state, data.clone()).await
 }
@@ -131,22 +147,22 @@ pub async fn adopt_vault(state: State<'_, AppState>, request: Request<'_>) -> Re
 fn adopt_err(e: vault::Error, data: &[u8]) -> String {
     match e {
         vault::Error::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
-            "Plik z hostami już istnieje; nie został zastąpiony.".into()
+            lang::pick("The hosts file already exists; it was not replaced.", "Plik z hostami już istnieje; nie został zastąpiony.").into()
         }
         vault::Error::Io(io) if io.kind() == std::io::ErrorKind::InvalidData => {
-            "Wybrany plik jest za duży na plik z hostami (ponad 64 MiB).".into()
+            lang::pick("The selected file is too large for a hosts file (over 64 MiB).", "Wybrany plik jest za duży na plik z hostami (ponad 64 MiB).").into()
         }
         vault::Error::BadMagic if vault::looks_like_export(data) => {
-            "To jest plik eksportu hostów, a nie plik z hostami. Utwórz nowy plik, a eksport wczytaj w Ustawieniach.".into()
+            lang::pick("This is a hosts export file, not a hosts file. Create a new file and load the export in Settings.", "To jest plik eksportu hostów, a nie plik z hostami. Utwórz nowy plik, a eksport wczytaj w Ustawieniach.").into()
         }
-        vault::Error::BadMagic => "Wybrany plik nie jest plikiem z hostami tego programu.".into(),
+        vault::Error::BadMagic => lang::pick("The selected file is not a hosts file of this program.", "Wybrany plik nie jest plikiem z hostami tego programu.").into(),
         vault::Error::Truncated | vault::Error::BadKeys | vault::Error::BadKdfParams => {
-            "Wybrany plik z hostami jest uszkodzony albo obcięty.".into()
+            lang::pick("The selected hosts file is damaged or truncated.", "Wybrany plik z hostami jest uszkodzony albo obcięty.").into()
         }
         vault::Error::UnsupportedVersion(_) | vault::Error::UnsupportedFeatures => {
-            "Wybrany plik zapisała nowsza wersja programu. Zaktualizuj program i wskaż plik ponownie.".into()
+            lang::pick("The selected file was saved by a newer version of the program. Update the program and select the file again.", "Wybrany plik zapisała nowsza wersja programu. Zaktualizuj program i wskaż plik ponownie.").into()
         }
-        other => format!("Nie udało się zapisać pliku z hostami: {other}."),
+        other => lang::tr!("Could not save the hosts file: {other}.", "Nie udało się zapisać pliku z hostami: {other}."),
     }
 }
 
@@ -155,7 +171,11 @@ pub(crate) async fn adopt_in(state: &AppState, data: Vec<u8>) -> Result<(), Stri
     // Blokada dokumentu wyklucza równoczesne odblokowanie i przywrócenie kopii.
     let guard = state.inner.lock().await;
     if guard.is_some() {
-        return Err("Plik z hostami jest odblokowany; nie został zastąpiony.".into());
+        return Err(lang::pick(
+            "The hosts file is unlocked; it was not replaced.",
+            "Plik z hostami jest odblokowany; nie został zastąpiony.",
+        )
+        .into());
     }
     let path = state.path.clone();
     let size = data.len();
@@ -175,7 +195,7 @@ pub(crate) async fn adopt_in(state: &AppState, data: Vec<u8>) -> Result<(), Stri
     drop(guard);
     // Bez nazwy i ścieżki wybranego pliku: okno ich nie przekazuje, a dziennik ich nie potrzebuje.
     state.log(format!(
-        "przyjęto istniejący plik z hostami ({size} B); czeka na odblokowanie"
+        "adopted an existing hosts file ({size} B); it waits to be unlocked"
     ));
     Ok(())
 }
@@ -191,26 +211,30 @@ pub async fn discard_adopted(state: State<'_, AppState>) -> Result<String, Strin
 
 /// Wspólna część `discard_adopted` i testów.
 pub(crate) async fn discard_in(state: &AppState) -> Result<String, String> {
-    const GONE: &str =
-        "Ten plik z hostami nie jest już świeżo przyjętym plikiem, więc zostaje na miejscu.";
+    fn gone() -> &'static str {
+        lang::pick(
+            "This hosts file is no longer a freshly adopted file, so it stays in place.",
+            "Ten plik z hostami nie jest już świeżo przyjętym plikiem, więc zostaje na miejscu.",
+        )
+    }
     let guard = state.inner.lock().await;
     if guard.is_some() {
-        return Err(GONE.into());
+        return Err(gone().into());
     }
     let adopted = state.adopted.lock().expect("adopted").clone();
     let Some((hash, at)) = adopted else {
-        return Err(GONE.into());
+        return Err(gone().into());
     };
     // Blokada pliku po przyjęciu oznacza, że plik mógł już być odblokowany i używany.
     if at != state.locks.load(std::sync::atomic::Ordering::SeqCst) {
         *state.adopted.lock().expect("adopted") = None;
-        return Err(GONE.into());
+        return Err(gone().into());
     }
     let path = state.path.clone();
     let aside = tokio::task::spawn_blocking(move || {
         let same = matches!(sync::file_hash(&path), Ok(Some(current)) if current == hash);
         if !same {
-            return Err(GONE.to_string());
+            return Err(gone().to_string());
         }
         vault::set_aside(&path).map_err(err)
     })
@@ -220,7 +244,7 @@ pub(crate) async fn discard_in(state: &AppState) -> Result<String, String> {
     crate::hwkey::clear(state);
     crate::mfa::clear(state);
     drop(guard);
-    state.log("odłożono przyjęty plik z hostami pod nazwę z końcówką .odrzucony");
+    state.log("moved the adopted hosts file aside under a name ending with .odrzucony");
     Ok(aside.display().to_string())
 }
 
@@ -250,15 +274,15 @@ async fn unlock_from(
     // Wynik (także krok klucza albo kodu) zapisujemy pod blokadą dokumentu i tylko wtedy, gdy
     // w trakcie liczenia Argon2 nie przyszła blokada pliku.
     let Some(mut inner) = unlock_guard(state, locks).await else {
-        return Err(UNLOCK_INTERRUPTED.into());
+        return Err(unlock_interrupted().into());
     };
     let (mut vault, doc) = match opened {
         Opened::Ready(vault, doc) => (vault, doc),
         Opened::NeedsKey(challenge) => {
             let Some(key) = key else {
                 return Err(
-                    "Ten plik jest zabezpieczony kluczem sprzętowym, a ta wersja programu nie \
-                     obsługuje kluczy sprzętowych na tym systemie."
+                    lang::pick("This file is protected with a security key, and this version of the program does not support such keys on this system.", "Ten plik jest zabezpieczony kluczem sprzętowym, a ta wersja programu nie \
+                     obsługuje kluczy sprzętowych na tym systemie.")
                         .into(),
                 );
             };
@@ -272,12 +296,12 @@ async fn unlock_from(
     // dostępna dla żadnej komendy.
     if doc.mfa.totp.is_some() {
         crate::mfa::begin_second_step(state, Unlocked { vault, doc });
-        return Err(crate::mfa::NEEDS_TOTP.into());
+        return Err(crate::mfa::needs_totp().into());
     }
     *inner = Some(Unlocked { vault, doc });
     drop(inner);
     state.touch_activity();
-    state.log("odblokowano plik z hostami");
+    state.log("hosts file unlocked");
     Ok(())
 }
 
@@ -293,7 +317,7 @@ pub async fn unlock(
 
 #[tauri::command]
 pub async fn lock(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    lock_all(&app, &state, "zablokowano plik z hostami").await;
+    lock_all(&app, &state, "hosts file locked").await;
     Ok(())
 }
 
@@ -440,9 +464,7 @@ pub async fn reset_after_reload(state: &AppState) {
     crate::hwkey::clear(state);
     let closed = close_all_sessions(state).await;
     if closed > 0 {
-        state.log(format!(
-            "przeładowano interfejs: zamknięto sesje ({closed})"
-        ));
+        state.log(format!("interface reloaded: sessions closed ({closed})"));
     }
 }
 
@@ -453,7 +475,11 @@ pub async fn change_password(
     new: String,
 ) -> Result<(), String> {
     if new.chars().count() < 8 {
-        return Err("Nowe hasło musi mieć co najmniej 8 znaków.".into());
+        return Err(lang::pick(
+            "The new password must be at least 8 characters long.",
+            "Nowe hasło musi mieć co najmniej 8 znaków.",
+        )
+        .into());
     }
     // Sprawdzenie starego hasła osobnym otwarciem pliku, żeby nie zaufać samemu stanowi sesji.
     // Pliku z kluczem sprzętowym samo hasło nie otwiera: wtedy stare hasło porównujemy niżej
@@ -472,7 +498,10 @@ pub async fn change_password(
         Err(e) => return Err(vault_err(e)),
     };
     let mut guard = state.inner.lock().await;
-    let u = guard.as_mut().ok_or("Plik z hostami jest zablokowany")?;
+    let u = guard.as_mut().ok_or(lang::pick(
+        "The hosts file is locked",
+        "Plik z hostami jest zablokowany",
+    ))?;
     if keyed && !tokio::task::block_in_place(|| u.vault.check_password(&old)).map_err(vault_err)? {
         return Err(vault_err(vault::Error::Decrypt));
     }
@@ -481,7 +510,7 @@ pub async fn change_password(
     tokio::task::block_in_place(|| u.vault.change_password(&new, &u.doc)).map_err(vault_err)?;
     drop(guard);
     state.sync_post(pre).await;
-    state.log("zmieniono hasło główne");
+    state.log("master password changed");
     Ok(())
 }
 
@@ -493,7 +522,8 @@ pub(crate) fn check_jumps(before: &model::Tree, after: &model::Tree) -> Result<(
             continue;
         }
         if let Err(e) = after.jump_chain(h.id) {
-            return Err(format!(
+            return Err(lang::tr!(
+                "The change breaks the bastion chain of host {}: {e}.",
                 "Zmiana psuje łańcuch bastionów hosta {}: {e}.",
                 h.name
             ));
@@ -546,7 +576,7 @@ pub async fn remove_trusted_keys(
 ) -> Result<usize, String> {
     let removed = state.mutate(|doc| Ok(doc.forget_trusted(&keys))).await?;
     if removed > 0 {
-        state.log(format!("usunięto zaufane klucze i certyfikaty: {removed}"));
+        state.log(format!("removed trusted keys and certificates: {removed}"));
     }
     Ok(removed)
 }
@@ -573,7 +603,7 @@ fn import_summary(key: Option<&StoredKey>) -> Option<(String, String)> {
 fn log_import(state: &AppState, key: Option<(String, String)>, what: &str, name: &str) {
     if let Some((algorithm, fingerprint)) = key {
         state.log(format!(
-            "Zaimportowano klucz SSH ({algorithm} {fingerprint}) dla {what} „{name}”"
+            "imported an SSH key ({algorithm} {fingerprint}) for {what} \"{name}\""
         ));
     }
 }
@@ -581,7 +611,11 @@ fn log_import(state: &AppState, key: Option<(String, String)>, what: &str, name:
 #[tauri::command]
 pub async fn save_folder(state: State<'_, AppState>, input: FolderInput) -> Result<Id, String> {
     if input.name.trim().is_empty() {
-        return Err("Nazwa katalogu nie może być pusta.".into());
+        return Err(lang::pick(
+            "The folder name cannot be empty.",
+            "Nazwa katalogu nie może być pusta.",
+        )
+        .into());
     }
     let (input, imported) = prepare_input(input, |i| &mut i.fields).await?;
     let name = input.name.trim().to_owned();
@@ -594,7 +628,7 @@ pub async fn save_folder(state: State<'_, AppState>, input: FolderInput) -> Resu
                     let existing = doc
                         .tree
                         .folder(id)
-                        .ok_or("Nie ma takiego katalogu")?
+                        .ok_or(lang::pick("No such folder", "Nie ma takiego katalogu"))?
                         .clone();
                     if existing.parent != input.parent {
                         doc.tree.move_folder(id, input.parent).map_err(err)?;
@@ -618,7 +652,7 @@ pub async fn save_folder(state: State<'_, AppState>, input: FolderInput) -> Resu
             Ok(id)
         })
         .await?;
-    log_import(&state, logged, "katalogu", &name);
+    log_import(&state, logged, "folder", &name);
     Ok(id)
 }
 
@@ -629,7 +663,11 @@ pub async fn save_host(state: State<'_, AppState>, input: HostInput) -> Result<I
 
 pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Result<Id, String> {
     if input.name.trim().is_empty() || input.address.trim().is_empty() {
-        return Err("Nazwa i adres hosta są wymagane.".into());
+        return Err(lang::pick(
+            "Host name and address are required.",
+            "Nazwa i adres hosta są wymagane.",
+        )
+        .into());
     }
     // Formularz RDP nie pokazuje sekcji klucza, więc wklejony wcześniej tekst (przed zmianą
     // protokołu) nie może trafić do pliku jako ukryty sekret.
@@ -656,7 +694,10 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
                 (None, Some(src)) => Some(
                     doc.tree
                         .host(src)
-                        .ok_or("Nie ma hosta, z którego miała powstać kopia.")?
+                        .ok_or(lang::pick(
+                            "The host to copy from does not exist.",
+                            "Nie ma hosta, z którego miała powstać kopia.",
+                        ))?
                         .fields
                         .clone(),
                 ),
@@ -664,7 +705,9 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
             };
             let id = match input.id {
                 Some(id) => {
-                    doc.tree.host(id).ok_or("Nie ma takiego hosta")?;
+                    doc.tree
+                        .host(id)
+                        .ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
                     doc.tree.move_host(id, input.folder).map_err(err)?;
                     id
                 }
@@ -697,7 +740,7 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
             Ok(id)
         })
         .await?;
-    log_import(state, logged, "hosta", &name);
+    log_import(state, logged, "host", &name);
     Ok(id)
 }
 
@@ -757,7 +800,7 @@ pub async fn set_favorite(
                 .hosts
                 .iter_mut()
                 .find(|h| h.id == id)
-                .ok_or("Nie ma takiego hosta")?
+                .ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?
                 .favorite = favorite;
             Ok(())
         })
@@ -778,13 +821,17 @@ pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Re
 /// Sprawdza ustawienia przed zapisem: motyw, schemat terminala, skróty i rozmiar czcionki.
 fn validate_settings(settings: &Settings) -> Result<(), String> {
     if !matches!(settings.theme.as_str(), "dark" | "light" | "system") {
-        return Err("Nieznany motyw.".into());
+        return Err(lang::pick("Unknown theme.", "Nieznany motyw.").into());
     }
     if !matches!(
         settings.terminal_scheme.as_str(),
         "domyslny" | "szary" | "kontrast" | "kolorowy"
     ) {
-        return Err("Nieznany schemat terminala.".into());
+        return Err(lang::pick(
+            "Unknown terminal color scheme.",
+            "Nieznany schemat terminala.",
+        )
+        .into());
     }
     if settings.shortcuts.len() > 64
         || settings
@@ -792,24 +839,42 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
             .iter()
             .any(|(k, v)| k.len() > 64 || v.len() > 64 || v.is_empty())
     {
-        return Err("Nieprawidłowe skróty klawiszowe.".into());
+        return Err(lang::pick(
+            "Invalid keyboard shortcuts.",
+            "Nieprawidłowe skróty klawiszowe.",
+        )
+        .into());
     }
     if !(9..=32).contains(&settings.terminal_font_size) {
-        return Err("Rozmiar czcionki terminala musi być liczbą od 9 do 32.".into());
+        return Err(lang::pick(
+            "The terminal font size must be a number from 9 to 32.",
+            "Rozmiar czcionki terminala musi być liczbą od 9 do 32.",
+        )
+        .into());
     }
     if !ssh::valid_term(&settings.ssh_term) {
-        return Err("Domyślny typ terminala może mieć najwyżej 64 znaki: litery, cyfry oraz - _ . + (np. xterm-256color).".into());
+        return Err(lang::pick("The default terminal type can have at most 64 characters: letters, digits and - _ . + (e.g. xterm-256color).", "Domyślny typ terminala może mieć najwyżej 64 znaki: litery, cyfry oraz - _ . + (np. xterm-256color).").into());
     }
     if settings.terminal_scrollback > 100_000 {
-        return Err("Historia przewijania musi być liczbą od 0 do 100000 wierszy.".into());
+        return Err(lang::pick(
+            "The scrollback history must be a number from 0 to 100000 lines.",
+            "Historia przewijania musi być liczbą od 0 do 100000 wierszy.",
+        )
+        .into());
     }
     if settings.ssh_keepalive_secs > 3600 {
-        return Err(
-            "Odstęp podtrzymywania połączenia SSH musi być liczbą od 0 do 3600 sekund.".into(),
-        );
+        return Err(lang::pick(
+            "The SSH keepalive interval must be a number from 0 to 3600 seconds.",
+            "Odstęp podtrzymywania połączenia SSH musi być liczbą od 0 do 3600 sekund.",
+        )
+        .into());
     }
     if settings.auto_lock_minutes > 1440 {
-        return Err("Czas automatycznej blokady musi być liczbą od 0 do 1440 minut.".into());
+        return Err(lang::pick(
+            "The auto-lock time must be a number from 0 to 1440 minutes.",
+            "Czas automatycznej blokady musi być liczbą od 0 do 1440 minut.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -908,7 +973,7 @@ mod tests {
         let e = unlock_from(&state, "haslo-glowne".into(), None, started)
             .await
             .unwrap_err();
-        assert_eq!(e, UNLOCK_INTERRUPTED);
+        assert_eq!(e, unlock_interrupted());
         assert!(state.inner.lock().await.is_none());
         assert!(state.pending_unlock.lock().unwrap().is_none());
         assert!(state.pending_key.lock().unwrap().is_none());
@@ -943,9 +1008,9 @@ mod tests {
         let state = AppState::new(path.clone());
         // Treść, która nie jest plikiem z hostami, nie trafia na dysk.
         let e = adopt_in(&state, b"cos innego".to_vec()).await.unwrap_err();
-        assert!(e.contains("nie jest plikiem z hostami"), "{e}");
+        assert!(e.contains("is not a hosts file"), "{e}");
         let e = adopt_in(&state, b"MRMX".to_vec()).await.unwrap_err();
-        assert!(e.contains("plik eksportu"), "{e}");
+        assert!(e.contains("hosts export file"), "{e}");
         // Obcięcie widać bez hasła tylko w nagłówku; resztę wykryje dopiero odblokowanie.
         let e = adopt_in(&state, data[..20].to_vec()).await.unwrap_err();
         assert!(e.contains("uszkodzony"), "{e}");
@@ -956,7 +1021,7 @@ mod tests {
         assert!(state.inner.lock().await.is_none());
         // Istniejącego pliku nie zastępuje ani przed odblokowaniem, ani po nim.
         let e = adopt_in(&state, data.clone()).await.unwrap_err();
-        assert!(e.contains("już istnieje"), "{e}");
+        assert!(e.contains("already exists"), "{e}");
         // Świeżo przyjęty plik da się odłożyć (zły plik albo nieznane hasło) i wskazać ponownie.
         let aside = discard_in(&state).await.unwrap();
         assert!(aside.contains(".odrzucony-"), "{aside}");
@@ -971,7 +1036,7 @@ mod tests {
         unlock_with(&state, secret, None).await.unwrap();
         assert!(state.inner.lock().await.is_some());
         let e = adopt_in(&state, data).await.unwrap_err();
-        assert!(e.contains("odblokowany"), "{e}");
+        assert!(e.contains("is unlocked"), "{e}");
         assert!(discard_in(&state).await.is_err());
         lock_document(&state).await;
         assert!(discard_in(&state).await.is_err());
@@ -979,7 +1044,10 @@ mod tests {
         assert!(state.adopted.lock().unwrap().is_none());
         // Dziennik nie zawiera ścieżki pliku.
         let diag = state.diag.lock().expect("diag");
-        assert!(diag.iter().any(|l| l.contains("przyjęto istniejący plik")));
+        assert!(
+            diag.iter()
+                .any(|l| l.contains("adopted an existing hosts file"))
+        );
         assert!(diag.iter().all(|l| !l.contains("hosts.mrm")));
         drop(diag);
         let _ = std::fs::remove_dir_all(&dir);

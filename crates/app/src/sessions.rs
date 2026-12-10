@@ -100,15 +100,15 @@ pub async fn ask_trust(
     // Wynik pytania trafia do dziennika: bez tego "klucz hosta został odrzucony" nie mówi, czy
     // odmówił użytkownik, czy pytanie wygasło albo zostało przerwane. Odcisk klucza zostaje w oknie.
     let subject = match protocol {
-        Protocol::Ssh => format!("SSH: {}:{}: klucz hosta", info.host, info.port),
-        Protocol::Rdp => format!("RDP {}:{}: certyfikat", info.host, info.port),
+        Protocol::Ssh => format!("SSH: {}:{}: host key", info.host, info.port),
+        Protocol::Rdp => format!("RDP {}:{}: certificate", info.host, info.port),
     };
     state.log(format!(
-        "{subject} {} ({}): pytanie o zaufanie",
+        "{subject} {} ({}): trust question",
         if changed {
-            "inny niż zapamiętany"
+            "different from the remembered one"
         } else {
-            "nieznany"
+            "unknown"
         },
         info.algorithm
     ));
@@ -120,7 +120,7 @@ pub async fn ask_trust(
     if state.inner.lock().await.is_none() {
         state.trust.lock().expect("trust").remove(&id);
         state.log(format!(
-            "{subject}: pytanie przerwane (plik z hostami został zablokowany)"
+            "{subject}: question interrupted (the hosts file was locked)"
         ));
         return false;
     }
@@ -135,7 +135,9 @@ pub async fn ask_trust(
     };
     if app.emit("trust-request", req).is_err() {
         state.trust.lock().expect("trust").remove(&id);
-        state.log(format!("{subject}: pytanie nie dotarło do interfejsu"));
+        state.log(format!(
+            "{subject}: the question did not reach the interface"
+        ));
         return false;
     }
     let asked = tokio::select! {
@@ -154,12 +156,12 @@ pub async fn ask_trust(
     state.log(format!(
         "{subject}: {}",
         match &asked {
-            Asked::Answer(a) if a.accept && a.remember => "zaufano i zapamiętano",
-            Asked::Answer(a) if a.accept => "zaufano tylko na to połączenie",
-            Asked::Answer(_) => "odrzucono w oknie pytania",
-            Asked::Timeout => "brak odpowiedzi na pytanie w ciągu 120 s",
+            Asked::Answer(a) if a.accept && a.remember => "trusted and remembered",
+            Asked::Answer(a) if a.accept => "trusted for this connection only",
+            Asked::Answer(_) => "rejected in the question window",
+            Asked::Timeout => "no answer to the question within 120 s",
             Asked::Interrupted => {
-                "pytanie przerwane (zamknięcie sesji, blokada pliku albo przeładowanie interfejsu)"
+                "question interrupted (session closed, file locked or interface reloaded)"
             }
         }
     ));
@@ -184,7 +186,7 @@ pub async fn ask_trust(
                     })
                     .await
                 {
-                    state.log(format!("nie udało się zapamiętać zaufanego klucza: {e}"));
+                    state.log(format!("could not remember the trusted key: {e}"));
                 }
             }
             true
@@ -245,7 +247,10 @@ pub async fn answer_trust(
         .lock()
         .expect("trust")
         .remove(&id)
-        .ok_or("Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.")?;
+        .ok_or(lang::pick(
+            "The question expired and the connection was aborted. Connect again.",
+            "Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.",
+        ))?;
     let _ = tx.send(TrustAnswer { accept, remember });
     Ok(())
 }
@@ -286,7 +291,7 @@ impl Drop for PromptGuard {
             .remove(&self.id)
             .is_some();
         if pending {
-            state.log(format!("{}: brak odpowiedzi w czasie", self.subject));
+            state.log(format!("{}: no answer in time", self.subject));
             let _ = self.app.emit("ssh-prompt-expired", self.id);
         }
     }
@@ -302,10 +307,10 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> 
         return None;
     }
     let subject = format!(
-        "SSH: {}:{}: pytanie serwera przy logowaniu",
+        "SSH: {}:{}: server question at login",
         question.host, question.port
     );
-    state.log(format!("{subject} (pól: {})", question.fields.len()));
+    state.log(format!("{subject} (fields: {})", question.fields.len()));
     let id = Uuid::new_v4();
     let (tx, rx) = tokio::sync::oneshot::channel();
     state.prompts.lock().expect("prompts").insert(id, tx);
@@ -318,7 +323,7 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> 
     if state.inner.lock().await.is_none() {
         state.prompts.lock().expect("prompts").remove(&id);
         state.log(format!(
-            "{}: przerwane (plik z hostami został zablokowany)",
+            "{}: interrupted (the hosts file was locked)",
             guard.subject
         ));
         return None;
@@ -341,7 +346,7 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> 
     };
     if app.emit("ssh-prompt-request", request).is_err() {
         state.prompts.lock().expect("prompts").remove(&id);
-        state.log(format!("{}: nie dotarło do interfejsu", guard.subject));
+        state.log(format!("{}: did not reach the interface", guard.subject));
         return None;
     }
     let reloaded = async {
@@ -365,9 +370,9 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> 
         "{}: {}",
         guard.subject,
         match &answer {
-            Some(Some(_)) => "odpowiedziano",
-            Some(None) => "anulowano w oknie pytania",
-            None => "przerwane (blokada pliku albo przeładowanie interfejsu)",
+            Some(Some(_)) => "answered",
+            Some(None) => "cancelled in the question window",
+            None => "interrupted (file locked or interface reloaded)",
         }
     ));
     answer.flatten()
@@ -385,7 +390,10 @@ pub async fn answer_ssh_prompt(
         .lock()
         .expect("prompts")
         .remove(&id)
-        .ok_or("Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.")?;
+        .ok_or(lang::pick(
+            "The question expired and the connection was aborted. Connect again.",
+            "Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.",
+        ))?;
     let _ = tx.send(answers);
     Ok(())
 }
@@ -412,7 +420,10 @@ struct HopPlan {
 }
 
 fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
-    let host = doc.tree.host(id).ok_or("Nie ma takiego hosta")?;
+    let host = doc
+        .tree
+        .host(id)
+        .ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
     let r = doc.tree.resolve(id).map_err(|e| e.to_string())?;
     // Sekrety przenosimy z rozwiązanych pól zamiast klonować, żeby nie zostawiać kopii bez zerowania.
     let model::Fields {
@@ -425,8 +436,13 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
         ssh_login_command,
         ..
     } = r.fields;
-    let username =
-        username.ok_or_else(|| format!("Host {} nie ma ustawionego użytkownika.", host.name))?;
+    let username = username.ok_or_else(|| {
+        lang::tr!(
+            "Host {} has no user set.",
+            "Host {} nie ma ustawionego użytkownika.",
+            host.name
+        )
+    })?;
     Ok(HopPlan {
         name: host.name.clone(),
         host: host.address.clone(),
@@ -447,9 +463,16 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
 /// i powłoka z `cli_shell`. Polecenie po zalogowaniu jest pomijane: formularz hosta RDP go nie ma,
 /// a odziedziczone z katalogu jest pisane dla powłok hostów SSH, nie dla PowerShell.
 fn cli_plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
-    let host = doc.tree.host(id).ok_or("Nie ma takiego hosta")?;
+    let host = doc
+        .tree
+        .host(id)
+        .ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
     if host.protocol != Protocol::Rdp {
-        return Err("Konsola CLI jest dostępna tylko dla hostów RDP.".into());
+        return Err(lang::pick(
+            "The CLI console is available only for RDP hosts.",
+            "Konsola CLI jest dostępna tylko dla hostów RDP.",
+        )
+        .into());
     }
     let r = doc.tree.resolve(id).map_err(|e| e.to_string())?;
     let mut plan = plan_for(doc, id)?;
@@ -484,7 +507,10 @@ fn expand_key_path(path: &str) -> Result<std::path::PathBuf, String> {
             let home = std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
                 .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
-                .ok_or("Nie można ustalić katalogu domowego dla ścieżki klucza.")?;
+                .ok_or(lang::pick(
+                    "Cannot determine the home directory for the key path.",
+                    "Nie można ustalić katalogu domowego dla ścieżki klucza.",
+                ))?;
             Ok(std::path::PathBuf::from(home).join(rest))
         }
         None => Ok(std::path::PathBuf::from(path)),
@@ -533,7 +559,10 @@ fn build_hop(
     let mut skipped = None;
     if let Some(k) = stored_key {
         let key = ssh::parse_key(&k, None).map_err(|e| {
-            format!("Klucz SSH zapisany dla {name} jest uszkodzony: {e}. Zaimportuj go ponownie.")
+            lang::tr!(
+                "The SSH key saved for {name} is damaged: {e}. Import it again.",
+                "Klucz SSH zapisany dla {name} jest uszkodzony: {e}. Zaimportuj go ponownie."
+            )
         })?;
         methods.push(Auth::Key {
             key,
@@ -549,13 +578,24 @@ fn build_hop(
         Some(p) => match ssh::read_key_file(&expand_key_path(&p)?) {
             Ok(text) => Some((p, text)),
             Err(ssh::KeyError::Unreadable(d)) => {
-                skipped = Some(format!("pominięto plik klucza {p}: {d}"));
+                skipped = Some(lang::tr!(
+                    "skipped key file {p}: {d}",
+                    "pominięto plik klucza {p}: {d}"
+                ));
                 None
             }
             Err(ssh::KeyError::TooLarge) => {
-                return Err(format!("Plik klucza {p} jest za duży (limit 64 KiB)."));
+                return Err(lang::tr!(
+                    "Key file {p} is too large (the limit is 64 KiB).",
+                    "Plik klucza {p} jest za duży (limit 64 KiB)."
+                ));
             }
-            Err(other) => return Err(format!("Plik klucza {p}: {other}")),
+            Err(other) => {
+                return Err(lang::tr!(
+                    "Key file {p}: {other}",
+                    "Plik klucza {p}: {other}"
+                ));
+            }
         },
     };
     if let Some((p, text)) = key_text {
@@ -566,20 +606,20 @@ fn build_hop(
         };
         let key = ssh::parse_key(&text, pass).map_err(|e| match (e, target) {
             (ssh::KeyError::NeedsPassphrase, true) => {
-                format!("NEEDS_KEY_PASSPHRASE:Klucz {p} jest zaszyfrowany. Podaj jego hasło.")
+                lang::tr!("NEEDS_KEY_PASSPHRASE:Key {p} is encrypted. Enter its passphrase.", "NEEDS_KEY_PASSPHRASE:Klucz {p} jest zaszyfrowany. Podaj jego hasło.")
             }
             (ssh::KeyError::WrongPassphrase, true) => {
-                format!("NEEDS_KEY_PASSPHRASE:Nieprawidłowe hasło klucza {p}. Spróbuj ponownie.")
+                lang::tr!("NEEDS_KEY_PASSPHRASE:Wrong passphrase for key {p}. Try again.", "NEEDS_KEY_PASSPHRASE:Nieprawidłowe hasło klucza {p}. Spróbuj ponownie.")
             }
-            (ssh::KeyError::NeedsPassphrase | ssh::KeyError::WrongPassphrase, false) => format!(
-                "Klucz {p} bastionu {name} jest zaszyfrowany. Zaimportuj go do pliku z hostami albo użyj agenta SSH."
+            (ssh::KeyError::NeedsPassphrase | ssh::KeyError::WrongPassphrase, false) => lang::tr!(
+                "Key {p} of bastion {name} is encrypted. Import it into the hosts file or use the SSH agent.", "Klucz {p} bastionu {name} jest zaszyfrowany. Zaimportuj go do pliku z hostami albo użyj agenta SSH."
             ),
             (ssh::KeyError::Invalid(d), _) => {
-                format!("Plik {p} nie zawiera obsługiwanego klucza prywatnego: {d}")
+                lang::tr!("File {p} does not contain a supported private key: {d}", "Plik {p} nie zawiera obsługiwanego klucza prywatnego: {d}")
             }
-            (ssh::KeyError::TooLarge, _) => format!("Plik klucza {p} jest za duży (limit 64 KiB)."),
+            (ssh::KeyError::TooLarge, _) => lang::tr!("Key file {p} is too large (the limit is 64 KiB).", "Plik klucza {p} jest za duży (limit 64 KiB)."),
             (ssh::KeyError::Unreadable(d), _) => {
-                format!("Nie można odczytać pliku klucza {p}: {d}")
+                lang::tr!("Cannot read key file {p}: {d}", "Nie można odczytać pliku klucza {p}: {d}")
             }
         })?;
         methods.push(Auth::Key {
@@ -597,9 +637,15 @@ fn build_hop(
 /// Komunikat dla połączenia przerwanego blokadą pliku albo przeładowaniem interfejsu.
 pub fn interrupted_message(locked: bool) -> &'static str {
     if locked {
-        "Plik z hostami został zablokowany w trakcie łączenia."
+        lang::pick(
+            "The hosts file was locked while connecting.",
+            "Plik z hostami został zablokowany w trakcie łączenia.",
+        )
     } else {
-        "Interfejs został przeładowany w trakcie łączenia."
+        lang::pick(
+            "The interface was reloaded while connecting.",
+            "Interfejs został przeładowany w trakcie łączenia.",
+        )
     }
 }
 
@@ -688,9 +734,15 @@ pub async fn connect_ssh(
     let reloads = state.reloads.load(Ordering::SeqCst);
     let (plans, host_name, keepalive_secs, settings_term) = state
         .read(|doc| {
-            let host = doc.tree.host(host_id).ok_or("Nie ma takiego hosta")?;
+            let host = doc
+                .tree
+                .host(host_id)
+                .ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
             if !cli && host.protocol != Protocol::Ssh {
-                return Err("Ten host nie używa SSH.".to_string());
+                return Err(
+                    lang::pick("This host does not use SSH.", "Ten host nie używa SSH.")
+                        .to_string(),
+                );
             }
             let name = host.name.clone();
             let mut plans = doc
@@ -751,12 +803,11 @@ pub async fn connect_ssh(
             state.log(format!("SSH: {host_name}: {e}"));
         } else if let Some(reason) = e.strip_prefix("NEEDS_KEY_PASSPHRASE:") {
             let path = target_key_path.as_deref().unwrap_or("");
-            if reason.starts_with("Nieprawidłowe") {
-                state.log(format!(
-                    "SSH: {host_name}: nieprawidłowe hasło klucza {path}"
-                ));
+            // Rozróżnienie po początku tekstu w obu językach: kod błędu jest ten sam dla obu powodów.
+            if reason.starts_with("Wrong") || reason.starts_with("Nieprawidłowe") {
+                state.log(format!("SSH: {host_name}: wrong passphrase for key {path}"));
             } else {
-                state.log(format!("SSH: {host_name}: klucz {path} wymaga hasła"));
+                state.log(format!("SSH: {host_name}: key {path} needs a passphrase"));
             }
         }
     })?;
@@ -770,13 +821,13 @@ pub async fn connect_ssh(
         .map(|h| format!("{}:{}", h.host, h.port))
         .collect();
     if cli {
-        state.log(format!("SSH: łączenie z {host_name} (konsola CLI)"));
+        state.log(format!("SSH: connecting to {host_name} (CLI console)"));
     } else {
-        state.log(format!("SSH: łączenie z {host_name}"));
+        state.log(format!("SSH: connecting to {host_name}"));
     }
     if legacy_hops > 0 {
         state.log(format!(
-            "SSH: {host_name}: starsze algorytmy dozwolone (przystanków: {legacy_hops})"
+            "SSH: {host_name}: legacy algorithms allowed (hops: {legacy_hops})"
         ));
     }
 
@@ -804,7 +855,7 @@ pub async fn connect_ssh(
             if needs_password {
                 // Poprzedni wpis wygląda jak awaria, a to zwykła kolej rzeczy przy logowaniu hasłem.
                 state.log(format!(
-                    "SSH: {host_name}: nie ma metody logowania bez hasła, program pyta o hasło i połączy ponownie"
+                    "SSH: {host_name}: no login method without a password, the program asks for the password and will connect again"
                 ));
             }
             // Pominięty plik klucza bywa właściwą przyczyną niepowodzenia, więc komunikat go wymienia.
@@ -832,7 +883,7 @@ pub async fn connect_ssh(
             return Err(e.to_string());
         }
     };
-    state.log(format!("SSH: połączono z {host_name}"));
+    state.log(format!("SSH: connected to {host_name}"));
     for note in session.notes() {
         state.log(format!("SSH: {host_name}: {note}"));
     }
@@ -841,25 +892,28 @@ pub async fn connect_ssh(
         let how = match used {
             AuthUsed::StoredKey(k) => {
                 format!(
-                    "kluczem z pliku z hostami ({} {})",
+                    "with a key from the hosts file ({} {})",
                     k.algorithm, k.fingerprint
                 )
             }
             AuthUsed::KeyFile { path, info } => format!(
-                "kluczem z pliku {path} ({} {})",
+                "with a key from the file {path} ({} {})",
                 info.algorithm, info.fingerprint
             ),
             AuthUsed::Agent(k) => {
-                format!("kluczem z agenta SSH ({} {})", k.algorithm, k.fingerprint)
+                format!(
+                    "with a key from the SSH agent ({} {})",
+                    k.algorithm, k.fingerprint
+                )
             }
             AuthUsed::Password if asked_password && i + 1 == hop_addrs.len() => {
-                "hasłem podanym przy łączeniu".to_string()
+                "with the password given when connecting".to_string()
             }
-            AuthUsed::Password => "hasłem zapisanym w pliku z hostami".to_string(),
-            AuthUsed::Interactive => "odpowiedziami na pytania serwera".to_string(),
-            AuthUsed::None => "bez uwierzytelniania (serwer nie wymagał)".to_string(),
+            AuthUsed::Password => "with the password saved in the hosts file".to_string(),
+            AuthUsed::Interactive => "with answers to the server's questions".to_string(),
+            AuthUsed::None => "without authentication (the server did not require it)".to_string(),
         };
-        state.log(format!("SSH: {host_name}: {hop}: uwierzytelniono {how}"));
+        state.log(format!("SSH: {host_name}: {hop}: authenticated {how}"));
     }
     let id = Uuid::new_v4();
     let live = Arc::new(Live {
@@ -898,11 +952,9 @@ pub async fn connect_ssh(
     // Polecenie po zalogowaniu (tylko cel). Treść nigdy nie trafia do dziennika.
     if let Some(cmd) = login_command {
         match live.shell.send_line(&cmd) {
-            Ok(()) => state.log(format!(
-                "SSH: {host_name}: wysłano polecenie po zalogowaniu"
-            )),
+            Ok(()) => state.log(format!("SSH: {host_name}: command after login sent")),
             Err(e) => state.log(format!(
-                "SSH: {host_name}: nie wysłano polecenia po zalogowaniu: {e}"
+                "SSH: {host_name}: command after login not sent: {e}"
             )),
         }
     }
@@ -915,7 +967,7 @@ pub async fn connect_ssh(
             Ok(f) => Some(f),
             Err(e) => {
                 state.log(format!(
-                    "dziennik sesji: nie można utworzyć pliku dla {host_name}: {e}"
+                    "session log: cannot create the file for {host_name}: {e}"
                 ));
                 None
             }
@@ -946,9 +998,8 @@ pub async fn connect_ssh(
                     {
                         // Pierwszy błąd zapisu (np. pełny dysk) trafia do dziennika, dalszy zapis
                         // jest wyłączony, żeby nie zalewać dziennika.
-                        app3.state::<AppState>().log(format!(
-                            "dziennik sesji: zapis dla {host_name} przerwany: {e}"
-                        ));
+                        app3.state::<AppState>()
+                            .log(format!("session log: writing for {host_name} stopped: {e}"));
                         session_log = None;
                     }
                     // Liczymy przed wysłaniem: potwierdzenie z interfejsu może przyjść, zanim ta
@@ -989,7 +1040,7 @@ pub async fn connect_ssh(
             live.session.disconnect().await;
         }
         app3.state::<AppState>()
-            .log(format!("SSH: zakończono sesję z {host_name}"));
+            .log(format!("SSH: session with {host_name} ended"));
     });
     Ok(id)
 }
@@ -1001,7 +1052,9 @@ fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
         .expect("sessions")
         .get(&id)
         .cloned()
-        .ok_or_else(|| "Sesja już nie istnieje.".to_string())
+        .ok_or_else(|| {
+            lang::pick("The session no longer exists.", "Sesja już nie istnieje.").to_string()
+        })
 }
 
 /// Dane z klawiatury jako surowe bajty; identyfikator sesji w nagłówku `x-session`.
@@ -1011,14 +1064,17 @@ fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
 #[tauri::command]
 pub fn ssh_write(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else {
-        return Err("Oczekiwano surowych danych.".into());
+        return Err(lang::pick("Raw data expected.", "Oczekiwano surowych danych.").into());
     };
     let id = request
         .headers()
         .get("x-session")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or("Brak identyfikatora sesji.")?;
+        .ok_or(lang::pick(
+            "Session identifier is missing.",
+            "Brak identyfikatora sesji.",
+        ))?;
     let live = live(&state, id)?;
     live.shell.write(data.clone()).map_err(|e| {
         // Serwer nie odbiera danych (kolejka zapisu pełna): wpis w dzienniku raz na sesję.
@@ -1074,7 +1130,7 @@ pub(crate) async fn close_live(
     .await;
     closed.is_err().then(|| {
         format!(
-            "SSH: {}: serwer nie odebrał zamknięcia w czasie, połączenie porzucono",
+            "SSH: {}: the server did not acknowledge the close in time, the connection was dropped",
             live.name
         )
     })
@@ -1359,7 +1415,7 @@ mod tests {
         assert!(e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
         let e = hop4(p(), false, None, Some("haslo-klucza")).unwrap_err();
         assert!(!e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
-        assert!(e.contains("bastionu") && e.contains("agenta SSH"), "{e}");
+        assert!(e.contains("bastionu") && e.contains("SSH agent"), "{e}");
         let (ok, _) = hop4(p(), true, None, Some("haslo-klucza")).unwrap();
         assert_eq!(ok.methods.len(), 2);
         std::fs::remove_dir_all(&d).ok();
@@ -1377,7 +1433,7 @@ mod tests {
         };
         let e = hop4(p, true, None, Some("zle")).unwrap_err();
         assert!(
-            e.starts_with("NEEDS_KEY_PASSPHRASE:Nieprawidłowe hasło"),
+            e.starts_with("NEEDS_KEY_PASSPHRASE:Wrong passphrase"),
             "{e}"
         );
         std::fs::remove_dir_all(&d).ok();
@@ -1393,7 +1449,7 @@ mod tests {
             ..plan()
         };
         let e = hop4(p, true, None, None).unwrap_err();
-        assert!(e.contains("za duży"), "{e}");
+        assert!(e.contains("too large"), "{e}");
         let p = HopPlan {
             key_path: Some(d.join("brak").to_string_lossy().into_owned()),
             ..plan()
@@ -1402,7 +1458,7 @@ mod tests {
         let (hop, skipped) = hop4(p, true, None, None).unwrap();
         assert!(matches!(hop.methods.as_slice(), [Auth::Agent]));
         let note = skipped.expect("notatka o pominiętym pliku");
-        assert!(note.starts_with("pominięto plik klucza"), "{note}");
+        assert!(note.starts_with("skipped key file"), "{note}");
         assert!(note.contains("brak"), "{note}");
         std::fs::remove_dir_all(&d).ok();
     }

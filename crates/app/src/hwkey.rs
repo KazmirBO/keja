@@ -24,8 +24,18 @@ use crate::state::{AppState, Unlocked};
 
 /// Błąd `unlock`, po którym interfejs prosi o klucz; po dwukropku tryb PIN-u (`app`, `system`).
 pub const NEEDS_KEY: &str = "NEEDS_KEY:";
-const LOCKED: &str = "Plik z hostami jest zablokowany";
-const UNSUPPORTED: &str = "Ta wersja programu nie obsługuje kluczy sprzętowych na tym systemie.";
+fn locked() -> &'static str {
+    lang::pick(
+        "The hosts file is locked",
+        "Plik z hostami jest zablokowany",
+    )
+}
+fn unsupported() -> &'static str {
+    lang::pick(
+        "This version of the program does not support security keys on this system.",
+        "Ta wersja programu nie obsługuje kluczy sprzętowych na tym systemie.",
+    )
+}
 /// Tyle czasu plik czeka na klucz po podaniu hasła.
 const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
 /// Tyle czasu jest na dotknięcie wszystkich kluczy, które zostają po usunięciu innego.
@@ -105,34 +115,34 @@ fn window_handle(_app: &tauri::AppHandle) -> Option<isize> {
 fn key_err(e: &fido::Error) -> String {
     use fido::Error as E;
     match e {
-        E::NoDevice => "Nie znaleziono klucza sprzętowego. Włóż klucz i spróbuj ponownie.".into(),
+        E::NoDevice => lang::pick("No security key found. Insert the key and try again.", "Nie znaleziono klucza sprzętowego. Włóż klucz i spróbuj ponownie.").into(),
         E::ManyDevices => {
-            "Podłączono więcej niż jeden klucz. Zostaw tylko ten, którego chcesz użyć.".into()
+            lang::pick("More than one key is connected. Leave only the one you want to use.", "Podłączono więcej niż jeden klucz. Zostaw tylko ten, którego chcesz użyć.").into()
         }
-        E::PinRequired => "Podaj PIN klucza.".into(),
+        E::PinRequired => lang::pick("Enter the key PIN.", "Podaj PIN klucza.").into(),
         E::PinInvalid { retries: Some(n) } => {
-            format!("Nieprawidłowy PIN klucza. Pozostało prób: {n}.")
+            lang::tr!("Wrong key PIN. Attempts left: {n}.", "Nieprawidłowy PIN klucza. Pozostało prób: {n}.")
         }
-        E::PinInvalid { retries: None } => "Nieprawidłowy PIN klucza.".into(),
+        E::PinInvalid { retries: None } => lang::pick("Wrong key PIN.", "Nieprawidłowy PIN klucza.").into(),
         E::PinBlocked => {
-            "PIN klucza jest zablokowany po zbyt wielu błędnych próbach. Klucz trzeba \
-                          zresetować narzędziem producenta."
+            lang::pick("The key PIN is blocked after too many wrong attempts. The key has to be reset with the tool of its manufacturer.", "PIN klucza jest zablokowany po zbyt wielu błędnych próbach. Klucz trzeba \
+                          zresetować narzędziem producenta.")
                 .into()
         }
-        E::PinAuthBlocked => "Klucz wstrzymał sprawdzanie PIN-u. Wyjmij go, włóż ponownie \
-                              i spróbuj jeszcze raz."
+        E::PinAuthBlocked => lang::pick("The key paused PIN checking. Take it out, insert it again and try once more.", "Klucz wstrzymał sprawdzanie PIN-u. Wyjmij go, włóż ponownie \
+                              i spróbuj jeszcze raz.")
             .into(),
-        E::PinNotSet => "Ten klucz nie ma ustawionego PIN-u. Ustaw PIN klucza w ustawieniach \
-                         systemu albo narzędziem producenta."
+        E::PinNotSet => lang::pick("This key has no PIN set. Set the key PIN in the system settings or with the tool of its manufacturer.", "Ten klucz nie ma ustawionego PIN-u. Ustaw PIN klucza w ustawieniach \
+                         systemu albo narzędziem producenta.")
             .into(),
-        E::NotRegistered => "Ten klucz nie jest zarejestrowany w tym pliku.".into(),
-        E::AlreadyRegistered => "Ten klucz jest już zarejestrowany w tym pliku.".into(),
-        E::Cancelled => "Operacja na kluczu została anulowana.".into(),
-        E::Timeout => "Minął czas na dotknięcie klucza. Spróbuj ponownie.".into(),
+        E::NotRegistered => lang::pick("This key is not registered in this file.", "Ten klucz nie jest zarejestrowany w tym pliku.").into(),
+        E::AlreadyRegistered => lang::pick("This key is already registered in this file.", "Ten klucz jest już zarejestrowany w tym pliku.").into(),
+        E::Cancelled => lang::pick("The key operation was cancelled.", "Operacja na kluczu została anulowana.").into(),
+        E::Timeout => lang::pick("The time to touch the key has passed. Try again.", "Minął czas na dotknięcie klucza. Spróbuj ponownie.").into(),
         E::Unsupported(why) => {
-            format!("Ten klucz albo system nie obsługuje potrzebnej funkcji ({why}).")
+            lang::tr!("This key or system does not support the required feature ({why}).", "Ten klucz albo system nie obsługuje potrzebnej funkcji ({why}).")
         }
-        E::Other(why) => format!("Błąd klucza sprzętowego: {why}."),
+        E::Other(why) => lang::tr!("Security key error: {why}.", "Błąd klucza sprzętowego: {why}."),
     }
 }
 
@@ -166,7 +176,11 @@ fn read_twice(
     let second = key.secret(std::slice::from_ref(&first.credential), salt, pin)?;
     if first.credential != second.credential || *first.secret != *second.secret {
         return Err(fido::Error::Other(
-            "klucz zwrócił dwa różne sekrety dla tej samej soli".into(),
+            lang::pick(
+                "the key returned two different secrets for the same salt",
+                "klucz zwrócił dwa różne sekrety dla tej samej soli",
+            )
+            .into(),
         ));
     }
     Ok(first)
@@ -208,12 +222,12 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
             Some(_) => {
                 *slot = None;
                 return Err(
-                    "KEY_EXPIRED:Minął czas na użycie klucza. Podaj hasło główne ponownie.".into(),
+                    lang::pick("KEY_EXPIRED:The time to use the key has passed. Enter the master password again.", "KEY_EXPIRED:Minął czas na użycie klucza. Podaj hasło główne ponownie.").into(),
                 );
             }
             None => {
                 return Err(
-                    "KEY_EXPIRED:Najpierw podaj hasło główne. Krok klucza wygasł albo odblokowanie przerwano."
+                    lang::pick("KEY_EXPIRED:Enter the master password first. The key step expired or unlocking was interrupted.", "KEY_EXPIRED:Najpierw podaj hasło główne. Krok klucza wygasł albo odblokowanie przerwano.")
                         .into(),
                 );
             }
@@ -234,7 +248,11 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
             .as_ref()
             .is_some_and(|p| Arc::ptr_eq(&p.challenge, &challenge))
         {
-            return Err("KEY_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.".into());
+            return Err(lang::pick(
+                "KEY_EXPIRED:Unlocking was interrupted. Enter the master password again.",
+                "KEY_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.",
+            )
+            .into());
         }
         match opened {
             Ok(v) => {
@@ -242,10 +260,12 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
                 v
             }
             Err(vault::Error::KeyRejected) => {
-                state.log("odblokowanie: klucz sprzętowy nie pasuje do pliku");
-                return Err(
-                    "KEY_BAD:Ten klucz odpowiedział, ale jego sekret nie pasuje do pliku.".into(),
-                );
+                state.log("unlock: the security key does not match the file");
+                return Err(lang::pick(
+                    "KEY_BAD:This key answered, but its secret does not match the file.",
+                    "KEY_BAD:Ten klucz odpowiedział, ale jego sekret nie pasuje do pliku.",
+                )
+                .into());
             }
             Err(e) => {
                 // Hasła nie da się sprawdzić bez klucza, więc złe hasło wychodzi dopiero tutaj.
@@ -260,16 +280,20 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
     vault.set_backup_count(state.config.lock().expect("config").backup_count);
     // Blokada pliku między sprawdzeniem wyzwania a tym miejscem też porzuca wynik.
     let Some(mut inner) = crate::commands::unlock_guard(state, locks).await else {
-        return Err("KEY_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.".into());
+        return Err(lang::pick(
+            "KEY_EXPIRED:Unlocking was interrupted. Enter the master password again.",
+            "KEY_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.",
+        )
+        .into());
     };
     if doc.mfa.totp.is_some() {
         crate::mfa::begin_second_step(state, Unlocked { vault, doc });
-        return Err(crate::mfa::NEEDS_TOTP.into());
+        return Err(crate::mfa::needs_totp().into());
     }
     *inner = Some(Unlocked { vault, doc });
     drop(inner);
     state.touch_activity();
-    state.log("odblokowano plik z hostami (hasło i klucz sprzętowy)");
+    state.log("hosts file unlocked (password and security key)");
     Ok(())
 }
 
@@ -314,7 +338,7 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 
 pub(crate) async fn status(state: &AppState, key: Option<&Key>) -> Result<KeyStatus, String> {
     let guard = state.inner.lock().await;
-    let u = guard.as_ref().ok_or(LOCKED)?;
+    let u = guard.as_ref().ok_or(locked())?;
     let keys = u.vault.keys();
     let removal = state
         .key_removal
@@ -348,7 +372,10 @@ pub(crate) async fn status(state: &AppState, key: Option<&Key>) -> Result<KeySta
 }
 
 fn save_err(e: vault::Error) -> String {
-    format!("Nie udało się zapisać zmiany kluczy: {e}.")
+    lang::tr!(
+        "Could not save the key change: {e}.",
+        "Nie udało się zapisać zmiany kluczy: {e}."
+    )
 }
 
 /// Rejestruje klucz: poświadczenie na kluczu, dwukrotny odczyt sekretu i zapis pliku.
@@ -363,20 +390,29 @@ pub(crate) async fn add(
     let _op = state.key_op.lock().await;
     let name = name.trim().to_owned();
     if name.is_empty() || name.len() > vault::MAX_KEY_NAME || name.chars().any(char::is_control) {
-        return Err("Podaj nazwę klucza (najwyżej 64 bajty).".into());
+        return Err(lang::pick(
+            "Enter a key name (at most 64 bytes).",
+            "Podaj nazwę klucza (najwyżej 64 bajty).",
+        )
+        .into());
     }
     let (existing, salt) = {
         let guard = state.inner.lock().await;
-        let u = guard.as_ref().ok_or(LOCKED)?;
+        let u = guard.as_ref().ok_or(locked())?;
         let keys = u.vault.keys();
         if keys.len() >= vault::MAX_KEYS {
-            return Err(format!(
+            return Err(lang::tr!(
+                "The file already has {} keys, which is the most it supports.",
                 "Plik ma już {} klucze, czyli tyle, ile najwyżej obsługuje.",
                 vault::MAX_KEYS
             ));
         }
         if keys.iter().any(|k| k.name == name) {
-            return Err("Klucz o tej nazwie już istnieje.".into());
+            return Err(lang::pick(
+                "A key with this name already exists.",
+                "Klucz o tej nazwie już istnieje.",
+            )
+            .into());
         }
         let salt = match u.vault.key_salt() {
             Some(salt) => salt,
@@ -395,7 +431,7 @@ pub(crate) async fn add(
     .await?;
     let pre = {
         let mut guard = state.inner.lock().await;
-        let u = guard.as_mut().ok_or(LOCKED)?;
+        let u = guard.as_mut().ok_or(locked())?;
         let pre = state.sync_pre().await;
         u.vault
             .add_key(&u.doc, &name, &answer.credential, &salt, &answer.secret)
@@ -406,7 +442,7 @@ pub(crate) async fn add(
     state.sync_post(pre).await;
     // Porzucone usuwanie liczyło sekrety dla listy kluczy sprzed tej zmiany.
     *state.key_removal.lock().expect("key_removal") = None;
-    state.log("dodano klucz sprzętowy do pliku z hostami");
+    state.log("security key added to the hosts file");
     status(state, Some(&key)).await
 }
 
@@ -440,15 +476,21 @@ pub(crate) async fn remove(
     progress: Progress,
 ) -> Result<KeyStatus, String> {
     let _op = state.key_op.lock().await;
-    let target = unhex(id).ok_or("Nieprawidłowy identyfikator klucza.")?;
+    let target = unhex(id).ok_or(lang::pick(
+        "Invalid key identifier.",
+        "Nieprawidłowy identyfikator klucza.",
+    ))?;
     let (keys, salt) = {
         let guard = state.inner.lock().await;
-        let u = guard.as_ref().ok_or(LOCKED)?;
+        let u = guard.as_ref().ok_or(locked())?;
         (u.vault.keys(), u.vault.key_salt())
     };
-    let salt = salt.ok_or("Plik nie ma kluczy sprzętowych.")?;
+    let salt = salt.ok_or(lang::pick(
+        "The file has no security keys.",
+        "Plik nie ma kluczy sprzętowych.",
+    ))?;
     if !keys.iter().any(|k| k.credential == target) {
-        return Err("Nie ma takiego klucza.".into());
+        return Err(lang::pick("No such key.", "Nie ma takiego klucza.").into());
     }
     let remaining: Vec<Vec<u8>> = keys
         .iter()
@@ -464,9 +506,13 @@ pub(crate) async fn remove(
         })
         .await?;
         let mut guard = state.inner.lock().await;
-        let u = guard.as_mut().ok_or(LOCKED)?;
+        let u = guard.as_mut().ok_or(locked())?;
         if !u.vault.key_matches(&answer.credential, &answer.secret) {
-            return Err("Ten klucz nie pasuje do pliku.".into());
+            return Err(lang::pick(
+                "This key does not match the file.",
+                "Ten klucz nie pasuje do pliku.",
+            )
+            .into());
         }
         let unused = Vault::new_key_salt().map_err(|e| e.to_string())?;
         let pre = state.sync_pre().await;
@@ -474,7 +520,7 @@ pub(crate) async fn remove(
         drop(guard);
         state.sync_post(pre).await;
         *state.key_removal.lock().expect("key_removal") = None;
-        state.log("usunięto ostatni klucz sprzętowy: plik otwiera hasło główne");
+        state.log("last security key removed: the master password opens the file");
         return status(state, Some(&key)).await;
     }
 
@@ -492,7 +538,7 @@ pub(crate) async fn remove(
                 since: Instant::now(),
             });
         }
-        let r = slot.as_ref().expect("ustawione wyżej");
+        let r = slot.as_ref().expect("set above");
         let needed: Vec<Vec<u8>> = remaining
             .iter()
             .filter(|c| !r.collected.iter().any(|(d, _)| d == *c))
@@ -511,7 +557,11 @@ pub(crate) async fn remove(
             .as_mut()
             .filter(|r| r.target == target && r.new_salt == new_salt)
         else {
-            return Err("Usuwanie klucza przerwano. Zacznij od nowa.".into());
+            return Err(lang::pick(
+                "Key removal was interrupted. Start again.",
+                "Usuwanie klucza przerwano. Zacznij od nowa.",
+            )
+            .into());
         };
         if !r.collected.iter().any(|(c, _)| *c == answer.credential) {
             r.collected.push((answer.credential, answer.secret));
@@ -529,9 +579,13 @@ pub(crate) async fn remove(
             .collect();
         let written = async {
             let mut guard = state.inner.lock().await;
-            let u = guard.as_mut().ok_or(LOCKED)?;
+            let u = guard.as_mut().ok_or(locked())?;
             if u.vault.key_salt() != Some(salt) {
-                return Err("Lista kluczy zmieniła się w trakcie. Zacznij od nowa.".to_string());
+                return Err(lang::pick(
+                    "The list of keys changed meanwhile. Start again.",
+                    "Lista kluczy zmieniła się w trakcie. Zacznij od nowa.",
+                )
+                .to_string());
             }
             let pre = state.sync_pre().await;
             write_removal(u, &target, &new_salt, &secrets).map(|()| pre)
@@ -541,7 +595,7 @@ pub(crate) async fn remove(
             s.zeroize();
         }
         state.sync_post(written?).await;
-        state.log("usunięto klucz sprzętowy z pliku z hostami");
+        state.log("security key removed from the hosts file");
     }
     status(state, Some(&key)).await
 }
@@ -552,23 +606,26 @@ pub(crate) async fn check(state: &AppState, key: Key, pin: Pin) -> Result<String
     let _op = state.key_op.lock().await;
     let (keys, salt) = {
         let guard = state.inner.lock().await;
-        let u = guard.as_ref().ok_or(LOCKED)?;
+        let u = guard.as_ref().ok_or(locked())?;
         (u.vault.keys(), u.vault.key_salt())
     };
-    let salt = salt.ok_or("Plik nie ma kluczy sprzętowych.")?;
+    let salt = salt.ok_or(lang::pick(
+        "The file has no security keys.",
+        "Plik nie ma kluczy sprzętowych.",
+    ))?;
     let credentials: Vec<Vec<u8>> = keys.iter().map(|k| k.credential.clone()).collect();
     let answer = with_key(&key, move |k| k.secret(&credentials, &salt, pin_str(&pin))).await?;
     let guard = state.inner.lock().await;
-    let u = guard.as_ref().ok_or(LOCKED)?;
+    let u = guard.as_ref().ok_or(locked())?;
     if !u.vault.key_matches(&answer.credential, &answer.secret) {
-        state.log("sprawdzenie klucza sprzętowego: sekret nie pasuje do pliku");
+        state.log("security key check: the secret does not match the file");
         return Err(
-            "Klucz odpowiedział, ale jego sekret nie pasuje do pliku. Jeśli klucz był \
-             rejestrowany na innym systemie, oznacza to niezgodność między systemami: zgłoś to."
+            lang::pick("The key answered, but its secret does not match the file. If the key was registered on another system, this means the systems disagree: report it.", "Klucz odpowiedział, ale jego sekret nie pasuje do pliku. Jeśli klucz był \
+             rejestrowany na innym systemie, oznacza to niezgodność między systemami: zgłoś to.")
                 .into(),
         );
     }
-    state.log("sprawdzenie klucza sprzętowego: klucz pasuje do pliku");
+    state.log("security key check: the key matches the file");
     Ok(keys
         .into_iter()
         .find(|k| k.credential == answer.credential)
@@ -589,7 +646,7 @@ fn pin_arg(pin: Option<String>) -> Pin {
 }
 
 fn platform_key(app: &tauri::AppHandle, state: &AppState) -> Result<Key, String> {
-    authenticator(app, state).ok_or_else(|| UNSUPPORTED.to_string())
+    authenticator(app, state).ok_or_else(|| unsupported().to_string())
 }
 
 /// Drugi krok odblokowania pliku, który wymaga klucza sprzętowego.
@@ -725,15 +782,15 @@ mod tests {
         let e = add(&state, a.clone(), pin("1234"), "  ", quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("nazwę"), "{e}");
+        assert!(e.contains("key name"), "{e}");
         let e = add(&state, a.clone(), pin("0000"), "Niebieski", quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("Pozostało prób: 7"), "{e}");
+        assert!(e.contains("Attempts left: 7"), "{e}");
         let e = add(&state, a.clone(), None, "Niebieski", quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("Podaj PIN"), "{e}");
+        assert!(e.contains("Enter the key PIN"), "{e}");
         assert_eq!(version(&state), vault::FORMAT_VERSION);
 
         // Rejestracja: trzy dotknięcia, zgłaszane po kolei.
@@ -773,7 +830,7 @@ mod tests {
         let e = crate::commands::unlock_with(&state, HASLO.into(), None)
             .await
             .unwrap_err();
-        assert!(e.contains("nie obsługuje"), "{e}");
+        assert!(e.contains("does not support"), "{e}");
         let e = crate::commands::unlock_with(&state, HASLO.into(), Some(a.clone()))
             .await
             .unwrap_err();
@@ -789,7 +846,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            e.starts_with("KEY_BAD:") && e.contains("Nie znaleziono"),
+            e.starts_with("KEY_BAD:") && e.contains("No security key found"),
             "{e}"
         );
         a_dev.set_present(true);
@@ -797,7 +854,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            e.starts_with("KEY_BAD:") && e.contains("nie jest zarejestrowany"),
+            e.starts_with("KEY_BAD:") && e.contains("is not registered"),
             "{e}"
         );
         assert!(!is_unlocked(&state).await);
@@ -818,7 +875,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            e.starts_with("KEY_EXPIRED:") && e.contains("Nieprawidłowe hasło"),
+            e.starts_with("KEY_EXPIRED:") && e.contains("Wrong master password"),
             "{e}"
         );
         let e = finish_unlock(&state, a.clone(), pin("1234"))
@@ -881,11 +938,11 @@ mod tests {
         let e = add(&state, a.clone(), pin("1234"), "A2", quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("już zarejestrowany"), "{e}");
+        assert!(e.contains("already registered"), "{e}");
         let e = add(&state, b.clone(), pin("1234"), "A", quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("tej nazwie"), "{e}");
+        assert!(e.contains("with this name"), "{e}");
         add(&state, b.clone(), pin("1234"), "B", quiet())
             .await
             .unwrap();
@@ -913,7 +970,7 @@ mod tests {
         let e = remove(&state, a.clone(), &id_a, pin("1234"), quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("nie jest zarejestrowany"), "{e}");
+        assert!(e.contains("is not registered"), "{e}");
         let (b_before, c_before) = (b_dev.touches(), c_dev.touches());
         let partial = remove(&state, c.clone(), &id_a, pin("1234"), quiet())
             .await
@@ -930,7 +987,7 @@ mod tests {
         let e = remove(&state, c.clone(), &id_a, pin("1234"), quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("nie jest zarejestrowany"), "{e}");
+        assert!(e.contains("is not registered"), "{e}");
         let done = remove(&state, b.clone(), &id_a, pin("1234"), quiet())
             .await
             .unwrap();
@@ -966,7 +1023,7 @@ mod tests {
         let e = remove(&state, c.clone(), &id_b, pin("1234"), quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("nie jest zarejestrowany"), "{e}");
+        assert!(e.contains("is not registered"), "{e}");
         assert_eq!(version(&state), vault::FORMAT_PROTECTED);
         let none = remove(&state, b.clone(), &id_b, pin("1234"), quiet())
             .await
@@ -977,7 +1034,7 @@ mod tests {
         let e = remove(&state, b.clone(), &id_b, pin("1234"), quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("nie ma kluczy"), "{e}");
+        assert!(e.contains("has no security keys"), "{e}");
         let _ = a_dev;
     }
 
@@ -1012,7 +1069,7 @@ mod tests {
         let e = finish_unlock(&state, a.clone(), pin("1234"))
             .await
             .unwrap_err();
-        assert_eq!(e, crate::mfa::NEEDS_TOTP);
+        assert_eq!(e, crate::mfa::needs_totp());
         assert!(!is_unlocked(&state).await);
         crate::mfa::finish_unlock(&state, &code(NOW), NOW)
             .await
@@ -1058,7 +1115,7 @@ mod tests {
         let e = crate::maintenance::read_backup(&state, 1, "inne-haslo".into())
             .await
             .unwrap_err();
-        assert!(e.contains("Nieprawidłowe hasło"), "{e}");
+        assert!(e.contains("Wrong password for this backup"), "{e}");
         // Po zmianie listy kluczy starsza kopia z kluczem jest nie do odczytania.
         add(&state, b.clone(), pin("1234"), "B", quiet())
             .await
@@ -1066,6 +1123,6 @@ mod tests {
         let e = crate::maintenance::read_backup(&state, 1, HASLO.into())
             .await
             .unwrap_err();
-        assert!(e.contains("inną listę kluczy"), "{e}");
+        assert!(e.contains("a different list of security keys"), "{e}");
     }
 }

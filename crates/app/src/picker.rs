@@ -77,7 +77,11 @@ pub async fn pick_path(
     current: Option<String>,
 ) -> Result<Option<String>, String> {
     if OPEN.swap(true, Ordering::SeqCst) {
-        return Err("Okno wyboru jest już otwarte.".into());
+        return Err(lang::pick(
+            "The selection dialog is already open.",
+            "Okno wyboru jest już otwarte.",
+        )
+        .into());
     }
     let _open = OpenGuard;
     let current = current.unwrap_or_default();
@@ -107,18 +111,30 @@ pub async fn pick_path(
         PickKind::Folder => dialog.pick_folder(done),
         PickKind::File => dialog.pick_file(done),
     }
-    let picked = rx
-        .await
-        .map_err(|_| "Nie udało się otworzyć okna wyboru.".to_string())?;
+    let picked = rx.await.map_err(|_| {
+        lang::pick(
+            "Could not open the selection dialog.",
+            "Nie udało się otworzyć okna wyboru.",
+        )
+        .to_string()
+    })?;
     let Some(picked) = picked else {
         return Ok(None);
     };
-    let path = picked
-        .into_path()
-        .map_err(|_| "Wybrana pozycja nie jest ścieżką na tym komputerze.".to_string())?;
+    let path = picked.into_path().map_err(|_| {
+        lang::pick(
+            "The selected item is not a path on this computer.",
+            "Wybrana pozycja nie jest ścieżką na tym komputerze.",
+        )
+        .to_string()
+    })?;
     match path.to_str() {
         Some(text) => Ok(Some(text.to_owned())),
-        None => Err("Wybrana ścieżka zawiera znaki spoza UTF-8.".into()),
+        None => Err(lang::pick(
+            "The selected path contains characters outside UTF-8.",
+            "Wybrana ścieżka zawiera znaki spoza UTF-8.",
+        )
+        .into()),
     }
 }
 

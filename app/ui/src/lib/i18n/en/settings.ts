@@ -1,6 +1,6 @@
 // Teksty obszaru "settings" po angielsku. Klucze i parametry muszą być takie same jak w `pl/settings.ts`.
 export const settings = {
-  'settings.language_hint': 'The change applies immediately and to this computer only. It covers interface texts; error messages and the diagnostic log stay in Polish.',
+  'settings.language_hint': 'The change applies immediately and to this computer only. The diagnostic log is always in English.',
   'settings.dialog.title': 'Settings',
   'settings.dialog.categories': 'Settings categories',
   'settings.dialog.password_changed': 'The master password has been changed.',

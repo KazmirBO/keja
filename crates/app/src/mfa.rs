@@ -17,7 +17,12 @@ use zeroize::Zeroizing;
 use crate::state::{AppState, Unlocked};
 
 /// Błąd `unlock`, po którym interfejs pyta o kod.
-pub const NEEDS_TOTP: &str = "NEEDS_TOTP:Podaj kod z aplikacji uwierzytelniającej.";
+pub fn needs_totp() -> &'static str {
+    lang::pick(
+        "NEEDS_TOTP:Enter the code from your authenticator app.",
+        "NEEDS_TOTP:Podaj kod z aplikacji uwierzytelniającej.",
+    )
+}
 /// Po tylu błędnych kodach trzeba ponownie podać hasło główne.
 const MAX_FAILURES: u32 = 5;
 /// Tyle czasu odszyfrowany plik czeka na kod.
@@ -84,20 +89,24 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
         let mut slot = state.pending_unlock.lock().expect("pending_unlock");
         let Some(p) = slot.as_mut() else {
             return Err(
-                "TOTP_EXPIRED:Najpierw podaj hasło główne. Krok kodu wygasł albo odblokowanie przerwano."
+                lang::pick("TOTP_EXPIRED:Enter the master password first. The code step expired or unlocking was interrupted.", "TOTP_EXPIRED:Najpierw podaj hasło główne. Krok kodu wygasł albo odblokowanie przerwano.")
                     .into(),
             );
         };
         if p.since.elapsed() > PENDING_TTL {
             *slot = None;
             return Err(
-                "TOTP_EXPIRED:Minął czas na podanie kodu. Podaj hasło główne ponownie.".into(),
+                lang::pick("TOTP_EXPIRED:The time to enter the code has passed. Enter the master password again.", "TOTP_EXPIRED:Minął czas na podanie kodu. Podaj hasło główne ponownie.").into(),
             );
         }
         let Some(totp) = p.unlocked.doc.mfa.totp.as_ref() else {
             // Nie powinno się zdarzyć: do schowka trafia tylko dokument z TOTP.
             *slot = None;
-            return Err("Najpierw podaj hasło główne.".into());
+            return Err(lang::pick(
+                "Enter the master password first.",
+                "Najpierw podaj hasło główne.",
+            )
+            .into());
         };
         let by_code = totp.verify(code, now);
         let by_recovery = !by_code && totp.has_recovery(code);
@@ -107,11 +116,15 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
             p.failures += 1;
             if p.failures >= MAX_FAILURES {
                 *slot = None;
-                Err("TOTP_EXPIRED:Za dużo błędnych kodów. Podaj hasło główne ponownie.")
+                Err(lang::pick(
+                    "TOTP_EXPIRED:Too many wrong codes. Enter the master password again.",
+                    "TOTP_EXPIRED:Za dużo błędnych kodów. Podaj hasło główne ponownie.",
+                ))
             } else {
-                Err(
+                Err(lang::pick(
+                    "TOTP_BAD:Wrong code. Check that the clock of your phone is set correctly.",
                     "TOTP_BAD:Nieprawidłowy kod. Sprawdź, czy zegar telefonu jest dobrze ustawiony.",
-                )
+                ))
             }
         }
     };
@@ -119,13 +132,17 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
         Ok(v) => v,
         Err(e) => {
             tokio::time::sleep(FAILURE_DELAY).await;
-            state.log("odblokowanie: błędny kod dodatkowego składnika");
+            state.log("unlock: wrong code of the additional factor");
             return Err(e.into());
         }
     };
     // Blokada pliku po wyjęciu odłożonego dokumentu porzuca wynik (`unlock_guard`).
     let Some(mut inner) = crate::commands::unlock_guard(state, locks).await else {
-        return Err("TOTP_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.".into());
+        return Err(lang::pick(
+            "TOTP_EXPIRED:Unlocking was interrupted. Enter the master password again.",
+            "TOTP_EXPIRED:Odblokowanie przerwano. Podaj hasło główne ponownie.",
+        )
+        .into());
     };
     *inner = Some(unlocked);
     // `mutate` niżej bierze tę samą blokadę.
@@ -141,16 +158,22 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
                     .map(|t| t.use_recovery(code))
                     .filter(|used| *used)
                     .map(|_| ())
-                    .ok_or_else(|| "Kod zapasowy został już wykorzystany.".to_string())
+                    .ok_or_else(|| {
+                        lang::pick(
+                            "The backup code has already been used.",
+                            "Kod zapasowy został już wykorzystany.",
+                        )
+                        .to_string()
+                    })
             })
             .await;
         if let Err(e) = used {
             *state.inner.lock().await = None;
             return Err(e);
         }
-        state.log("odblokowano plik z hostami kodem zapasowym");
+        state.log("hosts file unlocked with a backup code");
     } else {
-        state.log("odblokowano plik z hostami (hasło i kod)");
+        state.log("hosts file unlocked (password and code)");
     }
     state.touch_activity();
     Ok(())
@@ -174,14 +197,18 @@ pub struct TotpSetup {
 pub(crate) async fn begin_enrollment(state: &AppState) -> Result<TotpSetup, String> {
     state
         .read(|doc| match doc.mfa.totp {
-            Some(_) => Err("Kody jednorazowe są już włączone.".to_string()),
+            Some(_) => Err(lang::pick(
+                "One-time codes are already turned on.",
+                "Kody jednorazowe są już włączone.",
+            )
+            .to_string()),
             None => Ok(()),
         })
         .await?;
     let secret = vault::random_bytes::<{ mfa::SECRET_LEN }>().map_err(|e| e.to_string())?;
     let setup = TotpSetup {
         secret: mfa::base32(&secret),
-        uri: mfa::otpauth_uri(&secret, "Keja", "plik z hostami"),
+        uri: mfa::otpauth_uri(&secret, "Keja", lang::pick("hosts file", "plik z hostami")),
     };
     *state.totp_enroll.lock().expect("totp_enroll") = Some(Enrollment {
         secret: Zeroizing::new(secret.to_vec()),
@@ -207,14 +234,22 @@ pub(crate) async fn finish_enrollment(
             Some(e) if e.since.elapsed() <= ENROLL_TTL => e.secret.clone(),
             _ => {
                 *slot = None;
-                return Err("Zacznij włączanie od nowa: sekret wygasł.".into());
+                return Err(lang::pick(
+                    "Start turning the codes on again: the secret expired.",
+                    "Zacznij włączanie od nowa: sekret wygasł.",
+                )
+                .into());
             }
         }
     };
     // Kod dowodzi, że aplikacja uwierzytelniająca ma ten sam sekret; bez tego łatwo zamknąć
     // sobie dostęp do pliku literówką przy przepisywaniu.
     if !mfa::verify(&secret, code, now) {
-        return Err("Nieprawidłowy kod. Wpisz bieżący kod z aplikacji uwierzytelniającej.".into());
+        return Err(lang::pick(
+            "Wrong code. Enter the current code from your authenticator app.",
+            "Nieprawidłowy kod. Wpisz bieżący kod z aplikacji uwierzytelniającej.",
+        )
+        .into());
     }
     let mut codes = Vec::with_capacity(mfa::RECOVERY_CODES);
     for _ in 0..mfa::RECOVERY_CODES {
@@ -225,14 +260,18 @@ pub(crate) async fn finish_enrollment(
     state
         .mutate(|doc| {
             if doc.mfa.totp.is_some() {
-                return Err("Kody jednorazowe są już włączone.".to_string());
+                return Err(lang::pick(
+                    "One-time codes are already turned on.",
+                    "Kody jednorazowe są już włączone.",
+                )
+                .to_string());
             }
             doc.mfa.totp = Some(totp);
             Ok(())
         })
         .await?;
     *state.totp_enroll.lock().expect("totp_enroll") = None;
-    state.log("włączono kody jednorazowe przy otwieraniu pliku");
+    state.log("one-time codes for opening the file turned on");
     Ok(codes)
 }
 
@@ -245,19 +284,18 @@ pub async fn totp_enable(state: State<'_, AppState>, code: String) -> Result<Vec
 pub(crate) async fn disable(state: &AppState, code: &str, now: u64) -> Result<(), String> {
     state
         .mutate(|doc| {
-            let totp = doc
-                .mfa
-                .totp
-                .as_ref()
-                .ok_or("Kody jednorazowe nie są włączone.")?;
+            let totp = doc.mfa.totp.as_ref().ok_or(lang::pick(
+                "One-time codes are not turned on.",
+                "Kody jednorazowe nie są włączone.",
+            ))?;
             if !totp.verify(code, now) && !totp.has_recovery(code) {
-                return Err("Nieprawidłowy kod.".to_string());
+                return Err(lang::pick("Wrong code.", "Nieprawidłowy kod.").to_string());
             }
             doc.mfa.totp = None;
             Ok(())
         })
         .await?;
-    state.log("wyłączono kody jednorazowe przy otwieraniu pliku");
+    state.log("one-time codes for opening the file turned off");
     Ok(())
 }
 
@@ -317,7 +355,7 @@ mod tests {
             .map_err(|e| e.to_string())?;
         if doc.mfa.totp.is_some() {
             begin_second_step(state, Unlocked { vault, doc });
-            return Err(NEEDS_TOTP.into());
+            return Err(needs_totp().into());
         }
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         Ok(())
@@ -356,13 +394,13 @@ mod tests {
         );
         // Bez rozpoczęcia nie ma czego potwierdzać.
         let e = finish_enrollment(&state, "000000", NOW).await.unwrap_err();
-        assert!(e.contains("od nowa"), "{e}");
+        assert!(e.contains("the secret expired"), "{e}");
         let setup = begin_enrollment(&state).await.unwrap();
         assert_eq!(setup.secret.len(), 32);
         assert!(setup.uri.starts_with("otpauth://totp/") && setup.uri.contains(&setup.secret));
         // Zły kod niczego nie włącza i pozwala spróbować ponownie.
         let e = finish_enrollment(&state, "000000", NOW).await.unwrap_err();
-        assert!(e.contains("Nieprawidłowy kod"), "{e}");
+        assert!(e.contains("Wrong code"), "{e}");
         state
             .read(|doc| {
                 assert!(doc.mfa.is_empty());
@@ -392,7 +430,7 @@ mod tests {
             .unwrap();
         // Drugie włączenie jest odrzucane.
         let e = begin_enrollment(&state).await.err().unwrap();
-        assert!(e.contains("już włączone"), "{e}");
+        assert!(e.contains("already turned on"), "{e}");
     }
 
     #[tokio::test]
@@ -409,9 +447,9 @@ mod tests {
         let e = finish_unlock(&state, &current(&setup, NOW), NOW)
             .await
             .unwrap_err();
-        assert!(e.contains("Najpierw podaj hasło"), "{e}");
+        assert!(e.contains("Enter the master password first"), "{e}");
         // Samo hasło nie odblokowuje.
-        assert_eq!(open_with_password(&state).await.unwrap_err(), NEEDS_TOTP);
+        assert_eq!(open_with_password(&state).await.unwrap_err(), needs_totp());
         assert!(!is_unlocked(&state).await);
         assert!(state.read(|_| Ok(())).await.is_err());
         // Zły kod: nadal zablokowane, można próbować dalej.
@@ -428,7 +466,7 @@ mod tests {
         let e = finish_unlock(&state, &current(&setup, NOW), NOW)
             .await
             .unwrap_err();
-        assert!(e.contains("Najpierw podaj hasło"), "{e}");
+        assert!(e.contains("Enter the master password first"), "{e}");
 
         // Pięć błędnych kodów wymusza ponowne hasło, nawet gdy szósty jest dobry.
         open_with_password(&state).await.unwrap_err();
@@ -440,7 +478,7 @@ mod tests {
         let e = finish_unlock(&state, &current(&setup, NOW), NOW)
             .await
             .unwrap_err();
-        assert!(e.contains("Najpierw podaj hasło"), "{e}");
+        assert!(e.contains("Enter the master password first"), "{e}");
         assert!(!is_unlocked(&state).await);
 
         // Kod zapasowy odblokowuje raz i znika z pliku.
@@ -469,7 +507,7 @@ mod tests {
         let e = finish_unlock(&state, &current(&setup, NOW), NOW)
             .await
             .unwrap_err();
-        assert!(e.contains("Najpierw podaj hasło"), "{e}");
+        assert!(e.contains("Enter the master password first"), "{e}");
     }
 
     #[tokio::test]
@@ -481,7 +519,7 @@ mod tests {
             .await
             .unwrap();
         let e = disable(&state, "000000", NOW).await.unwrap_err();
-        assert!(e.contains("Nieprawidłowy kod"), "{e}");
+        assert!(e.contains("Wrong code"), "{e}");
         assert_eq!(
             std::fs::read(&state.path).unwrap()[4],
             vault::FORMAT_PROTECTED
@@ -497,7 +535,7 @@ mod tests {
         let e = disable(&state, &current(&setup, NOW), NOW)
             .await
             .unwrap_err();
-        assert!(e.contains("nie są włączone"), "{e}");
+        assert!(e.contains("are not turned on"), "{e}");
         // Wyłączenie kodem zapasowym.
         let setup = begin_enrollment(&state).await.unwrap();
         let codes2 = finish_enrollment(&state, &current(&setup, NOW), NOW)

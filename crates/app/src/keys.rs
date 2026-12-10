@@ -265,7 +265,7 @@ mod platform {
             .and_then(|w| w.hwnd().ok())
             .map(|h| h.0 as isize)
         else {
-            state.log("RDP: klawisze systemowe: nie znaleziono okna głównego");
+            state.log("RDP: system keys: main window not found");
             return false;
         };
         // `sink` jest wołany z funkcji haka: tylko wkłada zdarzenie do kolejki, bez blokowania.
@@ -283,9 +283,9 @@ mod platform {
             return false;
         }
         match rx.await {
-            Ok(Ok(())) => state.log("RDP: klawisze systemowe: hak założony"),
+            Ok(Ok(())) => state.log("RDP: system keys: hook installed"),
             Ok(Err(e)) => {
-                state.log(format!("RDP: klawisze systemowe: {e}"));
+                state.log(format!("RDP: system keys: {e}"));
                 return false;
             }
             Err(_) => return false,
@@ -298,7 +298,7 @@ mod platform {
                 // przepuszcza zdarzenia do systemu.
                 if let Some(s) = keygrab::stop() {
                     b.state::<AppState>().log(format!(
-                        "RDP: klawisze systemowe: liczniki haka: wywołań {}, zatrzymanych {}, przepuszczonych {}, bez scancodu {}, wstrzykniętych {}",
+                        "RDP: system keys: hook counters: calls {}, swallowed {}, passed {}, without scancode {}, injected {}",
                         s.calls, s.swallowed, s.passed, s.no_scancode, s.injected
                     ));
                 }
@@ -327,7 +327,7 @@ mod platform {
                 |reason| {
                     released.set(true);
                     app.state::<AppState>().log(format!(
-                        "RDP: klawisze systemowe: hak zwolnił przechwytywanie (powód: {}), przekazanych zdarzeń: {}",
+                        "RDP: system keys: the hook released the capture (reason: {}), events passed: {}",
                         reason_name(reason),
                         sent.get()
                     ));
@@ -350,7 +350,7 @@ mod platform {
             );
             if !released.get() {
                 app.state::<AppState>().log(format!(
-                    "RDP: klawisze systemowe: hak zdjęty, przekazanych zdarzeń: {}",
+                    "RDP: system keys: hook removed, events passed: {}",
                     sent.get()
                 ));
             }
@@ -389,7 +389,7 @@ pub async fn rdp_grab_keys(
         return Ok(GrabResult { system: false });
     }
     if !state.rdp.lock().expect("rdp").contains_key(&id) {
-        return Err("Sesja już nie istnieje.".into());
+        return Err(lang::pick("The session no longer exists.", "Sesja już nie istnieje.").into());
     }
     // Ponowne włączenie (np. ze zmienionym skrótem) zaczyna od zwolnienia poprzedniego.
     state.keys.release_all();
