@@ -134,8 +134,12 @@ pub fn check_soft() -> anyhow::Result<()> {
 fn soft_check(used: usize, soft: usize) -> anyhow::Result<()> {
     if used > soft {
         anyhow::bail!(
-            "proces RDP zużył za dużo pamięci ({} MiB), sesja zakończona: serwer przysyła nadmiar danych",
-            used >> 20
+            "{}",
+            lang::tr!(
+                "the RDP process used too much memory ({} MiB), session ended: the server sends too much data",
+                "proces RDP zużył za dużo pamięci ({} MiB), sesja zakończona: serwer przysyła nadmiar danych",
+                used >> 20
+            )
         );
     }
     Ok(())
@@ -159,7 +163,7 @@ mod tests {
         const { assert!(SOFT_LIMIT < HARD_LIMIT) };
         assert!(soft_check(SOFT_LIMIT, SOFT_LIMIT).is_ok());
         let e = soft_check(SOFT_LIMIT + 1, SOFT_LIMIT).unwrap_err();
-        assert!(e.to_string().contains("za dużo pamięci"));
+        assert!(e.to_string().contains("too much memory"));
     }
 
     /// Bufor rosnący przez podwajanie (jak `Vec` składany z fragmentów kanału) zawsze trafia

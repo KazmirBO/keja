@@ -111,7 +111,7 @@ impl DvcClientProcessor for Channel {}
 /// dziennika, bez treści żądania.
 fn convert<E: std::fmt::Display>(result: Result<Vec<DvcMessage>, E>) -> Vec<DvcMessage> {
     result.unwrap_or_else(|e| {
-        crate::log(format!("WebAuthn: pominięto żądanie serwera: {e}"));
+        crate::log(format!("WebAuthn: skipped a server request: {e}"));
         Vec::new()
     })
 }
