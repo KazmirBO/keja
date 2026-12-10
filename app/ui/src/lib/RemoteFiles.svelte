@@ -5,13 +5,16 @@
   import { api } from './api';
   import { notify } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
-  import { ancestors, displayName, isDir, parentPath, ROOT, rows, type DirState, type EntryKind, type Row } from './remoteTree';
+  import { ancestors, displayName, isDir, openDirs, parentPath, refreshOrder, ROOT, rows, sameListing, type DirState, type EntryKind, type Row } from './remoteTree';
   import { droppedFiles, formatSize, hasFiles } from './upload';
   import { hasControl } from './paste';
 
   // Panel plików na serwerze: drzewo od `/` rozwinięte do bieżącego katalogu terminala. Katalogi
   // wczytują się dopiero przy rozwinięciu (SFTP). Panel tylko czyta; upuszczenie plików na katalog
   // albo "Wyślij pliki tutaj..." przekazuje wysyłkę do `UploadFiles` przez `onupload` i `onpick`.
+  // SFTP nie zgłasza zmian w katalogach, więc lista odświeża się na przycisk z nagłówka oraz sama po
+  // zdarzeniach terminala, po których zwykle coś się zmienia: po wysłanym Enterze (gdy wyjście
+  // ucichnie) i po nowym znaku zachęty zgłoszonym sekwencją OSC 7.
   let {
     sessionId, cwdHint, onclose, onupload, onpick, ondownload,
   }: {
@@ -31,6 +34,17 @@
   let current = $state<string | null>(null);
   let focused = $state<string>(ROOT);
   let locating = $state(false);
+  let refreshing = $state(false);
+  /** Po Enterze: odświeżenie czeka, aż wyjście terminala ucichnie. */
+  let awaitingQuiet = false;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Najwyżej tyle katalogów czyta przebieg automatyczny; przycisk odświeża wszystkie widoczne. */
+  const AUTO_DIRS = 12;
+  /** Cisza w wyjściu terminala po Enterze, po której polecenie uznajemy za zakończone. */
+  const QUIET_MS = 1000;
+  /** Odstęp po znaku zachęty z OSC 7 (powłoka wypisuje go tuż po zakończeniu polecenia). */
+  const PROMPT_MS = 300;
   let dropTarget = $state<string | null>(null);
   let menu = $state<{ x: number; y: number; path: string; dir: boolean; kind: EntryKind } | null>(null);
 
@@ -44,13 +58,60 @@
     if (!id) return;
     const known = dirs.get(path);
     if (!force && known && known.status !== 'error') return;
-    dirs.set(path, { status: 'loading' });
+    // Ponowny odczyt wczytanego katalogu zostawia starą listę do odpowiedzi serwera, żeby drzewo
+    // nie migało wierszem "Wczytywanie".
+    if (known?.status !== 'ok') dirs.set(path, { status: 'loading' });
     try {
       const r = await api.remoteList(id, path);
+      const shown = dirs.get(path);
+      if (shown?.status === 'ok' && sameListing(shown, r)) return;
       dirs.set(path, { status: 'ok', entries: r.entries, more: r.more });
     } catch (e) {
+      // Sesja, która zakończyła się w trakcie odczytu, nie zamienia wczytanej listy na błąd.
+      if (id !== sessionId && known?.status === 'ok') return;
       dirs.set(path, { status: 'error', error: String(e) });
     }
+  }
+
+  /** Czyta ponownie widoczne rozwinięte katalogi, rodzica przed dziećmi, jeden po drugim. */
+  async function refreshAll(limit = Infinity) {
+    if (!sessionId || refreshing) return;
+    refreshing = true;
+    try {
+      for (const p of refreshOrder(openDirs(list), current, limit)) {
+        // Odświeżony rodzic mógł już nie mieć tego katalogu, a pierwszy odczyt może jeszcze trwać.
+        if (!openDirs(rows(dirs, expanded, showHidden)).includes(p) || dirs.get(p)?.status === 'loading') continue;
+        await load(p, true);
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  function refreshIn(delay: number) {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      // Trwający przebieg mógł już minąć zmieniony katalog: następny rusza po nim.
+      if (refreshing) return refreshIn(delay);
+      awaitingQuiet = false;
+      void refreshAll(AUTO_DIRS);
+    }, delay);
+  }
+
+  /** Terminal wysłał Enter: lista odświeży się, gdy wyjście terminala ucichnie. */
+  export function commandSent() {
+    awaitingQuiet = true;
+    refreshIn(QUIET_MS);
+  }
+
+  /** Terminal dostał dane z serwera: polecenie po Enterze jeszcze pisze, więc czekamy dalej. */
+  export function outputSeen() {
+    if (awaitingQuiet) refreshIn(QUIET_MS);
+  }
+
+  /** Powłoka zgłosiła znak zachęty (OSC 7), czyli polecenie się skończyło. */
+  export function promptSeen() {
+    refreshIn(PROMPT_MS);
   }
 
   /** Odświeża katalog, jeśli jest wczytany (np. po wysłaniu do niego plików). */
@@ -161,6 +222,7 @@
 
   onMount(() => {
     void locate();
+    return () => clearTimeout(refreshTimer);
   });
 </script>
 
@@ -176,6 +238,9 @@
     <span class="title">{t('shell.files.title')}</span>
     <button class="icon-btn" type="button" aria-label={t('shell.files.locate')} title={t('shell.files.locate')} disabled={locating} onclick={() => void locate()}>
       <Icon name="terminal" size={14} />
+    </button>
+    <button class="icon-btn" type="button" aria-label={t('shell.files.refresh_all')} title={t('shell.files.refresh_all')} disabled={!sessionId || refreshing} onclick={() => void refreshAll()}>
+      <Icon name="refresh" size={14} />
     </button>
     <button
       class="icon-btn" type="button" aria-pressed={showHidden}
