@@ -1013,7 +1013,7 @@ mod tests {
         assert!(e.contains("hosts export file"), "{e}");
         // Obcięcie widać bez hasła tylko w nagłówku; resztę wykryje dopiero odblokowanie.
         let e = adopt_in(&state, data[..20].to_vec()).await.unwrap_err();
-        assert!(e.contains("uszkodzony"), "{e}");
+        assert!(e.contains("damaged"), "{e}");
         assert!(!path.exists());
         // Poprawny plik zostaje przyjęty bajt w bajt i czeka zablokowany.
         adopt_in(&state, data.clone()).await.unwrap();
@@ -1159,7 +1159,7 @@ mod tests {
         let e = save_host_in(&state, input(Some(Id::new_v4()), FieldsIo::default()))
             .await
             .unwrap_err();
-        assert!(e.contains("kopia"), "{e}");
+        assert!(e.contains("copy from"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

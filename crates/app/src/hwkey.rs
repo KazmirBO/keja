@@ -823,10 +823,7 @@ mod tests {
         let e = finish_unlock(&state, a.clone(), pin("1234"))
             .await
             .unwrap_err();
-        assert!(
-            e.starts_with("KEY_EXPIRED:") && e.contains("Najpierw"),
-            "{e}"
-        );
+        assert!(e.starts_with("KEY_EXPIRED:") && e.contains("first"), "{e}");
         let e = crate::commands::unlock_with(&state, HASLO.into(), None)
             .await
             .unwrap_err();
@@ -881,7 +878,7 @@ mod tests {
         let e = finish_unlock(&state, a.clone(), pin("1234"))
             .await
             .unwrap_err();
-        assert!(e.contains("Najpierw"), "{e}");
+        assert!(e.contains("first"), "{e}");
         // Blokada pliku porzuca plik czekający na klucz.
         crate::commands::unlock_with(&state, HASLO.into(), Some(a.clone()))
             .await
@@ -890,7 +887,7 @@ mod tests {
         let e = finish_unlock(&state, a.clone(), pin("1234"))
             .await
             .unwrap_err();
-        assert!(e.contains("Najpierw"), "{e}");
+        assert!(e.contains("first"), "{e}");
         assert!(!is_unlocked(&state).await);
     }
 
@@ -966,7 +963,7 @@ mod tests {
         let e = remove(&state, a.clone(), "zz", pin("1234"), quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("identyfikator"), "{e}");
+        assert!(e.contains("identifier"), "{e}");
         let e = remove(&state, a.clone(), &id_a, pin("1234"), quiet())
             .await
             .unwrap_err();
@@ -1065,7 +1062,7 @@ mod tests {
         let e = crate::mfa::finish_unlock(&state, &code(NOW), NOW)
             .await
             .unwrap_err();
-        assert!(e.contains("Najpierw"), "{e}");
+        assert!(e.contains("first"), "{e}");
         let e = finish_unlock(&state, a.clone(), pin("1234"))
             .await
             .unwrap_err();

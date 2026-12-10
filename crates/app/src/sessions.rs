@@ -1415,7 +1415,7 @@ mod tests {
         assert!(e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
         let e = hop4(p(), false, None, Some("haslo-klucza")).unwrap_err();
         assert!(!e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
-        assert!(e.contains("bastionu") && e.contains("SSH agent"), "{e}");
+        assert!(e.contains("of bastion") && e.contains("SSH agent"), "{e}");
         let (ok, _) = hop4(p(), true, None, Some("haslo-klucza")).unwrap();
         assert_eq!(ok.methods.len(), 2);
         std::fs::remove_dir_all(&d).ok();

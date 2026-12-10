@@ -1060,7 +1060,7 @@ mod tests {
             .await
             .unwrap();
         let e = restore_in(&state, 0, "haslo".into()).await.unwrap_err();
-        assert!(e.contains("numer"), "{e}");
+        assert!(e.contains("number"), "{e}");
         restore_in(&state, 1, "haslo".into()).await.unwrap();
         // Drzewo pochodzi z kopii, a wymóg kodu zostaje.
         state
@@ -1144,7 +1144,7 @@ mod tests {
         *broken.last_mut().unwrap() ^= 1;
         std::fs::write(sync::remote_path(&remote), &broken).unwrap();
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
-        assert!(e.contains("uszkodzony"), "{e}");
+        assert!(e.contains("damaged"), "{e}");
         std::fs::write(sync::remote_path(&remote), b"to nie jest plik z hostami").unwrap();
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
         assert!(e.contains("does not look like a valid hosts file"), "{e}");
@@ -1391,7 +1391,7 @@ mod tests {
         let offer = backup_rescue_in(&state).await.unwrap().expect("propozycja");
         assert_eq!((offer.n, offer.missing), (1, false));
         let e = rescue_backup_in(&state, 0).await.unwrap_err();
-        assert!(e.contains("numer"), "{e}");
+        assert!(e.contains("number"), "{e}");
         let aside = rescue_backup_in(&state, 1)
             .await
             .unwrap()
