@@ -1,7 +1,7 @@
-//! Drzewo katalogów i hostów z dziedziczeniem ustawień.
+//! Tree of folders and hosts with inheritance of settings.
 //!
-//! Kolejność rozwiązywania pola: host -> katalog -> katalog nadrzędny -> ... -> ustawienia domyślne
-//! -> wartość wbudowana. Pole puste (`None`) oznacza dziedziczenie.
+//! Order in which a field is resolved: host -> folder -> parent folder -> ... -> default settings
+//! -> built-in value. An empty field (`None`) means inheritance.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -48,55 +48,56 @@ impl Protocol {
     }
 }
 
-/// Skąd pochodzi wartość pola.
+/// Where the value of a field comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "lowercase")]
 pub enum Source {
     Host,
     Folder(Id),
     Defaults,
-    /// Żadna warstwa nie ustawiła pola (wartość wbudowana albo brak).
+    /// No layer set the field (a built-in value or none).
     Builtin,
 }
 
-/// Profil łącza sesji RDP: dobór ustawień wydajności (tapeta, animacje, motywy).
+/// Link profile of an RDP session: the choice of performance settings (wallpaper, animations,
+/// themes).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LinkProfile {
-    /// Sieć lokalna albo szybkie łącze.
+    /// Local network or a fast link.
     #[default]
     Fast,
-    /// Wolne łącze: bez tapety, animacji i motywów.
+    /// Slow link: without wallpaper, animations and themes.
     Slow,
 }
 
-/// Przekierowanie czytników kart inteligentnych tego komputera do sesji RDP.
+/// Redirection of the smart card readers of this computer to an RDP session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CardRedirect {
     #[default]
     Off,
-    /// Czytniki pod prawdziwymi nazwami.
+    /// Readers under their real names.
     On,
-    /// Czytniki pod neutralnymi nazwami, dla programów pomijających czytniki po nazwie.
+    /// Readers under neutral names, for programs that skip readers by name.
     Neutral,
 }
 
-/// Kiedy sesja RDP przechwytuje klawisze systemowe (Win, Alt+Tab itp.).
+/// When an RDP session captures the system keys (Win, Alt+Tab etc.).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RdpKeys {
-    /// Nigdy: klawisze systemowe obsługuje system lokalny.
+    /// Never: the local system handles the system keys.
     #[default]
     Never,
-    /// Tylko w trybie pełnoekranowym.
+    /// Only in full screen mode.
     Fullscreen,
-    /// Zawsze, gdy sesja ma fokus.
+    /// Always when the session has focus.
     Always,
 }
 
-/// Powłoka konsoli CLI hosta Windows (połączenie SSH z OpenSSH Server na Windows). Polecenie pochodzi
-/// wyłącznie z tej listy, nigdy z tekstu wpisanego przez użytkownika.
+/// Shell of the CLI console of a Windows host (an SSH connection to OpenSSH Server on Windows). The
+/// command comes only from this list, never from text typed by the user.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CliShell {
@@ -105,14 +106,15 @@ pub enum CliShell {
     Powershell,
     /// PowerShell 7.
     Pwsh,
-    /// Wiersz polecenia.
+    /// Command Prompt.
     Cmd,
-    /// Powłoka ustawiona w sshd na serwerze (zwykłe żądanie powłoki).
+    /// Shell set in sshd on the server (an ordinary shell request).
     Server,
 }
 
 impl CliShell {
-    /// Polecenie uruchamiane w PTY zamiast domyślnej powłoki; `None` = domyślna powłoka serwera.
+    /// Command run in the PTY instead of the default shell; `None` = the default shell of the
+    /// server.
     pub fn command(self) -> Option<&'static str> {
         match self {
             CliShell::Powershell => Some("powershell.exe -NoLogo"),
@@ -123,18 +125,19 @@ impl CliShell {
     }
 }
 
-/// Domyślny port konsoli CLI (SSH) hostów RDP.
+/// Default port of the CLI console (SSH) of RDP hosts.
 pub const CLI_DEFAULT_PORT: u16 = 22;
 
-/// Klucz prywatny SSH zapisany w pliku hostów: odszyfrowany tekst OpenSSH (sekret) oraz dane
-/// klucza publicznego wyliczone przy imporcie. Chroni go wyłącznie hasło główne pliku.
+/// SSH private key stored in the hosts file: the decrypted OpenSSH text (a secret) and the public
+/// key data computed at import. Only the master password of the file protects it.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StoredKey {
-    /// Sekret: tekst "-----BEGIN OPENSSH PRIVATE KEY-----" bez hasła. Nie wolno go logować.
+    /// Secret: the text "-----BEGIN OPENSSH PRIVATE KEY-----" without a passphrase. It must not be
+    /// logged.
     pub openssh: String,
-    /// Np. "ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa".
+    /// E.g. "ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa".
     pub algorithm: String,
-    /// Np. "SHA256:AbC...".
+    /// E.g. "SHA256:AbC...".
     pub fingerprint: String,
 }
 
@@ -150,14 +153,14 @@ impl std::fmt::Debug for StoredKey {
 
 macro_rules! fields {
     ($($name:ident : $ty:ty),* $(,)?) => {
-        /// Nadpisywalne ustawienia. `None` = dziedzicz.
+        /// Overridable settings. `None` = inherit.
         #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
         pub struct Fields {
             $(#[serde(default, skip_serializing_if = "Option::is_none")] pub $name: Option<$ty>,)*
         }
 
-        /// Ręczny `Debug`: pole `password` jest maskowane, żeby `{:?}` na dokumencie, hoście czy
-        /// katalogu (które biorą `Debug` stąd) nie ujawniło hasła.
+        /// Manual `Debug`: the `password` field is masked so that `{:?}` on a document, host or
+        /// folder (which take `Debug` from here) does not reveal the password.
         impl std::fmt::Debug for Fields {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 let mut d = f.debug_struct("Fields");
@@ -172,7 +175,7 @@ macro_rules! fields {
             }
         }
 
-        /// Pola ze znanym źródłem wartości, do oznaczania dziedziczenia w interfejsie.
+        /// Fields with a known source of the value, for marking inheritance in the interface.
         #[derive(Debug, Clone, Default, PartialEq, Serialize)]
         pub struct Sources {
             $(pub $name: Option<Source>,)*
@@ -186,21 +189,21 @@ macro_rules! fields {
         }
 
         impl Fields {
-            /// Oznacza pola ustawione bezpośrednio (na hoście) jako własne. Lista pól pochodzi z tego
-            /// samego makra, więc nowe pole nie może zostać tu pominięte.
+            /// Marks the fields set directly (on the host) as own. The list of fields comes from
+            /// the same macro, so a new field cannot be left out here.
             fn mark_own(&self, src: &mut Sources) {
                 $(if self.$name.is_some() {
                     src.$name = Some(Source::Host);
                 })*
             }
 
-            /// Wszystkie pola ustawione (do testów kompletności).
+            /// All fields set (for completeness tests).
             #[cfg(test)]
             fn all_set() -> Self {
                 Self { $($name: Some(<$ty>::default()),)* }
             }
 
-            /// Uzupełnia puste pola wartościami z `lower`, zapisując źródło w `src`.
+            /// Fills the empty fields with values from `lower`, recording the source in `src`.
             fn fill_from(&mut self, lower: &Fields, origin: Source, src: &mut Sources) {
                 $(if self.$name.is_none() {
                     if let Some(v) = &lower.$name {
@@ -217,15 +220,15 @@ fields! {
     port: u16,
     username: String,
     domain: String,
-    // Sekret: nie wolno go logować.
+    // Secret: it must not be logged.
     password: String,
-    // Sekret: odszyfrowany klucz prywatny SSH z pliku hostów.
+    // Secret: the decrypted SSH private key from the hosts file.
     ssh_key: StoredKey,
-    // Ścieżka do pliku klucza prywatnego SSH na dysku, czytanego przy łączeniu.
+    // Path to an SSH private key file on disk, read when connecting.
     ssh_key_path: String,
-    // Typ terminala zgłaszany serwerowi SSH (zmienna TERM), np. vt100 albo aixterm.
+    // Terminal type reported to the SSH server (the TERM variable), e.g. vt100 or aixterm.
     ssh_term: String,
-    // Starsze algorytmy SSH (wymiana kluczy i skróty SHA-1, szyfry CBC) dla starych serwerów.
+    // Legacy SSH algorithms (SHA-1 key exchange and hashes, CBC ciphers) for old servers.
     ssh_legacy: bool,
     jump_host: Id,
     terminal_scheme: String,
@@ -235,14 +238,14 @@ fields! {
     rdp_profile: LinkProfile,
     rdp_webauthn: bool,
     rdp_smartcard: CardRedirect,
-    // Rozmiar czcionki terminala (px) dla hosta albo katalogu; bez ustawienia rozmiar z Settings.
+    // Terminal font size (px) for a host or folder; without it the size from Settings.
     terminal_font_size: u8,
-    // Polecenie wysyłane do powłoki po zalogowaniu (tylko cel połączenia SSH, nie bastiony).
-    // Zapisane w pliku z hostami; nie jest sekretem, ale nie wolno go logować.
+    // Command sent to the shell after login (only the target of an SSH connection, not the
+    // bastions). Stored in the hosts file; it is not a secret, but it must not be logged.
     ssh_login_command: String,
-    // Port konsoli CLI (SSH) hosta RDP; bez ustawienia `CLI_DEFAULT_PORT`.
+    // Port of the CLI console (SSH) of an RDP host; without it `CLI_DEFAULT_PORT`.
     cli_port: u16,
-    // Powłoka konsoli CLI hosta RDP; bez ustawienia `CliShell::default()`.
+    // Shell of the CLI console of an RDP host; without it `CliShell::default()`.
     cli_shell: CliShell,
 }
 
@@ -270,12 +273,12 @@ pub struct Host {
     pub fields: Fields,
 }
 
-/// Wynik rozwiązywania dziedziczenia.
+/// Result of resolving the inheritance.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Resolved {
     pub fields: Fields,
     pub sources: Sources,
-    /// Efektywny port (z uwzględnieniem domyślnego portu protokołu).
+    /// Effective port (taking the default port of the protocol into account).
     pub port: u16,
 }
 
@@ -348,7 +351,7 @@ impl Tree {
         Ok(())
     }
 
-    /// Przenosi katalog; odrzuca przeniesienie do samego siebie lub własnego potomka.
+    /// Moves a folder; rejects a move into itself or into its own descendant.
     pub fn move_folder(&mut self, folder: Id, parent: Option<Id>) -> Result<()> {
         self.folder(folder).ok_or(Error::NoFolder(folder))?;
         if let Some(p) = parent {
@@ -373,8 +376,8 @@ impl Tree {
         Ok(())
     }
 
-    /// Usuwa katalog razem z podkatalogami i hostami w nich. Zwraca usunięte hosty.
-    /// Odwołania `jump_host` do usuniętych hostów są czyszczone.
+    /// Removes a folder together with its subfolders and the hosts in them. Returns the removed
+    /// hosts. `jump_host` references to the removed hosts are cleared.
     pub fn remove_folder(&mut self, folder: Id) -> Result<Vec<Host>> {
         self.folder(folder).ok_or(Error::NoFolder(folder))?;
         let mut doomed: HashSet<Id> = HashSet::from([folder]);
@@ -421,17 +424,18 @@ impl Tree {
         self.hosts.iter_mut().for_each(|h| clear(&mut h.fields));
     }
 
-    /// Rozwiązuje dziedziczenie dla hosta.
+    /// Resolves the inheritance for a host.
     pub fn resolve(&self, host: Id) -> Result<Resolved> {
         let h = self.host(host).ok_or(Error::NoHost(host))?;
         let mut fields = h.fields.clone();
         let mut sources = Sources::default();
-        // Pola ustawione na hoście mają źródło Host.
+        // Fields set on the host have the source Host.
         h.fields.mark_own(&mut sources);
-        // Bastion ustawiony w katalogu obejmuje też sam bastion, jeśli leży w tym katalogu (inaczej
-        // cały katalog dostawałby cykl). Pomijany jest tylko poziom wskazujący sam ten host:
-        // dziedziczenie idzie dalej w górę, więc bastion nadal łączy się przez bramę z katalogu
-        // nadrzędnego albo z ustawień domyślnych, a dopiero bez niej bezpośrednio.
+        // A bastion set on a folder also covers the bastion itself if it lies in that folder
+        // (otherwise the whole folder would get a cycle). Only the level that points to this very
+        // host is skipped: the inheritance goes further up, so the bastion still connects through
+        // the gateway from the parent folder or from the default settings, and only without one
+        // directly.
         let without_self = |f: &Fields| {
             let mut f = f.clone();
             if f.jump_host == Some(host) {
@@ -462,7 +466,7 @@ impl Tree {
         })
     }
 
-    /// Łańcuch bastionów od pierwszego (najbliższego klientowi) do ostatniego przed celem.
+    /// Chain of bastions from the first (closest to the client) to the last before the target.
     pub fn jump_chain(&self, host: Id) -> Result<Vec<Id>> {
         let mut chain = Vec::new();
         let mut seen = HashSet::from([host]);
@@ -482,7 +486,7 @@ impl Tree {
     }
 }
 
-/// Zaufany klucz hosta SSH albo certyfikat RDP.
+/// Trusted SSH host key or RDP certificate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedKey {
     pub protocol: Protocol,
@@ -492,66 +496,66 @@ pub struct TrustedKey {
     pub fingerprint: String,
 }
 
-/// Ustawienia aplikacji zapisywane w pliku (synchronizują się razem z hostami).
-/// Pola dodane później mają `serde(default)`, żeby starsze pliki dalej się otwierały.
+/// Application settings stored in the file (they synchronize together with the hosts). Fields added
+/// later have `serde(default)` so that older files still open.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
-    /// "dark", "light" albo "system".
+    /// "dark", "light" or "system".
     pub theme: String,
     pub terminal_font_size: u8,
-    /// Domyślny schemat terminala ("domyslny", "szary", "kontrast" albo "kolorowy").
+    /// Default terminal scheme ("domyslny", "szary", "kontrast" or "kolorowy").
     #[serde(default = "default_terminal_scheme")]
     pub terminal_scheme: String,
-    /// Nadpisane skróty: id akcji -> kombinacja, np. "quick_connect" -> "Ctrl+K".
+    /// Overridden shortcuts: action id -> combination, e.g. "quick_connect" -> "Ctrl+K".
     #[serde(default)]
     pub shortcuts: BTreeMap<String, String>,
-    /// Domyślny profil łącza RDP, gdy żaden poziom drzewa go nie ustawia.
+    /// Default RDP link profile when no level of the tree sets it.
     #[serde(default)]
     pub rdp_profile: LinkProfile,
-    /// Przechwytywanie klawiszy systemowych w sesji RDP.
+    /// Capturing the system keys in an RDP session.
     #[serde(default)]
     pub rdp_keys: RdpKeys,
-    /// Krój czcionki terminala.
+    /// Terminal font family.
     #[serde(default)]
     pub terminal_font: TerminalFont,
     #[serde(default)]
     pub terminal_cursor: CursorShape,
     #[serde(default = "default_true")]
     pub terminal_cursor_blink: bool,
-    /// Długość historii przewijania w wierszach.
+    /// Length of the scrollback in lines.
     #[serde(default = "default_scrollback")]
     pub terminal_scrollback: u32,
     #[serde(default)]
     pub terminal_copy_on_select: bool,
     #[serde(default)]
     pub terminal_paste_right_click: bool,
-    /// TERM, gdy host ani katalog go nie ustawia. Musi być równy `ssh::DEFAULT_TERM`.
+    /// TERM when neither the host nor a folder sets it. Must equal `ssh::DEFAULT_TERM`.
     #[serde(default = "default_ssh_term")]
     pub ssh_term: String,
     #[serde(default)]
     pub confirm_close_tab: bool,
     #[serde(default)]
     pub confirm_quit: bool,
-    /// Odstęp podtrzymywania połączenia SSH w sekundach; 0 wyłącza.
+    /// SSH keepalive interval in seconds; 0 turns it off.
     #[serde(default = "default_keepalive_secs")]
     pub ssh_keepalive_secs: u16,
-    /// Automatyczna blokada pliku z hostami po tylu minutach bezczynności; 0 wyłącza.
+    /// Automatic lock of the hosts file after this many minutes of inactivity; 0 turns it off.
     #[serde(default)]
     pub auto_lock_minutes: u16,
 }
 
-/// Krój czcionki terminala.
+/// Terminal font family.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TerminalFont {
-    /// JetBrains Mono dołączona do programu.
+    /// JetBrains Mono bundled with the program.
     #[default]
     Bundled,
-    /// Systemowa czcionka o stałej szerokości (`monospace`).
+    /// System fixed-width font (`monospace`).
     System,
 }
 
-/// Kształt kursora terminala (nazwy jak `cursorStyle` w xterm.js).
+/// Shape of the terminal cursor (names as in `cursorStyle` of xterm.js).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorShape {
@@ -597,9 +601,9 @@ impl Default for Settings {
             terminal_copy_on_select: false,
             terminal_paste_right_click: false,
             ssh_term: default_ssh_term(),
-            // Nowy plik pyta przed rozłączeniem sesji (zamknięcie karty, programu, blokada). Plik
-            // zapisany wcześniej ma te pola wpisane i zachowuje swój wybór, a plik sprzed ich
-            // wprowadzenia dostaje `false` z `serde(default)`.
+            // A new file asks before disconnecting sessions (closing a tab, the program, a lock). A
+            // file saved earlier has these fields written and keeps its choice, and a file from
+            // before they were introduced gets `false` from `serde(default)`.
             confirm_close_tab: true,
             confirm_quit: true,
             ssh_keepalive_secs: default_keepalive_secs(),
@@ -608,7 +612,7 @@ impl Default for Settings {
     }
 }
 
-/// Cała zawartość zaszyfrowanego pliku.
+/// The whole content of the encrypted file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     #[serde(default)]
@@ -617,8 +621,8 @@ pub struct Document {
     pub trusted_keys: Vec<TrustedKey>,
     #[serde(default)]
     pub settings: Settings,
-    /// Dodatkowy składnik wymagany przy otwieraniu pliku. Pusty nie jest zapisywany, więc plik
-    /// bez niego wygląda dokładnie tak jak przed wprowadzeniem tego pola.
+    /// Additional factor required when the file is opened. An empty one is not saved, so a file
+    /// without it looks exactly as it did before this field was introduced.
     #[serde(default, skip_serializing_if = "mfa::Mfa::is_empty")]
     pub mfa: mfa::Mfa,
 }
@@ -633,7 +637,7 @@ impl Document {
             .collect()
     }
 
-    /// Zapamiętuje klucz (zastępując poprzedni dla tego hosta i algorytmu).
+    /// Remembers a key (replacing the previous one for this host and algorithm).
     pub fn trust(&mut self, key: TrustedKey) {
         self.trusted_keys.retain(|k| {
             !(k.protocol == key.protocol
@@ -644,9 +648,9 @@ impl Document {
         self.trusted_keys.push(key);
     }
 
-    /// Zapamiętuje klucz jako jedyny zaufany dla tego hosta i portu (wszystkich algorytmów).
-    /// Używane po akceptacji zmienionego klucza: stary klucz innego algorytmu nie może zostać
-    /// zaufany, bo przedstawiony później przeszedłby weryfikację bez pytania.
+    /// Remembers a key as the only trusted one for this host and port (all algorithms). Used after
+    /// a changed key is accepted: an old key of another algorithm must not stay trusted, because
+    /// presented later it would pass verification without a question.
     pub fn trust_only(&mut self, key: TrustedKey) {
         self.trusted_keys.retain(|k| {
             !(k.protocol == key.protocol
@@ -656,10 +660,10 @@ impl Document {
         self.trusted_keys.push(key);
     }
 
-    /// Usuwa zapamiętane klucze równe podanym (host bez rozróżniania wielkości liter, reszta
-    /// dokładnie, także odcisk) i zwraca liczbę usuniętych. Następne połączenie z takim hostem
-    /// znów pyta o klucz. Odcisk w porównaniu chroni przed usunięciem klucza, który w międzyczasie
-    /// zastąpił ten pokazany na liście.
+    /// Removes the remembered keys equal to the given ones (the host case-insensitively, the rest
+    /// exactly, the fingerprint too) and returns the number removed. The next connection to such a
+    /// host asks about the key again. The fingerprint in the comparison protects against removing a
+    /// key that in the meantime replaced the one shown on the list.
     pub fn forget_trusted(&mut self, keys: &[TrustedKey]) -> usize {
         let before = self.trusted_keys.len();
         self.trusted_keys.retain(|k| {
@@ -776,7 +780,7 @@ mod tests {
         let mut t = Tree::default();
         let dir = t.add_folder("Dir", None).unwrap();
         let brama = t.add_host("brama", "b", Protocol::Ssh, None).unwrap();
-        let inny = t.add_host("inny", "i", Protocol::Ssh, None).unwrap();
+        let inny = t.add_host("other", "i", Protocol::Ssh, None).unwrap();
         let web = t.add_host("web", "w", Protocol::Ssh, Some(dir)).unwrap();
         t.defaults.jump_host = Some(brama);
         t.folders[0].fields.jump_host = Some(brama);
@@ -786,7 +790,7 @@ mod tests {
         assert_eq!(t.defaults.jump_host, None);
         assert_eq!(t.folders[0].fields.jump_host, None);
         assert_eq!(t.host(inny).unwrap().fields.jump_host, None);
-        // Odwołanie do innego, istniejącego hosta zostaje.
+        // A reference to another, existing host stays.
         assert_eq!(t.host(web).unwrap().fields.jump_host, Some(inny));
         assert_eq!(t.remove_host(brama), Err(Error::NoHost(brama)));
     }
@@ -809,7 +813,7 @@ mod tests {
         t.folders.iter_mut().find(|f| f.id == sub).unwrap().parent = Some(missing);
         let back: Tree = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
         assert_eq!(back.resolve(h).unwrap_err(), Error::NoFolder(missing));
-        // Usunięcie osieroconego katalogu nadal działa i zabiera jego hosty.
+        // Removing an orphaned folder still works and takes its hosts.
         let mut t = back;
         assert_eq!(t.remove_folder(sub).unwrap().len(), 1);
         assert!(t.hosts.is_empty());
@@ -821,8 +825,8 @@ mod tests {
         assert_eq!(d, Document::default());
         let d: Document = serde_json::from_str(r#"{"tree":{},"trusted_keys":[]}"#).unwrap();
         assert_eq!(d, Document::default());
-        // Obecne zachowanie: sekcja `settings`, jeśli jest, musi mieć `theme` i `terminal_font_size`
-        // (pozostałe pola mają wartości domyślne); pusty obiekt jest odrzucany.
+        // Current behavior: the `settings` section, if present, must have `theme` and
+        // `terminal_font_size` (the other fields have default values); an empty object is rejected.
         assert!(serde_json::from_str::<Document>(r#"{"settings":{}}"#).is_err());
         let d: Document =
             serde_json::from_str(r#"{"settings":{"theme":"dark","terminal_font_size":14}}"#)
@@ -873,10 +877,11 @@ mod tests {
         d.trust(k(Protocol::Ssh, "srv", 22, "ssh-rsa", "b"));
         d.trust(k(Protocol::Ssh, "srv", 2222, "ssh-ed25519", "a"));
         d.trust(k(Protocol::Rdp, "srv", 3389, "sha256", "c"));
-        // Inny odcisk, port albo protokół nie pasują; wielkość liter hosta nie ma znaczenia.
+        // A different fingerprint, port or protocol does not match; the case of the host does not
+        // matter.
         let removed = d.forget_trusted(&[
             k(Protocol::Ssh, "SRV", 22, "ssh-ed25519", "a"),
-            k(Protocol::Ssh, "srv", 22, "ssh-rsa", "inny"),
+            k(Protocol::Ssh, "srv", 22, "ssh-rsa", "other"),
             k(Protocol::Rdp, "srv", 22, "ssh-ed25519", "a"),
             k(Protocol::Ssh, "nieznany", 22, "ssh-ed25519", "a"),
         ]);
@@ -900,13 +905,13 @@ mod tests {
         };
         d.trust(k("srv", 22, "ssh-rsa", "SHA256:old"));
         d.trust(k("srv", 2222, "ssh-rsa", "SHA256:other-port"));
-        d.trust(k("inny", 22, "ssh-rsa", "SHA256:other-host"));
+        d.trust(k("other", 22, "ssh-rsa", "SHA256:other-host"));
         d.trust_only(k("SRV", 22, "ssh-ed25519", "SHA256:new"));
         let t = d.trusted(Protocol::Ssh, "srv", 22);
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].fingerprint, "SHA256:new");
         assert_eq!(d.trusted(Protocol::Ssh, "srv", 2222).len(), 1);
-        assert_eq!(d.trusted(Protocol::Ssh, "inny", 22).len(), 1);
+        assert_eq!(d.trusted(Protocol::Ssh, "other", 22).len(), 1);
     }
 
     #[test]
@@ -919,7 +924,8 @@ mod tests {
     }
 
     proptest! {
-        /// Port wynika z pierwszej warstwy z ustawioną wartością: host, katalogi od najbliższego, domyślne.
+        /// The port comes from the first layer with a value set: the host, the folders from the
+        /// nearest one, the defaults.
         #[test]
         fn port_resolution_matches_reference(
             host_port in proptest::option::of(1u16..),
@@ -954,7 +960,7 @@ mod tests {
             .insert("quick_connect".into(), "Ctrl+Shift+K".into());
         let back: Settings = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
         assert_eq!(back, st);
-        // Plik zapisany przed dodaniem pól.
+        // A file saved before the fields were added.
         let old: Settings =
             serde_json::from_str(r#"{"theme":"dark","terminal_font_size":14}"#).unwrap();
         assert_eq!(old.terminal_scheme, "domyslny");
@@ -967,7 +973,8 @@ mod tests {
             serde_json::from_str(r#"{"theme":"dark","terminal_font_size":14}"#).unwrap();
         assert_eq!(old.rdp_profile, LinkProfile::Fast);
         assert_eq!(old.rdp_keys, RdpKeys::Never);
-        // Cały stary dokument (bez nowych pól w ustawieniach i w polach drzewa) dalej się czyta.
+        // A whole old document (without the new fields in the settings and in the tree fields)
+        // still reads.
         let doc: Document = serde_json::from_str(
             r#"{"tree":{"folders":[],"hosts":[]},"settings":{"theme":"dark","terminal_font_size":14}}"#,
         )
@@ -1000,7 +1007,7 @@ mod tests {
         assert!(!old.terminal_copy_on_select && !old.terminal_paste_right_click);
         assert_eq!(old.ssh_term, "xterm-256color");
         assert!(!old.confirm_close_tab && !old.confirm_quit);
-        // Nowy plik pyta przed rozłączeniem sesji; stary zostaje przy swoim (wyżej).
+        // A new file asks before disconnecting sessions; an old one keeps its choice (above).
         assert!(Settings::default().confirm_close_tab && Settings::default().confirm_quit);
         assert_eq!(old.ssh_keepalive_secs, 30);
         assert_eq!(old.auto_lock_minutes, 0);
@@ -1036,7 +1043,7 @@ mod tests {
         let r = t.resolve(h).unwrap();
         assert_eq!(r.fields.cli_port, Some(2222));
         assert_eq!(r.sources.cli_shell, Some(Source::Folder(f)));
-        // Port CLI nie zmienia portu RDP.
+        // The CLI port does not change the RDP port.
         assert_eq!(r.port, 3389);
         t.hosts[0].fields.cli_shell = Some(CliShell::Server);
         let r = t.resolve(h).unwrap();
@@ -1078,7 +1085,7 @@ mod tests {
         let r = t.resolve(h).unwrap();
         assert_eq!(r.fields.terminal_font_size, Some(11));
         assert_eq!(r.sources.terminal_font_size, Some(Source::Host));
-        // Stary plik bez nowych pól drzewa czyta się z None.
+        // An old file without the new tree fields reads with None.
         let f: Fields = serde_json::from_str(r#"{"port":22}"#).unwrap();
         assert_eq!(f.terminal_font_size, None);
         assert_eq!(f.ssh_login_command, None);
@@ -1089,7 +1096,7 @@ mod tests {
         let mut t = Tree::default();
         let f = t.add_folder("F", None).unwrap();
         let h = t.add_host("h", "h", Protocol::Rdp, Some(f)).unwrap();
-        // Nikt nie ustawia: brak wartości i brak źródła.
+        // Nobody sets it: no value and no source.
         let r = t.resolve(h).unwrap();
         assert_eq!(r.fields.rdp_profile, None);
         assert_eq!(r.sources.rdp_profile, None);
@@ -1097,7 +1104,7 @@ mod tests {
         let r = t.resolve(h).unwrap();
         assert_eq!(r.fields.rdp_profile, Some(LinkProfile::Slow));
         assert_eq!(r.sources.rdp_profile, Some(Source::Folder(f)));
-        // Host nadpisuje katalog.
+        // The host overrides the folder.
         t.hosts[0].fields.rdp_profile = Some(LinkProfile::Fast);
         let r = t.resolve(h).unwrap();
         assert_eq!(r.fields.rdp_profile, Some(LinkProfile::Fast));
@@ -1123,7 +1130,7 @@ mod tests {
         assert_eq!(r.fields.ssh_key_path, None);
         assert_eq!(r.sources.ssh_key_path, None);
 
-        // Klucz w katalogu, ścieżka na hoście: pola dziedziczą się niezależnie.
+        // A key on the folder, a path on the host: the fields are inherited independently.
         t.folders[0].fields.ssh_key = Some(stored_key("a"));
         t.hosts[0].fields.ssh_key_path = Some("~/.ssh/id".into());
         let r = t.resolve(h).unwrap();
@@ -1132,7 +1139,7 @@ mod tests {
         assert_eq!(r.fields.ssh_key_path.as_deref(), Some("~/.ssh/id"));
         assert_eq!(r.sources.ssh_key_path, Some(Source::Host));
 
-        // Ścieżka w katalogu, klucz na hoście nadpisuje klucz katalogu.
+        // A path on the folder, a key on the host overrides the key of the folder.
         t.folders[0].fields.ssh_key_path = Some("/k".into());
         t.hosts[0].fields.ssh_key_path = None;
         t.hosts[0].fields.ssh_key = Some(stored_key("b"));
@@ -1157,17 +1164,17 @@ mod tests {
     #[test]
     fn fields_debug_hides_password() {
         let fields = Fields {
-            password: Some("TAJNE-HASLO".into()),
+            password: Some("HIDDEN-PASS".into()),
             username: Some("jan".into()),
             ..Fields::default()
         };
         let dbg = format!("{fields:?}");
-        assert!(!dbg.contains("TAJNE-HASLO"), "{dbg}");
+        assert!(!dbg.contains("HIDDEN-PASS"), "{dbg}");
         assert!(dbg.contains("***") && dbg.contains("jan"), "{dbg}");
         let mut t = Tree::default();
         t.add_host("h", "h", Protocol::Ssh, None).unwrap();
         t.hosts[0].fields = fields;
-        assert!(!format!("{t:?}").contains("TAJNE-HASLO"));
+        assert!(!format!("{t:?}").contains("HIDDEN-PASS"));
     }
 
     #[test]
@@ -1191,7 +1198,7 @@ mod tests {
         assert_eq!(t.jump_chain(b).unwrap(), Vec::<Id>::new());
         assert_eq!(t.resolve(b).unwrap().sources.jump_host, None);
         assert_eq!(t.jump_chain(web).unwrap(), vec![b]);
-        // Bastion ustawiony jawnie na sobie samym nadal jest błędem.
+        // A bastion set explicitly on itself is still an error.
         t.hosts[0].fields.jump_host = Some(b);
         assert_eq!(t.jump_chain(b), Err(Error::JumpCycle));
     }
@@ -1208,18 +1215,18 @@ mod tests {
         let web = t.add_host("web", "w", Protocol::Ssh, Some(prod)).unwrap();
         t.folders[0].fields.jump_host = Some(brama);
         t.folders[1].fields.jump_host = Some(b);
-        // Bastion pomija tylko poziom, który wskazuje jego samego, i dalej idzie przez bramę.
+        // A bastion skips only the level that points to itself and goes on through the gateway.
         assert_eq!(t.jump_chain(b).unwrap(), vec![brama]);
         assert_eq!(
             t.resolve(b).unwrap().sources.jump_host,
             Some(Source::Folder(firma))
         );
         assert_eq!(t.jump_chain(web).unwrap(), vec![brama, b]);
-        // To samo dla bramy z ustawień domyślnych.
+        // The same for a gateway from the default settings.
         t.folders[0].fields.jump_host = None;
         t.defaults.jump_host = Some(brama);
         assert_eq!(t.jump_chain(web).unwrap(), vec![brama, b]);
-        // Ustawienia domyślne wskazujące sam host też są pomijane.
+        // Default settings that point to the host itself are skipped too.
         t.defaults.jump_host = Some(b);
         assert_eq!(t.jump_chain(b).unwrap(), Vec::<Id>::new());
     }

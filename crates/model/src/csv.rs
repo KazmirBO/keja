@@ -1,13 +1,14 @@
-//! Lista hostów w pliku CSV jako pakiet importu.
+//! List of hosts in a CSV file as an import package.
 //!
-//! Plik ma wiersz nagłówka i kolumny `nazwa`, `adres`, `protokol` oraz opcjonalnie `katalog`
-//! (ścieżka katalogów rozdzielona ukośnikiem, np. `Serwery/Bazy`). Separatorem jest przecinek,
-//! średnik albo tabulator (rozpoznawany z nagłówka), pola mogą być w cudzysłowach. Taka lista nie
-//! niesie haseł ani opcji: pakiet ma tylko nazwy, adresy, protokół i strukturę katalogów.
+//! The file has a header row and the columns `nazwa` (name), `adres` (address), `protokol`
+//! (protocol) and optionally `katalog` (folder: a path of folders separated with a slash, e.g.
+//! `Serwery/Bazy`). The separator is a comma, a semicolon or a tab (recognised from the header),
+//! fields may be in quotes. Such a list carries no passwords or options: the package has only
+//! names, addresses, the protocol and the folder structure.
 //!
-//! Identyfikatory są wyliczane z adresu hosta i ze ścieżki katalogu, więc ponowny import odświeżonej
-//! listy aktualizuje te same hosty zamiast je dublować, także gdy lista powstała innym narzędziem
-//! liczącym identyfikatory tak samo.
+//! The identifiers are computed from the host address and from the folder path, so importing a
+//! refreshed list again updates the same hosts instead of duplicating them, also when the list was
+//! made with another tool that computes the identifiers the same way.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -16,7 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::transfer::{self, Package, Parts};
 use crate::{Fields, Folder, Host, Id, Protocol};
 
-/// Największy przyjmowany tekst CSV (w bajtach).
+/// Largest CSV text accepted (in bytes).
 pub const MAX_CSV: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -37,29 +38,29 @@ pub enum Error {
     TooMany,
 }
 
-/// Stały identyfikator z rodzaju i klucza (bez rozróżniania wielkości liter).
+/// Fixed identifier from a kind and a key (case-insensitive).
 fn stable_id(kind: &str, key: &str) -> Id {
     let digest = Sha256::digest(format!("mrm-import:{kind}:{}", key.to_lowercase()).as_bytes());
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);
-    // Bity wersji i wariantu jak w UUID, żeby wartość była poprawnym identyfikatorem.
+    // Version and variant bits as in a UUID, so that the value is a valid identifier.
     b[6] = (b[6] & 0x0f) | 0x80;
     b[8] = (b[8] & 0x3f) | 0x80;
     Id::from_bytes(b)
 }
 
-/// Identyfikator hosta z listy: zależy tylko od adresu.
+/// Identifier of a host from the list: it depends only on the address.
 pub fn host_id(address: &str) -> Id {
     stable_id("host", address)
 }
 
-/// Identyfikator katalogu z listy: zależy od pełnej ścieżki nazw.
+/// Identifier of a folder from the list: it depends on the full path of names.
 pub fn folder_id(path: &[String]) -> Id {
     stable_id("folder", &path.join("/"))
 }
 
-/// Separator z wiersza nagłówka: ten ze średnika, przecinka i tabulatora, który występuje najczęściej
-/// poza cudzysłowami.
+/// Separator from the header row: the one of semicolon, comma and tab that occurs most often
+/// outside quotes.
 fn delimiter(header: &str) -> char {
     let mut counts = [(',', 0usize), (';', 0), ('\t', 0)];
     let mut quoted = false;
@@ -82,8 +83,8 @@ fn delimiter(header: &str) -> char {
         .unwrap_or(',')
 }
 
-/// Dzieli tekst na rekordy i pola. Pole w cudzysłowach może zawierać separator, koniec wiersza
-/// i podwojony cudzysłów. Zwraca też numer wiersza pliku, w którym rekord się zaczyna.
+/// Splits the text into records and fields. A field in quotes may contain the separator, a line end
+/// and a doubled quote. Also returns the number of the file line in which the record starts.
 fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> {
     let mut out = Vec::new();
     let mut fields = Vec::new();
@@ -110,7 +111,7 @@ fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> 
         }
         match c {
             '"' if field.is_empty() => quoted = true,
-            // Koniec wiersza: LF, CRLF albo samo CR (stare eksporty z Maca).
+            // Line end: LF, CRLF or CR alone (old exports from a Mac).
             '\r' | '\n' => {
                 if c == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
@@ -137,7 +138,7 @@ fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> 
     Ok(out)
 }
 
-/// Nazwa kolumny bez wielkości liter i polskich znaków: `Protokół` to `protokol`.
+/// Column name without case and Polish letters: `Protokół` is `protokol`.
 fn column(name: &str) -> String {
     name.trim()
         .to_lowercase()
@@ -155,12 +156,12 @@ fn lower_path(path: &[String]) -> Vec<String> {
     path.iter().map(|p| p.to_lowercase()).collect()
 }
 
-// Komunikat o głębokości podaje granicę wprost (`Error::Row` niesie tekst stały).
+// The message about the depth gives the bound directly (`Error::Row` carries a fixed text).
 const _: () = assert!(transfer::MAX_DEPTH == 32);
 
-/// Dopisuje do mapy katalogi ze ścieżki, których jeszcze w niej nie ma. Sprawdza prefiksy od
-/// najdłuższego, więc ścieżka znana w całości kosztuje jedno wyszukiwanie, a każdy nowy katalog
-/// jest budowany raz (bez kopiowania wszystkich prefiksów dla każdego wiersza).
+/// Adds to the map the folders of a path that are not in it yet. It checks the prefixes from the
+/// longest, so a path known in full costs one lookup, and every new folder is built once (without
+/// copying all the prefixes for every row).
 fn add_folders(folders: &mut BTreeMap<Vec<String>, (Vec<String>, Id)>, path: &[String]) {
     let lower = lower_path(path);
     let known = (1..=lower.len())
@@ -174,13 +175,13 @@ fn add_folders(folders: &mut BTreeMap<Vec<String>, (Vec<String>, Id)>, path: &[S
     }
 }
 
-/// Buduje pakiet importu z tekstu CSV.
+/// Builds an import package from CSV text.
 pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     if text.len() > MAX_CSV {
         return Err(Error::TooLarge);
     }
     let text = text.trim_start_matches('\u{feff}');
-    // Znak zerowy to plik binarny albo UTF-16 odczytany jako bajty.
+    // A null character means a binary file or UTF-16 read as bytes.
     if text.contains('\0') {
         return Err(Error::NotText);
     }
@@ -200,9 +201,9 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         find(&header, &["protokol", "protocol"]).ok_or(Error::MissingColumn("protokol"))?;
     let folder_col = find(&header, &["katalog", "folder"]);
 
-    // Ścieżka katalogu -> identyfikator; BTreeMap daje stałą kolejność (rodzic przed dzieckiem).
-    // Klucz to ścieżka małymi literami (spójnie z identyfikatorem, który nie rozróżnia wielkości
-    // liter); wartość to pisownia z pierwszego wystąpienia i identyfikator.
+    // Folder path -> identifier; BTreeMap gives a fixed order (parent before child). The key is the
+    // path in lower case (consistent with the identifier, which is case-insensitive); the value is
+    // the spelling from the first occurrence and the identifier.
     let mut folders: BTreeMap<Vec<String>, (Vec<String>, Id)> = BTreeMap::new();
     let mut hosts = Vec::new();
     let mut seen = HashSet::new();
@@ -241,8 +242,8 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
             .filter(|p| !p.is_empty())
             .map(str::to_owned)
             .collect();
-        // Limity sprawdzane przy wierszu, zanim powstaną katalogi: głęboka ścieżka albo ogromna
-        // lista nie może zająć pamięci, zanim `transfer::check` odrzuci pakiet.
+        // The limits are checked at the row, before the folders are created: a deep path or a huge
+        // list must not take memory before `transfer::check` rejects the package.
         if path.len() > transfer::MAX_DEPTH {
             return Err(fail(lang::pick(
                 "the folder path has too many levels (32 at most)",
@@ -267,8 +268,8 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     if hosts.is_empty() {
         return Err(Error::NoHosts);
     }
-    // Jeden katalog najwyższego poziomu staje się katalogiem głównym pakietu: jeśli odbiorca
-    // przeniósł go w inne miejsce drzewa, ponowny import go nie cofnie.
+    // A single top-level folder becomes the root folder of the package: if the recipient moved it
+    // to another place in the tree, another import will not move it back.
     let mut tops = folders.keys().filter(|k| k.len() == 1);
     let root = match (tops.next(), tops.next()) {
         (Some(only), None) => folders.get(only).map(|(_, id)| *id),
@@ -282,7 +283,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
             .iter()
             .map(|(key, (path, id))| Folder {
                 id: *id,
-                name: path.last().expect("niepusta ścieżka").clone(),
+                name: path.last().expect("non-empty path").clone(),
                 parent: (key.len() > 1).then(|| folders[&key[..key.len() - 1]].1),
                 fields: Fields::default(),
             })
@@ -333,9 +334,9 @@ mod tests {
         assert_eq!(host(&p, "SRV-SQL01").protocol, Protocol::Rdp);
         assert_eq!(host(&p, "jump").folder, Some(serwery.id));
         assert_eq!(host(&p, "luzem").folder, None);
-        // Jeden katalog najwyższego poziomu jest katalogiem głównym pakietu.
+        // A single top-level folder is the root folder of the package.
         assert_eq!(p.root, Some(serwery.id));
-        // Dwa katalogi najwyższego poziomu: bez katalogu głównego.
+        // Two top-level folders: no root folder.
         let two = package_from_csv(
             "nazwa,adres,protokol,katalog\na,a.example,ssh,A\nb,b.example,ssh,B\n",
         )
@@ -345,9 +346,10 @@ mod tests {
 
     #[test]
     fn identifiers_are_stable_and_match_the_documented_scheme() {
-        // Wartości wyliczone niezależnie (SHA-256 z "mrm-import:host:<adres>" i
-        // "mrm-import:folder:<ścieżka>", małymi literami): tak samo liczy je narzędzie, którym
-        // powstały pierwsze pliki importu, więc zmiana schematu zdublowałaby hosty u użytkowników.
+        // Values computed independently (SHA-256 of "mrm-import:host:<address>" and
+        // "mrm-import:folder:<path>", in lower case): the tool that made the first import files
+        // computes them the same way, so a change of the scheme would duplicate hosts for the
+        // users.
         assert_eq!(
             host_id("srv-01.example.com").to_string(),
             "64d3ae63-7615-8291-bd21-9f38ccba09e1"
@@ -356,13 +358,13 @@ mod tests {
             folder_id(&["Serwery".into(), "Bazy".into()]).to_string(),
             "a3c7919e-1ade-87fc-a4fb-ff58d4d3b8a1"
         );
-        // Wielkość liter adresu i ścieżki nie zmienia identyfikatora.
+        // The case of the address and of the path does not change the identifier.
         assert_eq!(host_id("SRV-01.Example.COM"), host_id("srv-01.example.com"));
         assert_eq!(
             folder_id(&["SERWERY".into(), "bazy".into()]),
             folder_id(&["Serwery".into(), "Bazy".into()])
         );
-        // Ten sam plik daje te same identyfikatory, a kolejność wierszy nie ma znaczenia.
+        // The same file gives the same identifiers, and the order of the rows does not matter.
         let a = package_from_csv(SAMPLE).unwrap();
         let reordered = "nazwa,adres,protokol,katalog\n\
             luzem,10.0.0.9,ssh,\n\
@@ -380,7 +382,7 @@ mod tests {
         let first = package_from_csv(SAMPLE).unwrap();
         let r = import(&mut doc, &first, Parts::default(), Existing::Skip).unwrap();
         assert_eq!((r.hosts_added, r.folders_added), (4, 4));
-        // Użytkownik ustawił login na hoście i przeniósł katalog główny pod własny katalog.
+        // The user set a login on the host and moved the root folder under their own folder.
         let dc = host(&first, "SRV-DC01").id;
         doc.tree
             .hosts
@@ -393,7 +395,7 @@ mod tests {
         doc.tree
             .move_folder(first.root.unwrap(), Some(mine))
             .unwrap();
-        // Odświeżona lista: nowy host, zmieniona nazwa jednego, jeden przeniesiony.
+        // A refreshed list: a new host, a changed name of one, one moved.
         let refreshed = "nazwa;adres;protokol;katalog\r\n\
             DC-01;srv-dc01.example.com;rdp;Serwery/Kontrolery\r\n\
             SRV-SQL01;srv-sql01.example.com;rdp;Serwery/Bazy\r\n\
@@ -408,7 +410,7 @@ mod tests {
         let h = doc.tree.host(dc).unwrap();
         assert_eq!(h.name, "DC-01");
         assert_eq!(h.fields.username.as_deref(), Some("admin"));
-        // Katalog główny został tam, gdzie przeniósł go użytkownik.
+        // The root folder stayed where the user moved it.
         assert_eq!(
             doc.tree.folder(first.root.unwrap()).unwrap().parent,
             Some(mine)
@@ -428,7 +430,8 @@ mod tests {
         assert_eq!(p.hosts[0].address, "web.example.com");
         let names: Vec<&str> = p.folders.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["A", "B"]);
-        // Bez kolumny katalogu, inna kolejność kolumn, dodatkowa kolumna, puste wiersze, brak końca wiersza.
+        // No folder column, a different order of columns, an extra column, empty rows, no line end
+        // at the end.
         let loose =
             "adres,opis,protokol,nazwa\n\n10.0.0.1,cokolwiek,rdp,pc\n ,, , \n10.0.0.2,,ssh,srv";
         let p = package_from_csv(loose).unwrap();
@@ -490,7 +493,7 @@ mod tests {
         );
         assert_eq!(err("n\0a\0z\0w\0a\0"), Error::NotText);
         assert_eq!(err(&"x".repeat(MAX_CSV + 1)), Error::TooLarge);
-        // Wiersz w cudzysłowach rozciągnięty na dwa wiersze pliku: numer następnego się zgadza.
+        // A row in quotes spread over two file lines: the number of the next one is right.
         assert_eq!(
             err("nazwa,adres,protokol\n\"a\nb\",a.example,ssh\nc,,ssh\n"),
             Error::Row {
@@ -502,8 +505,8 @@ mod tests {
 
     #[test]
     fn names_with_control_characters_fail_the_import_check() {
-        // Znak sterujący w nazwie przechodzi przez CSV (pole w cudzysłowach), ale nie przez kontrolę
-        // pakietu, którą wykonuje import.
+        // A control character in a name passes through CSV (a field in quotes), but not through the
+        // package check that the import performs.
         let p = package_from_csv("nazwa,adres,protokol\n\"a\nb\",a.example,ssh\n").unwrap();
         assert_eq!(check(&p), Err(transfer::Error::BadName));
     }
@@ -544,8 +547,8 @@ mod tests {
         .unwrap();
         assert_eq!(p.folders.len(), transfer::MAX_DEPTH);
         assert_eq!(check(&p), Ok(()));
-        // Ścieżka z dziesiątkami tysięcy poziomów kończy się błędem od razu, zamiast budować
-        // kwadratowo wiele prefiksów.
+        // A path with tens of thousands of levels ends with an error right away, instead of
+        // building quadratically many prefixes.
         let deep = vec!["a"; 50_000].join("/");
         let err = package_from_csv(&format!(
             "nazwa,adres,protokol,katalog\nx,x.example,ssh,{deep}\n"
@@ -567,7 +570,7 @@ mod tests {
             text.push_str(&format!("h{i},h{i}.example,ssh,k{i}\n"));
         }
         assert_eq!(package_from_csv(&text).err(), Some(Error::TooMany));
-        // Na granicy: hosty i katalogi łącznie mieszczą się w limicie importu.
+        // At the bound: hosts and folders together fit in the import limit.
         let mut text = String::from("nazwa,adres,protokol,katalog\n");
         for i in 0..transfer::MAX_ITEMS / 2 {
             text.push_str(&format!("h{i},h{i}.example,ssh,k{i}\n"));

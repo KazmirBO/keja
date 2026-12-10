@@ -1,9 +1,10 @@
-//! Porównanie dwóch wersji dokumentu (lokalnej i z folderu synchronizacji) do pokazania
-//! użytkownikowi przed synchronizacją.
+//! Comparison of two versions of the document (the local one and the one from the sync folder) to
+//! show to the user before a synchronization.
 //!
-//! Elementy są dopasowywane po identyfikatorach. Wynik nazywa różnice, ale nie niesie wartości pól
-//! dziedziczonych: zmiana hasła, klucza albo polecenia jest tylko nazwą kategorii. Nazwy, adresy,
-//! protokół i położenie interfejs zna i tak, więc dla nich wynik podaje obie wartości.
+//! Items are matched by their identifiers. The result names the differences, but it does not carry
+//! the values of the inherited fields: a change of a password, key or command is only the name of a
+//! category. The interface knows the names, addresses, protocol and position anyway, so for them
+//! the result gives both values.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,19 +13,19 @@ use serde::Serialize;
 use crate::transfer::{FieldPart, differing};
 use crate::{Document, Folder, Host, Id, Protocol, Tree};
 
-/// Po której stronie jest element.
+/// On which side the item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
-    /// Tylko w wersji lokalnej.
+    /// Only in the local version.
     LocalOnly,
-    /// Tylko w wersji z folderu.
+    /// Only in the version from the folder.
     RemoteOnly,
-    /// Po obu stronach, ale różny.
+    /// On both sides, but different.
     Changed,
 }
 
-/// Jedna różnica w elemencie, który jest po obu stronach.
+/// One difference in an item that is on both sides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
@@ -40,14 +41,14 @@ pub enum Change {
         local: Protocol,
         remote: Protocol,
     },
-    /// Położenie w drzewie: ścieżka katalogów, pusta na najwyższym poziomie.
+    /// Position in the tree: the path of folders, empty at the top level.
     Location {
         local: String,
         remote: String,
     },
     Favorite,
     Notes,
-    /// Kategoria pól dziedziczonych; bez wartości, bo może to być hasło albo klucz.
+    /// Category of inherited fields; without a value, because it may be a password or a key.
     Part {
         part: FieldPart,
     },
@@ -56,16 +57,16 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Item {
     pub id: Id,
-    /// Nazwa lokalna, a dla elementu tylko z folderu nazwa z folderu.
+    /// The local name, and for an item only in the folder the name from the folder.
     pub name: String,
-    /// Ścieżka katalogów po tej samej stronie co nazwa; pusta na najwyższym poziomie.
+    /// Path of folders on the same side as the name; empty at the top level.
     pub path: String,
-    /// Tylko hosty.
+    /// Hosts only.
     pub address: Option<String>,
-    /// Tylko hosty.
+    /// Hosts only.
     pub protocol: Option<Protocol>,
     pub side: Side,
-    /// Puste dla elementów istniejących tylko po jednej stronie.
+    /// Empty for items that exist on one side only.
     pub changes: Vec<Change>,
 }
 
@@ -73,12 +74,12 @@ pub struct Item {
 pub struct DocDiff {
     pub folders: Vec<Item>,
     pub hosts: Vec<Item>,
-    /// Kategorie ustawień domyślnych drzewa, które się różnią.
+    /// Categories of the default settings of the tree that differ.
     pub defaults: Vec<FieldPart>,
     pub trusted_local_only: usize,
     pub trusted_remote_only: usize,
     pub settings_differ: bool,
-    /// Różni się wymóg dodatkowego składnika przy otwieraniu pliku (bez szczegółów).
+    /// The requirement of an additional factor when the file is opened differs (without details).
     pub mfa_differ: bool,
 }
 
@@ -94,7 +95,7 @@ impl DocDiff {
     }
 }
 
-/// Ścieżka nazw katalogów od najwyższego poziomu; odporna na cykl w danych.
+/// Path of folder names from the top level; resistant to a cycle in the data.
 fn folder_path(tree: &Tree, folder: Option<Id>) -> String {
     let mut names = Vec::new();
     let mut seen = HashSet::new();
@@ -199,7 +200,7 @@ fn sort(items: &mut [Item]) {
     items.sort_by_cached_key(|i| (i.path.to_lowercase(), i.name.to_lowercase(), i.id));
 }
 
-/// Różnice między wersją lokalną a wersją z folderu.
+/// Differences between the local version and the version from the folder.
 pub fn diff(local: &Document, remote: &Document) -> DocDiff {
     let (lt, rt) = (&local.tree, &remote.tree);
 
@@ -289,7 +290,7 @@ mod tests {
             .add_host("web", "10.0.0.6", Protocol::Ssh, Some(prod))
             .unwrap();
         let h = t.hosts.iter_mut().find(|h| h.id == db).unwrap();
-        h.fields.password = Some("stare-haslo".into());
+        h.fields.password = Some("old-pass".into());
         h.fields.username = Some("postgres".into());
         doc.trusted_keys.push(TrustedKey {
             protocol: Protocol::Ssh,
@@ -323,7 +324,7 @@ mod tests {
     fn items_on_one_side_only() {
         let s = sample();
         let mut remote = s.doc.clone();
-        // W folderze: nowy katalog z hostem, a host web usunięty.
+        // In the folder: a new folder with a host, and the host web removed.
         let test = remote.tree.add_folder("Test", Some(s.firma)).unwrap();
         let new = remote
             .tree
@@ -347,7 +348,7 @@ mod tests {
         let only_local = d.hosts.iter().find(|h| h.id == s.web).unwrap();
         assert_eq!(only_local.side, Side::LocalOnly);
         assert_eq!(only_local.path, "Firma / Produkcja");
-        // Odwrócenie stron zamienia tylko strony.
+        // Swapping the sides only swaps the sides.
         let back = diff(&remote, &s.doc);
         assert_eq!(
             back.hosts.iter().find(|h| h.id == new).unwrap().side,
@@ -370,12 +371,12 @@ mod tests {
             h.protocol = Protocol::Rdp;
             h.folder = None;
             h.favorite = true;
-            h.notes = "tajna notatka".into();
-            h.fields.password = Some("nowe-haslo".into());
+            h.notes = "hidden note".into();
+            h.fields.password = Some("new-pass".into());
             h.fields.port = Some(3390);
             h.fields.ssh_login_command = Some("sudo -i".into());
             h.fields.ssh_key = Some(StoredKey {
-                openssh: "KLUCZ".into(),
+                openssh: "KEYTEXT".into(),
                 algorithm: "ssh-ed25519".into(),
                 fingerprint: "SHA256:x".into(),
             });
@@ -385,7 +386,7 @@ mod tests {
         assert_eq!(d.hosts.len(), 1);
         let item = &d.hosts[0];
         assert_eq!(item.side, Side::Changed);
-        // Nazwa, adres i położenie pozycji są lokalne.
+        // The name, address and position of an entry are local.
         assert_eq!(
             (item.name.as_str(), item.path.as_str()),
             ("db", "Firma / Produkcja")
@@ -425,14 +426,14 @@ mod tests {
                 },
             ]
         );
-        // W wyniku nie ma żadnej wartości sekretu ani treści notatki czy polecenia.
+        // The result holds no value of a secret and no content of a note or command.
         let json = serde_json::to_string(&d).unwrap();
         for secret in [
-            "stare-haslo",
-            "nowe-haslo",
-            "KLUCZ",
+            "old-pass",
+            "new-pass",
+            "KEYTEXT",
             "sudo -i",
-            "tajna notatka",
+            "hidden note",
             "postgres",
         ] {
             assert!(!json.contains(secret), "{secret} w wyniku: {json}");
@@ -490,14 +491,15 @@ mod tests {
                 },
             ]
         );
-        // Przeniesienie katalogu nie zmienia hostów w nim (ich katalog to ten sam identyfikator).
+        // Moving a folder does not change the hosts in it (their folder is the same identifier).
         assert!(d.hosts.is_empty());
         assert_eq!(d.defaults, vec![FieldPart::Options]);
         assert_eq!((d.trusted_local_only, d.trusted_remote_only), (1, 1));
         assert!(d.settings_differ);
         assert!(!d.mfa_differ);
         assert!(!d.is_empty());
-        // Sam wymóg dodatkowego składnika też jest różnicą, a jego sekret nie trafia do wyniku.
+        // The requirement of an additional factor alone is a difference too, and its secret does
+        // not reach the result.
         let mut with_totp = s.doc.clone();
         with_totp.mfa.totp = Some(crate::mfa::Totp::new(b"sekret-totp-12345678".to_vec(), &[]));
         let d = diff(&s.doc, &with_totp);
@@ -520,7 +522,7 @@ mod tests {
         let d = diff(&s.doc, &remote);
         let names: Vec<&str> = d.hosts.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["Alfa", "beta", "zebra"]);
-        // Cykl katalogów w danych z folderu nie zapętla porównania.
+        // A cycle of folders in the data from the folder does not make the comparison loop.
         let mut cyc = s.doc.clone();
         cyc.tree
             .folders
