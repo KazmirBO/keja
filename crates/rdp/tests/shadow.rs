@@ -369,7 +369,7 @@ async fn resize_request_is_answered_and_never_silent() {
                 break format!("serwer zmienił rozdzielczość na {width}x{height}");
             }
             Event::Worker(FromWorker::Notice { message }) => {
-                assert!(message.contains("rozdzielczości"), "{message}");
+                assert!(message.contains("resolution"), "{message}");
                 break message;
             }
             // Wpisy diagnostyczne procesu (np. etapy inicjalizacji schowka) są tylko wypisywane.

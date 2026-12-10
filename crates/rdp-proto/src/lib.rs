@@ -332,7 +332,10 @@ pub enum Message {
 fn write_frame(w: &mut impl Write, kind: u8, parts: &[&[u8]]) -> io::Result<()> {
     let len = 1 + parts.iter().map(|p| p.len()).sum::<usize>();
     if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ramka za duża"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "frame too large",
+        ));
     }
     let mut out = Vec::with_capacity(4 + len);
     out.extend_from_slice(&(len as u32).to_le_bytes());
@@ -358,7 +361,7 @@ pub fn write_image(w: &mut impl Write, img: &Image) -> io::Result<()> {
     if img.rgba.len() != usize::from(img.width) * usize::from(img.height) * 4 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "rozmiar bufora nie pasuje do wymiarów",
+            "buffer size does not match the dimensions",
         ));
     }
     let mut head = [0u8; 8];
@@ -375,7 +378,7 @@ pub fn write_pointer(w: &mut impl Write, p: &Pointer) -> io::Result<()> {
     if !p.is_valid() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "wymiary wskaźnika są niedozwolone albo nie pasują do bufora",
+            "pointer dimensions are not allowed or do not match the buffer",
         ));
     }
     let mut head = [0u8; 8];
@@ -400,7 +403,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
     if len == 0 || len > MAX_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "nieprawidłowa długość ramki",
+            "invalid frame length",
         ));
     }
     let mut body = vec![0u8; len];
@@ -413,7 +416,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
             if payload.len() < 8 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "obcięty nagłówek obrazu",
+                    "truncated image header",
                 ));
             }
             let u16_at = |i: usize| u16::from_le_bytes([payload[i], payload[i + 1]]);
@@ -422,7 +425,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
             if rgba.len() != usize::from(width) * usize::from(height) * 4 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "rozmiar obrazu nie pasuje do wymiarów",
+                    "image size does not match the dimensions",
                 ));
             }
             Ok(Some(Message::Image(Image {
@@ -437,7 +440,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
             if payload.len() < 8 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "obcięty nagłówek wskaźnika",
+                    "truncated pointer header",
                 ));
             }
             let u16_at = |i: usize| u16::from_le_bytes([payload[i], payload[i + 1]]);
@@ -451,7 +454,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
             if !pointer.is_valid() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "wymiary wskaźnika niedozwolone albo niezgodne z rozmiarem danych",
+                    "pointer dimensions are not allowed or do not match the data size",
                 ));
             }
             Ok(Some(Message::Pointer(pointer)))
@@ -462,7 +465,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
                 .copied()
                 .and_then(ClipKind::from_byte)
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "nieznany rodzaj danych schowka")
+                    io::Error::new(io::ErrorKind::InvalidData, "unknown clipboard data kind")
                 })?;
             Ok(Some(Message::Clip {
                 kind,
@@ -471,7 +474,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
         }
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("nieznany rodzaj ramki {other}"),
+            format!("unknown frame kind {other}"),
         )),
     }
 }

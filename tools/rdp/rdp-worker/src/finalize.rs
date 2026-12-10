@@ -85,7 +85,7 @@ where
                     connector.step(&pdu, framed.last_read_at(), &mut buf).inspect_err(|_| {
                         if let Some(header) = &header {
                             crate::log(format!(
-                                "łączenie: nie udało się przetworzyć ramki ({header}); wcześniej obsłużono PDU kanału komunikatów: {side_pdus}"
+                                "connecting: could not process a frame ({header}); message channel PDUs handled earlier: {side_pdus}"
                             ));
                         }
                     })?
@@ -102,7 +102,7 @@ where
         if let Some(outcome) = connector.state.take_outcome() {
             if side_pdus > 0 {
                 crate::log(format!(
-                    "łączenie: obsłużono PDU kanału komunikatów poza fazą auto-detekcji: {side_pdus}"
+                    "connecting: handled message channel PDUs outside the auto-detect phase: {side_pdus}"
                 ));
             }
             // Przekierowania na inny serwer (Server Redirection) nie obsługujemy: kończy się błędem.
@@ -205,18 +205,18 @@ fn describe_frame(connector: &ClientConnector, pdu: &[u8]) -> String {
     let phase = side_phase(connector);
     let channels = match phase {
         Some((_, io_channel_id, _)) => format!(
-            "I/O {io_channel_id}, komunikatów {}",
+            "I/O {io_channel_id}, messages {}",
             connector
                 .message_channel_id
-                .map_or_else(|| "brak".to_owned(), |c| c.to_string())
+                .map_or_else(|| "none".to_owned(), |c| c.to_string())
         ),
         None => String::new(),
     };
     let name = match phase {
-        Some((SidePhase::Licensing, ..)) => "licencjonowanie",
-        Some((SidePhase::Multitransport, ..)) => "po licencji",
-        Some((SidePhase::Activation, ..)) => "aktywacja",
-        None => "inna faza",
+        Some((SidePhase::Licensing, ..)) => "licensing",
+        Some((SidePhase::Multitransport, ..)) => "after licensing",
+        Some((SidePhase::Activation, ..)) => "activation",
+        None => "other phase",
     };
     match decode::<X224<McsMessage<'_>>>(pdu) {
         Ok(X224(McsMessage::SendDataIndication(data))) => {
@@ -225,14 +225,14 @@ fn describe_frame(connector: &ClientConnector, pdu: &[u8]) -> String {
             let hex16 = |v: Option<u16>| v.map_or_else(|| "?".to_owned(), |v| format!("0x{v:04X}"));
             let hex8 = |v: Option<&u8>| v.map_or_else(|| "?".to_owned(), |v| format!("0x{v:02X}"));
             let mut out = format!(
-                "{name}: kanał {} ({channels}), dane {} B, flagi zabezpieczeń {}",
+                "{name}: channel {} ({channels}), data {} B, security flags {}",
                 data.channel_id,
                 d.len(),
                 hex16(u16_at(0)),
             );
             if matches!(phase, Some((SidePhase::Licensing, ..))) {
                 out.push_str(&format!(
-                    ", typ {}, flagi preambuły {}, rozmiar z preambuły {}",
+                    ", type {}, preamble flags {}, size from the preamble {}",
                     hex8(d.get(4)),
                     hex8(d.get(5)),
                     u16_at(6).map_or_else(|| "?".to_owned(), |v| v.to_string()),
@@ -241,10 +241,10 @@ fn describe_frame(connector: &ClientConnector, pdu: &[u8]) -> String {
             out
         }
         Ok(X224(McsMessage::DisconnectProviderUltimatum(_))) => {
-            format!("{name}: rozłączenie MCS od serwera ({channels})")
+            format!("{name}: MCS disconnect from the server ({channels})")
         }
-        Ok(X224(_)) => format!("{name}: inny komunikat MCS ({channels})"),
-        Err(e) => format!("{name}: ramka {} B, nie MCS: {e}", pdu.len()),
+        Ok(X224(_)) => format!("{name}: another MCS message ({channels})"),
+        Err(e) => format!("{name}: frame {} B, not MCS: {e}", pdu.len()),
     }
 }
 
@@ -454,9 +454,11 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(describe_frame(&c, &indication(IO, vec![0x80, 0, 0, 0, 3, 0x83, 8, 0])).contains(
-            "kanał 1003 (I/O 1003, komunikatów 1008), dane 8 B, flagi zabezpieczeń 0x0080, typ 0x03"
-        ));
+        assert!(
+            describe_frame(&c, &indication(IO, vec![0x80, 0, 0, 0, 3, 0x83, 8, 0])).contains(
+                "channel 1003 (I/O 1003, messages 1008), data 8 B, security flags 0x0080, type 0x03"
+            )
+        );
     }
 
     #[test]
@@ -541,7 +543,7 @@ mod tests {
         );
         assert!(
             describe_frame(&c, &indication(MSG, rtt_request(1))).contains(
-                "po licencji: kanał 1008 (I/O 1003, komunikatów 1008), dane 10 B, flagi zabezpieczeń 0x1000"
+                "after licensing: channel 1008 (I/O 1003, messages 1008), data 10 B, security flags 0x1000"
             )
         );
     }

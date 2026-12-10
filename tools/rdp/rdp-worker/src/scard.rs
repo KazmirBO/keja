@@ -212,7 +212,7 @@ impl Names {
     fn log_listing(&self, listing: String) {
         let mut logged = lock(&self.logged);
         if logged.as_deref() != Some(listing.as_str()) {
-            crate::log(format!("karty: lista czytników dla serwera: {listing}"));
+            crate::log(format!("cards: reader list for the server: {listing}"));
             *logged = Some(listing);
         }
     }
@@ -589,7 +589,9 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                     }
                 }
                 Err(code) => {
-                    shared.names.log_listing(format!("brak (kod {code:#010x})"));
+                    shared
+                        .names
+                        .log_listing(format!("none (code {code:#010x})"));
                     Reply {
                         req,
                         body: Body::Readers(code, Vec::new()),
@@ -625,7 +627,7 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                             .name("scard-card".into())
                             .spawn(move || card_loop(card, &jobs, &card_out, &names, &card_alive));
                         if spawned.is_ok() {
-                            crate::log(format!("karty: połączono z kartą w czytniku {reader}"));
+                            crate::log(format!("cards: connected to the card in reader {reader}"));
                             Reply {
                                 req,
                                 body: Body::Connected(OK, context, handle, protocol),
@@ -641,7 +643,7 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                     Err(code) => {
                         alive.store(false, Ordering::Release);
                         crate::log(format!(
-                            "karty: brak połączenia z kartą w czytniku {reader} (kod {code:#010x})"
+                            "cards: no connection to the card in reader {reader} (code {code:#010x})"
                         ));
                         Reply {
                             req,
@@ -822,7 +824,7 @@ fn card_loop<C: CardDev>(
         }
     };
     alive.store(false, Ordering::Release);
-    crate::log(format!("karty: rozłączono kartę, poleceń: {commands}"));
+    crate::log(format!("cards: card disconnected, commands: {commands}"));
     match disconnect {
         Some((req, disposition)) => {
             let code = code_of(guard(move || card.disconnect(disposition)));
@@ -1070,10 +1072,7 @@ impl<S: Service> Engine<S> {
             | ScardCall::Unsupported => {
                 if self.unsupported_logged < MAX_UNSUPPORTED_LOGGED {
                     self.unsupported_logged += 1;
-                    crate::log(format!(
-                        "karty: nieobsługiwane wywołanie {:?}",
-                        req.io_control_code
-                    ));
+                    crate::log(format!("cards: unsupported call {:?}", req.io_control_code));
                 }
                 self.reply(req, Body::Long(E_UNSUPPORTED_FEATURE));
             }
@@ -1091,7 +1090,7 @@ impl<S: Service> Engine<S> {
                 if !self.establish_failed_logged {
                     self.establish_failed_logged = true;
                     crate::log(format!(
-                        "karty: usługa kart tego komputera odmówiła (kod {code:#010x})"
+                        "cards: the card service of this computer refused (code {code:#010x})"
                     ));
                 }
                 self.reply(req, Body::Context(code, 0));
@@ -1211,7 +1210,7 @@ impl RdpdrBackend for Backend {
         pdu: ServerDeviceAnnounceResponse,
     ) -> PduResult<()> {
         crate::log(format!(
-            "karty: serwer odpowiedział na zgłoszenie czytników ({:?})",
+            "cards: the server answered the reader announcement ({:?})",
             pdu.result_code
         ));
         Ok(())
@@ -1236,7 +1235,7 @@ impl RdpdrBackend for Backend {
 fn tolerant(channel: &str, result: PduResult<Vec<SvcMessage>>) -> PduResult<Vec<SvcMessage>> {
     Ok(result.unwrap_or_else(|e| {
         crate::log(format!(
-            "karty: kanał {channel} pominął komunikat serwera: {e}"
+            "cards: channel {channel} skipped a server message: {e}"
         ));
         Vec::new()
     }))

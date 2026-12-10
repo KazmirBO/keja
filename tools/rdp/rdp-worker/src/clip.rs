@@ -179,7 +179,7 @@ impl SvcClientProcessor for ClipChannel {}
 /// Wynik przetworzenia komunikatu serwera: błąd trafia do dziennika i daje pustą odpowiedź.
 fn tolerant(result: PduResult<Vec<SvcMessage>>) -> Vec<SvcMessage> {
     result.unwrap_or_else(|e| {
-        crate::log(format!("schowek: pominięto komunikat serwera: {e}"));
+        crate::log(format!("clipboard: skipped a server message: {e}"));
         Vec::new()
     })
 }
@@ -198,7 +198,7 @@ fn built(
     match result? {
         Ok(msgs) => Some(msgs),
         Err(e) => {
-            crate::log(format!("schowek: {what}: {e}"));
+            crate::log(format!("clipboard: {what}: {e}"));
             None
         }
     }
@@ -283,16 +283,16 @@ fn kinds_label(kinds: &[ClipKind], files: bool) -> String {
     let mut names: Vec<&str> = kinds
         .iter()
         .map(|k| match k {
-            ClipKind::Text => "tekst",
+            ClipKind::Text => "text",
             ClipKind::Html => "HTML",
-            ClipKind::Image => "obraz",
+            ClipKind::Image => "image",
         })
         .collect();
     if files {
-        names.push("pliki");
+        names.push("files");
     }
     if names.is_empty() {
-        "nic".into()
+        "nothing".into()
     } else {
         names.join(", ")
     }
@@ -392,8 +392,8 @@ fn send(
 ) -> anyhow::Result<()> {
     let bytes = stage
         .process_svc_processor_messages(wrap(msgs))
-        .map_err(|e| anyhow!("schowek: {e}"))?;
-    out(&bytes).context("schowek: zapis")
+        .map_err(|e| anyhow!("{}", lang::tr!("clipboard: {e}", "schowek: {e}")))?;
+    out(&bytes).context(lang::pick("clipboard: write", "schowek: zapis"))
 }
 
 fn kind_of_format(id: ClipboardFormatId) -> Option<ClipKind> {
@@ -460,14 +460,14 @@ impl ClipState {
                 let kinds = self.begin_init();
                 if self.send_formats(&kinds, stage, out)? {
                     crate::log(format!(
-                        "schowek: serwer gotowy, wysłano listę formatów ({})",
+                        "clipboard: server ready, format list sent ({})",
                         kinds_label(&kinds, false)
                     ));
                 }
             }
             ClipEvent::Ready => {
                 self.phase = Phase::Ready;
-                crate::log("schowek: kanał zainicjowany");
+                crate::log("clipboard: channel initialized");
                 self.flush_announcement(stage, out)?;
             }
             ClipEvent::RemoteFormats(formats) => {
@@ -477,12 +477,13 @@ impl ClipState {
                 self.remote_files.clear();
                 self.pending = None;
                 if self.download.is_some() {
-                    self.abort_download(
+                    self.abort_download(lang::pick(
+                        "The clipboard on the server changed, the file download was interrupted.",
                         "Schowek na serwerze się zmienił, przerwano pobieranie plików.",
-                    );
+                    ));
                 }
                 crate::log(format!(
-                    "schowek: serwer ogłosił: {}",
+                    "clipboard: the server announced: {}",
                     kinds_label(&self.remote.kinds(), self.remote.file_list.is_some())
                 ));
                 crate::emit(&FromWorker::ClipRemote {
@@ -493,7 +494,7 @@ impl ClipState {
             ClipEvent::DataRequest(id) => match kind_of_format(id) {
                 Some(kind) if self.accept_request(kind, Instant::now()) => {
                     crate::log(format!(
-                        "schowek: serwer prosi o dane: {}",
+                        "clipboard: the server asks for data: {}",
                         kinds_label(&[kind], false)
                     ));
                     crate::emit(&FromWorker::ClipRequest { kind });
@@ -567,7 +568,7 @@ impl ClipState {
                 if let Some(id) = id {
                     self.pending = Some((Pending::Data(*kind), Instant::now()));
                     if let Some(msgs) = built(
-                        "nie udało się poprosić o dane",
+                        "could not ask for the data",
                         stage
                             .get_svc_processor_mut::<ClipChannel>()
                             .map(|c| c.0.initiate_paste(id)),
@@ -580,7 +581,7 @@ impl ClipState {
                 if let Some(id) = self.remote.file_list {
                     self.pending = Some((Pending::Files, Instant::now()));
                     if let Some(msgs) = built(
-                        "nie udało się poprosić o listę plików",
+                        "could not ask for the file list",
                         stage
                             .get_svc_processor_mut::<ClipChannel>()
                             .map(|c| c.0.initiate_paste(id)),
@@ -596,7 +597,7 @@ impl ClipState {
                 // Odpowiedź bez prośby (albo na inny rodzaj) nie idzie do serwera: biblioteka
                 // wysłałaby ją jako odpowiedź na prośbę, której nie było.
                 if !self.answered(*kind) {
-                    crate::log("schowek: pominięto dane aplikacji bez prośby serwera");
+                    crate::log("clipboard: skipped application data without a server request");
                     return Ok(true);
                 }
                 let resp = encode_clip_payload(*kind, data.clone())
@@ -622,7 +623,7 @@ impl ClipState {
             Announced::Formats(kinds) => {
                 if self.send_formats(&kinds, stage, out)? {
                     crate::log(format!(
-                        "schowek: ogłoszono serwerowi: {}",
+                        "clipboard: announced to the server: {}",
                         kinds_label(&kinds, false)
                     ));
                 }
@@ -669,7 +670,7 @@ impl ClipState {
         // Wyliczanie plików z poprzedniego ogłoszenia jest już nieaktualne.
         self.listing = self.listing.wrapping_add(1);
         match built(
-            "nie udało się zbudować listy formatów",
+            "could not build the format list",
             stage
                 .get_svc_processor_mut::<ClipChannel>()
                 .map(|c| c.0.initiate_copy(&formats)),
@@ -694,12 +695,10 @@ impl ClipState {
             let _ = tx.send(ClipEvent::LocalFiles { listing, files });
         };
         if let Err(e) = std::thread::Builder::new()
-            .name("schowek-pliki".into())
+            .name("clipboard-files".into())
             .spawn(work)
         {
-            crate::log(format!(
-                "schowek: nie udało się uruchomić wyliczania plików: {e}"
-            ));
+            crate::log(format!("clipboard: could not start listing files: {e}"));
         }
     }
 
@@ -715,7 +714,8 @@ impl ClipState {
             skipped,
         } = files;
         if skipped > 0 {
-            notice(format!(
+            notice(lang::tr!(
+                "Skipped {skipped} items (links, names that are too long, nesting that is too deep or unreadable folders, limit {MAX_ENTRIES}).",
                 "Pominięto {skipped} elementów (dowiązania, zbyt długie nazwy, zbyt głęboko zagnieżdżone albo nieczytelne katalogi, limit {MAX_ENTRIES})."
             ));
         }
@@ -734,18 +734,21 @@ impl ClipState {
             return self.send_formats(&[], stage, out).map(|_| ());
         }
         crate::log(format!(
-            "schowek: ogłoszono serwerowi pliki ({})",
+            "clipboard: announced files to the server ({})",
             descs.len()
         ));
         if let Some(msgs) = built(
-            "nie udało się zbudować listy plików",
+            "could not build the file list",
             stage
                 .get_svc_processor_mut::<ClipChannel>()
                 .map(|c| c.0.initiate_file_copy(descs)),
         ) {
             send(stage, out, msgs)?;
         } else {
-            notice("Serwer nie obsługuje przesyłania plików przez schowek.");
+            notice(lang::pick(
+                "The server does not support file transfer through the clipboard.",
+                "Serwer nie obsługuje przesyłania plików przez schowek.",
+            ));
         }
         Ok(())
     }
@@ -759,7 +762,7 @@ impl ClipState {
         {
             if !std::mem::replace(&mut self.refusal_logged, true) {
                 crate::log(
-                    "schowek: serwer prosi o dane przed odpowiedzią na poprzednią prośbę, odmowa",
+                    "clipboard: the server asks for data before the previous request was answered, refused",
                 );
             }
             return false;
@@ -786,14 +789,19 @@ impl ClipState {
             .is_some_and(|(_, at)| at.elapsed() > DATA_TIMEOUT)
         {
             self.pending = None;
-            crate::log("schowek: serwer nie odpowiedział w czasie, pominięto prośbę o dane");
+            crate::log(
+                "clipboard: the server did not answer in time, the data request was skipped",
+            );
         }
         if self
             .download
             .as_ref()
             .is_some_and(|d| d.last.elapsed() > FILE_TIMEOUT)
         {
-            self.abort_download("Przekroczono czas oczekiwania na pliki z serwera.");
+            self.abort_download(lang::pick(
+                "Timed out waiting for files from the server.",
+                "Przekroczono czas oczekiwania na pliki z serwera.",
+            ));
         }
     }
 
@@ -806,7 +814,7 @@ impl ClipState {
         let msgs = stage
             .get_svc_processor::<ClipChannel>()
             .map(|c| c.0.submit_format_data(resp.into_owned()));
-        if let Some(msgs) = built("nie udało się wysłać danych", msgs) {
+        if let Some(msgs) = built("could not send the data", msgs) {
             send(stage, out, msgs)?;
         }
         Ok(())
@@ -818,13 +826,13 @@ impl ClipState {
         };
         let Some(bytes) = data.filter(|d| d.len() <= DATA_LIMIT) else {
             crate::log(format!(
-                "schowek: serwer nie przysłał danych ({}) albo przekroczyły limit",
+                "clipboard: the server sent no data ({}) or it exceeded the limit",
                 kinds_label(&[kind], false)
             ));
             return;
         };
         crate::log(format!(
-            "schowek: pobrano z serwera: {}, {} B",
+            "clipboard: downloaded from the server: {}, {} B",
             kinds_label(&[kind], false),
             bytes.len()
         ));
@@ -853,7 +861,7 @@ impl ClipState {
         let msgs = stage
             .get_svc_processor::<ClipChannel>()
             .map(|c| c.0.submit_file_contents(resp));
-        if let Some(msgs) = built("nie udało się wysłać zawartości pliku", msgs) {
+        if let Some(msgs) = built("could not send the file contents", msgs) {
             send(stage, out, msgs)?;
         }
         Ok(())
@@ -906,28 +914,39 @@ impl ClipState {
     fn begin_download(&mut self, dir: PathBuf) -> Option<FileContentsRequest> {
         // Nowsza kopia wygrywa: poprzednie pobieranie jest przerywane, a nie blokuje nowego.
         if self.download.take().is_some() {
-            notice("Przerwano poprzednie pobieranie plików.");
+            notice(lang::pick(
+                "The previous file download was interrupted.",
+                "Przerwano poprzednie pobieranie plików.",
+            ));
         }
         let (plan, total, skipped) = plan_download(&dir, &self.remote_files);
         if plan.is_empty() {
-            notice("Brak plików do pobrania.");
+            notice(lang::pick(
+                "No files to download.",
+                "Brak plików do pobrania.",
+            ));
             return None;
         }
         if plan.len() > MAX_ENTRIES || total > MAX_TOTAL_BYTES {
-            notice(format!(
+            notice(lang::tr!(
+                "Too much data in the clipboard (limit {} MiB and {MAX_ENTRIES} items).",
                 "Zbyt dużo danych w schowku (limit {} MiB i {MAX_ENTRIES} elementów).",
                 MAX_TOTAL_BYTES / (1024 * 1024)
             ));
             return None;
         }
         if skipped > 0 {
-            notice(format!(
+            notice(lang::tr!(
+                "Skipped {skipped} items with unsafe names.",
                 "Pominięto {skipped} elementów o niebezpiecznych nazwach."
             ));
         }
         // Błąd systemu plików (np. pełny dysk) kończy tylko pobieranie, a nie całą sesję RDP.
         if let Err(e) = create_private_dir_all(&dir) {
-            notice(format!("Nie można utworzyć katalogu pobierania: {e}"));
+            notice(lang::tr!(
+                "Cannot create the download folder: {e}",
+                "Nie można utworzyć katalogu pobierania: {e}"
+            ));
             return None;
         }
         self.download = Some(Download {
@@ -1006,7 +1025,10 @@ impl ClipState {
         {
             Some(Ok(msgs)) => send(stage, out, msgs),
             _ => {
-                self.abort_download("Serwer nie obsługuje pobierania plików przez schowek.");
+                self.abort_download(lang::pick(
+                    "The server does not support downloading files through the clipboard.",
+                    "Serwer nie obsługuje pobierania plików przez schowek.",
+                ));
                 Ok(())
             }
         }
@@ -1026,7 +1048,10 @@ impl ClipState {
             };
             if is_dir {
                 if let Err(e) = create_private_dir_all(&dest) {
-                    self.abort_download(&format!("Nie można utworzyć katalogu: {e}"));
+                    self.abort_download(&lang::tr!(
+                        "Cannot create the folder: {e}",
+                        "Nie można utworzyć katalogu: {e}"
+                    ));
                     return None;
                 }
                 d.cur += 1;
@@ -1040,7 +1065,10 @@ impl ClipState {
             match created {
                 Ok(f) => d.out = Some(f),
                 Err(e) => {
-                    self.abort_download(&format!("Nie można utworzyć pliku: {e}"));
+                    self.abort_download(&lang::tr!(
+                        "Cannot create the file: {e}",
+                        "Nie można utworzyć pliku: {e}"
+                    ));
                     return None;
                 }
             }
@@ -1089,18 +1117,27 @@ impl ClipState {
             return None;
         }
         if error {
-            self.abort_download("Serwer odrzucił odczyt pliku.");
+            self.abort_download(lang::pick(
+                "The server refused to read the file.",
+                "Serwer odrzucił odczyt pliku.",
+            ));
             return None;
         }
         d.last = Instant::now();
         if d.awaiting_size {
             let Ok(raw) = <[u8; 8]>::try_from(data) else {
-                self.abort_download("Serwer przysłał niepoprawny rozmiar pliku.");
+                self.abort_download(lang::pick(
+                    "The server sent an invalid file size.",
+                    "Serwer przysłał niepoprawny rozmiar pliku.",
+                ));
                 return None;
             };
             let size = u64::from_le_bytes(raw);
             if size > MAX_TOTAL_BYTES.saturating_sub(d.written) {
-                self.abort_download("Plik przekracza limit rozmiaru schowka.");
+                self.abort_download(lang::pick(
+                    "The file exceeds the clipboard size limit.",
+                    "Plik przekracza limit rozmiaru schowka.",
+                ));
                 return None;
             }
             d.size = size;
@@ -1116,17 +1153,26 @@ impl ClipState {
         let remaining = d.size.saturating_sub(d.pos);
         let take = usize::try_from(remaining.min(data.len() as u64)).unwrap_or(0);
         if take == 0 {
-            self.abort_download("Serwer przysłał pustą porcję pliku.");
+            self.abort_download(lang::pick(
+                "The server sent an empty file chunk.",
+                "Serwer przysłał pustą porcję pliku.",
+            ));
             return None;
         }
         // Limit sprawdzamy przed zapisem, żeby na dysk nie trafiło nic ponad niego.
         if d.written.saturating_add(take as u64) > MAX_TOTAL_BYTES {
-            self.abort_download("Przekroczono limit rozmiaru schowka.");
+            self.abort_download(lang::pick(
+                "The clipboard size limit was exceeded.",
+                "Przekroczono limit rozmiaru schowka.",
+            ));
             return None;
         }
         let write = d.out.as_mut().map(|f| f.write_all(&data[..take]));
         if !matches!(write, Some(Ok(()))) {
-            self.abort_download("Nie można zapisać pobieranego pliku.");
+            self.abort_download(lang::pick(
+                "Cannot write the downloaded file.",
+                "Nie można zapisać pobieranego pliku.",
+            ));
             return None;
         }
         d.pos += take as u64;
@@ -1344,10 +1390,10 @@ mod tests {
 
     #[test]
     fn log_labels_name_kinds_without_content() {
-        assert_eq!(kinds_label(&[], false), "nic");
+        assert_eq!(kinds_label(&[], false), "nothing");
         assert_eq!(
             kinds_label(&[ClipKind::Text, ClipKind::Image], true),
-            "tekst, obraz, pliki"
+            "text, image, files"
         );
     }
 
@@ -1765,7 +1811,7 @@ mod tests {
             !dir.join("cel").exists(),
             "katalog nie powstaje przy odrzuconym planie"
         );
-        assert!(notices().iter().any(|n| n.starts_with("Zbyt dużo danych")));
+        assert!(notices().iter().any(|n| n.starts_with("Too much data")));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1779,7 +1825,7 @@ mod tests {
         let _ = emitted();
         assert!(st.begin_download(dir.join("cel")).is_none());
         assert!(st.download.is_none());
-        assert!(notices().iter().any(|n| n.starts_with("Zbyt dużo danych")));
+        assert!(notices().iter().any(|n| n.starts_with("Too much data")));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1798,7 +1844,7 @@ mod tests {
         assert!(st.begin_download(dir.clone()).is_none());
         assert!(st.download.is_none());
         assert!(dir.join("d0").is_dir() && dir.join(format!("d{}", MAX_ENTRIES - 1)).is_dir());
-        assert!(!notices().iter().any(|n| n.starts_with("Zbyt dużo danych")));
+        assert!(!notices().iter().any(|n| n.starts_with("Too much data")));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1813,11 +1859,7 @@ mod tests {
         let req = st.begin_download(dir.clone());
         // Indeks na liście serwera zostaje 1, mimo że element 0 wypadł z planu.
         expect(&req, 1, FileContentsFlags::RANGE, 0, 2);
-        assert!(
-            notices()
-                .iter()
-                .any(|n| n.contains("niebezpiecznych nazwach"))
-        );
+        assert!(notices().iter().any(|n| n.contains("unsafe names")));
         assert!(!dir.parent().unwrap().join("poza").exists());
 
         // Gdy wszystkie nazwy są odrzucone, nie ma czego pobierać.
@@ -1825,7 +1867,7 @@ mod tests {
         let _ = emitted();
         assert!(st.begin_download(dir.clone()).is_none());
         assert!(st.download.is_none());
-        assert!(notices().contains(&"Brak plików do pobrania.".to_string()));
+        assert!(notices().contains(&"No files to download.".to_string()));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1860,7 +1902,7 @@ mod tests {
         let (mut st, dir, id) = started("dl-bad", vec![remote_file(None, "a.txt", Some(10))]);
         assert!(st.file_response_step(id, b"", false).is_none());
         assert!(st.download.is_none());
-        assert!(notices().iter().any(|n| n.contains("pustą porcję")));
+        assert!(notices().iter().any(|n| n.contains("empty file chunk")));
 
         let mut st = state_with(vec![remote_file(None, "b.txt", None)]);
         let id = st.begin_download(dir.clone()).unwrap().stream_id;
@@ -1868,7 +1910,7 @@ mod tests {
         // Odpowiedź o rozmiarze innym niż 8 bajtów.
         assert!(st.file_response_step(id, &[1, 2, 3], false).is_none());
         assert!(st.download.is_none());
-        assert!(notices().iter().any(|n| n.contains("niepoprawny rozmiar")));
+        assert!(notices().iter().any(|n| n.contains("invalid file size")));
 
         // Rozmiar ponad pozostały budżet łączny (bez zapisywania gigabajtów: ustawiamy licznik).
         let mut st = state_with(vec![remote_file(None, "c.txt", None)]);
@@ -1880,7 +1922,11 @@ mod tests {
                 .is_none()
         );
         assert!(st.download.is_none());
-        assert!(notices().iter().any(|n| n.contains("przekracza limit")));
+        assert!(
+            notices()
+                .iter()
+                .any(|n| n.contains("exceeds the clipboard size limit"))
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1890,11 +1936,7 @@ mod tests {
         st.download.as_mut().unwrap().written = MAX_TOTAL_BYTES - 2;
         assert!(st.file_response_step(id, b"abcde", false).is_none());
         assert!(st.download.is_none());
-        assert!(
-            notices()
-                .iter()
-                .any(|n| n.contains("limit rozmiaru schowka"))
-        );
+        assert!(notices().iter().any(|n| n.contains("clipboard size limit")));
         assert_eq!(
             fs::read(dir.join("a.txt")).unwrap().len(),
             0,
@@ -1917,7 +1959,7 @@ mod tests {
         assert_eq!(st.download.as_ref().unwrap().written, 0);
         assert!(st.file_response_step(id, b"", true).is_none());
         assert!(st.download.is_none());
-        assert!(notices().iter().any(|n| n.contains("odrzucił odczyt")));
+        assert!(notices().iter().any(|n| n.contains("refused to read")));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1934,7 +1976,7 @@ mod tests {
         st.download.as_mut().unwrap().last = past;
         st.tick();
         assert!(st.download.is_none());
-        assert!(notices().iter().any(|n| n.contains("Przekroczono czas")));
+        assert!(notices().iter().any(|n| n.contains("Timed out")));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1990,7 +2032,7 @@ mod tests {
             })
             .collect();
         assert_eq!(logs.len(), 2, "{logs:?}");
-        assert!(logs[0].starts_with("schowek: pominięto komunikat serwera"));
+        assert!(logs[0].starts_with("clipboard: skipped a server message"));
     }
 
     #[test]

@@ -125,7 +125,17 @@ fn emit_pointer(p: &Pointer) {
     let _ = rdp_proto::write_pointer(&mut out, p);
 }
 
+/// Język komunikatów z argumentu `--lang=<kod>`, który podaje aplikacja; bez niego albo z nieznanym
+/// kodem zostaje angielski.
+fn language_from_args(args: impl IntoIterator<Item = String>) -> lang::Lang {
+    args.into_iter()
+        .find_map(|a| a.strip_prefix("--lang=").and_then(lang::Lang::from_code))
+        .unwrap_or_default()
+}
+
 fn main() {
+    // Język jest stały przez całą sesję: aplikacja podaje go przy uruchomieniu procesu.
+    lang::set(language_from_args(std::env::args().skip(1)));
     // Pierwsza wiadomość: wersja protokołu, po której aplikacja rozpoznaje niezgodny (stary) proces.
     emit(&FromWorker::Hello {
         protocol: rdp_proto::PROTOCOL,
@@ -141,7 +151,7 @@ fn main() {
                             break;
                         }
                     }
-                    Err(e) => eprintln!("rdp-worker: nieczytelne polecenie: {e}"),
+                    Err(e) => eprintln!("rdp-worker: unreadable command: {e}"),
                 },
                 Ok(Some(Message::Clip { kind, data })) => {
                     if tx.send(ToWorker::ClipData { kind, data }).is_err() {
@@ -180,7 +190,12 @@ fn main() {
 fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String> {
     let config = build_config(&params);
     let kerberos = if params.kerberos {
-        Some(KerberosConfig::new(params.kdc.clone(), hostname()).context("konfiguracja Kerberos")?)
+        Some(
+            KerberosConfig::new(params.kdc.clone(), hostname()).context(lang::pick(
+                "Kerberos configuration",
+                "konfiguracja Kerberos",
+            ))?,
+        )
     } else {
         None
     };
@@ -193,9 +208,11 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         let handlers = webauthn_handlers();
         if handlers.is_none() {
             emit(&FromWorker::Notice {
-                message:
-                    "Przekierowanie kluczy bezpieczeństwa działa tylko w aplikacji na Windows."
-                        .into(),
+                message: lang::pick(
+                    "Security key redirection works only in the application on Windows.",
+                    "Przekierowanie kluczy bezpieczeństwa działa tylko w aplikacji na Windows.",
+                )
+                .into(),
             });
         }
         handlers.map(|handlers| webauthn::Listener::new(webauthn_tx, handlers))
@@ -203,7 +220,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         None
     };
     if webauthn_listener.is_some() {
-        log("WebAuthn: przekierowanie kluczy bezpieczeństwa włączone dla tej sesji");
+        log("WebAuthn: security key redirection enabled for this session");
     }
     // Przekierowanie czytników kart: kanały powstają tylko dla hostów z włączonym ustawieniem i tylko
     // tam, gdzie jest usługa kart (Windows). Bez nich sesja działa jak dotąd.
@@ -215,13 +232,16 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             let channels = smartcard_channels(neutral, scard_tx);
             if channels.is_some() {
                 log(format!(
-                    "karty: przekierowanie czytników włączone dla tej sesji (nazwy {})",
-                    if neutral { "neutralne" } else { "prawdziwe" }
+                    "cards: reader redirection enabled for this session (names {})",
+                    if neutral { "neutral" } else { "real" }
                 ));
             } else {
                 emit(&FromWorker::Notice {
-                    message: "Przekierowanie czytników kart działa tylko w aplikacji na Windows."
-                        .into(),
+                    message: lang::pick(
+                        "Smart card reader redirection works only in the application on Windows.",
+                        "Przekierowanie czytników kart działa tylko w aplikacji na Windows.",
+                    )
+                    .into(),
                 });
             }
             channels
@@ -236,7 +256,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         webauthn_listener,
         smartcard,
     )
-    .context("połączenie")?;
+    .context(lang::pick("connecting", "połączenie"))?;
     set_polling(&mut framed)?;
 
     let factory =
@@ -294,7 +314,9 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                             }
                         }
                     }
-                    return Ok("zamknięto przez użytkownika".into());
+                    return Ok(
+                        lang::pick("closed by the user", "zamknięto przez użytkownika").into(),
+                    );
                 }
                 Ok(ToWorker::Resize { width, height }) => {
                     // Szerokość musi być parzysta i mieścić się w 200..=8192.
@@ -324,12 +346,13 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         while let Ok(reply) = webauthn_rx.try_recv() {
             match webauthn::encode_reply(reply) {
                 Ok(messages) => match stage.encode_dvc_messages(messages) {
-                    Ok(frame) => framed
-                        .write_all(&frame)
-                        .context("wysyłka odpowiedzi WebAuthn")?,
-                    Err(e) => log(format!("WebAuthn: nie udało się zakodować odpowiedzi: {e}")),
+                    Ok(frame) => framed.write_all(&frame).context(lang::pick(
+                        "sending the WebAuthn response",
+                        "wysyłka odpowiedzi WebAuthn",
+                    ))?,
+                    Err(e) => log(format!("WebAuthn: could not encode the response: {e}")),
                 },
-                Err(e) => log(format!("WebAuthn: nie udało się zakodować odpowiedzi: {e}")),
+                Err(e) => log(format!("WebAuthn: could not encode the response: {e}")),
             }
         }
 
@@ -338,10 +361,11 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         while let Ok(reply) = scard_rx.try_recv() {
             let messages = SvcProcessorMessages::<scard::Channel>::new(vec![scard::encode(reply)]);
             match stage.process_svc_processor_messages(messages) {
-                Ok(frame) => framed
-                    .write_all(&frame)
-                    .context("wysyłka odpowiedzi czytnika kart")?,
-                Err(e) => log(format!("karty: nie udało się zakodować odpowiedzi: {e}")),
+                Ok(frame) => framed.write_all(&frame).context(lang::pick(
+                    "sending the smart card reader response",
+                    "wysyłka odpowiedzi czytnika kart",
+                ))?,
+                Err(e) => log(format!("cards: could not encode the response: {e}")),
             }
         }
 
@@ -351,7 +375,10 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                 ResizeStep::GiveUp => Some(false),
                 ResizeStep::Send => match stage.encode_resize(w, h, None, None) {
                     Some(Ok(frame)) => {
-                        framed.write_all(&frame).context("zapis zmiany rozmiaru")?;
+                        framed.write_all(&frame).context(lang::pick(
+                            "writing the resize request",
+                            "zapis zmiany rozmiaru",
+                        ))?;
                         Some(true)
                     }
                     _ => Some(false),
@@ -365,7 +392,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             if sent == Some(false) && !resize_refused {
                 resize_refused = true;
                 emit(&FromWorker::Notice {
-                    message: "Serwer nie obsługuje zmiany rozdzielczości w trakcie sesji. Pulpit zostaje w rozmiarze z chwili połączenia.".into(),
+                    message: lang::pick("The server does not support changing the resolution during a session. The desktop stays at the size from the moment of connecting.", "Serwer nie obsługuje zmiany rozdzielczości w trakcie sesji. Pulpit zostaje w rozmiarze z chwili połączenia.").into(),
                 });
             }
         }
@@ -397,7 +424,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                         stage.set_enable_server_pointer(false);
                         pointer.set(PointerShape::Default);
                         log(
-                            "wskaźnik: nie udało się zdekodować kształtu, kształty wyłączone do końca sesji",
+                            "pointer: could not decode the shape, shapes turned off until the end of the session",
                         );
                         stage.process(&mut image, action, &payload, received_at)?
                     }
@@ -458,9 +485,16 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             }
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 flush_all(&image, &mut dirty, &mut pointer);
-                return Ok("serwer zamknął połączenie".into());
+                return Ok(lang::pick(
+                    "the server closed the connection",
+                    "serwer zamknął połączenie",
+                )
+                .into());
             }
-            Err(e) => return Err(anyhow::Error::new(e).context("odczyt z serwera")),
+            Err(e) => {
+                return Err(anyhow::Error::new(e)
+                    .context(lang::pick("reading from the server", "odczyt z serwera")));
+            }
         }
         if last_flush.elapsed() >= FLUSH_EVERY {
             flush_all(&image, &mut dirty, &mut pointer);
@@ -518,7 +552,11 @@ fn validate_desktop_size(width: u16, height: u16) -> anyhow::Result<(u16, u16)> 
         || pixels > MAX_DESKTOP_PIXELS
     {
         bail!(
-            "serwer podał nieprawidłowy rozmiar pulpitu: {width}x{height} (bok najwyżej {MAX_DESKTOP_SIDE}, pole najwyżej {MAX_DESKTOP_PIXELS} pikseli)"
+            "{}",
+            lang::tr!(
+                "the server gave an invalid desktop size: {width}x{height} (side at most {MAX_DESKTOP_SIDE}, area at most {MAX_DESKTOP_PIXELS} pixels)",
+                "serwer podał nieprawidłowy rozmiar pulpitu: {width}x{height} (bok najwyżej {MAX_DESKTOP_SIDE}, pole najwyżej {MAX_DESKTOP_PIXELS} pikseli)"
+            )
         );
     }
     Ok((width, height))
@@ -562,16 +600,22 @@ fn reactivate(
         buf.clear();
         let written = match seq.next_pdu_hint() {
             Some(hint) => {
-                let pdu = framed.read_by_hint(hint).context("reaktywacja: odczyt")?;
+                let pdu = framed
+                    .read_by_hint(hint)
+                    .context(lang::pick("reactivation: read", "reaktywacja: odczyt"))?;
                 seq.step(&pdu, framed.last_read_at(), &mut buf)
-                    .map_err(|e| anyhow!("reaktywacja: {e}"))?
+                    .map_err(|e| {
+                        anyhow!("{}", lang::tr!("reactivation: {e}", "reaktywacja: {e}"))
+                    })?
             }
             None => seq
                 .step_no_input(&mut buf)
-                .map_err(|e| anyhow!("reaktywacja: {e}"))?,
+                .map_err(|e| anyhow!("{}", lang::tr!("reactivation: {e}", "reaktywacja: {e}")))?,
         };
         if let Some(n) = written.size() {
-            framed.write_all(&buf[..n]).context("reaktywacja: zapis")?;
+            framed
+                .write_all(&buf[..n])
+                .context(lang::pick("reactivation: write", "reaktywacja: zapis"))?;
         }
     };
     // `server_pointer` i `software_pointer` pochodzą z konfiguracji (`build_config`): wskaźnik idzie
@@ -589,7 +633,13 @@ fn reactivate(
         software_pointer,
         chunk_size,
     ) {
-        bail!("reaktywacja: serwer podał nieprawidłowy rozmiar porcji kanałów ({chunk_size})");
+        bail!(
+            "{}",
+            lang::tr!(
+                "reactivation: the server gave an invalid channel chunk size ({chunk_size})",
+                "reaktywacja: serwer podał nieprawidłowy rozmiar porcji kanałów ({chunk_size})"
+            )
+        );
     }
     let (w, h) = validate_desktop_size(desktop.width, desktop.height)?;
     *image = DecodedImage::new(PixelFormat::RgbA32, w, h);
@@ -620,14 +670,15 @@ fn request_redraw(
         redraw.suppress_output,
     )?;
     log(if frames.is_empty() {
-        "obraz: odrzucono wadliwą bitmapę z serwera; serwer nie przyjmuje prośby o odświeżenie"
+        "image: rejected a faulty bitmap from the server; the server does not accept a refresh request"
     } else {
-        "obraz: odrzucono wadliwą bitmapę z serwera, prośba o narysowanie pulpitu od nowa"
+        "image: rejected a faulty bitmap from the server, asking it to draw the desktop again"
     });
     for frame in frames {
-        framed
-            .write_all(&frame)
-            .context("zapis prośby o odświeżenie obrazu")?;
+        framed.write_all(&frame).context(lang::pick(
+            "writing the image refresh request",
+            "zapis prośby o odświeżenie obrazu",
+        ))?;
     }
     Ok(())
 }
@@ -673,9 +724,9 @@ fn handle_one(
     pointer: &mut PointerState,
 ) -> anyhow::Result<Option<String>> {
     match out {
-        ActiveStageOutput::ResponseFrame(frame) => {
-            framed.write_all(&frame).context("zapis odpowiedzi")?
-        }
+        ActiveStageOutput::ResponseFrame(frame) => framed
+            .write_all(&frame)
+            .context(lang::pick("writing the response", "zapis odpowiedzi"))?,
         ActiveStageOutput::GraphicsUpdate(r) => dirty.add(r.left, r.top, r.right, r.bottom),
         // Wskaźnik tylko zapamiętujemy; do aplikacji idzie ostatni stan przy wysyłce obrazu.
         ActiveStageOutput::PointerBitmap(p) => pointer.set(PointerShape::Bitmap(p)),
@@ -686,12 +737,15 @@ fn handle_one(
         // serwera dawałoby skoki i opóźnienie).
         ActiveStageOutput::PointerPosition { .. } => {}
         ActiveStageOutput::Terminate(reason) => {
-            return Ok(Some(format!("serwer zakończył sesję: {reason:?}")));
+            return Ok(Some(lang::tr!(
+                "the server ended the session: {reason:?}",
+                "serwer zakończył sesję: {reason:?}"
+            )));
         }
         // Serwer czeka teraz na rozłączenie i nowe połączenie z innym celem; tego nie obsługujemy.
         ActiveStageOutput::ServerRedirection(_) => {
             return Ok(Some(
-                "serwer przekierował sesję na inny host (przekierowania nie są obsługiwane)".into(),
+                lang::pick("the server redirected the session to another host (redirections are not supported)", "serwer przekierował sesję na inny host (przekierowania nie są obsługiwane)").into(),
             ));
         }
         _ => {}
@@ -1251,7 +1305,13 @@ fn connect(
 ) -> anyhow::Result<(ConnectionResult, Framed)> {
     let addrs: Vec<_> = (p.host.as_str(), p.port)
         .to_socket_addrs()
-        .with_context(|| format!("nie można rozwiązać adresu {}", p.host))?
+        .with_context(|| {
+            lang::tr!(
+                "cannot resolve the address {}",
+                "nie można rozwiązać adresu {}",
+                p.host
+            )
+        })?
         .collect();
     let tcp = open_tcp(&addrs)?;
     let client_addr = tcp.local_addr()?;
@@ -1289,7 +1349,7 @@ fn connect(
                 Ok((tls, cert)) => break (should_upgrade, tls, cert),
                 Err(e) if tls::wants_system_tls(&e) => {
                     log(format!(
-                        "TLS: uzgadnianie nie powiodło się ({e}); serwer może nie mieć nowoczesnych szyfrów, druga próba przez {}",
+                        "TLS: handshake failed ({e}); the server may lack modern ciphers, second attempt through {}",
                         tls::SYSTEM_NAME
                     ));
                     first_failure = Some(e);
@@ -1304,7 +1364,7 @@ fn connect(
         match tls::connect_system(sock, &p.host) {
             Ok(system) => {
                 log(format!(
-                    "TLS: połączono biblioteką systemową ({})",
+                    "TLS: connected with the system library ({})",
                     system.summary
                 ));
                 break (
@@ -1315,8 +1375,8 @@ fn connect(
             }
             Err(e) => {
                 return Err(e
-                    .context(format!(
-                        "serwer odrzucił uzgadnianie także przez {} (pierwsza próba: {rustls_error}); zwykle oznacza to brak wspólnej wersji TLS albo zestawu szyfrów",
+                    .context(lang::tr!(
+                        "the server rejected the handshake through {} as well (first attempt: {rustls_error}); this usually means no common TLS version or cipher suite", "serwer odrzucił uzgadnianie także przez {} (pierwsza próba: {rustls_error}); zwykle oznacza to brak wspólnej wersji TLS albo zestawu szyfrów",
                         tls::SYSTEM_NAME
                     ))
                     .context("TLS"));
@@ -1338,7 +1398,12 @@ fn connect(
         server_public_key,
         kerberos,
     )
-    .map_err(|e| anyhow::Error::new(e).context("uwierzytelnianie (NLA) i licencjonowanie"))?;
+    .map_err(|e| {
+        anyhow::Error::new(e).context(lang::pick(
+            "authentication (NLA) and licensing",
+            "uwierzytelnianie (NLA) i licencjonowanie",
+        ))
+    })?;
     Ok((result, framed))
 }
 
@@ -1353,7 +1418,7 @@ fn tls_client_config() -> rustls::ClientConfig {
     };
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .expect("domyślne wersje TLS są obsługiwane przez dostawcę")
+        .expect("default TLS versions are supported by the provider")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
@@ -1376,7 +1441,11 @@ fn handshake_error(e: io::Error) -> anyhow::Error {
         });
     if bad_signature {
         anyhow!(
-            "serwer nie dowiódł, że ma klucz prywatny z przedstawionego certyfikatu. Połączenie przerwano: to może być próba podsłuchu albo błędna konfiguracja serwera"
+            "{}",
+            lang::tr!(
+                "the server did not prove that it has the private key of the presented certificate. The connection was aborted: this may be an eavesdropping attempt or a server misconfiguration",
+                "serwer nie dowiódł, że ma klucz prywatny z przedstawionego certyfikatu. Połączenie przerwano: to może być próba podsłuchu albo błędna konfiguracja serwera"
+            )
         )
     } else {
         anyhow::Error::new(e)
@@ -1399,12 +1468,16 @@ fn open_tcp(addrs: &[std::net::SocketAddr]) -> anyhow::Result<TcpStream> {
     }
     let tcp = match (tcp, last_err) {
         (Some(t), _) => t,
-        (None, Some(e)) => return Err(anyhow::Error::new(e).context("połączenie TCP")),
-        (None, None) => anyhow::bail!("brak adresu hosta"),
+        (None, Some(e)) => {
+            return Err(
+                anyhow::Error::new(e).context(lang::pick("TCP connection", "połączenie TCP"))
+            );
+        }
+        (None, None) => anyhow::bail!("{}", lang::tr!("no host address", "brak adresu hosta")),
     };
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
     if let Err(e) = tune_socket(&tcp) {
-        log(format!("gniazdo: nie udało się ustawić opcji: {e}"));
+        log(format!("socket: could not set options: {e}"));
     }
     Ok(tcp)
 }
@@ -1423,7 +1496,12 @@ fn tls_handshake(stream: TcpStream, host: &str) -> io::Result<(Tls, Vec<u8>)> {
         .conn
         .peer_certificates()
         .and_then(|c| c.first())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "brak certyfikatu serwera"))?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                lang::pick("no server certificate", "brak certyfikatu serwera"),
+            )
+        })?
         .as_ref()
         .to_vec();
     Ok((Tls::Rustls(Box::new(tls)), cert))
@@ -1445,8 +1523,20 @@ fn confirm_certificate(cert: &[u8], rx: &Receiver<ToWorker>) -> anyhow::Result<V
     loop {
         match rx.recv() {
             Ok(ToWorker::Trust { accept: true }) => break,
-            Ok(ToWorker::Trust { accept: false }) => bail!("certyfikat serwera został odrzucony"),
-            Ok(ToWorker::Close) | Err(_) => bail!("przerwano przed potwierdzeniem certyfikatu"),
+            Ok(ToWorker::Trust { accept: false }) => bail!(
+                "{}",
+                lang::tr!(
+                    "the server certificate was rejected",
+                    "certyfikat serwera został odrzucony"
+                )
+            ),
+            Ok(ToWorker::Close) | Err(_) => bail!(
+                "{}",
+                lang::tr!(
+                    "interrupted before the certificate was confirmed",
+                    "przerwano przed potwierdzeniem certyfikatu"
+                )
+            ),
             Ok(_) => {}
         }
     }
@@ -1461,7 +1551,10 @@ fn parse_cert(cert: &[u8]) -> anyhow::Result<(Vec<u8>, String)> {
         .subject_public_key_info()
         .subject_public_key
         .as_bytes()
-        .context("klucz publiczny nie jest wyrównany do bajtów")?
+        .context(lang::pick(
+            "the public key is not byte-aligned",
+            "klucz publiczny nie jest wyrównany do bajtów",
+        ))?
         .to_owned();
     Ok((key, cert.tbs_certificate().subject().to_string()))
 }
@@ -1514,6 +1607,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn language_comes_from_the_argument_and_defaults_to_english() {
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert_eq!(language_from_args(args(&["--lang=pl"])), lang::Lang::Pl);
+        assert_eq!(language_from_args(args(&["--lang=en"])), lang::Lang::En);
+        assert_eq!(language_from_args(args(&[])), lang::Lang::En);
+        assert_eq!(language_from_args(args(&["--lang=xx"])), lang::Lang::En);
+    }
+
+    #[test]
     fn poll_timeouts_and_pending_reads_mean_no_data_yet() {
         for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
             assert!(no_data_yet(&io::Error::from(kind), 0));
@@ -1547,7 +1649,7 @@ mod tests {
             (65535, 65535),
         ] {
             let e = validate_desktop_size(w, h).unwrap_err().to_string();
-            assert!(e.contains("nieprawidłowy rozmiar pulpitu"), "{e}");
+            assert!(e.contains("invalid desktop size"), "{e}");
         }
     }
 
@@ -2121,7 +2223,7 @@ mod tests {
                 panic!("{version:?}: przyjęto serwer bez klucza prywatnego z certyfikatu");
             };
             let shown = handshake_error(e).to_string();
-            assert!(shown.contains("klucz prywatny"), "{version:?}: {shown}");
+            assert!(shown.contains("private key"), "{version:?}: {shown}");
         }
     }
 
