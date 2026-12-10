@@ -77,7 +77,7 @@ fn main() {
         // Defense in depth against a dropped file or link (the frontend has its own guard in
         // `dropGuard.ts`): no window navigates away from the application page.
         .plugin(
-            tauri::plugin::Builder::<tauri::Wry>::new("nawigacja")
+            tauri::plugin::Builder::<tauri::Wry>::new("navigation")
                 .on_navigation(|webview, url| {
                     use tauri::Manager;
                     let config = webview.config();
@@ -265,7 +265,7 @@ mod tests {
             Some(&dev)
         ));
         for bad in [
-            "file:///home/x/raport.pdf",
+            "file:///home/x/report.pdf",
             "https://example.com/",
             "http://localhost:1420/",
             "tauri://example.com/",

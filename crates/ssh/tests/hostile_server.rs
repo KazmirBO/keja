@@ -53,7 +53,7 @@ struct Srv {
     report: mpsc::UnboundedSender<bool>,
     /// Unconfirmed channel openings (`SilentSession`): dropping would reject the channel.
     held: Vec<russh::server::ChannelOpenHandle>,
-    /// Liczba rund keyboard-interactive.
+    /// Number of keyboard-interactive rounds.
     kbd_rounds: usize,
 }
 

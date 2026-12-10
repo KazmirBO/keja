@@ -5,7 +5,7 @@
 //! one, the remote one and the base one (the hash from the moment of the last successful
 //! synchronization). A change on one side is an ordinary upload or download, a change on both sides
 //! is a conflict resolved by the user. The losing copy is never lost: it stays next to the file as
-//! `*.konflikt-<time>`.
+//! `*.conflict-<time>`.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -168,9 +168,9 @@ fn conflict_copy(path: &Path) -> PathBuf {
         .map(|n| {
             let mut name = path.as_os_str().to_owned();
             if n == 0 {
-                name.push(format!(".konflikt-{stamp}"));
+                name.push(format!(".conflict-{stamp}"));
             } else {
-                name.push(format!(".konflikt-{stamp}-{n}"));
+                name.push(format!(".conflict-{stamp}-{n}"));
             }
             PathBuf::from(name)
         })
@@ -245,7 +245,7 @@ fn write_atomic(to: &Path, data: &[u8]) -> Result<()> {
 }
 
 /// Uploads the local file to the folder. If the remote file holds changes that are not in the base
-/// (`base`, the hash from the last synchronization), its copy goes to `*.konflikt-*`. An ordinary
+/// (`base`, the hash from the last synchronization), its copy goes to `*.conflict-*`. An ordinary
 /// upload after a local change (the remote file equals the base) creates no copy. Returns the new
 /// base hash.
 pub fn push(local: &Path, folder: &Path, base: Option<&str>) -> Result<String> {
@@ -268,12 +268,12 @@ pub fn push(local: &Path, folder: &Path, base: Option<&str>) -> Result<String> {
 /// download; it is not a conflict copy.
 pub fn pre_pull_copy(local: &Path) -> PathBuf {
     let mut name = local.as_os_str().to_owned();
-    name.push(".przed-pobraniem");
+    name.push(".before-pull");
     PathBuf::from(name)
 }
 
 /// Downloads the remote file into the place of the local one. The local version, if it holds
-/// changes outside the base, stays as `*.konflikt-*`. Regardless of that the current local version
+/// changes outside the base, stays as `*.conflict-*`. Regardless of that the current local version
 /// goes (atomically) to `pre_pull_copy`, because the remote file may turn out to be useless.
 /// Returns the new base hash.
 pub fn pull(local: &Path, folder: &Path, base: Option<&str>) -> Result<String> {
@@ -400,7 +400,7 @@ mod tests {
                         .unwrap()
                         .file_name()
                         .to_string_lossy()
-                        .contains(".konflikt-")
+                        .contains(".conflict-")
                 })
                 .count()
         }
@@ -508,7 +508,7 @@ mod tests {
         let saved = fs::read_dir(&d.root)
             .unwrap()
             .map(|e| e.unwrap().path())
-            .find(|p| p.to_string_lossy().contains(".konflikt-"))
+            .find(|p| p.to_string_lossy().contains(".conflict-"))
             .unwrap();
         assert_eq!(fs::read(saved).unwrap(), b"local-edit");
     }
@@ -547,13 +547,13 @@ mod tests {
     fn push_does_not_follow_symlink_and_keeps_file_private() {
         use std::os::unix::fs::PermissionsExt;
         let d = Dirs::new("symlink");
-        let victim = d.root.join("ofiara.txt");
-        fs::write(&victim, b"nietkniete").unwrap();
+        let victim = d.root.join("victim.txt");
+        fs::write(&victim, b"untouched").unwrap();
         // The former fixed name of the temporary file must not redirect the write.
         std::os::unix::fs::symlink(&victim, d.folder.join("hosts.mrm.tmp")).unwrap();
         fs::write(&d.local, b"v1").unwrap();
         push(&d.local, &d.folder, None).unwrap();
-        assert_eq!(fs::read(&victim).unwrap(), b"nietkniete");
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
         assert_eq!(fs::read(d.remote()).unwrap(), b"v1");
         assert!(!fs::symlink_metadata(d.remote()).unwrap().is_symlink());
         let mode = fs::metadata(d.remote()).unwrap().permissions().mode() & 0o777;
@@ -595,10 +595,10 @@ mod tests {
     #[test]
     fn pull_into_missing_local_file_works() {
         let d = Dirs::new("pullnew");
-        fs::write(d.remote(), b"zdalny").unwrap();
+        fs::write(d.remote(), b"remote").unwrap();
         let (st, base) = sync(&d.local, &d.folder, None, None).unwrap();
         assert_eq!(st, Status::RemoteChanged);
-        assert_eq!(fs::read(&d.local).unwrap(), b"zdalny");
+        assert_eq!(fs::read(&d.local).unwrap(), b"remote");
         assert!(base.is_some());
     }
 
@@ -606,10 +606,10 @@ mod tests {
     #[test]
     fn symlink_as_remote_file_is_rejected() {
         let d = Dirs::new("symlink-remote");
-        let secret = d.root.join("sekret");
+        let secret = d.root.join("secret");
         fs::write(&secret, b"hidden").unwrap();
         std::os::unix::fs::symlink(&secret, d.remote()).unwrap();
-        fs::write(&d.local, b"lokalny").unwrap();
+        fs::write(&d.local, b"local").unwrap();
         assert!(matches!(file_hash(&d.remote()), Err(Error::NotRegular(_))));
         assert!(matches!(
             status(&d.local, &d.folder, None),
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn oversized_remote_file_is_rejected_before_reading() {
         let d = Dirs::new("toolarge");
-        fs::write(&d.local, b"lokalny").unwrap();
+        fs::write(&d.local, b"local").unwrap();
         // Sparse file: a size above the limit without taking space on the disk.
         let f = fs::File::create(d.remote()).unwrap();
         f.set_len(MAX_FILE + 1).unwrap();
@@ -636,7 +636,7 @@ mod tests {
             Err(Error::TooLarge(_))
         ));
         assert!(sync(&d.local, &d.folder, None, Some(Keep::Remote)).is_err());
-        assert_eq!(fs::read(&d.local).unwrap(), b"lokalny");
+        assert_eq!(fs::read(&d.local).unwrap(), b"local");
         // The message gives the same limit as the constant.
         assert_eq!(MAX_FILE, 64 * 1024 * 1024);
     }
@@ -649,14 +649,14 @@ mod tests {
         // The file in the folder changes after the read: the version that was read is downloaded.
         fs::write(d.remote(), b"v2-remote").unwrap();
         let read = read_remote(&d.folder).unwrap().unwrap();
-        fs::write(d.remote(), b"obciety").unwrap();
+        fs::write(d.remote(), b"truncated").unwrap();
         let new_base = pull_bytes(&d.local, Some(b"v1"), &read, Some(&base)).unwrap();
         assert_eq!(fs::read(&d.local).unwrap(), b"v2-remote");
         assert_eq!(new_base, hash_bytes(b"v2-remote"));
         assert_eq!(fs::read(pre_pull_copy(&d.local)).unwrap(), b"v1");
         assert_eq!(d.conflicts(&d.root), 0);
         // Local changes outside the base stay as a conflict copy.
-        pull_bytes(&d.local, Some(b"lokalna-zmiana"), b"v3", Some(&base)).unwrap();
+        pull_bytes(&d.local, Some(b"local-change"), b"v3", Some(&base)).unwrap();
         assert_eq!(d.conflicts(&d.root), 1);
     }
 

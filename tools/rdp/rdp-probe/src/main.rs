@@ -208,7 +208,7 @@ fn connect(
     .context("CredSSP / finalization")?
     // The probe does not follow a redirection to another server.
     .into_connected()
-    .context("przekierowanie")?;
+    .context("redirection")?;
     Ok((result, framed))
 }
 

@@ -159,7 +159,7 @@ mod tests {
         );
         // A file (also one that does not exist yet) gives its directory.
         assert_eq!(
-            start_dir(&text(&dir.join("hosty.mrmx")), Path::is_dir),
+            start_dir(&text(&dir.join("hosts.mrmx")), Path::is_dir),
             Some(dir.clone())
         );
         // Nothing certain: the dialog starts where the system wants.
@@ -181,10 +181,7 @@ mod tests {
 
     #[test]
     fn title_is_cleaned_and_clipped() {
-        assert_eq!(
-            clean_title("Folder\nsynchronizacji\u{7}"),
-            "Foldersynchronizacji"
-        );
+        assert_eq!(clean_title("Sync\nfolder\u{7}"), "Syncfolder");
         assert_eq!(
             clean_title(&"ż".repeat(MAX_TITLE + 30)).chars().count(),
             MAX_TITLE

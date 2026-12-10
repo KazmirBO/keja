@@ -1275,13 +1275,16 @@ mod tests {
 
     #[test]
     fn cli_username_adds_domain_once() {
-        assert_eq!(cli_username("jan".into(), Some("FIRMA")), "FIRMA\\jan");
-        assert_eq!(cli_username("jan".into(), Some("  ")), "jan");
-        assert_eq!(cli_username("jan".into(), None), "jan");
-        assert_eq!(cli_username("INNA\\jan".into(), Some("FIRMA")), "INNA\\jan");
+        assert_eq!(cli_username("john".into(), Some("CORP")), "CORP\\john");
+        assert_eq!(cli_username("john".into(), Some("  ")), "john");
+        assert_eq!(cli_username("john".into(), None), "john");
         assert_eq!(
-            cli_username("jan@firma.pl".into(), Some("FIRMA")),
-            "jan@firma.pl"
+            cli_username("OTHER\\john".into(), Some("CORP")),
+            "OTHER\\john"
+        );
+        assert_eq!(
+            cli_username("john@corp.example".into(), Some("CORP")),
+            "john@corp.example"
         );
     }
 
@@ -1298,16 +1301,16 @@ mod tests {
             .add_host("lin", "lin.example", Protocol::Ssh, None)
             .unwrap();
         for h in &mut doc.tree.hosts {
-            h.fields.username = Some("jan".into());
+            h.fields.username = Some("john".into());
         }
-        doc.tree.folders[0].fields.domain = Some("FIRMA".into());
+        doc.tree.folders[0].fields.domain = Some("CORP".into());
         doc.tree.hosts[0].fields.port = Some(3390);
         doc.tree.hosts[0].fields.password = Some("hidden".into());
         doc.tree.folders[0].fields.ssh_login_command = Some("sudo -i".into());
         let p = cli_plan_for(&doc, rdp).unwrap();
         assert_eq!(p.login_command, None);
         assert_eq!((p.host.as_str(), p.port), ("srv.example", 22));
-        assert_eq!(p.username, "FIRMA\\jan");
+        assert_eq!(p.username, "CORP\\john");
         assert_eq!(p.password.as_deref().map(String::as_str), Some("hidden"));
         assert_eq!(p.command, Some("powershell.exe -NoLogo"));
         doc.tree.folders[0].fields.cli_port = Some(2222);
@@ -1343,7 +1346,7 @@ mod tests {
             ..plan()
         };
         // Also with a one-time password, which replaces the target's methods.
-        let (hop, _) = hop4(old, true, Some("jednorazowe"), None).unwrap();
+        let (hop, _) = hop4(old, true, Some("one-time"), None).unwrap();
         assert!(hop.legacy);
     }
 
@@ -1412,11 +1415,11 @@ mod tests {
     fn one_time_password_replaces_target_methods() {
         let p = HopPlan {
             key_path: Some("/no/such/file".into()),
-            password: Some(Zeroizing::new("zapisane".into())),
+            password: Some(Zeroizing::new("stored".into())),
             ..plan()
         };
         // The key file is not read, so a missing file does not get in the way.
-        let (hop, _) = hop4(p, true, Some("jednorazowe"), None).unwrap();
+        let (hop, _) = hop4(p, true, Some("one-time"), None).unwrap();
         assert!(matches!(hop.methods.as_slice(), [Auth::Password(_)]));
         // The bastion does not get the one-time password.
         let (b, _) = hop4(plan(), false, Some("x"), None).unwrap();

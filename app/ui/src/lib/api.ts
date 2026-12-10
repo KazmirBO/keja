@@ -104,7 +104,7 @@ export interface Settings {
   auto_lock_minutes: number;
 }
 export const defaultSettings = (): Settings => ({
-  theme: 'system', terminal_font_size: 13, terminal_scheme: 'domyslny', shortcuts: {},
+  theme: 'system', terminal_font_size: 13, terminal_scheme: 'default', shortcuts: {},
   rdp_profile: 'fast', rdp_keys: 'never', terminal_font: 'bundled', terminal_cursor: 'block',
   terminal_cursor_blink: true, terminal_scrollback: 5000, terminal_copy_on_select: false,
   terminal_paste_right_click: false, ssh_term: 'xterm-256color', confirm_close_tab: true,
@@ -166,7 +166,7 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   }
 };
 
-export type SyncStatus = 'brak_pliku' | 'aktualny' | 'lokalne_zmiany' | 'zdalne_zmiany' | 'konflikt';
+export type SyncStatus = 'no_file' | 'in_sync' | 'local_changes' | 'remote_changes' | 'conflict';
 export interface SyncView { folder: string | null; status: SyncStatus | null; error: string | null }
 export interface BackupInfo { n: number; modified: number; size: number }
 /** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */

@@ -1458,16 +1458,16 @@ mod tests {
     #[test]
     fn local_files_are_walked_with_relative_paths_and_symlinks_skipped() {
         let root = tmp("walk");
-        fs::create_dir_all(root.join("zestaw/pod")).unwrap();
-        fs::write(root.join("zestaw/a.txt"), b"abc").unwrap();
-        fs::write(root.join("zestaw/pod/b.txt"), b"de").unwrap();
+        fs::create_dir_all(root.join("bundle/pod")).unwrap();
+        fs::write(root.join("bundle/a.txt"), b"abc").unwrap();
+        fs::write(root.join("bundle/pod/b.txt"), b"de").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink("/etc/hostname", root.join("zestaw/link")).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", root.join("bundle/link")).unwrap();
         let LocalFiles {
             descs,
             entries,
             skipped,
-        } = build_local_files(&[root.join("zestaw").to_string_lossy().into_owned()]);
+        } = build_local_files(&[root.join("bundle").to_string_lossy().into_owned()]);
         assert_eq!(
             descs.len(),
             entries.len(),
@@ -1477,9 +1477,9 @@ mod tests {
             .iter()
             .map(|d| (d.name.clone(), d.relative_path.clone()))
             .collect();
-        assert!(names.contains(&("zestaw".into(), None)));
-        assert!(names.contains(&("a.txt".into(), Some("zestaw".into()))));
-        assert!(names.contains(&("b.txt".into(), Some("zestaw\\pod".into()))));
+        assert!(names.contains(&("bundle".into(), None)));
+        assert!(names.contains(&("a.txt".into(), Some("bundle".into()))));
+        assert!(names.contains(&("b.txt".into(), Some("bundle\\pod".into()))));
         // The link is created only on Unix; on other systems nothing is skipped.
         assert_eq!(skipped, usize::from(cfg!(unix)));
         assert!(!names.iter().any(|(n, _)| n == "link"));

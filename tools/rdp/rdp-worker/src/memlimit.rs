@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn soft_threshold_is_below_hard_and_reports_in_polish() {
+    fn soft_threshold_is_below_hard_and_reports_the_cause() {
         const { assert!(SOFT_LIMIT < HARD_LIMIT) };
         assert!(soft_check(SOFT_LIMIT, SOFT_LIMIT).is_ok());
         let e = soft_check(SOFT_LIMIT + 1, SOFT_LIMIT).unwrap_err();

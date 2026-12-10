@@ -15,11 +15,11 @@
 
   // Getters, so that the text depends on the current language at the time of use.
   const texts: Record<SyncStatus, string> = {
-    get aktualny() { return t('data.sync.status_current'); },
-    get brak_pliku() { return t('data.sync.status_missing'); },
-    get lokalne_zmiany() { return t('data.sync.status_local'); },
-    get zdalne_zmiany() { return t('data.sync.status_remote'); },
-    get konflikt() { return t('data.sync.status_conflict'); },
+    get in_sync() { return t('data.sync.status_current'); },
+    get no_file() { return t('data.sync.status_missing'); },
+    get local_changes() { return t('data.sync.status_local'); },
+    get remote_changes() { return t('data.sync.status_remote'); },
+    get conflict() { return t('data.sync.status_conflict'); },
   };
 
   // Differences between the local version and the file from the folder; the list disappears after
@@ -27,7 +27,7 @@
   let diff = $state<SyncDiff | null>(null);
   const canDiff = $derived(
     !!ui.sync?.folder && !ui.sync.error
-      && (ui.sync.status === 'lokalne_zmiany' || ui.sync.status === 'zdalne_zmiany' || ui.sync.status === 'konflikt'),
+      && (ui.sync.status === 'local_changes' || ui.sync.status === 'remote_changes' || ui.sync.status === 'conflict'),
   );
   const groups = $derived(diff?.diff ? diffGroups(diff.diff) : []);
   const extras = $derived(diff?.diff ? extraLines(diff.diff) : []);
@@ -89,7 +89,7 @@
 
   {#if ui.sync?.folder}
     <div class="state" role="status">
-      <Icon name={ui.sync.status === 'konflikt' ? 'alert' : ui.sync.status === 'aktualny' ? 'check-circle' : 'sync'} size={20} />
+      <Icon name={ui.sync.status === 'conflict' ? 'alert' : ui.sync.status === 'in_sync' ? 'check-circle' : 'sync'} size={20} />
       <span>{ui.sync.error ?? (ui.sync.status ? texts[ui.sync.status] : '')}</span>
     </div>
     {#if canDiff}
@@ -140,7 +140,7 @@
         {/if}
       </section>
     {/if}
-    {#if ui.sync.status === 'konflikt'}
+    {#if ui.sync.status === 'conflict'}
       <div class="actions">
         <button type="button" class="btn" disabled={busy} onclick={() => sync('local')}><Icon name="upload" /> {t('data.sync.keep_local')}</button>
         <button type="button" class="btn" disabled={busy} onclick={() => sync('remote')}><Icon name="download" /> {t('data.sync.keep_remote')}</button>

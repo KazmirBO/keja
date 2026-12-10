@@ -211,7 +211,7 @@ fn params_with(s: &Server, password: &str, profile: LinkProfile) -> ConnectParam
 async fn next(rx: &mut Receiver<Event>) -> Event {
     tokio::time::timeout(Duration::from_secs(30), rx.recv())
         .await
-        .expect("limit czasu")
+        .expect("timeout")
         .expect("channel closed")
 }
 
@@ -297,7 +297,7 @@ async fn wrong_password_is_reported_as_error() {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Error { message }) => {
                 assert!(
-                    message.contains("NLA") || message.contains("uwierzytel"),
+                    message.contains("NLA") || message.contains("authenticat"),
                     "{message}"
                 );
                 assert!(
@@ -329,7 +329,7 @@ async fn rejected_certificate_stops_before_credentials() {
     let Event::Worker(FromWorker::Error { message }) = next(&mut rx).await else {
         panic!("expected Error")
     };
-    assert!(message.contains("odrzucony"), "{message}");
+    assert!(message.contains("rejected"), "{message}");
 }
 
 #[tokio::test]

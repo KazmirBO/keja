@@ -882,7 +882,7 @@ pub(crate) struct Engine<S: Service> {
 }
 
 impl<S: Service> Engine<S> {
-    /// `neutral_names` pokazuje serwerowi czytniki pod neutralnymi nazwami (`Names`).
+    /// `neutral_names` shows the readers to the server under neutral names (`Names`).
     pub(crate) fn new(service: S, out: Sender<Reply>, neutral_names: bool) -> Self {
         Self {
             service,
@@ -1553,7 +1553,7 @@ mod tests {
             let call = ScardCall::EstablishContextCall(EstablishContextCall { scope: Scope::User });
             match self.call(ScardIoCtlCode::EstablishContext, call) {
                 Body::Context(OK, id) => id,
-                other => panic!("kontekst: {other:?}"),
+                other => panic!("context: {other:?}"),
             }
         }
 
@@ -1678,7 +1678,7 @@ mod tests {
                 assert_eq!(info.readers, vec![YUBI.to_owned()]);
                 assert_eq!((info.state, info.protocol, info.atr), (6, 2, ATR.to_vec()));
             }
-            other => panic!("stan: {other:?}"),
+            other => panic!("state: {other:?}"),
         }
         assert!(rig.world.events().contains(&format!("connect {YUBI} 2 3")));
     }
@@ -1694,7 +1694,7 @@ mod tests {
         assert!(rig.world.events().contains(&format!("connect {YUBI} 2 3")));
         match rig.call(ScardIoCtlCode::StatusA, status_call(context, handle)) {
             Body::Status(OK, Some(info)) => assert_eq!(info.readers, vec![neutral.clone()]),
-            other => panic!("stan: {other:?}"),
+            other => panic!("state: {other:?}"),
         }
         // Waiting for a state change translates the name too, and a foreign name passes unchanged.
         let body = rig.call(
@@ -1708,7 +1708,7 @@ mod tests {
                     (0x22, ATR.to_vec())
                 );
             }
-            other => panic!("stany: {other:?}"),
+            other => panic!("states: {other:?}"),
         }
         assert!(rig.world.events().contains(&format!("wait {YUBI} 0")));
         let pnp = r"\\?PnP?\Notification";
@@ -1736,7 +1736,7 @@ mod tests {
         for i in 0..MAX_READERS {
             names.remote(&format!("r{i}"));
         }
-        assert_eq!(names.remote("ponad limit"), "ponad limit");
+        assert_eq!(names.remote("over limit"), "over limit");
         let plain = Names::new(false);
         assert_eq!(plain.remote(YUBI), YUBI);
         assert_eq!(plain.local("Smart Card Reader 1"), "Smart Card Reader 1");
