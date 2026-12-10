@@ -149,37 +149,51 @@ pub(crate) mod system {
     }
 
     pub(super) fn connect(sock: Sock, host: &str) -> anyhow::Result<SystemTls> {
-        let mut builder =
-            SslConnector::builder(SslMethod::tls_client()).context("OpenSSL: konfiguracja")?;
+        let mut builder = SslConnector::builder(SslMethod::tls_client()).context(lang::pick(
+            "OpenSSL: configuration",
+            "OpenSSL: konfiguracja",
+        ))?;
         // Łańcucha nie oceniamy (patrz opis modułu). Podpis wymiany kluczy i komunikat Finished
         // OpenSSL sprawdza zawsze, niezależnie od tego ustawienia.
         builder.set_verify(SslVerifyMode::NONE);
         // CredSSP nie wspiera wznawiania sesji TLS.
         builder.set_session_cache_mode(SslSessionCacheMode::OFF);
         builder.set_options(SslOptions::NO_TICKET);
-        let mut config = builder
-            .build()
-            .configure()
-            .context("OpenSSL: konfiguracja połączenia")?;
+        let mut config = builder.build().configure().context(lang::pick(
+            "OpenSSL: connection configuration",
+            "OpenSSL: konfiguracja połączenia",
+        ))?;
         config.set_verify_hostname(false);
         config.set_use_server_name_indication(super::is_dns_name(host));
         let stream = config.connect(host, sock).map_err(|e| match e {
             HandshakeError::SetupFailure(e) => anyhow!("OpenSSL: {e}"),
             HandshakeError::Failure(mid) => anyhow!("{}", mid.error()),
             HandshakeError::WouldBlock(_) => {
-                anyhow!("serwer nie odpowiedział w czasie uzgadniania TLS")
+                anyhow!(
+                    "{}",
+                    lang::tr!(
+                        "the server did not answer during the TLS handshake",
+                        "serwer nie odpowiedział w czasie uzgadniania TLS"
+                    )
+                )
             }
         })?;
         let cert = stream
             .ssl()
             .peer_certificate()
-            .context("brak certyfikatu serwera")?
+            .context(lang::pick(
+                "no server certificate",
+                "brak certyfikatu serwera",
+            ))?
             .to_der()
-            .context("OpenSSL: zapis certyfikatu serwera")?;
+            .context(lang::pick(
+                "OpenSSL: writing the server certificate",
+                "OpenSSL: zapis certyfikatu serwera",
+            ))?;
         let cipher = stream
             .ssl()
             .current_cipher()
-            .map_or("nieznany szyfr", |c| c.name());
+            .map_or("unknown cipher", |c| c.name());
         let summary = format!("OpenSSL, {}, {cipher}", stream.ssl().version_str());
         Ok(SystemTls {
             stream: Stream(stream),
@@ -229,7 +243,10 @@ pub(crate) mod system {
     pub(super) fn connect(sock: Sock, host: &str) -> anyhow::Result<SystemTls> {
         let cred = SchannelCred::builder()
             .acquire(Direction::Outbound)
-            .context("Schannel: poświadczenia klienta")?;
+            .context(lang::pick(
+                "Schannel: client credentials",
+                "Schannel: poświadczenia klienta",
+            ))?;
         let mut builder = Builder::new();
         builder
             .domain(host)
@@ -241,12 +258,21 @@ pub(crate) mod system {
         let stream = builder.connect(cred, sock).map_err(|e| match e {
             HandshakeError::Failure(e) => anyhow!("{e}"),
             HandshakeError::Interrupted(_) => {
-                anyhow!("serwer nie odpowiedział w czasie uzgadniania TLS")
+                anyhow!(
+                    "{}",
+                    lang::tr!(
+                        "the server did not answer during the TLS handshake",
+                        "serwer nie odpowiedział w czasie uzgadniania TLS"
+                    )
+                )
             }
         })?;
         let cert = stream
             .peer_certificate()
-            .context("brak certyfikatu serwera")?
+            .context(lang::pick(
+                "no server certificate",
+                "brak certyfikatu serwera",
+            ))?
             .to_der()
             .to_vec();
         Ok(SystemTls {

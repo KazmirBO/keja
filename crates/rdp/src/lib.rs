@@ -108,6 +108,9 @@ impl RdpClient {
     /// Kolejka `events` powinna mieć pojemność `EVENT_QUEUE`; zapełniona wstrzymuje odczyt z procesu.
     pub fn spawn(worker: &Path, params: ConnectParams, events: Sender<Event>) -> io::Result<Self> {
         let mut cmd = Command::new(worker);
+        // Komunikaty procesu (błędy, powiadomienia, powód zamknięcia) są w języku z chwili
+        // uruchomienia sesji; dziennik procesu jest zawsze po angielsku.
+        cmd.arg(format!("--lang={}", lang::current().code()));
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());

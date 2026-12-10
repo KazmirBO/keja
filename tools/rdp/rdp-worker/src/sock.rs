@@ -64,7 +64,10 @@ impl Write for Sock {
                     if Instant::now() >= deadline {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
-                            "zapis do serwera przekroczył limit czasu",
+                            lang::pick(
+                                "writing to the server timed out",
+                                "zapis do serwera przekroczył limit czasu",
+                            ),
                         ));
                     }
                     std::thread::sleep(WRITE_RETRY);

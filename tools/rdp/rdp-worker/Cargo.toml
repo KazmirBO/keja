@@ -23,6 +23,7 @@ ironrdp-session = "0.13"
 ironrdp-svc = "0.10"
 # Kanał WebAuthn ([MS-RDPEWA], przekierowanie kluczy bezpieczeństwa), moduł `webauthn`.
 ironrdp-rdpewa = "0.2"
+lang = { path = "../../../crates/lang" }
 rdp-proto = { path = "../../../crates/rdp-proto" }
 sha2 = "0.11.3"
 socket2 = "0.6"

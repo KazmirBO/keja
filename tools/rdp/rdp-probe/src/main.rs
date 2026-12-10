@@ -26,7 +26,7 @@ use sspi::network_client::reqwest_network_client::ReqwestNetworkClient;
 use tokio_rustls::rustls;
 
 #[derive(Parser)]
-#[command(about = "Sonda NLA dla IronRDP")]
+#[command(about = "NLA probe for IronRDP")]
 struct Cli {
     #[arg(long)]
     host: String,
@@ -59,7 +59,7 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let password = match std::env::var("RDP_PASSWORD") {
         Ok(p) if !p.is_empty() => p,
-        _ => rpassword::prompt_password(format!("Hasło dla {}: ", cli.user))?,
+        _ => rpassword::prompt_password(format!("Password for {}: ", cli.user))?,
     };
 
     let started = Instant::now();
@@ -126,19 +126,19 @@ fn main() -> anyhow::Result<()> {
 
     let kerberos = if cli.kerberos {
         let client_name = hostname();
-        Some(KerberosConfig::new(cli.kdc.clone(), client_name).context("konfiguracja Kerberos")?)
+        Some(KerberosConfig::new(cli.kdc.clone(), client_name).context("Kerberos configuration")?)
     } else {
         None
     };
 
     let (result, mut framed) =
-        connect(config, &cli.host, cli.port, kerberos).context("połączenie i NLA")?;
+        connect(config, &cli.host, cli.port, kerberos).context("connection and NLA")?;
     println!(
-        "NLA OK ({}) po {} ms; pulpit {}x{}",
+        "NLA OK ({}) after {} ms; desktop {}x{}",
         if cli.kerberos {
             "Kerberos"
         } else {
-            "NTLM/negocjacja"
+            "NTLM/negotiation"
         },
         started.elapsed().as_millis(),
         result.desktop_size.width,
@@ -150,11 +150,11 @@ fn main() -> anyhow::Result<()> {
         result.desktop_size.width,
         result.desktop_size.height,
     );
-    let frames = read_first_frame(result, &mut framed, &mut image).context("odbiór ramki")?;
-    println!("Odebrano aktualizacji grafiki: {frames}");
+    let frames = read_first_frame(result, &mut framed, &mut image).context("receiving a frame")?;
+    println!("Graphics updates received: {frames}");
     save_png(&cli.output, &image)?;
     println!(
-        "Zapisano {} ({}x{})",
+        "Saved {} ({}x{})",
         cli.output.display(),
         image.width(),
         image.height()
@@ -180,14 +180,14 @@ fn connect(
     let addr = (host, port)
         .to_socket_addrs()?
         .next()
-        .context("nie znaleziono adresu hosta")?;
+        .context("host address not found")?;
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).context("TCP")?;
     tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
     let client_addr = tcp.local_addr()?;
     let mut framed = ironrdp_blocking::Framed::new(tcp);
     let mut connector = ironrdp_connector::ClientConnector::new(config, client_addr);
     let should_upgrade =
-        ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("faza początkowa")?;
+        ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("initial phase")?;
 
     let (tls, server_public_key) =
         tls_upgrade(framed.into_inner_no_leftover(), host).context("TLS")?;
@@ -203,7 +203,7 @@ fn connect(
         server_public_key,
         kerberos,
     )
-    .context("CredSSP / finalizacja")?
+    .context("CredSSP / finalization")?
     // Sonda nie podąża za przekierowaniem na inny serwer.
     .into_connected()
     .context("przekierowanie")?;
@@ -219,7 +219,7 @@ fn tls_upgrade(stream: TcpStream, host: &str) -> anyhow::Result<(Tls, Vec<u8>)> 
     };
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .expect("domyślne wersje TLS są obsługiwane przez dostawcę")
+        .expect("default TLS versions are supported by the provider")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
@@ -232,7 +232,7 @@ fn tls_upgrade(stream: TcpStream, host: &str) -> anyhow::Result<(Tls, Vec<u8>)> 
         .conn
         .peer_certificates()
         .and_then(|c| c.first())
-        .context("brak certyfikatu serwera")?;
+        .context("no server certificate")?;
     let key = public_key_of(cert)?;
     Ok((tls, key))
 }
@@ -245,7 +245,7 @@ fn public_key_of(cert: &[u8]) -> anyhow::Result<Vec<u8>> {
         .subject_public_key_info()
         .subject_public_key
         .as_bytes()
-        .context("klucz publiczny nie jest wyrównany do bajtów")?
+        .context("the public key is not byte-aligned")?
         .to_owned())
 }
 
@@ -283,24 +283,26 @@ fn read_first_frame(
                 }
                 quiet_after_first += 1;
                 if quiet_after_first > 2 {
-                    bail!("serwer nie wysłał grafiki w 15 s");
+                    bail!("the server sent no graphics in 15 s");
                 }
                 continue;
             }
-            Err(e) => return Err(anyhow::Error::new(e).context("odczyt ramki")),
+            Err(e) => return Err(anyhow::Error::new(e).context("reading a frame")),
         };
         let received_at = framed.last_read_at();
         for out in stage.process(image, action, &payload, received_at)? {
             match out {
                 ActiveStageOutput::ResponseFrame(frame) => framed.write_all(&frame)?,
                 ActiveStageOutput::GraphicsUpdate(_) => updates += 1,
-                ActiveStageOutput::Terminate(reason) => bail!("serwer zakończył sesję: {reason:?}"),
+                ActiveStageOutput::Terminate(reason) => {
+                    bail!("the server ended the session: {reason:?}")
+                }
                 _ => {}
             }
         }
     }
     if updates == 0 {
-        bail!("brak aktualizacji grafiki");
+        bail!("no graphics updates");
     }
     Ok(updates)
 }
