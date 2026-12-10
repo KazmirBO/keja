@@ -4,11 +4,15 @@ Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `
 
 ## 0.1.3-rc5 - 2026-12-10
 
-Wydanie wstępne, piąty kandydat do wersji 0.1.3: pakiety są niepodpisane. Jedna zmiana względem rc4: poprawka łączenia RDP ze starszym serwerem Windows. Sprawdzona testami jednostkowymi; czeka na próbę z prawdziwym serwerem. Druga próba TLS przez Schannel z rc4 zadziałała na prawdziwym serwerze (2026-12-10).
+Wydanie wstępne, piąty kandydat do wersji 0.1.3: pakiety są niepodpisane. Dwie zmiany względem rc4: poprawka łączenia RDP ze starszym serwerem Windows i aktualizacja dwóch paczek kryptograficznych po poradzie bezpieczeństwa. Poprawka RDP jest sprawdzona testami jednostkowymi i czeka na próbę z prawdziwym serwerem. Druga próba TLS przez Schannel z rc4 zadziałała na prawdziwym serwerze (2026-12-10).
 
 ### Poprawki
 
 - RDP: połączenie ze starszym serwerem Windows kończyło się po zaufaniu certyfikatowi błędem "uwierzytelnianie (NLA) i licencjonowanie: ... MultitransportRequestPdu ... received 10 bytes, expected 28 bytes". Serwer wysyła pomiar łącza (auto-detekcję) także po licencjonowaniu, a biblioteka RDP przyjmowała w tym miejscu tylko żądanie transportu UDP. Program odpowiada teraz na taki pomiar do końca zestawiania sesji, tak jak od rc1 robi to w trakcie licencjonowania.
+
+### Zmiany
+
+- Zależności: `p521` 0.14.1 i `ecdsa` 0.17.1 w programie i w procesie RDP (porada RUSTSEC-2026-0662 o podpisie ECDSA P-521).
 
 ### Pakiety
 
