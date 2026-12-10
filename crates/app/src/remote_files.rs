@@ -1,6 +1,6 @@
-//! Panel plików na serwerze sesji SSH: bieżący katalog powłoki i zawartość katalogów (SFTP, kanał
-//! wspólny z wysyłaniem plików, patrz `upload.rs`). Tylko odczyt; ścieżki i nazwy nie trafiają do
-//! dziennika diagnostycznego.
+//! Panel of files on the server of an SSH session: the current directory of the shell and the
+//! contents of directories (SFTP, a channel shared with file uploads, see `upload.rs`). Read only;
+//! paths and names do not go to the diagnostic log.
 
 use serde::Serialize;
 use tauri::State;
@@ -12,7 +12,7 @@ use crate::upload::{live, message, sftp};
 #[derive(Serialize)]
 pub struct EntryView {
     name: String,
-    /// `dir`, `file`, `link_dir`, `link` albo `other`.
+    /// `dir`, `file`, `link_dir`, `link` or `other`.
     kind: &'static str,
     size: Option<u64>,
 }
@@ -21,7 +21,7 @@ pub struct EntryView {
 pub struct ListView {
     path: String,
     entries: Vec<EntryView>,
-    /// Liczba pozycji pominiętych ponad limit `ssh::MAX_ENTRIES`.
+    /// Number of entries skipped over the `ssh::MAX_ENTRIES` limit.
     more: usize,
 }
 
@@ -35,7 +35,8 @@ fn kind(k: ssh::EntryKind) -> &'static str {
     }
 }
 
-/// Bieżący katalog powłoki sesji; `null`, gdy serwer go nie zdradza (np. nie Linux).
+/// Current directory of the session's shell; `null` when the server does not reveal it (e.g. not
+/// Linux).
 #[tauri::command]
 pub async fn remote_cwd(state: State<'_, AppState>, id: Uuid) -> Result<Option<String>, String> {
     let live = live(&state, id)?;
@@ -51,7 +52,7 @@ pub async fn remote_cwd(state: State<'_, AppState>, id: Uuid) -> Result<Option<S
     }
 }
 
-/// Zawartość katalogu na serwerze (najwyżej `ssh::MAX_ENTRIES` pozycji).
+/// Contents of a directory on the server (at most `ssh::MAX_ENTRIES` entries).
 #[tauri::command]
 pub async fn remote_list(
     state: State<'_, AppState>,

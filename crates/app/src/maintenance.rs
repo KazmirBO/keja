@@ -19,7 +19,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 #[derive(Serialize)]
 pub struct SyncView {
     folder: Option<String>,
-    /// "brak_pliku", "aktualny", "lokalne_zmiany", "zdalne_zmiany" albo "konflikt".
+    /// "brak_pliku", "aktualny", "lokalne_zmiany", "zdalne_zmiany" or "konflikt".
     status: Option<&'static str>,
     error: Option<String>,
 }
@@ -27,7 +27,8 @@ pub struct SyncView {
 #[derive(Serialize)]
 pub struct SyncRun {
     view: SyncView,
-    /// Po pobraniu zdalnej wersji plik jest zablokowany (mogło zmienić się hasło główne).
+    /// After the remote version is downloaded the file is locked (the master password may have
+    /// changed).
     locked: bool,
 }
 
@@ -41,7 +42,7 @@ fn status_name(s: sync::Status) -> &'static str {
     }
 }
 
-/// Zeruje znacznik trwającego sprawdzania, gdy operacja się skończy (także paniką).
+/// Clears the marker of a check in progress when the operation ends (also by a panic).
 struct CheckDone(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for CheckDone {
@@ -50,9 +51,9 @@ impl Drop for CheckDone {
     }
 }
 
-/// Stan synchronizacji do pokazania. Odczyt folderu biegnie poza środowiskiem async i z limitem
-/// czasu (`AppState::folder_io`); gdy poprzednie sprawdzenie jeszcze trwa (folder nie odpowiada),
-/// nie zaczyna kolejnego, tylko zgłasza błąd.
+/// Sync state to show. The folder read runs outside the async runtime and with a time limit
+/// (`AppState::folder_io`); when the previous check is still running (the folder does not answer),
+/// it does not start another one but reports an error.
 async fn sync_view(state: &AppState) -> SyncView {
     use std::sync::atomic::Ordering;
     let (folder, base) = {
@@ -109,7 +110,7 @@ pub async fn sync_set_folder(
         .filter(|f| !f.is_empty())
         .map(PathBuf::from);
     if let Some(f) = &folder {
-        // Ścieżka względna zależałaby od katalogu, z którego uruchomiono program.
+        // A relative path would depend on the directory the program was started from.
         if !f.is_absolute() {
             return Err(lang::pick(
                 "The folder path must be absolute.",
@@ -139,14 +140,14 @@ pub async fn sync_set_folder(
     Ok(sync_view(&state).await)
 }
 
-/// Wynik `sync_pull_locked`.
+/// Result of `sync_pull_locked`.
 struct SyncOutcome {
     status: sync::Status,
     new_base: Option<String>,
     pulled: bool,
 }
 
-/// Czy dany stan i rozstrzygnięcie kończą się pobraniem zdalnej wersji.
+/// Whether the given state and decision end with downloading the remote version.
 fn pulls(st: sync::Status, keep: Option<sync::Keep>) -> bool {
     matches!(
         (st, keep),
@@ -154,33 +155,35 @@ fn pulls(st: sync::Status, keep: Option<sync::Keep>) -> bool {
     )
 }
 
-/// Z treści zdalnego pliku do sprawdzenia potrzebny jest tylko dodatkowy składnik; reszta pól
-/// (także nieznanych z nowszej wersji programu) jest pomijana.
+/// Of the remote file's content only the additional factor is needed for the check; the other
+/// fields (also unknown ones from a newer version of the program) are skipped.
 #[derive(serde::Deserialize)]
 struct MfaOnly {
     #[serde(default)]
     mfa: model::mfa::Mfa,
 }
 
-/// Czy zdalna wersja zdejmuje składnik otwierania, który chroni plik na tym komputerze: klucz
-/// sprzętowy albo kody jednorazowe. Zwraca komunikat odmowy. Starsza wersja własnego pliku
-/// (sprzed dodania klucza albo włączenia kodów) przechodzi kontrolę uwierzytelnienia, więc bez tego
-/// ktoś z prawem zapisu do folderu i znający hasło mógłby po cichu zdjąć drugi składnik. Celowe
-/// zdjęcie składnika na innym komputerze wymaga więc zdjęcia go także tutaj przed pobraniem.
-/// Składniki lokalne pochodzą z odblokowanego pliku, a gdy plik jest zablokowany, z nagłówka.
+/// Whether the remote version removes an opening factor that protects the file on this computer: a
+/// hardware key or one-time codes. Returns the refusal message. An older version of one's own file
+/// (from before the key was added or the codes were enabled) passes the authentication check, so
+/// without this someone with write access to the folder who knows the password could silently
+/// remove the second factor. Removing a factor on purpose on another computer therefore requires
+/// removing it here too before the download. The local factors come from the unlocked file, and
+/// when the file is locked, from the header.
 fn removed_factor(
     local: Option<&[u8]>,
     remote: &[u8],
     unlocked: Option<&Unlocked>,
 ) -> Option<String> {
     let Ok(theirs) = vault::header_info(remote) else {
-        // Struktury pliku pilnuje `validate_bytes` przed tą kontrolą.
+        // `validate_bytes` guards the file structure before this check.
         return None;
     };
     let ours = local.and_then(|d| vault::header_info(d).ok());
     let local_key = unlocked.is_some_and(|u| !u.vault.keys().is_empty())
         || ours.is_some_and(|i| i.hardware_key);
-    // Wersja 2 bez listy kluczy zapisuje tylko plik z dodatkowym składnikiem w dokumencie.
+    // Version 2 without a key list is written only for a file with an additional factor in the
+    // document.
     let local_codes = unlocked.is_some_and(|u| u.doc.mfa.totp.is_some())
         || ours.is_some_and(|i| i.protected && !i.hardware_key);
     if local_key && !theirs.hardware_key {
@@ -195,11 +198,12 @@ fn removed_factor(
         return None;
     }
     let codes_gone = if !theirs.protected {
-        // Wersja 1 formatu nie niesie dodatkowego składnika.
+        // Version 1 of the format carries no additional factor.
         true
     } else {
-        // Ten sam klucz treści: sprawdzamy dokument. Inny klucz (inne hasło albo lista kluczy):
-        // nie ma czym, a nagłówek w wersji 2 nie przeczy ochronie.
+        // The same content key: we check the document. A different key (another password or key
+        // list): there is nothing to check with, and a version 2 header does not contradict the
+        // protection.
         match unlocked.map(|u| u.vault.read_bytes::<MfaOnly>(remote)) {
             Some(Ok(Some(doc))) => doc.mfa.totp.is_none(),
             Some(Ok(None)) | None => false,
@@ -214,17 +218,17 @@ fn removed_factor(
     })
 }
 
-/// Właściwa synchronizacja na `AppState`, bez `AppHandle` (dzięki temu da się ją testować).
-/// Zdalny plik jest czytany raz, poza blokadą dokumentu i z limitem czasu, a stan, kontrola
-/// i pobranie używają tych samych bajtów (plik zmieniany w trakcie nie podmieni sprawdzonej
-/// wersji). Zdalny plik, który nie jest poprawnym plikiem MRMV, nie jest pobierany (błąd, lokalny
-/// plik i konfiguracja bez zmian); poprawny plik z innym hasłem jest legalny. Nie jest też pobierany
-/// plik, który zdejmuje klucz sprzętowy albo kody jednorazowe chroniące plik lokalny
-/// (`removed_factor`). Po pobraniu klucz
-/// znika z pamięci pod tą samą blokadą dokumentu, co zapis pliku (współbieżny `mutate` nie
-/// nadpisze pobranego pliku starym dokumentem), potem anulowane są pytania o zaufanie. Wysyłka
-/// do folderu biegnie już bez blokady dokumentu. Zamknięcie sesji i zdarzenie `vault-locked`
-/// robi wywołujący przez `lock_all`.
+/// The actual sync on `AppState`, without `AppHandle` (which makes it testable). The remote file is
+/// read once, outside the document lock and with a time limit, and the state, the check and the
+/// download use the same bytes (a file changed in the meantime will not replace the checked
+/// version). A remote file that is not a valid MRMV file is not downloaded (an error, the local
+/// file and the configuration unchanged); a valid file with a different password is legitimate. A
+/// file that removes a hardware key or one-time codes protecting the local file is not downloaded
+/// either (`removed_factor`). After the download the key disappears from memory under the same
+/// document lock as the file write (a concurrent `mutate` will not overwrite the downloaded file
+/// with the old document), then the trust questions are cancelled. The upload to the folder already
+/// runs without the document lock. Closing the sessions and the `vault-locked` event are done by
+/// the caller through `lock_all`.
 async fn sync_pull_locked(
     state: &AppState,
     folder: &std::path::Path,
@@ -237,8 +241,9 @@ async fn sync_pull_locked(
         .await?
         .map_err(err)?;
     let remote_hash = remote.as_deref().map(sync::hash_bytes);
-    // Blokada dokumentu na czas odczytu i podmiany lokalnego pliku, żeby zapis z interfejsu
-    // się nie wtrącił. Lokalny plik leży w katalogu danych, nie w folderze synchronizacji.
+    // The document lock for the time of reading and replacing the local file, so that a save from
+    // the interface does not cut in. The local file lives in the data directory, not in the sync
+    // folder.
     let mut guard = state.inner.lock().await;
     let local = sync::read_capped(&state.path).map_err(err)?;
     let local_hash = local.as_deref().map(sync::hash_bytes);
@@ -256,8 +261,9 @@ async fn sync_pull_locked(
             let data = remote
                 .as_deref()
                 .ok_or_else(|| sync::Error::RemoteMissing.to_string())?;
-            // Kontrola strukturalna, a gdy plik ma ten sam klucz co odblokowany sejf (ta sama sól
-            // i parametry KDF), także pełne uwierzytelnienie: plik obcięty w szyfrogramie odpada.
+            // A structural check, and when the file has the same key as the unlocked vault (the
+            // same salt and KDF parameters), also full authentication: a file truncated in the
+            // ciphertext is rejected.
             let checked = vault::validate_bytes(data).and_then(|()| match guard.as_ref() {
                 Some(u) => u.vault.verify_bytes(data).map(|_| ()),
                 None => Ok(()),
@@ -304,7 +310,7 @@ async fn sync_pull_locked(
     })
 }
 
-/// Synchronizuje zgodnie ze stanem. W konflikcie wymaga `keep` ("local" albo "remote").
+/// Synchronizes according to the state. In a conflict it requires `keep` ("local" or "remote").
 #[tauri::command]
 pub async fn sync_run(
     app: tauri::AppHandle,
@@ -335,7 +341,8 @@ pub async fn sync_run(
     };
     let out = sync_pull_locked(&state, &folder, base.as_deref(), keep).await?;
     if out.pulled {
-        // Klucz już zniknął pod blokadą; `lock_all` dokańcza resztę (zaufanie, sesje, zdarzenie).
+        // The key has already disappeared under the lock; `lock_all` finishes the rest (trust,
+        // sessions, event).
         crate::commands::lock_all(&app, &state, "sync: file locked after the download").await;
     }
     let same_folder = {
@@ -347,7 +354,7 @@ pub async fn sync_run(
         same
     };
     if same_folder {
-        // Błąd zapisu jest już w dzienniku; utracona baza daje najwyżej ostrożny konflikt.
+        // The save error is already in the log; a lost base gives a cautious conflict at most.
         let _ = state.save_config();
     } else {
         state.log("sync: the folder was changed meanwhile, the base was not saved");
@@ -367,18 +374,19 @@ pub async fn sync_run(
     })
 }
 
-/// Różnice między wersją lokalną a plikiem z folderu synchronizacji.
+/// Differences between the local version and the file from the sync folder.
 #[derive(Serialize)]
 pub struct SyncDiff {
-    /// `false`: plik z folderu ma inne hasło główne, więc nie da się go odczytać kluczem z pamięci.
+    /// `false`: the file from the folder has a different master password, so it cannot be read with
+    /// the key from memory.
     readable: bool,
     diff: Option<model::diff::DocDiff>,
 }
 
-/// Porównuje dokument z pamięci z plikiem z folderu. Plik jest tylko czytany: przechodzi tę samą
-/// kontrolę struktury co przed pobraniem, a odszyfrowuje go klucz z pamięci (bez pytania o hasło).
-/// Wynik nazywa różnice bez wartości pól, więc hasła i klucze nie trafiają do interfejsu;
-/// komunikaty błędów nie przytaczają treści pliku.
+/// Compares the document from memory with the file from the folder. The file is only read: it goes
+/// through the same structure check as before a download, and the key from memory decrypts it
+/// (without asking for the password). The result names the differences without field values, so
+/// passwords and keys do not reach the interface; error messages do not quote the file's content.
 async fn sync_diff_for(state: &AppState, folder: &std::path::Path) -> Result<SyncDiff, String> {
     if state.inner.lock().await.is_none() {
         return Err(lang::pick(
@@ -387,7 +395,7 @@ async fn sync_diff_for(state: &AppState, folder: &std::path::Path) -> Result<Syn
         )
         .into());
     }
-    // Odczyt folderu poza blokadą dokumentu i z limitem czasu.
+    // The folder read outside the document lock and with a time limit.
     let dir = folder.to_owned();
     let remote = state
         .folder_io(FOLDER_TIMEOUT, move || sync::read_remote(&dir))
@@ -397,7 +405,7 @@ async fn sync_diff_for(state: &AppState, folder: &std::path::Path) -> Result<Syn
             "There is no hosts file in the sync folder yet.",
             "W folderze synchronizacji nie ma jeszcze pliku z hostami.",
         ))?;
-    // Blokada dokumentu na czas porównania, żeby porównywać spójną wersję lokalną.
+    // The document lock for the time of the comparison, to compare a consistent local version.
     let guard = state.inner.lock().await;
     let u = guard.as_ref().ok_or(lang::pick(
         "The hosts file is locked",
@@ -434,7 +442,7 @@ async fn sync_diff_for(state: &AppState, folder: &std::path::Path) -> Result<Syn
     })
 }
 
-/// Pokazuje, czym różni się wersja lokalna od pliku w folderze synchronizacji. Niczego nie zmienia.
+/// Shows how the local version differs from the file in the sync folder. Changes nothing.
 #[tauri::command]
 pub async fn sync_diff(state: State<'_, AppState>) -> Result<SyncDiff, String> {
     let folder = state
@@ -482,9 +490,9 @@ pub async fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>,
     Ok(out)
 }
 
-/// Odszyfrowuje kopię zapasową. Kopię bez kluczy sprzętowych otwiera samo hasło. Kopia z tą samą
-/// listą kluczy co otwarty plik korzysta z klucza danych z pamięci, więc klucza nie trzeba
-/// dotykać. Kopii z inną listą kluczy program nie odczyta.
+/// Decrypts a backup. A backup without hardware keys is opened by the password alone. A backup with
+/// the same key list as the open file uses the data key from memory, so the key does not have to be
+/// touched. A backup with a different key list cannot be read by the program.
 pub(crate) async fn read_backup(
     state: &AppState,
     n: usize,
@@ -512,7 +520,7 @@ pub(crate) async fn read_backup(
                 "The hosts file is locked",
                 "Plik z hostami jest zablokowany",
             ))?;
-            // Argon2 liczy się długo: `block_in_place` nie zatrzymuje innych zadań tokio.
+            // Argon2 takes long to compute: `block_in_place` does not stop other tokio tasks.
             tokio::task::block_in_place(|| u.vault.open_sibling::<Document>(&file, &password))
                 .map_err(|e| match e {
                     vault::Error::Decrypt => bad_password(),
@@ -529,19 +537,20 @@ pub(crate) async fn read_backup(
     }
 }
 
-/// Kopia, którą ekran odblokowania proponuje, gdy pliku z hostami nie ma albo nie ma on struktury
-/// pliku z hostami (wtedy nie da się go odblokować, a przywracanie z Ustawień wymaga odblokowania).
+/// The backup that the unlock screen proposes when there is no hosts file or it does not have the
+/// structure of a hosts file (then it cannot be unlocked, and restoring from Settings requires
+/// unlocking).
 #[derive(Serialize, Debug, PartialEq)]
 pub struct BackupRescue {
     n: usize,
     modified: u64,
-    /// `true`: pliku nie ma; `false`: plik jest uszkodzony.
+    /// `true`: there is no file; `false`: the file is damaged.
     missing: bool,
 }
 
-/// Najnowsza kopia o poprawnej strukturze, gdy plik główny nie istnieje albo jest uszkodzony.
-/// Plik o poprawnej strukturze nie dostaje propozycji: błąd odszyfrowania może oznaczać złe hasło,
-/// a ten plik zostałby wtedy niepotrzebnie zastąpiony starszą wersją.
+/// The newest backup with a valid structure, when the main file does not exist or is damaged. A
+/// file with a valid structure gets no proposal: a decryption error may mean a wrong password, and
+/// the file would then be needlessly replaced with an older version.
 fn rescue_candidate(path: &std::path::Path) -> Option<BackupRescue> {
     let missing = match std::fs::symlink_metadata(path) {
         Ok(_) => false,
@@ -551,10 +560,11 @@ fn rescue_candidate(path: &std::path::Path) -> Option<BackupRescue> {
     if !missing {
         match vault::validate_file(path) {
             Ok(()) => return None,
-            // Błąd odczytu (np. brak uprawnień) to nie uszkodzenie; za duży plik już tak.
+            // A read error (e.g. no permissions) is not damage; a file that is too big is.
             Err(vault::Error::Io(e)) if e.kind() != std::io::ErrorKind::InvalidData => return None,
-            // Plik zapisany przez nowszą wersję programu jest poprawny, tylko nieobsługiwany tutaj:
-            // zastąpienie go starszą kopią wyrzuciłoby nowsze dane z obiegu (także z synchronizacji).
+            // A file written by a newer version of the program is valid, just not supported here:
+            // replacing it with an older backup would throw newer data out of circulation (also out
+            // of sync).
             Err(vault::Error::UnsupportedVersion(_) | vault::Error::UnsupportedFeatures) => {
                 return None;
             }
@@ -578,8 +588,8 @@ fn rescue_candidate(path: &std::path::Path) -> Option<BackupRescue> {
     })
 }
 
-/// Propozycja kopii dla ekranu odblokowania (`None`, gdy plik jest odblokowany albo nie ma czego
-/// proponować).
+/// Backup proposal for the unlock screen (`None` when the file is unlocked or there is nothing to
+/// propose).
 #[tauri::command]
 pub async fn backup_rescue(state: State<'_, AppState>) -> Result<Option<BackupRescue>, String> {
     backup_rescue_in(&state).await
@@ -595,10 +605,10 @@ async fn backup_rescue_in(state: &AppState) -> Result<Option<BackupRescue>, Stri
         .map_err(err)
 }
 
-/// Ustawia kopię nr `n` jako plik z hostami, gdy pliku nie ma albo jest uszkodzony. Plik zostaje
-/// zablokowany: kopię otwiera hasło (i klucz sprzętowy), które obowiązywały w chwili jej zapisu.
-/// Uszkodzony plik nie jest usuwany, tylko dostaje końcówkę `.uszkodzony-<czas>`; jego ścieżkę
-/// zwraca komenda.
+/// Sets backup no. `n` as the hosts file when there is no file or it is damaged. The file stays
+/// locked: the backup is opened by the password (and the hardware key) that applied when it was
+/// written. The damaged file is not removed, it only gets the `.uszkodzony-<time>` suffix; the
+/// command returns its path.
 #[tauri::command]
 pub async fn rescue_backup(state: State<'_, AppState>, n: usize) -> Result<Option<String>, String> {
     rescue_backup_in(&state, n).await
@@ -608,7 +618,7 @@ async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, 
     if !(1..=MAX_BACKUPS).contains(&n) {
         return Err(lang::pick("Invalid backup number.", "Nieprawidłowy numer kopii.").into());
     }
-    // Blokada dokumentu wyklucza równoczesne odblokowanie i tworzenie pliku.
+    // The document lock rules out a concurrent unlock and file creation.
     let guard = state.inner.lock().await;
     if guard.is_some() {
         return Err(lang::pick(
@@ -630,7 +640,7 @@ async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, 
     })
     .await
     .map_err(err)??;
-    // Odłożone kroki odblokowania dotyczą poprzedniej treści pliku.
+    // Unlock steps set aside concern the previous file content.
     crate::hwkey::clear(state);
     crate::mfa::clear(state);
     drop(guard);
@@ -645,7 +655,8 @@ async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, 
     Ok(aside.map(|p| p.display().to_string()))
 }
 
-/// Przywraca dokument z kopii. Hasło jest potrzebne, bo kopia mogła powstać przed zmianą hasła głównego.
+/// Restores the document from a backup. The password is needed, because the backup may have been
+/// made before the master password was changed.
 #[tauri::command]
 pub async fn restore_backup(
     state: State<'_, AppState>,
@@ -655,14 +666,14 @@ pub async fn restore_backup(
     restore_in(&state, n, password).await
 }
 
-/// Przywraca kopię nr `n`; wspólna część komendy i testów.
+/// Restores backup no. `n`; common part of the command and the tests.
 pub(crate) async fn restore_in(state: &AppState, n: usize, password: String) -> Result<(), String> {
     if !(1..=MAX_BACKUPS).contains(&n) {
         return Err(lang::pick("Invalid backup number.", "Nieprawidłowy numer kopii.").into());
     }
     let doc = read_backup(state, n, password).await?;
-    // Dodatkowy składnik (kody jednorazowe) zostaje bieżący: kopia nie może go wyłączyć bez kodu
-    // ani przywrócić zużytych kodów zapasowych czy dawnego sekretu.
+    // The additional factor (one-time codes) stays the current one: a backup must not turn it off
+    // without a code or bring back used backup codes or an old secret.
     let differs = state
         .mutate(|d| {
             let mfa = std::mem::take(&mut d.mfa);
@@ -702,7 +713,8 @@ pub struct LocalConfig {
     backup_count: usize,
     check_updates: bool,
     prerelease_updates: bool,
-    /// Wybrany język interfejsu albo `null`, gdy wyboru nie było (interfejs bierze język systemu).
+    /// The chosen interface language, or `null` when there was no choice (the interface takes the
+    /// system language).
     language: Option<String>,
 }
 
@@ -712,8 +724,8 @@ pub async fn get_local_config(state: State<'_, AppState>) -> Result<LocalConfig,
 }
 
 fn local_config(state: &AppState) -> LocalConfig {
-    // Jedna blokada: dwa `lock()` w jednym wyrażeniu zakleszczały wątek, bo tymczasowa blokada
-    // z pierwszego pola żyje do końca całego wyrażenia.
+    // One lock: two `lock()` calls in one expression deadlocked the thread, because the temporary
+    // lock from the first field lives until the end of the whole expression.
     let (log_sessions, rdp_clipboard, backup_count, check_updates, prerelease_updates, language) = {
         let c = state.config.lock().expect("config");
         (
@@ -722,7 +734,7 @@ fn local_config(state: &AppState) -> LocalConfig {
             c.backup_count,
             c.check_updates,
             c.prerelease_updates,
-            // Wartość spoza listy (np. wpisana ręcznie w pliku) liczy się jak brak wyboru.
+            // A value outside the list (e.g. typed by hand in the file) counts as no choice.
             c.language
                 .as_deref()
                 .filter(|l| crate::config::LANGUAGES.contains(l))
@@ -740,8 +752,8 @@ fn local_config(state: &AppState) -> LocalConfig {
     }
 }
 
-/// Zmienia liczbę kopii zapasowych: zapis w config.json, ustawienie w otwartym pliku i usunięcie
-/// kopii o numerach powyżej nowego limitu (do 20).
+/// Changes the number of backups: the save in config.json, the setting in the open file and
+/// removing the backups with numbers above the new limit (up to 20).
 #[tauri::command]
 pub async fn set_backup_count(state: State<'_, AppState>, count: usize) -> Result<(), String> {
     if !(1..=MAX_BACKUPS).contains(&count) {
@@ -751,7 +763,8 @@ pub async fn set_backup_count(state: State<'_, AppState>, count: usize) -> Resul
         ));
     }
     state.config.lock().expect("config").backup_count = count;
-    // Bez zapisu w config.json nie usuwamy kopii: po ponownym uruchomieniu wróciłby stary limit.
+    // Without the save in config.json we do not remove backups: after a restart the old limit would
+    // come back.
     state.save_config()?;
     if let Some(u) = state.inner.lock().await.as_mut() {
         u.vault.set_backup_count(count);
@@ -761,7 +774,7 @@ pub async fn set_backup_count(state: State<'_, AppState>, count: usize) -> Resul
     Ok(())
 }
 
-/// Usuwa `.bak{n}` dla n w (count+1)..=MAX_BACKUPS; zwraca liczbę usuniętych.
+/// Removes `.bak{n}` for n in (count+1)..=MAX_BACKUPS; returns the number removed.
 fn prune_backups(path: &std::path::Path, count: usize) -> usize {
     ((count + 1)..=MAX_BACKUPS)
         .filter(|&n| std::fs::remove_file(vault::backup_file(path, n)).is_ok())
@@ -774,14 +787,15 @@ pub async fn set_log_sessions(state: State<'_, AppState>, enabled: bool) -> Resu
     state.save_config()
 }
 
-/// Włącza albo wyłącza sprawdzanie nowej wersji przy starcie (pytanie do GitHuba wysyła interfejs).
+/// Turns the check for a new version at startup on or off (the interface sends the question to
+/// GitHub).
 #[tauri::command]
 pub async fn set_check_updates(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     state.config.lock().expect("config").check_updates = enabled;
     state.save_config()
 }
 
-/// Włącza albo wyłącza informowanie o wydaniach wstępnych (rc) przy wersji stabilnej.
+/// Turns notifying about pre-releases (rc) on a stable version on or off.
 #[tauri::command]
 pub async fn set_prerelease_updates(
     state: State<'_, AppState>,
@@ -791,10 +805,9 @@ pub async fn set_prerelease_updates(
     state.save_config()
 }
 
-/// Zapisuje język interfejsu dla tej maszyny i przełącza na niego komunikaty backendu, które
-/// przechodzą przez `lang` (na razie błędy bibliotek; komunikaty samej aplikacji i dziennik
-/// diagnostyczny zostają po polsku). Działa także przy zablokowanym pliku, bo język wybiera się
-/// już na ekranie odblokowania.
+/// Saves the interface language for this machine and switches the backend messages to it (they go
+/// through `lang`; the diagnostic log stays in English). Works also with the file locked, because
+/// the language is chosen already on the unlock screen.
 #[tauri::command]
 pub async fn set_language(state: State<'_, AppState>, language: String) -> Result<(), String> {
     let Some(chosen) = known_language(&language) else {
@@ -805,8 +818,9 @@ pub async fn set_language(state: State<'_, AppState>, language: String) -> Resul
     state.save_config()
 }
 
-/// Interfejs zgłasza język, w którym działa, gdy użytkownik go nie wybierał (język systemu).
-/// Niczego nie zapisuje: przełącza tylko komunikaty backendu, żeby zgadzały się z interfejsem.
+/// The interface reports the language it runs in when the user has not chosen one (the system
+/// language). Saves nothing: it only switches the backend messages so that they match the
+/// interface.
 #[tauri::command]
 pub fn ui_language(language: String) -> Result<(), String> {
     let Some(shown) = known_language(&language) else {
@@ -816,7 +830,7 @@ pub fn ui_language(language: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Język o podanym kodzie, o ile jest na liście języków interfejsu.
+/// The language with the given code, provided it is on the list of interface languages.
 fn known_language(code: &str) -> Option<lang::Lang> {
     crate::config::LANGUAGES
         .contains(&code)
@@ -824,11 +838,13 @@ fn known_language(code: &str) -> Option<lang::Lang> {
         .flatten()
 }
 
-/// Strona wydań programu. Stała: komenda otwierająca przeglądarkę nie przyjmuje adresu z interfejsu.
+/// The program's releases page. A constant: the command that opens the browser does not take an
+/// address from the interface.
 pub const RELEASES_URL: &str = "https://github.com/KazmirBO/keja/releases";
 
-/// Otwiera stronę wydań w domyślnej przeglądarce systemu. Adres jest stałą programu, więc do
-/// polecenia systemowego nie trafia nic, co pochodzi z interfejsu albo z sieci.
+/// Opens the releases page in the system's default browser. The address is a constant of the
+/// program, so nothing that comes from the interface or from the network reaches the system
+/// command.
 #[tauri::command]
 pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
     #[cfg(windows)]
@@ -848,7 +864,7 @@ pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
         .stderr(std::process::Stdio::null());
     match cmd.spawn() {
         Ok(mut child) => {
-            // Zbiera proces, żeby po zakończeniu xdg-open nie zostawał jako zombie.
+            // Reaps the process, so that xdg-open does not stay as a zombie after it ends.
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
@@ -867,7 +883,7 @@ pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub async fn set_rdp_clipboard(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     state.config.lock().expect("config").rdp_clipboard = enabled;
-    // Wyłączenie działa od razu także wtedy, gdy nie udało się go zapisać na później.
+    // Turning off works right away also when it could not be saved for later.
     let saved = state.save_config();
     if !enabled {
         crate::rdp_sessions::clipboard_disabled(&state);
@@ -887,13 +903,14 @@ pub struct LinkView {
     protocol: model::Protocol,
     host: String,
     port: Option<u16>,
-    /// Port po rozstrzygnięciu: z linku albo domyślny dla protokołu. Jedno źródło dla dopasowania
-    /// hosta i dla tekstu pytania w interfejsie.
+    /// The port after resolution: from the link or the default for the protocol. One source for
+    /// matching the host and for the question text in the interface.
     resolved_port: u16,
     username: Option<String>,
     domain: Option<String>,
-    /// Zapisany host o tym samym adresie, protokole i porcie (link bez portu oznacza port
-    /// domyślny protokołu). Interfejs pyta przed połączeniem, link nigdy nie łączy sam.
+    /// A saved host with the same address, protocol and port (a link without a port means the
+    /// protocol's default port). The interface asks before connecting, a link never connects by
+    /// itself.
     matching_host: Option<Id>,
 }
 
@@ -931,7 +948,7 @@ pub async fn resolve_link(state: State<'_, AppState>, url: String) -> Result<Lin
     state.read(|doc| Ok(link_view(doc, link))).await
 }
 
-/// Link przekazany w argumentach uruchomienia, odbierany raz po odblokowaniu.
+/// A link passed in the launch arguments, received once after unlocking.
 #[tauri::command]
 pub async fn take_pending_link(state: State<'_, AppState>) -> Result<Option<String>, String> {
     Ok(state.pending_link.lock().expect("pending").take())
@@ -956,9 +973,13 @@ mod tests {
             .fields
             .port = Some(2222);
         let link = |u: &str| link_view(&doc, parse_link(u).unwrap()).matching_host;
-        assert_eq!(link("ssh://srv"), None, "port domyślny 22 to inny host");
+        assert_eq!(
+            link("ssh://srv"),
+            None,
+            "the default port 22 is another host"
+        );
         assert_eq!(link("ssh://srv:2222"), Some(h));
-        assert_eq!(link("rdp://srv:2222"), None, "inny protokół");
+        assert_eq!(link("rdp://srv:2222"), None, "another protocol");
         let view = |u: &str| link_view(&doc, parse_link(u).unwrap());
         assert_eq!(
             (view("ssh://srv").port, view("ssh://srv").resolved_port),
@@ -981,9 +1002,9 @@ mod tests {
         });
         assert!(
             rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
-            "odczyt konfiguracji lokalnej zawisł"
+            "the read of the local configuration hung"
         );
-        // Blokada konfiguracji jest wolna po odczycie.
+        // The configuration lock is free after the read.
         assert!(state.config.try_lock().is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1025,10 +1046,10 @@ mod tests {
         d
     }
 
-    /// Stan z odblokowanym plikiem i jednym oczekującym pytaniem o zaufanie.
+    /// State with an unlocked file and one pending trust question.
     async fn unlocked(path: PathBuf) -> (AppState, oneshot::Receiver<crate::state::TrustAnswer>) {
         let doc = doc_with("Lokalny");
-        let vault = Vault::create(&path, "haslo", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let vault = Vault::create(&path, "main-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let state = AppState::new(path);
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         let (tx, rx) = oneshot::channel();
@@ -1040,11 +1061,11 @@ mod tests {
     async fn restoring_backup_keeps_current_one_time_codes() {
         let (path, _) = dirs("przywracanie-mfa");
         let (state, _rx) = unlocked(path).await;
-        // Kopia nr 1 to plik sprzed włączenia kodów, z jednym katalogiem więcej.
+        // Backup no. 1 is the file from before the codes were enabled, with one folder more.
         state
             .mutate(|d| {
                 d.tree
-                    .add_folder("Z kopii", None)
+                    .add_folder("From backup", None)
                     .map_err(|e| e.to_string())?;
                 Ok(())
             })
@@ -1053,19 +1074,19 @@ mod tests {
         let totp = model::mfa::Totp::new(vec![7; model::mfa::SECRET_LEN], &[]);
         state
             .mutate(|d| {
-                d.tree.folders.retain(|f| f.name != "Z kopii");
+                d.tree.folders.retain(|f| f.name != "From backup");
                 d.mfa.totp = Some(totp);
                 Ok(())
             })
             .await
             .unwrap();
-        let e = restore_in(&state, 0, "haslo".into()).await.unwrap_err();
+        let e = restore_in(&state, 0, "main-pass".into()).await.unwrap_err();
         assert!(e.contains("number"), "{e}");
-        restore_in(&state, 1, "haslo".into()).await.unwrap();
-        // Drzewo pochodzi z kopii, a wymóg kodu zostaje.
+        restore_in(&state, 1, "main-pass".into()).await.unwrap();
+        // The tree comes from the backup, and the code requirement stays.
         state
             .read(|d| {
-                assert!(d.tree.folders.iter().any(|f| f.name == "Z kopii"));
+                assert!(d.tree.folders.iter().any(|f| f.name == "From backup"));
                 assert!(d.mfa.totp.is_some());
                 Ok(())
             })
@@ -1085,15 +1106,15 @@ mod tests {
     async fn sync_diff_compares_with_remote_file_and_changes_nothing() {
         let (path, remote) = dirs("diff");
         let (state, _rx) = unlocked(path.clone()).await;
-        // Bez pliku w folderze nie ma czego porównywać.
+        // Without a file in the folder there is nothing to compare.
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
         assert!(e.contains("no hosts file in the sync folder yet"), "{e}");
-        // Zsynchronizowane: brak różnic.
+        // In sync: no differences.
         sync::sync(&path, &remote, None, None).unwrap();
         let same = sync_diff_for(&state, &remote).await.unwrap();
         assert!(same.readable);
         assert!(same.diff.unwrap().is_empty());
-        // Lokalna zmiana z hasłem: różnica nazwana, bez wartości.
+        // A local change with a password: the difference is named, without the value.
         state
             .mutate(|d| {
                 let id = d
@@ -1120,17 +1141,18 @@ mod tests {
         assert_eq!(d.hosts[0].name, "db");
         let json = serde_json::to_string(&d).unwrap();
         assert!(!json.contains("sekret-bazy"), "{json}");
-        // Porównanie niczego nie zapisuje.
+        // The comparison saves nothing.
         assert_eq!(std::fs::read(&path).unwrap(), local_before);
         assert_eq!(
             std::fs::read(sync::remote_path(&remote)).unwrap(),
             remote_before
         );
-        // Plik w folderze z innym hasłem głównym: nieczytelny, ale to nie błąd.
+        // A file in the folder with a different master password: unreadable, but that is not an
+        // error.
         let foreign = remote.join("obcy.mrm");
         Vault::create(
             &foreign,
-            "inne-haslo",
+            "other-pass",
             KdfParams::FAST_FOR_TESTS,
             &doc_with("Obcy"),
         )
@@ -1139,16 +1161,16 @@ mod tests {
         let out = sync_diff_for(&state, &remote).await.unwrap();
         assert!(!out.readable);
         assert!(out.diff.is_none());
-        // Uszkodzony i obcy plik: czytelny błąd.
+        // A damaged and a foreign file: a readable error.
         let mut broken = remote_before.clone();
         *broken.last_mut().unwrap() ^= 1;
         std::fs::write(sync::remote_path(&remote), &broken).unwrap();
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
         assert!(e.contains("damaged"), "{e}");
-        std::fs::write(sync::remote_path(&remote), b"to nie jest plik z hostami").unwrap();
+        std::fs::write(sync::remote_path(&remote), b"this is not a hosts file").unwrap();
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
         assert!(e.contains("does not look like a valid hosts file"), "{e}");
-        // Zablokowany plik lokalny.
+        // Locked local file.
         *state.inner.lock().await = None;
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
         assert!(e.contains("is locked"), "{e}");
@@ -1159,7 +1181,8 @@ mod tests {
         let (path, remote) = dirs("pull");
         let (state, rx) = unlocked(path.clone()).await;
         let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
-        // Zdalna wersja zaszyfrowana innym hasłem (zmiana hasła głównego na innej maszynie).
+        // A remote version encrypted with a different password (the master password changed on
+        // another machine).
         let other = remote.join("inne.mrm");
         Vault::create(
             &other,
@@ -1175,13 +1198,13 @@ mod tests {
             .await
             .unwrap();
         assert!(out.pulled);
-        assert!(state.inner.lock().await.is_none(), "plik zablokowany");
+        assert!(state.inner.lock().await.is_none(), "file locked");
         assert!(state.trust.lock().unwrap().is_empty());
         assert!(rx.await.is_err(), "pytanie o zaufanie anulowane");
         assert_eq!(
             std::fs::read(sync::pre_pull_copy(&path)).unwrap(),
             before,
-            "poprzednia lokalna wersja leży w kopii"
+            "the previous local version is in the copy"
         );
         assert_eq!(
             std::fs::read(&path).unwrap(),
@@ -1202,41 +1225,41 @@ mod tests {
         let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
             .await
             .err()
-            .expect("odmowa");
+            .expect("refusal");
         assert!(err.contains("was not downloaded"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!sync::pre_pull_copy(&path).exists());
-        assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
+        assert!(state.inner.lock().await.is_some(), "file still unlocked");
         assert_eq!(state.trust.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn remote_truncated_inside_ciphertext_with_same_key_is_refused() {
         let (path, remote) = dirs("trunc-mid");
-        // Dokument na tyle duży, żeby szyfrogram był wyraźnie dłuższy od nagłówka.
+        // A document big enough for the ciphertext to be clearly longer than the header.
         let mut doc = doc_with("Lokalny");
         for i in 0..50 {
             doc.tree.add_folder(format!("k{i}"), None).unwrap();
         }
-        let vault = Vault::create(&path, "haslo", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let vault = Vault::create(&path, "main-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let state = AppState::new(path.clone());
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
         let before = std::fs::read(&path).unwrap();
         let remote_file = sync::remote_path(&remote);
         let full = std::fs::read(&remote_file).unwrap();
-        // Strukturalnie poprawny (dłuższy niż nagłówek i znacznik), ale ucięty w połowie.
+        // Structurally valid (longer than the header and the tag), but cut in half.
         std::fs::write(&remote_file, &full[..full.len() / 2]).unwrap();
         vault::validate_file(&remote_file).expect("strukturalnie przechodzi");
 
         let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
             .await
             .err()
-            .expect("odmowa");
+            .expect("refusal");
         assert!(err.contains("was not downloaded"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!sync::pre_pull_copy(&path).exists());
-        assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
+        assert!(state.inner.lock().await.is_some(), "file still unlocked");
     }
 
     #[tokio::test]
@@ -1245,7 +1268,7 @@ mod tests {
         let (state, _rx) = unlocked(path.clone()).await;
         let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
         state
-            .mutate(|d| d.tree.add_folder("Nowy", None).map(|_| ()).map_err(err))
+            .mutate(|d| d.tree.add_folder("New", None).map(|_| ()).map_err(err))
             .await
             .unwrap();
         let out = sync_pull_locked(&state, &remote, base.as_deref(), None)
@@ -1258,24 +1281,24 @@ mod tests {
             std::fs::read(&path).unwrap(),
             std::fs::read(sync::remote_path(&remote)).unwrap()
         );
-        assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
+        assert!(state.inner.lock().await.is_some(), "file still unlocked");
     }
 
-    /// Rejestruje klucz sprzętowy w odblokowanym pliku (sekret jak z urządzenia, tu stały).
+    /// Registers a hardware key in the unlocked file (a secret as from the device, constant here).
     async fn add_test_key(state: &AppState) {
         let mut guard = state.inner.lock().await;
         let u = guard.as_mut().unwrap();
         let salt = Vault::new_key_salt().unwrap();
         u.vault
-            .add_key(&u.doc, "Klucz", b"cred", &salt, &[9; vault::KEY_SECRET_LEN])
+            .add_key(&u.doc, "Key", b"cred", &salt, &[9; vault::KEY_SECRET_LEN])
             .unwrap();
     }
 
     #[tokio::test]
     async fn remote_without_hardware_key_is_not_pulled_until_removed_here() {
-        let (path, remote) = dirs("bez-klucza");
+        let (path, remote) = dirs("no-key");
         let (state, _rx) = unlocked(path.clone()).await;
-        // Wersja sprzed dodania klucza: ta sama sól, samo hasło.
+        // A version from before the key was added: the same salt, the password alone.
         let before_key = std::fs::read(&path).unwrap();
         add_test_key(&state).await;
         let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
@@ -1285,20 +1308,20 @@ mod tests {
         let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
             .await
             .err()
-            .expect("odmowa");
+            .expect("refusal");
         assert!(err.contains("security key"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), local);
         assert!(!sync::pre_pull_copy(&path).exists());
-        assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
-        // Zablokowany plik: składnik widać w nagłówku lokalnego pliku.
+        assert!(state.inner.lock().await.is_some(), "file still unlocked");
+        // Locked file: the factor shows in the header of the local file.
         let saved = state.inner.lock().await.take();
         let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
             .await
             .err()
-            .expect("odmowa bez odblokowania");
+            .expect("refusal without unlocking");
         assert!(err.contains("security key"), "{err}");
         *state.inner.lock().await = saved;
-        // Klucz usunięty także tutaj: zdalną wersję można wybrać w konflikcie.
+        // The key removed here too: the remote version can be chosen in the conflict.
         {
             let mut guard = state.inner.lock().await;
             let u = guard.as_mut().unwrap();
@@ -1314,9 +1337,9 @@ mod tests {
 
     #[tokio::test]
     async fn remote_without_one_time_codes_is_not_pulled() {
-        let (path, remote) = dirs("bez-kodow");
+        let (path, remote) = dirs("no-codes");
         let (state, _rx) = unlocked(path.clone()).await;
-        // Wersja sprzed włączenia kodów (wersja 1 formatu, ta sama sól).
+        // A version from before the codes were enabled (version 1 of the format, the same salt).
         let before_codes = std::fs::read(&path).unwrap();
         let totp = model::mfa::Totp::new(vec![7; model::mfa::SECRET_LEN], &[]);
         state
@@ -1326,7 +1349,8 @@ mod tests {
             })
             .await
             .unwrap();
-        // Wersja 2 tym samym kluczem, ale bez kodów w dokumencie, i zwykła zmiana z kodami.
+        // Version 2 with the same key but without codes in the document, and an ordinary change
+        // with the codes.
         let (stripped, legit) = {
             let guard = state.inner.lock().await;
             let u = guard.as_ref().unwrap();
@@ -1344,16 +1368,16 @@ mod tests {
         assert_eq!(stripped[4], vault::FORMAT_PROTECTED);
         let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
         let local = std::fs::read(&path).unwrap();
-        for (name, data) in [("wersja 1", &before_codes), ("bez kodów", &stripped)] {
+        for (name, data) in [("wersja 1", &before_codes), ("without codes", &stripped)] {
             std::fs::write(sync::remote_path(&remote), data).unwrap();
             let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
                 .await
                 .err()
-                .unwrap_or_else(|| panic!("odmowa: {name}"));
+                .unwrap_or_else(|| panic!("refusal: {name}"));
             assert!(err.contains("one-time codes"), "{name}: {err}");
             assert_eq!(std::fs::read(&path).unwrap(), local, "{name}");
         }
-        // Zdalna zmiana, która zachowuje kody, jest pobierana jak dotąd.
+        // A remote change that keeps the codes is downloaded as before.
         std::fs::write(sync::remote_path(&remote), &legit).unwrap();
         let out = sync_pull_locked(&state, &remote, base.as_deref(), None)
             .await
@@ -1365,16 +1389,22 @@ mod tests {
     #[tokio::test]
     async fn rescue_offers_backup_only_for_missing_or_damaged_file() {
         let (path, _) = dirs("ratunek");
-        let v = Vault::create(&path, "haslo", KdfParams::FAST_FOR_TESTS, &doc_with("A")).unwrap();
+        let v = Vault::create(
+            &path,
+            "main-pass",
+            KdfParams::FAST_FOR_TESTS,
+            &doc_with("A"),
+        )
+        .unwrap();
         v.save(&doc_with("B")).unwrap();
         drop(v);
         let state = AppState::new(path.clone());
-        // Plik o poprawnej strukturze: nic do proponowania ani przywracania.
+        // A file with a valid structure: nothing to propose or restore.
         assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
         let e = rescue_backup_in(&state, 1).await.unwrap_err();
         assert!(e.contains("valid structure"), "{e}");
-        // Plik z nowszej wersji programu (nieznana wersja formatu albo nieznane flagi) nie jest
-        // uszkodzony: bez propozycji i bez zastępowania kopią.
+        // A file from a newer version of the program (an unknown format version or unknown flags)
+        // is not damaged: no proposal and no replacing with a backup.
         let good = std::fs::read(&path).unwrap();
         let mut future = good.clone();
         future[4] = 3;
@@ -1386,31 +1416,28 @@ mod tests {
         assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
         assert!(rescue_backup_in(&state, 1).await.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), future);
-        // Uszkodzony plik: najnowsza kopia, a uszkodzony plik zostaje pod inną nazwą.
+        // A damaged file: the newest backup, and the damaged file stays under another name.
         std::fs::write(&path, b"MRMV").unwrap();
-        let offer = backup_rescue_in(&state).await.unwrap().expect("propozycja");
+        let offer = backup_rescue_in(&state).await.unwrap().expect("proposal");
         assert_eq!((offer.n, offer.missing), (1, false));
         let e = rescue_backup_in(&state, 0).await.unwrap_err();
         assert!(e.contains("number"), "{e}");
-        let aside = rescue_backup_in(&state, 1)
-            .await
-            .unwrap()
-            .expect("zachowany");
+        let aside = rescue_backup_in(&state, 1).await.unwrap().expect("kept");
         assert_eq!(std::fs::read(&aside).unwrap(), b"MRMV");
-        let (_, d): (_, Document) = Vault::open(&path, "haslo").unwrap();
+        let (_, d): (_, Document) = Vault::open(&path, "main-pass").unwrap();
         assert!(d.tree.folders.iter().any(|f| f.name == "A"));
-        // Brak pliku obok kopii: propozycja z informacją, że pliku nie ma.
+        // No file next to the backups: a proposal with the information that there is no file.
         std::fs::remove_file(&path).unwrap();
-        let offer = backup_rescue_in(&state).await.unwrap().expect("propozycja");
+        let offer = backup_rescue_in(&state).await.unwrap().expect("proposal");
         assert_eq!((offer.n, offer.missing), (1, true));
         assert_eq!(rescue_backup_in(&state, 1).await.unwrap(), None);
         assert!(path.exists());
-        // Odblokowany plik: nic nie jest proponowane ani przywracane.
-        let (vault, doc) = Vault::open::<Document>(&path, "haslo").unwrap();
+        // Unlocked file: nothing is proposed or restored.
+        let (vault, doc) = Vault::open::<Document>(&path, "main-pass").unwrap();
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
         assert!(rescue_backup_in(&state, 1).await.is_err());
-        // Brak kopii: nic do proponowania.
+        // No backups: nothing to propose.
         *state.inner.lock().await = None;
         std::fs::remove_file(&path).unwrap();
         for n in 1..=MAX_BACKUPS {
@@ -1432,7 +1459,7 @@ mod tests {
         );
         let msg = crate::commands::unlock_err(vault::Error::Decrypt, &path);
         assert!(msg.contains("If the password is correct"), "{msg}");
-        // Błąd niezwiązany z treścią pliku nie podsuwa kopii.
+        // An error unrelated to the file's content does not suggest a backup.
         let msg = crate::commands::unlock_err(vault::Error::NeedsKey, &path);
         assert!(!msg.contains("newest backup"), "{msg}");
     }
@@ -1448,7 +1475,7 @@ mod tests {
         let err = sync_pull_locked(&state, &remote, None, Some(sync::Keep::Remote))
             .await
             .err()
-            .expect("odmowa");
+            .expect("refusal");
         assert!(err.contains("too large"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(state.inner.lock().await.is_some());

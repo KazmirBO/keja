@@ -780,18 +780,18 @@ mod tests {
         let mut t = Tree::default();
         let dir = t.add_folder("Dir", None).unwrap();
         let brama = t.add_host("brama", "b", Protocol::Ssh, None).unwrap();
-        let inny = t.add_host("other", "i", Protocol::Ssh, None).unwrap();
+        let other = t.add_host("other", "i", Protocol::Ssh, None).unwrap();
         let web = t.add_host("web", "w", Protocol::Ssh, Some(dir)).unwrap();
         t.defaults.jump_host = Some(brama);
         t.folders[0].fields.jump_host = Some(brama);
         t.hosts[1].fields.jump_host = Some(brama);
-        t.hosts[2].fields.jump_host = Some(inny);
+        t.hosts[2].fields.jump_host = Some(other);
         t.remove_host(brama).unwrap();
         assert_eq!(t.defaults.jump_host, None);
         assert_eq!(t.folders[0].fields.jump_host, None);
-        assert_eq!(t.host(inny).unwrap().fields.jump_host, None);
+        assert_eq!(t.host(other).unwrap().fields.jump_host, None);
         // A reference to another, existing host stays.
-        assert_eq!(t.host(web).unwrap().fields.jump_host, Some(inny));
+        assert_eq!(t.host(web).unwrap().fields.jump_host, Some(other));
         assert_eq!(t.remove_host(brama), Err(Error::NoHost(brama)));
     }
 

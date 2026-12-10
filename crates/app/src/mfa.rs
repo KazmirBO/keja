@@ -1,11 +1,11 @@
-//! Dodatkowy składnik przy otwieraniu pliku z hostami: drugi krok odblokowania kodem TOTP oraz
-//! włączanie i wyłączanie tego wymogu.
+//! An additional factor when opening the hosts file: the second unlock step with a TOTP code, and
+//! turning this requirement on and off.
 //!
-//! Hasło główne odszyfrowuje plik jak zawsze. Jeśli dokument wymaga kodu, odszyfrowana zawartość
-//! czeka w `AppState::pending_unlock` i nie jest dostępna dla żadnej komendy, dopóki `unlock_totp`
-//! nie dostanie poprawnego kodu. To bramka w programie, a nie składnik szyfrowania (patrz
-//! `model::mfa`). Sekret i kody zapasowe trafiają do interfejsu tylko raz, przy włączaniu, bo
-//! użytkownik musi je przepisać; potem nie opuszczają backendu.
+//! The master password decrypts the file as always. If the document requires a code, the decrypted
+//! content waits in `AppState::pending_unlock` and is not available to any command until
+//! `unlock_totp` gets a correct code. This is a gate in the program, not a part of the encryption
+//! (see `model::mfa`). The secret and the backup codes go to the interface only once, when
+//! enabling, because the user has to copy them down; after that they do not leave the backend.
 
 use std::time::{Duration, Instant};
 
@@ -16,36 +16,36 @@ use zeroize::Zeroizing;
 
 use crate::state::{AppState, Unlocked};
 
-/// Błąd `unlock`, po którym interfejs pyta o kod.
+/// `unlock` error after which the interface asks for the code.
 pub fn needs_totp() -> &'static str {
     lang::pick(
         "NEEDS_TOTP:Enter the code from your authenticator app.",
         "NEEDS_TOTP:Podaj kod z aplikacji uwierzytelniającej.",
     )
 }
-/// Po tylu błędnych kodach trzeba ponownie podać hasło główne.
+/// After this many wrong codes the master password has to be given again.
 const MAX_FAILURES: u32 = 5;
-/// Tyle czasu odszyfrowany plik czeka na kod.
+/// This long the decrypted file waits for the code.
 const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
-/// Tyle czasu jest na dokończenie włączania.
+/// This much time there is to finish enabling.
 const ENROLL_TTL: Duration = Duration::from_secs(15 * 60);
-/// Opóźnienie po błędnym kodzie.
+/// Delay after a wrong code.
 const FAILURE_DELAY: Duration = Duration::from_millis(500);
 
-/// Plik odszyfrowany hasłem, czekający na kod.
+/// A file decrypted with the password, waiting for the code.
 pub struct PendingUnlock {
     unlocked: Unlocked,
     failures: u32,
     since: Instant,
 }
 
-/// Sekret wylosowany przy włączaniu, jeszcze niezapisany w dokumencie.
+/// The secret drawn when enabling, not yet saved in the document.
 pub struct Enrollment {
     secret: Zeroizing<Vec<u8>>,
     since: Instant,
 }
 
-/// Odkłada odszyfrowany plik do czasu podania kodu (zastępuje poprzednio odłożony).
+/// Sets the decrypted file aside until the code is given (replaces the one set aside before).
 pub fn begin_second_step(state: &AppState, unlocked: Unlocked) {
     *state.pending_unlock.lock().expect("pending_unlock") = Some(PendingUnlock {
         unlocked,
@@ -54,15 +54,15 @@ pub fn begin_second_step(state: &AppState, unlocked: Unlocked) {
     });
 }
 
-/// Porzuca plik czekający na kod i niedokończone włączanie (blokada pliku, przeładowanie interfejsu).
+/// Drops the file waiting for the code and the unfinished enabling (file lock, interface reload).
 pub fn clear(state: &AppState) {
     *state.pending_unlock.lock().expect("pending_unlock") = None;
     *state.totp_enroll.lock().expect("totp_enroll") = None;
 }
 
-/// Porzuca odłożony plik i niedokończone włączanie po upływie ich czasu. Woła to zadanie
-/// bezczynności także przy zablokowanym pliku, bo bez tego porzucony krok kodu trzymałby
-/// odszyfrowany dokument w pamięci do końca działania programu.
+/// Drops the file set aside and the unfinished enabling after their time is up. The idle task calls
+/// this also with the file locked, because otherwise an abandoned code step would keep the
+/// decrypted document in memory until the program exits.
 pub fn expire(state: &AppState) {
     let mut slot = state.pending_unlock.lock().expect("pending_unlock");
     if slot
@@ -81,10 +81,10 @@ pub fn expire(state: &AppState) {
     }
 }
 
-/// Drugi krok odblokowania: kod TOTP albo kod zapasowy (ten jest wtedy zużywany).
+/// The second unlock step: a TOTP code or a backup code (which is then used up).
 pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Result<(), String> {
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
-    // Blokada jest zwalniana przed każdym `await`.
+    // The lock is released before every `await`.
     let outcome = {
         let mut slot = state.pending_unlock.lock().expect("pending_unlock");
         let Some(p) = slot.as_mut() else {
@@ -100,7 +100,7 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
             );
         }
         let Some(totp) = p.unlocked.doc.mfa.totp.as_ref() else {
-            // Nie powinno się zdarzyć: do schowka trafia tylko dokument z TOTP.
+            // Should not happen: only a document with TOTP is set aside.
             *slot = None;
             return Err(lang::pick(
                 "Enter the master password first.",
@@ -136,7 +136,7 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
             return Err(e.into());
         }
     };
-    // Blokada pliku po wyjęciu odłożonego dokumentu porzuca wynik (`unlock_guard`).
+    // A file lock after the document set aside is taken out drops the result (`unlock_guard`).
     let Some(mut inner) = crate::commands::unlock_guard(state, locks).await else {
         return Err(lang::pick(
             "TOTP_EXPIRED:Unlocking was interrupted. Enter the master password again.",
@@ -145,11 +145,11 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
         .into());
     };
     *inner = Some(unlocked);
-    // `mutate` niżej bierze tę samą blokadę.
+    // `mutate` below takes the same lock.
     drop(inner);
     if by_recovery {
-        // Zużycie kodu zapasowego zmienia dokument, więc idzie zwykłą drogą zapisu. Gdy zapis się
-        // nie uda, plik zostaje zablokowany: kod, którego nie dało się zużyć, nie może otwierać.
+        // Using up a backup code changes the document, so it goes the ordinary save path. When the
+        // save fails, the file stays locked: a code that could not be used up must not open it.
         let used = state
             .mutate(|doc| {
                 doc.mfa
@@ -179,18 +179,18 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
     Ok(())
 }
 
-/// Drugi krok odblokowania pliku, który wymaga kodu.
+/// The second step of unlocking a file that requires a code.
 #[tauri::command]
 pub async fn unlock_totp(state: State<'_, AppState>, code: String) -> Result<(), String> {
     finish_unlock(&state, &code, crate::state::unix_secs()).await
 }
 
-/// Dane do skonfigurowania aplikacji uwierzytelniającej. Pokazywane raz, przy włączaniu.
+/// Data for setting up the authenticator app. Shown once, when enabling.
 #[derive(Serialize)]
 pub struct TotpSetup {
-    /// Sekret w base32, do ręcznego wpisania.
+    /// The secret in base32, for typing in by hand.
     pub secret: String,
-    /// Adres `otpauth://` do wklejenia albo zamiany na kod QR.
+    /// An `otpauth://` address to paste or to turn into a QR code.
     pub uri: String,
 }
 
@@ -217,7 +217,8 @@ pub(crate) async fn begin_enrollment(state: &AppState) -> Result<TotpSetup, Stri
     Ok(setup)
 }
 
-/// Losuje sekret TOTP i zwraca go do pokazania. Wymóg zaczyna obowiązywać dopiero po `totp_enable`.
+/// Draws a TOTP secret and returns it to be shown. The requirement starts to apply only after
+/// `totp_enable`.
 #[tauri::command]
 pub async fn totp_begin(state: State<'_, AppState>) -> Result<TotpSetup, String> {
     begin_enrollment(&state).await
@@ -242,8 +243,8 @@ pub(crate) async fn finish_enrollment(
             }
         }
     };
-    // Kod dowodzi, że aplikacja uwierzytelniająca ma ten sam sekret; bez tego łatwo zamknąć
-    // sobie dostęp do pliku literówką przy przepisywaniu.
+    // The code proves that the authenticator app has the same secret; without it a typo while
+    // copying easily locks one out of the file.
     if !mfa::verify(&secret, code, now) {
         return Err(lang::pick(
             "Wrong code. Enter the current code from your authenticator app.",
@@ -275,7 +276,8 @@ pub(crate) async fn finish_enrollment(
     Ok(codes)
 }
 
-/// Włącza wymóg kodu po sprawdzeniu pierwszego kodu. Zwraca kody zapasowe do jednorazowego pokazania.
+/// Turns the code requirement on after checking the first code. Returns the backup codes to be
+/// shown once.
 #[tauri::command]
 pub async fn totp_enable(state: State<'_, AppState>, code: String) -> Result<Vec<String>, String> {
     finish_enrollment(&state, &code, crate::state::unix_secs()).await
@@ -299,7 +301,7 @@ pub(crate) async fn disable(state: &AppState, code: &str, now: u64) -> Result<()
     Ok(())
 }
 
-/// Wyłącza wymóg kodu. Wymaga bieżącego kodu albo kodu zapasowego.
+/// Turns the code requirement off. Requires the current code or a backup code.
 #[tauri::command]
 pub async fn totp_disable(state: State<'_, AppState>, code: String) -> Result<(), String> {
     disable(&state, &code, crate::state::unix_secs()).await
@@ -324,16 +326,16 @@ mod tests {
     async fn unlocked_state(dir: &Path) -> AppState {
         let path = dir.join("hosts.mrm");
         let doc = Document::default();
-        let vault = Vault::create(&path, "haslo-glowne", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let vault = Vault::create(&path, "main-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let state = AppState::new(path);
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         state
     }
 
-    /// Kod bieżący dla sekretu podanego w base32 (tak, jak policzyłaby go aplikacja w telefonie).
+    /// The current code for a secret given in base32 (as the app on the phone would compute it).
     fn current(setup: &TotpSetup, now: u64) -> String {
-        // Sekret wraca z base32 przez porównanie z dokumentem nie jest możliwe przed włączeniem,
-        // więc test dekoduje go sam.
+        // Getting the secret back from base32 by comparing with the document is not possible before
+        // enabling, so the test decodes it itself.
         let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
         let mut bits = 0u32;
         let mut buffer = 0u32;
@@ -349,10 +351,11 @@ mod tests {
         format!("{:06}", mfa::code_at(&secret, now / mfa::PERIOD))
     }
 
-    /// Otwiera plik hasłem tak jak komenda `unlock`: dokument z TOTP trafia do schowka.
+    /// Opens the file with the password like the `unlock` command: a document with TOTP is set
+    /// aside.
     async fn open_with_password(state: &AppState) -> Result<(), String> {
-        let (vault, doc) = Vault::open::<Document>(state.path.clone(), "haslo-glowne")
-            .map_err(|e| e.to_string())?;
+        let (vault, doc) =
+            Vault::open::<Document>(state.path.clone(), "main-pass").map_err(|e| e.to_string())?;
         if doc.mfa.totp.is_some() {
             begin_second_step(state, Unlocked { vault, doc });
             return Err(needs_totp().into());
@@ -369,12 +372,12 @@ mod tests {
     async fn expire_drops_stale_pending_unlock() {
         let d = dir("wygasanie");
         let state = unlocked_state(&d).await;
-        let (vault, doc) = Vault::open::<Document>(state.path.clone(), "haslo-glowne").unwrap();
+        let (vault, doc) = Vault::open::<Document>(state.path.clone(), "main-pass").unwrap();
         begin_second_step(&state, Unlocked { vault, doc });
         expire(&state);
         assert!(
             state.pending_unlock.lock().unwrap().is_some(),
-            "świeży zostaje"
+            "the fresh one stays"
         );
         let old = Instant::now() - PENDING_TTL - Duration::from_secs(1);
         state.pending_unlock.lock().unwrap().as_mut().unwrap().since = old;
@@ -392,13 +395,13 @@ mod tests {
             std::fs::read(&state.path).unwrap()[4],
             vault::FORMAT_VERSION
         );
-        // Bez rozpoczęcia nie ma czego potwierdzać.
+        // Without a start there is nothing to confirm.
         let e = finish_enrollment(&state, "000000", NOW).await.unwrap_err();
         assert!(e.contains("the secret expired"), "{e}");
         let setup = begin_enrollment(&state).await.unwrap();
         assert_eq!(setup.secret.len(), 32);
         assert!(setup.uri.starts_with("otpauth://totp/") && setup.uri.contains(&setup.secret));
-        // Zły kod niczego nie włącza i pozwala spróbować ponownie.
+        // A wrong code enables nothing and allows another try.
         let e = finish_enrollment(&state, "000000", NOW).await.unwrap_err();
         assert!(e.contains("Wrong code"), "{e}");
         state
@@ -413,12 +416,13 @@ mod tests {
             .unwrap();
         assert_eq!(codes.len(), mfa::RECOVERY_CODES);
         assert!(codes.iter().all(|c| c.len() == mfa::RECOVERY_LEN + 1));
-        // Plik jest teraz w wersji 2, a sekret i kody zapasowe nie leżą w nim jawnie.
+        // The file is now in version 2, and the secret and the backup codes are not in it in the
+        // clear.
         let bytes = std::fs::read(&state.path).unwrap();
         assert_eq!(bytes[4], vault::FORMAT_PROTECTED);
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains(&setup.secret) && !text.contains(&codes[0]));
-        // W dokumencie są skróty kodów zapasowych, nie same kody.
+        // The document holds hashes of the backup codes, not the codes themselves.
         state
             .read(|doc| {
                 let t = doc.mfa.totp.as_ref().unwrap();
@@ -428,7 +432,7 @@ mod tests {
             })
             .await
             .unwrap();
-        // Drugie włączenie jest odrzucane.
+        // A second enabling is rejected.
         let e = begin_enrollment(&state).await.err().unwrap();
         assert!(e.contains("already turned on"), "{e}");
     }
@@ -443,32 +447,32 @@ mod tests {
             .unwrap();
         *state.inner.lock().await = None;
 
-        // Kod bez hasła nic nie daje.
+        // The code without the password gives nothing.
         let e = finish_unlock(&state, &current(&setup, NOW), NOW)
             .await
             .unwrap_err();
         assert!(e.contains("Enter the master password first"), "{e}");
-        // Samo hasło nie odblokowuje.
+        // The password alone does not unlock.
         assert_eq!(open_with_password(&state).await.unwrap_err(), needs_totp());
         assert!(!is_unlocked(&state).await);
         assert!(state.read(|_| Ok(())).await.is_err());
-        // Zły kod: nadal zablokowane, można próbować dalej.
+        // A wrong code: still locked, one can keep trying.
         let e = finish_unlock(&state, "000000", NOW).await.unwrap_err();
         assert!(e.starts_with("TOTP_BAD:"), "{e}");
         assert!(!is_unlocked(&state).await);
-        // Dobry kod odblokowuje.
+        // A good code unlocks.
         finish_unlock(&state, &current(&setup, NOW), NOW)
             .await
             .unwrap();
         assert!(is_unlocked(&state).await);
-        // Kod nie działa drugi raz bez ponownego hasła (schowek jest pusty).
+        // The code does not work a second time without the password again (nothing is set aside).
         *state.inner.lock().await = None;
         let e = finish_unlock(&state, &current(&setup, NOW), NOW)
             .await
             .unwrap_err();
         assert!(e.contains("Enter the master password first"), "{e}");
 
-        // Pięć błędnych kodów wymusza ponowne hasło, nawet gdy szósty jest dobry.
+        // Five wrong codes force the password again, even when the sixth is good.
         open_with_password(&state).await.unwrap_err();
         for i in 0..MAX_FAILURES {
             let e = finish_unlock(&state, "111111", NOW).await.unwrap_err();
@@ -481,7 +485,7 @@ mod tests {
         assert!(e.contains("Enter the master password first"), "{e}");
         assert!(!is_unlocked(&state).await);
 
-        // Kod zapasowy odblokowuje raz i znika z pliku.
+        // A backup code unlocks once and disappears from the file.
         open_with_password(&state).await.unwrap_err();
         finish_unlock(&state, &codes[0].to_lowercase(), NOW)
             .await
@@ -502,7 +506,7 @@ mod tests {
         let e = finish_unlock(&state, &codes[0], NOW).await.unwrap_err();
         assert!(e.starts_with("TOTP_BAD:"), "{e}");
 
-        // Blokada pliku porzuca plik czekający na kod.
+        // A file lock drops the file waiting for the code.
         clear(&state);
         let e = finish_unlock(&state, &current(&setup, NOW), NOW)
             .await
@@ -536,7 +540,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("are not turned on"), "{e}");
-        // Wyłączenie kodem zapasowym.
+        // Turning off with a backup code.
         let setup = begin_enrollment(&state).await.unwrap();
         let codes2 = finish_enrollment(&state, &current(&setup, NOW), NOW)
             .await

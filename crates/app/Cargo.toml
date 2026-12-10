@@ -11,7 +11,7 @@ name = "keja"
 path = "src/main.rs"
 
 [features]
-# Wbudowuje frontend z frontendDist w binarkę (używane przez `tauri build`).
+# Embeds the frontend from frontendDist in the binary (used by `tauri build`).
 custom-protocol = ["tauri/custom-protocol"]
 
 [lints]
@@ -36,11 +36,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 tauri-plugin-single-instance = "2"
-# Systemowe okna wyboru pliku i folderu (tylko API Rusta, komendy wtyczki nie mają uprawnień w oknie).
+# System file and folder dialogs (Rust API only, the plugin's commands have no permissions in the
+# window).
 tauri-plugin-dialog = "2.9"
 arboard = { version = "3", features = ["wayland-data-control"] }
 
-# Przejęcie klawiatury przez GDK (Linux). Ta sama wersja i cecha co w tauri, więc bez nowych pakietów;
-# `gdk` jest dostępne jako `gtk::gdk`.
+# Keyboard grab through GDK (Linux). The same version and feature as in tauri, so no new packages;
+# `gdk` is available as `gtk::gdk`.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.19", features = ["v3_24"] }

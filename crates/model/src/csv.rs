@@ -322,20 +322,20 @@ mod tests {
         assert_eq!(p.hosts.len(), 4);
         let names: Vec<&str> = p.folders.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Serwery", "Bazy", "Produkcja", "Kontrolery"]);
-        let serwery = folder(&p, "Serwery");
-        assert_eq!(serwery.parent, None);
-        assert_eq!(folder(&p, "Bazy").parent, Some(serwery.id));
+        let servers = folder(&p, "Serwery");
+        assert_eq!(servers.parent, None);
+        assert_eq!(folder(&p, "Bazy").parent, Some(servers.id));
         assert_eq!(folder(&p, "Produkcja").parent, Some(folder(&p, "Bazy").id));
-        assert_eq!(folder(&p, "Kontrolery").parent, Some(serwery.id));
+        assert_eq!(folder(&p, "Kontrolery").parent, Some(servers.id));
         let dc = host(&p, "SRV-DC01");
         assert_eq!(dc.address, "srv-dc01.example.com");
         assert_eq!(dc.protocol, Protocol::Rdp);
         assert_eq!(dc.folder, Some(folder(&p, "Kontrolery").id));
         assert_eq!(host(&p, "SRV-SQL01").protocol, Protocol::Rdp);
-        assert_eq!(host(&p, "jump").folder, Some(serwery.id));
+        assert_eq!(host(&p, "jump").folder, Some(servers.id));
         assert_eq!(host(&p, "luzem").folder, None);
         // A single top-level folder is the root folder of the package.
-        assert_eq!(p.root, Some(serwery.id));
+        assert_eq!(p.root, Some(servers.id));
         // Two top-level folders: no root folder.
         let two = package_from_csv(
             "nazwa,adres,protokol,katalog\na,a.example,ssh,A\nb,b.example,ssh,B\n",

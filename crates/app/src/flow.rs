@@ -1,21 +1,22 @@
-//! Kontrola przepływu strumienia do interfejsu (obraz RDP, wyjście terminala SSH).
+//! Flow control of a stream to the interface (RDP image, SSH terminal output).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::sync::Notify;
 
-/// Okno obrazu RDP: dwa pełne ekrany 4K.
+/// RDP image window: two full 4K screens.
 pub const RDP_WINDOW: u64 = 64 * 1024 * 1024;
-/// Okno wyjścia terminala SSH. Terminal przetwarza dane wolniej od sieci (np. `cat` dużego pliku),
-/// a wiele sesji naraz nie powinno zajmować pamięci ponad miarę.
+/// SSH terminal output window. The terminal processes data slower than the network delivers it
+/// (e.g. `cat` of a big file), and many sessions at once should not take memory beyond measure.
 pub const SSH_WINDOW: u64 = 4 * 1024 * 1024;
 
-/// Kontrola przepływu jednej sesji. Kanał do interfejsu nie ma limitu, więc bez niej wolno
-/// rysujący interfejs (albo szybko zmieniający się ekran, szybko płynący terminal) powodowałby
-/// nieograniczony wzrost pamięci. Pętla sesji liczy wysłane bajty, interfejs potwierdza odebrane
-/// (`rdp_ack`, `ssh_ack`), a po przekroczeniu okna pętla przestaje odbierać zdarzenia ze źródła,
-/// co przez kolejkę, potok i sieć spowalnia sam serwer.
+/// Flow control of one session. The channel to the interface has no limit, so without it a slowly
+/// drawing interface (or a quickly changing screen, a quickly flowing terminal) would make memory
+/// grow without bound. The session loop counts the bytes sent, the interface acknowledges the
+/// received ones (`rdp_ack`, `ssh_ack`), and once the window is exceeded the loop stops taking
+/// events from the source, which through the queue, the pipe and the network slows down the server
+/// itself.
 pub struct Flow {
     window: u64,
     outstanding: AtomicU64,
@@ -35,10 +36,10 @@ impl Flow {
         self.outstanding.fetch_add(bytes, Ordering::Relaxed);
     }
 
-    /// Interfejs odebrał `bytes` bajtów. Nadmiarowe potwierdzenie zeruje licznik.
+    /// The interface received `bytes` bytes. An excess acknowledgment zeroes the counter.
     pub fn ack(&self, bytes: u64) {
-        // Odejmowanie z nasyceniem w pętli `compare_exchange`: działa na każdej wersji kompilatora
-        // (`fetch_update` jest przestarzałe od Rust 1.100, a jego następcy nie ma w starszych).
+        // Saturating subtraction in a `compare_exchange` loop: works on every compiler version
+        // (`fetch_update` is deprecated since Rust 1.100, and older ones lack its successor).
         let mut current = self.outstanding.load(Ordering::Relaxed);
         loop {
             let next = current.saturating_sub(bytes);
@@ -59,8 +60,9 @@ impl Flow {
         self.outstanding.load(Ordering::Relaxed) > self.window
     }
 
-    /// Czeka, aż w oknie będzie miejsce. Zwraca `false`, gdy sesja w tym czasie przestała istnieć
-    /// (`alive` jest sprawdzane co 250 ms, żeby zamknięcie sesji nie zostawiło pętli w zawieszeniu).
+    /// Waits until there is room in the window. Returns `false` when the session ceased to exist in
+    /// the meantime (`alive` is checked every 250 ms, so that closing a session does not leave the
+    /// loop hanging).
     pub async fn wait(&self, alive: impl Fn() -> bool) -> bool {
         while self.congested() {
             if !alive() {
@@ -79,21 +81,21 @@ mod tests {
     #[tokio::test]
     async fn image_flow_waits_for_acks_and_stops_when_session_is_gone() {
         let flow = Flow::new(RDP_WINDOW);
-        // W oknie: bez czekania, także dokładnie na granicy.
+        // Within the window: no waiting, also exactly at the boundary.
         flow.sent(RDP_WINDOW);
         assert!(!flow.congested());
         assert!(flow.wait(|| true).await);
-        // Ponad okno: czekanie trwa do potwierdzenia.
+        // Over the window: waiting lasts until an acknowledgment.
         flow.sent(1);
         assert!(flow.congested());
         let waiting = tokio::time::timeout(Duration::from_millis(100), flow.wait(|| true)).await;
-        assert!(waiting.is_err(), "bez potwierdzenia pętla czeka");
+        assert!(waiting.is_err(), "without an acknowledgment the loop waits");
         flow.ack(1024);
         assert!(flow.wait(|| true).await);
-        // Sesja zniknęła w trakcie zatoru: czekanie kończy się wynikiem `false`.
+        // The session disappeared during the stall: waiting ends with `false`.
         flow.sent(RDP_WINDOW);
         assert!(!flow.wait(|| false).await);
-        // Nadmiarowe potwierdzenie nie przekręca licznika.
+        // An excess acknowledgment does not wrap the counter.
         flow.ack(u64::MAX);
         assert!(!flow.congested());
         assert!(flow.wait(|| true).await);
@@ -105,14 +107,11 @@ mod tests {
         const { assert!(SSH_WINDOW < RDP_WINDOW) };
         let flow = Flow::new(SSH_WINDOW);
         flow.sent(SSH_WINDOW);
-        assert!(
-            flow.wait(|| true).await,
-            "dokładnie okno jeszcze mieści się"
-        );
+        assert!(flow.wait(|| true).await, "exactly the window still fits");
         flow.sent(1);
         let waiting = tokio::time::timeout(Duration::from_millis(100), flow.wait(|| true)).await;
         assert!(waiting.is_err());
-        // Potwierdzenie przychodzące w trakcie czekania budzi pętlę.
+        // An acknowledgment arriving during the wait wakes the loop.
         let flow = std::sync::Arc::new(flow);
         let f = flow.clone();
         let waiter = tokio::spawn(async move { f.wait(|| true).await });
@@ -124,7 +123,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
         );
-        // Zamknięcie sesji przerywa czekanie.
+        // Closing the session interrupts the wait.
         flow.sent(SSH_WINDOW);
         assert!(!flow.wait(|| false).await);
     }

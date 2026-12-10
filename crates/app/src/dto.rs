@@ -1,4 +1,5 @@
-//! Typy wymieniane z frontendem. Hasła nigdy nie opuszczają backendu: widok ma tylko `has_password`.
+//! Types exchanged with the frontend. Passwords never leave the backend: the view has only
+//! `has_password`.
 
 use model::{
     CardRedirect, CliShell, Fields, Folder, Host, Id, LinkProfile, Protocol, Settings, StoredKey,
@@ -17,58 +18,58 @@ pub struct FieldsIo {
     pub rdp_kerberos: Option<bool>,
     pub rdp_kdc: Option<String>,
     pub rdp_profile: Option<LinkProfile>,
-    /// Przekierowanie kluczy bezpieczeństwa (WebAuthn) do sesji RDP; `None` dziedziczy.
+    /// Redirection of security keys (WebAuthn) to the RDP session; `None` inherits.
     #[serde(default)]
     pub rdp_webauthn: Option<bool>,
-    /// Przekierowanie czytników kart inteligentnych do sesji RDP; `None` dziedziczy.
+    /// Redirection of smart card readers to the RDP session; `None` inherits.
     #[serde(default)]
     pub rdp_smartcard: Option<CardRedirect>,
-    /// Tylko wyjście.
+    /// Output only.
     #[serde(default)]
     pub has_password: bool,
-    /// Tylko wejście: niepusty = ustaw nowe hasło.
+    /// Input only: non-empty = set a new password.
     #[serde(default)]
     pub password: Option<String>,
-    /// Tylko wejście: usuń zapisane hasło.
+    /// Input only: remove the saved password.
     #[serde(default)]
     pub clear_password: bool,
-    /// Ścieżka do pliku klucza; `None` dziedziczy. Wejście i wyjście.
+    /// Path to the key file; `None` inherits. Input and output.
     #[serde(default)]
     pub ssh_key_path: Option<String>,
-    /// Typ terminala zgłaszany serwerowi SSH (TERM); `None` dziedziczy.
+    /// Terminal type reported to the SSH server (TERM); `None` inherits.
     #[serde(default)]
     pub ssh_term: Option<String>,
-    /// Starsze algorytmy SSH dla starych serwerów; `None` dziedziczy.
+    /// Legacy SSH algorithms for old servers; `None` inherits.
     #[serde(default)]
     pub ssh_legacy: Option<bool>,
-    /// Rozmiar czcionki terminala; `None` dziedziczy. u16, żeby zła liczba dała czytelny błąd.
+    /// Terminal font size; `None` inherits. u16, so that a bad number gives a readable error.
     #[serde(default, deserialize_with = "lenient_font_size")]
     pub terminal_font_size: Option<u16>,
-    /// Polecenie po zalogowaniu; `None` dziedziczy. Wejście i wyjście.
+    /// Command after login; `None` inherits. Input and output.
     #[serde(default)]
     pub ssh_login_command: Option<String>,
     /// Port konsoli CLI (SSH) hosta RDP; `None` dziedziczy.
     #[serde(default)]
     pub cli_port: Option<u16>,
-    /// Powłoka konsoli CLI hosta RDP; `None` dziedziczy.
+    /// Shell of the CLI console of an RDP host; `None` inherits.
     #[serde(default)]
     pub cli_shell: Option<CliShell>,
-    /// Tylko wyjście: klucz zapisany w pliku hostów na tym poziomie.
+    /// Output only: a key saved in the hosts file at this level.
     #[serde(default)]
     pub has_ssh_key: bool,
-    /// Tylko wyjście.
+    /// Output only.
     #[serde(default)]
     pub ssh_key_algorithm: Option<String>,
-    /// Tylko wyjście.
+    /// Output only.
     #[serde(default)]
     pub ssh_key_fingerprint: Option<String>,
-    /// Tylko wejście: niepusty = zaimportuj nowy klucz (tekst).
+    /// Input only: non-empty = import a new key (text).
     #[serde(default)]
     pub ssh_key: Option<String>,
-    /// Tylko wejście: hasło importowanego klucza (używane raz, nie zapisywane).
+    /// Input only: passphrase of the imported key (used once, not saved).
     #[serde(default)]
     pub ssh_key_passphrase: Option<String>,
-    /// Tylko wejście: usuń zapisany klucz.
+    /// Input only: remove the saved key.
     #[serde(default)]
     pub clear_ssh_key: bool,
 }
@@ -114,9 +115,9 @@ pub(crate) fn term_error() -> &'static str {
         "Typ terminala może mieć najwyżej 64 znaki: litery, cyfry oraz - _ . + (np. vt100, aixterm, xterm-256color).",
     )
 }
-/// Przyjmuje dowolną liczbę z formularza (ułamek, liczba ujemna, ponad 65535): wartość, która nie
-/// jest liczbą całkowitą z zakresu u16, zamienia na `u16::MAX`, żeby `prepare` zgłosił `font_error()`
-/// zamiast angielskiego błędu deserializacji bez wskazania pola.
+/// Accepts any number from the form (a fraction, a negative number, over 65535): a value that is
+/// not an integer in the u16 range is turned into `u16::MAX`, so that `prepare` reports
+/// `font_error()` instead of a raw deserialization error that does not name the field.
 fn lenient_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
     let v: Option<f64> = serde::Deserialize::deserialize(d)?;
     Ok(v.map(|n| {
@@ -153,11 +154,11 @@ pub(crate) fn path_error() -> &'static str {
     )
 }
 
-/// Sprawdza ścieżkę klucza: `~/` albo ścieżka bezwzględna, bez znaków sterujących. Plik hostów bywa
-/// zsynchronizowany między Linuksem a Windows, więc na każdym systemie przechodzą obie konwencje
-/// (`/home/ja/klucz`, `C:\Users\ja\klucz`, `\\serwer\udział`). Inaczej hosta ze ścieżką wpisaną na jednym
-/// systemie nie dałoby się zapisać na drugim, nawet po zmianie innego pola. Ścieżka, która na danej
-/// maszynie nie istnieje, jest przy łączeniu pomijana.
+/// Checks the key path: `~/` or an absolute path, without control characters. The hosts file is
+/// often synchronized between Linux and Windows, so both conventions pass on every system
+/// (`/home/me/key`, `C:\Users\me\key`, `\\server\share`). Otherwise a host with a path typed on one
+/// system could not be saved on the other, even after changing another field. A path that does not
+/// exist on a given machine is skipped when connecting.
 pub fn valid_key_path(p: &str) -> bool {
     if p.len() > 4096 || p.chars().any(char::is_control) {
         return false;
@@ -174,11 +175,11 @@ pub fn valid_key_path(p: &str) -> bool {
         || drive
 }
 
-/// Ścieżka sieciowa albo ścieżka urządzenia Windows: zaczyna się od dwóch separatorów
-/// (`\\serwer\udział`, `//serwer/udział`, `\\?\UNC\...`, `\\.\...`, także mieszanych), także
-/// po `~/` albo `~\`: na Windows `PathBuf::join` z taką resztą zastępuje cały katalog domowy.
-/// Na Windows samo sprawdzenie takiej ścieżki łączy się z obcym serwerem i uwierzytelnia
-/// poświadczeniami zalogowanego użytkownika (NTLM), więc ścieżki z pliku importu ich nie mogą mieć.
+/// A network path or a Windows device path: it starts with two separators (`\\server\share`,
+/// `//server/share`, `\\?\UNC\...`, `\\.\...`, also mixed ones), also after `~/` or `~\`: on
+/// Windows `PathBuf::join` with such a remainder replaces the whole home directory. On Windows
+/// merely checking such a path connects to a foreign server and authenticates with the credentials
+/// of the logged-in user (NTLM), so paths from an import file must not have them.
 pub fn is_network_path(p: &str) -> bool {
     let p = p
         .strip_prefix("~/")
@@ -221,8 +222,9 @@ impl FieldsIo {
         }
     }
 
-    /// Poza blokadą dokumentu (KDF klucza bywa wolny): sprawdza ścieżkę i importuje klucz z wejścia.
-    /// Zabiera z `self` pola `ssh_key` i `ssh_key_passphrase` (bufory w `Zeroizing`).
+    /// Outside the document lock (the key's KDF can be slow): checks the path and imports the key
+    /// from the input. Takes the `ssh_key` and `ssh_key_passphrase` fields out of `self` (buffers
+    /// in `Zeroizing`).
     pub fn prepare(&mut self) -> Result<Option<StoredKey>, String> {
         let text = self.ssh_key.take().map(Zeroizing::new);
         let pass = self.ssh_key_passphrase.take().map(Zeroizing::new);
@@ -267,8 +269,8 @@ impl FieldsIo {
             return Err(command_error().into());
         }
         self.ssh_login_command = cmd;
-        // Usunięcie zapisanego klucza wygrywa z wklejonym tekstem: nie importujemy go (błąd
-        // importu nie może blokować usuwania), a bufory znikają razem z `text` i `pass`.
+        // Removing the saved key wins over pasted text: we do not import it (an import error must
+        // not block the removal), and the buffers disappear together with `text` and `pass`.
         if self.clear_ssh_key {
             return Ok(None);
         }
@@ -301,8 +303,8 @@ impl FieldsIo {
         }
     }
 
-    /// Nakłada wejście na istniejące pola, zachowując hasło i klucz, jeśli nie zmieniono.
-    /// `imported` pochodzi z `prepare`.
+    /// Applies the input to the existing fields, keeping the password and the key if they were not
+    /// changed. `imported` comes from `prepare`.
     pub fn apply(self, existing: &Fields, imported: Option<StoredKey>) -> Fields {
         let ssh_key = if self.clear_ssh_key {
             None
@@ -396,15 +398,15 @@ pub struct DocView {
     pub hosts: Vec<HostView>,
     pub settings: Settings,
     pub trusted_count: usize,
-    /// Stan dodatkowego składnika: bez sekretu i bez kodów zapasowych.
+    /// State of the additional factor: without the secret and without the backup codes.
     pub mfa: MfaView,
 }
 
 #[derive(Debug, Serialize)]
 pub struct MfaView {
-    /// Czy otwarcie pliku wymaga kodu TOTP.
+    /// Whether opening the file requires a TOTP code.
     pub totp: bool,
-    /// Ile kodów zapasowych zostało.
+    /// How many backup codes are left.
     pub recovery_left: usize,
 }
 
@@ -434,9 +436,9 @@ pub struct HostInput {
     pub folder: Option<Id>,
     pub notes: String,
     pub fields: FieldsIo,
-    /// Nowy host jako kopia istniejącego: zapisane hasło i klucz prywatny źródła przechodzą do
-    /// kopii, chyba że formularz je zmienia albo usuwa. Interfejs nie zna ich treści, więc kopiuje
-    /// je backend. Przy edycji istniejącego hosta pole jest pomijane.
+    /// A new host as a copy of an existing one: the saved password and private key of the source go
+    /// to the copy, unless the form changes or removes them. The interface does not know their
+    /// content, so the backend copies them. When an existing host is edited the field is ignored.
     #[serde(default)]
     pub copy_from: Option<Id>,
 }
@@ -482,7 +484,8 @@ mod tests {
         assert_eq!(applied.rdp_smartcard, Some(CardRedirect::Neutral));
         let json = serde_json::to_string(&FieldsIo::view(&applied)).unwrap();
         assert!(json.contains(r#""rdp_smartcard":"neutral""#), "{json}");
-        // Frontend sprzed tej funkcji nie przysyła pola: to dziedziczenie, czyli wyłączone.
+        // A frontend from before this feature does not send the field: that is inheritance, which
+        // means disabled.
         let none: FieldsIo = serde_json::from_str("{}").unwrap();
         assert_eq!(none.apply(&applied, None).rdp_smartcard, None);
     }
@@ -495,7 +498,7 @@ mod tests {
         assert_eq!(applied.rdp_profile, Some(LinkProfile::Slow));
         let json = serde_json::to_string(&FieldsIo::view(&applied)).unwrap();
         assert!(json.contains(r#""rdp_profile":"slow""#), "{json}");
-        // Brak pola z frontendu to dziedziczenie, a w widoku `null`.
+        // A field missing from the frontend is inheritance, and `null` in the view.
         let none: FieldsIo = serde_json::from_str(r#"{"rdp_profile":null}"#).unwrap();
         assert_eq!(none.apply(&applied, None).rdp_profile, None);
         let json = serde_json::to_string(&FieldsIo::view(&Fields::default())).unwrap();
@@ -505,11 +508,11 @@ mod tests {
     #[test]
     fn view_never_contains_password() {
         let f = Fields {
-            password: Some("tajne".into()),
+            password: Some("hidden".into()),
             ..Default::default()
         };
         let json = serde_json::to_string(&FieldsIo::view(&f)).unwrap();
-        assert!(!json.contains("tajne"));
+        assert!(!json.contains("hidden"));
         assert!(json.contains("\"has_password\":true"));
     }
 
@@ -524,7 +527,7 @@ mod tests {
     #[test]
     fn ssh_key_is_imported_kept_or_cleared() {
         let old = StoredKey {
-            fingerprint: "SHA256:stary".into(),
+            fingerprint: "SHA256:old".into(),
             ..stored()
         };
         let existing = Fields {
@@ -571,7 +574,7 @@ mod tests {
             "/home/ja/.ssh/id",
             "C:\\Users\\ja\\.ssh\\id",
             "c:/Users/ja/.ssh/id",
-            "\\\\serwer\\udzial\\id",
+            "\\\\server\\share\\id",
         ] {
             assert!(valid_key_path(ok), "{ok}");
         }
@@ -583,16 +586,16 @@ mod tests {
     #[test]
     fn network_paths_are_recognised_in_every_spelling() {
         for net in [
-            "\\\\serwer\\udzial\\id",
-            "//serwer/udzial/id",
-            "\\/serwer/id",
-            "/\\serwer\\id",
-            "\\\\?\\UNC\\serwer\\id",
+            "\\\\server\\share\\id",
+            "//server/share/id",
+            "\\/server/id",
+            "/\\server\\id",
+            "\\\\?\\UNC\\server\\id",
             "\\\\.\\pipe\\x",
             "~/\\\\atakujacy.example\\k\\id",
             "~\\\\\\atakujacy.example\\k\\id",
             "~/\\\\?\\UNC\\atakujacy\\k\\id",
-            "~///serwer/id",
+            "~///server/id",
         ] {
             assert!(is_network_path(net), "{net}");
         }
@@ -642,12 +645,12 @@ mod tests {
             json.contains(r#""ssh_term":"vt100""#) && json.contains(r#""ssh_legacy":true"#),
             "{json}"
         );
-        // Puste pole i brak pola to dziedziczenie.
+        // An empty field and a missing field are inheritance.
         let mut none: FieldsIo = serde_json::from_str(r#"{"ssh_term":"  "}"#).unwrap();
         none.prepare().unwrap();
         let cleared = none.apply(&applied, None);
         assert_eq!((cleared.ssh_term, cleared.ssh_legacy), (None, None));
-        // Nazwa spoza dozwolonych znaków jest odrzucana, zanim trafi do serwera.
+        // A name outside the allowed characters is rejected before it reaches the server.
         for bad in ["vt100; rm -rf /", "x y", "ż", &"a".repeat(65)] {
             let mut io = FieldsIo {
                 ssh_term: Some(bad.into()),
@@ -746,9 +749,9 @@ mod tests {
 
     #[test]
     fn prepare_skips_import_when_clearing() {
-        // Zły tekst nie blokuje usuwania zapisanego klucza, a pola wejściowe są zabrane.
+        // Bad text does not block removing the saved key, and the input fields are taken.
         let mut io = FieldsIo {
-            ssh_key: Some("to nie jest klucz".into()),
+            ssh_key: Some("this is not a key".into()),
             ssh_key_passphrase: Some("x".into()),
             clear_ssh_key: true,
             ..Default::default()
@@ -759,7 +762,7 @@ mod tests {
 
     #[test]
     fn prepare_rejects_relative_path() {
-        for p in ["klucz", ".ssh/id", "~x/id", "/a/\u{7}b"] {
+        for p in ["key", ".ssh/id", "~x/id", "/a/\u{7}b"] {
             let mut io = FieldsIo {
                 ssh_key_path: Some(p.into()),
                 ..Default::default()
@@ -789,10 +792,9 @@ mod tests {
     fn prepare_reports_key_errors() {
         let dir = std::env::temp_dir().join(format!("mrm-dto-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (Some(plain), Some(enc)) = (
-            keygen(&dir, "plain", ""),
-            keygen(&dir, "enc", "haslo-klucza"),
-        ) else {
+        let (Some(plain), Some(enc)) =
+            (keygen(&dir, "plain", ""), keygen(&dir, "enc", "key-phrase"))
+        else {
             return;
         };
         let run = |text: &str, pass: Option<&str>| {
@@ -816,10 +818,10 @@ mod tests {
                 .unwrap_err()
                 .starts_with("KEY_BAD_PASSPHRASE:")
         );
-        assert!(run(&enc, Some("haslo-klucza")).unwrap().is_some());
+        assert!(run(&enc, Some("key-phrase")).unwrap().is_some());
         assert!(run("smieci", None).unwrap_err().starts_with("KEY_INVALID:"));
         assert!(run("   ", None).unwrap().is_none());
-        // Zły klucz niczego nie wnosi: `apply` nie jest wołane, a istniejący klucz zostaje.
+        // A bad key contributes nothing: `apply` is not called, and the existing key stays.
         let big = "a".repeat(ssh::MAX_KEY_TEXT + 1);
         assert!(run(&big, None).unwrap_err().starts_with("KEY_INVALID:"));
         std::fs::remove_dir_all(&dir).ok();
@@ -828,19 +830,22 @@ mod tests {
     #[test]
     fn fields_io_debug_hides_secrets() {
         let io = FieldsIo {
-            password: Some("tajne-haslo".into()),
-            ssh_key: Some("tajny-klucz".into()),
-            ssh_key_passphrase: Some("tajna-fraza".into()),
+            password: Some("hidden-pass".into()),
+            ssh_key: Some("hidden-key-text".into()),
+            ssh_key_passphrase: Some("hidden-phrase".into()),
             ..Default::default()
         };
         let d = format!("{io:?}");
         assert!(
-            !d.contains("tajne-haslo") && !d.contains("tajny-klucz") && !d.contains("tajna-fraza")
+            !d.contains("hidden-pass")
+                && !d.contains("hidden-key-text")
+                && !d.contains("hidden-phrase")
         );
         assert!(d.contains("***"));
     }
 
-    /// Początki tych komunikatów zna interfejs (`errorTab` w `hostTabs.ts`), w obu językach.
+    /// The interface knows the beginnings of these messages (`errorTab` in `hostTabs.ts`), in both
+    /// languages.
     #[test]
     fn field_errors_follow_the_language() {
         assert!(path_error().starts_with("The key path"));

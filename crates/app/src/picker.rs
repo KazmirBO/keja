@@ -1,10 +1,10 @@
-//! Systemowe okno wyboru pliku albo folderu dla pól ze ścieżkami (folder synchronizacji, plik
-//! klucza, katalog eksportu i pobierania).
+//! System dialog for choosing a file or folder for the path fields (sync folder, key file, export
+//! and download directory).
 //!
-//! Wtyczka `tauri-plugin-dialog` jest używana wyłącznie przez API Rusta. Jej własne komendy
-//! (`open`, `save`, `message`) nie mają uprawnień w `capabilities`, więc okno programu nie może ich
-//! wywołać; jedyną drogą jest `pick_path`, które niczego nie czyta ani nie zapisuje i zwraca tylko
-//! ścieżkę wskazaną przez użytkownika. Ścieżki nie trafiają do dziennika diagnostycznego.
+//! The `tauri-plugin-dialog` plugin is used only through the Rust API. Its own commands (`open`,
+//! `save`, `message`) have no permissions in `capabilities`, so the program window cannot call
+//! them; the only way is `pick_path`, which reads and writes nothing and returns only the path the
+//! user pointed at. Paths do not go to the diagnostic log.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use tauri_plugin_dialog::DialogExt;
 
-/// Co wskazuje użytkownik.
+/// What the user is choosing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PickKind {
@@ -21,13 +21,13 @@ pub enum PickKind {
     File,
 }
 
-/// Najdłuższy tytuł okna i najdłuższa ścieżka startowa przyjmowane z interfejsu.
+/// The longest dialog title and the longest start path accepted from the interface.
 const MAX_TITLE: usize = 120;
 const MAX_START: usize = 4096;
-/// Limit sprawdzania katalogu startowego: ścieżka z pola bywa zawieszonym udziałem sieciowym.
+/// Limit for checking the start directory: the path from the field may be a hung network share.
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Jedno okno wyboru naraz (na Linuksie okno nie jest modalne względem okna programu).
+/// One dialog at a time (on Linux the dialog is not modal to the program window).
 static OPEN: AtomicBool = AtomicBool::new(false);
 
 struct OpenGuard;
@@ -38,9 +38,10 @@ impl Drop for OpenGuard {
     }
 }
 
-/// Katalog, od którego zaczyna okno wyboru, wyliczony z tego, co stoi w polu: sam katalog albo
-/// katalog pliku. `None`, gdy pole jest puste, ścieżka jest względna (także `~/...`), zawiera znaki
-/// sterujące albo nie wskazuje istniejącego katalogu; okno zaczyna wtedy tam, gdzie chce system.
+/// The directory the dialog starts from, computed from what is in the field: the directory itself
+/// or the directory of the file. `None` when the field is empty, the path is relative (also
+/// `~/...`), contains control characters or does not point at an existing directory; the dialog
+/// then starts where the system wants.
 fn start_dir(current: &str, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let current = current.trim();
     if current.is_empty() || current.len() > MAX_START || current.chars().any(char::is_control) {
@@ -58,7 +59,7 @@ fn start_dir(current: &str, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 
-/// Tytuł okna z interfejsu: bez znaków sterujących i najwyżej `MAX_TITLE` znaków.
+/// Dialog title from the interface: without control characters and at most `MAX_TITLE` characters.
 fn clean_title(title: &str) -> String {
     title
         .chars()
@@ -67,8 +68,9 @@ fn clean_title(title: &str) -> String {
         .collect()
 }
 
-/// Otwiera systemowe okno wyboru folderu albo pliku i zwraca wskazaną ścieżkę (`None`, gdy
-/// użytkownik zamknął okno bez wyboru). `current` to bieżąca treść pola: od niej okno zaczyna.
+/// Opens the system dialog for choosing a folder or a file and returns the chosen path (`None` when
+/// the user closed the dialog without choosing). `current` is the current content of the field: the
+/// dialog starts from it.
 #[tauri::command]
 pub async fn pick_path(
     window: tauri::WebviewWindow,
@@ -95,7 +97,7 @@ pub async fn pick_path(
     .flatten();
 
     let mut dialog = window.dialog().file().set_title(clean_title(&title));
-    // Jak we własnych komendach wtyczki: okno nadrzędne tylko tam, gdzie system je obsługuje.
+    // As in the plugin's own commands: a parent window only where the system supports it.
     #[cfg(any(windows, target_os = "macos"))]
     {
         dialog = dialog.set_parent(&window);
@@ -149,26 +151,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let text = |p: &Path| p.to_string_lossy().into_owned();
-        // Istniejący katalog jest punktem startu, także ze spacjami wokół.
+        // An existing directory is the starting point, also with spaces around it.
         assert_eq!(start_dir(&text(&dir), Path::is_dir), Some(dir.clone()));
         assert_eq!(
             start_dir(&format!("  {}  ", text(&dir)), Path::is_dir),
             Some(dir.clone())
         );
-        // Plik (także jeszcze nieistniejący) daje swój katalog.
+        // A file (also one that does not exist yet) gives its directory.
         assert_eq!(
             start_dir(&text(&dir.join("hosty.mrmx")), Path::is_dir),
             Some(dir.clone())
         );
-        // Nic pewnego: okno zaczyna tam, gdzie chce system.
+        // Nothing certain: the dialog starts where the system wants.
         assert_eq!(
-            start_dir(&text(&dir.join("brak").join("plik")), Path::is_dir),
+            start_dir(&text(&dir.join("missing").join("file")), Path::is_dir),
             None
         );
         assert_eq!(start_dir("", Path::is_dir), None);
         assert_eq!(start_dir("   ", Path::is_dir), None);
         assert_eq!(start_dir("~/.ssh/id_ed25519", Path::is_dir), None);
-        assert_eq!(start_dir("wzgledna/sciezka", Path::is_dir), None);
+        assert_eq!(start_dir("relative/path", Path::is_dir), None);
         assert_eq!(
             start_dir(&format!("{}\n", text(&dir.join("a\nb"))), Path::is_dir),
             None

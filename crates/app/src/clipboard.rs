@@ -1,8 +1,9 @@
-//! Schowek systemowy dla sesji RDP: tekst, HTML, obrazy i pliki w obu kierunkach.
+//! System clipboard for RDP sessions: text, HTML, images and files in both directions.
 //!
-//! Zawartość schowka nigdy nie trafia do dziennika ani do frontendu. Zmiany lokalne wykrywamy
-//! odciskiem (tylko gdy okno sesji ma fokus), a dane ustawiane z sesji zdalnej od razu zapisujemy
-//! jako "ostatni odcisk", żeby nie odsyłać serwerowi tego, co on sam przysłał.
+//! Clipboard contents never go to the log or to the frontend. We detect local changes by a
+//! fingerprint (only when the session window has focus), and data set from the remote session is
+//! recorded as the "last fingerprint" right away, so that we do not send the server back what it
+//! sent itself.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -14,7 +15,7 @@ use std::time::Duration;
 use rdp::clipfmt::{self, Rgba};
 use rdp::{ClipKind, ToWorker};
 
-/// Limity przenoszonych danych (takie same rzędy wielkości jak w procesie RDP).
+/// Limits of the transferred data (the same orders of magnitude as in the RDP process).
 pub const TEXT_LIMIT: usize = 1024 * 1024;
 const HTML_LIMIT: usize = 4 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 32 * 1024 * 1024;
@@ -43,7 +44,7 @@ impl Snapshot {
         k
     }
 
-    /// Odcisk do wykrywania zmian (nie jest skrótem kryptograficznym).
+    /// Fingerprint for detecting changes (it is not a cryptographic hash).
     pub fn fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.text.hash(&mut h);
@@ -56,7 +57,7 @@ impl Snapshot {
         h.finish()
     }
 
-    /// Wiadomość ogłaszająca serwerowi zawartość schowka (pliki mają pierwszeństwo).
+    /// Message announcing the clipboard contents to the server (files take priority).
     pub fn announcement(&self) -> Option<ToWorker> {
         if !self.files.is_empty() {
             return Some(ToWorker::ClipAnnounceFiles {
@@ -71,7 +72,8 @@ impl Snapshot {
         (!kinds.is_empty()).then_some(ToWorker::ClipAnnounce { kinds })
     }
 
-    /// Dane w formacie żądanym przez serwer (puste, gdy brak): tekst i HTML jako UTF-8, obraz jako DIB.
+    /// Data in the format the server asked for (empty when there is none): text and HTML as UTF-8,
+    /// an image as DIB.
     pub fn data_for(&self, kind: ClipKind) -> Vec<u8> {
         match kind {
             ClipKind::Text => self.text.clone().unwrap_or_default().into_bytes(),
@@ -85,7 +87,7 @@ impl Snapshot {
     }
 }
 
-/// Co pobrać po zmianie zdalnego schowka: pliki, a w przeciwnym razie obraz, HTML albo tekst.
+/// What to fetch after the remote clipboard changes: files, and otherwise an image, HTML or text.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fetch {
     Files,
@@ -116,7 +118,7 @@ pub enum Outcome {
     Ignore,
 }
 
-/// Składa zdalny schowek z kilku pobrań (HTML wymaga jeszcze tekstu zastępczego).
+/// Assembles the remote clipboard from several fetches (HTML also needs the fallback text).
 #[derive(Default)]
 pub struct RemoteAssembler {
     remote_has_text: bool,
@@ -179,14 +181,15 @@ impl RemoteAssembler {
     }
 }
 
-// ---- dostęp do schowka systemowego (arboard) ----
+// ---- access to the system clipboard (arboard) ----
 //
-// Cały dostęp idzie przez jeden wątek, który trzyma jedną instancję `arboard::Clipboard` przez cały
-// czas działania aplikacji. Na X11 dane wstawione do schowka istnieją tylko, dopóki żyje instancja,
-// która je wstawiła (bez menedżera schowka znikały od razu), a na Windows równoległe otwieranie
-// schowka z kilku wątków daje błędy i puste odczyty.
+// All access goes through one thread, which holds a single `arboard::Clipboard` instance for the
+// whole run of the application. On X11 data put on the clipboard exists only as long as the
+// instance that put it there is alive (without a clipboard manager it disappeared right away), and
+// on Windows opening the clipboard from several threads in parallel gives errors and empty reads.
 
-/// Wynik wstawienia danych do schowka systemowego; błąd opisuje przyczynę (bez treści schowka).
+/// Result of putting data on the system clipboard; the error describes the cause (without clipboard
+/// contents).
 type SetResult = Result<(), String>;
 
 enum Req {
@@ -196,16 +199,18 @@ enum Req {
     Text(mpsc::Sender<Option<String>>),
 }
 
-/// Błąd, gdy nie udało się utworzyć dostępu do schowka systemowego.
+/// Error when access to the system clipboard could not be created.
 const NO_CLIPBOARD: &str = "no access to the system clipboard";
 
-/// Limit czasu odpowiedzi wątku schowka. Brak odpowiedzi to brak wiedzy o schowku, a nie pusty schowek.
+/// Time limit for the clipboard thread's answer. No answer means no knowledge about the clipboard,
+/// not an empty clipboard.
 const HOST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Pętla wątku obsługującego żądania. Panika w obsłudze jednego żądania (np. w bibliotece schowka
-/// na nietypowej zawartości wstawionej przez inny program) nie kończy wątku: to żądanie zostaje bez
-/// odpowiedzi, `reset` odtwarza stan, a kolejne żądania działają dalej. Bez tego jedna panika
-/// wyłączałaby schowek wszystkich sesji RDP do końca działania aplikacji.
+/// Loop of the thread serving the requests. A panic while serving one request (e.g. in the
+/// clipboard library on unusual contents put there by another program) does not end the thread:
+/// that request stays unanswered, `reset` restores the state, and further requests keep working.
+/// Without this one panic would turn off the clipboard of all RDP sessions until the application
+/// exits.
 fn serve<R, S>(
     rx: mpsc::Receiver<R>,
     mut state: S,
@@ -255,33 +260,33 @@ fn host() -> &'static Mutex<mpsc::Sender<Req>> {
     HOST.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Req>();
         std::thread::Builder::new()
-            .name("schowek".into())
-            // Po panice instancja schowka jest tworzona od nowa przy następnym żądaniu.
+            .name("clipboard".into())
+            // After a panic the clipboard instance is created anew on the next request.
             .spawn(move || serve(rx, None, handle_req, |cb| *cb = None))
             .expect("clipboard thread");
         Mutex::new(tx)
     })
 }
 
-/// Wysyła żądanie do wątku schowka. `None`, gdy wątek nie odpowiedział w czasie albo żądanie
-/// zakończyło się paniką.
+/// Sends a request to the clipboard thread. `None` when the thread did not answer in time or the
+/// request ended with a panic.
 fn ask<T>(make: impl FnOnce(mpsc::Sender<T>) -> Req) -> Option<T> {
     let (tx, rx) = mpsc::channel();
-    host().lock().expect("schowek").send(make(tx)).ok()?;
+    host().lock().expect("clipboard").send(make(tx)).ok()?;
     rx.recv_timeout(HOST_TIMEOUT).ok()
 }
 
-/// Bieżąca zawartość schowka systemowego (blokujące). `None` oznacza brak odczytu.
+/// Current contents of the system clipboard (blocking). `None` means no read.
 pub fn snapshot() -> Option<Snapshot> {
     ask(Req::Snapshot)
 }
 
-/// Najdłuższy tekst wklejany ze schowka przez interfejs.
+/// The longest text pasted from the clipboard by the interface.
 const MAX_PASTE: usize = 1024 * 1024;
 
-/// Tekst ze schowka systemowego dla wklejania prawym przyciskiem (odczyt w WebKitGTK bywa
-/// zablokowany, więc idzie przez wątek schowka). Nie zależy od przełącznika schowka RDP, a treść
-/// nie trafia do dziennika.
+/// Text from the system clipboard for pasting with the right button (reading in WebKitGTK is
+/// sometimes blocked, so it goes through the clipboard thread). It does not depend on the RDP
+/// clipboard switch, and the content does not go to the log.
 #[tauri::command]
 pub async fn read_clipboard_text() -> Result<String, String> {
     let reply = tokio::task::spawn_blocking(|| ask(Req::Text))
@@ -302,20 +307,21 @@ pub async fn read_clipboard_text() -> Result<String, String> {
     Ok(text)
 }
 
-/// Co wiadomo o ostatnio widzianej zawartości lokalnego schowka.
+/// What is known about the last seen contents of the local clipboard.
 #[derive(Default)]
 struct Seen {
-    /// Odcisk ostatnio ogłoszonej albo wstawionej ze zdalnej sesji zawartości.
+    /// Fingerprint of the contents last announced or last set from the remote session.
     fp: Option<u64>,
-    /// Po wstawieniu danych ze zdalnej sesji nie udało się odczytać schowka: następny udany odczyt
-    /// jest przyjmowany jako znany bez ogłaszania, żeby dane serwera nie wróciły do niego jako echo.
+    /// After data from the remote session was set the clipboard could not be read: the next
+    /// successful read is accepted as known without announcing, so that the server's data does not
+    /// come back to it as an echo.
     adopt_next: bool,
 }
 
 impl Seen {
-    /// Wynik odczytu schowka; zwraca migawkę, jeśli zawartość jest nowa i trzeba ją ogłosić.
-    /// Brak odczytu niczego nie zmienia: potraktowany jak pusty schowek zastąpiłby ogłoszoną
-    /// zawartość pustą, a po chwili ogłosił ją drugi raz.
+    /// Result of a clipboard read; returns a snapshot if the contents are new and have to be
+    /// announced. No read changes nothing: treated as an empty clipboard it would replace the
+    /// announced contents with empty ones, and announce them a second time a moment later.
     fn observe(&mut self, snap: Option<Snapshot>) -> Option<Snapshot> {
         let snap = snap?;
         let fp = snap.fingerprint();
@@ -328,7 +334,7 @@ impl Seen {
         Some(snap)
     }
 
-    /// Po wstawieniu danych ze zdalnej sesji; `after` to odczyt schowka po wstawieniu.
+    /// After data from the remote session was set; `after` is the clipboard read after setting.
     fn applied(&mut self, after: Option<Snapshot>) {
         match after {
             Some(snap) => {
@@ -392,55 +398,56 @@ fn write_item(c: &mut arboard::Clipboard, item: Item) -> Result<(), arboard::Err
     }
 }
 
-/// Dane ze zdalnego schowka gotowe do wstawienia do schowka lokalnego.
+/// Data from the remote clipboard ready to be put on the local clipboard.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ready {
     Item(Item),
-    /// Pliki pobrane z serwera (ścieżki w katalogu pobierania sesji).
+    /// Files downloaded from the server (paths in the session's download directory).
     Files(Vec<PathBuf>),
 }
 
-/// Co czeka na powrót fokusu.
+/// What waits for focus to return.
 enum Pending {
-    /// Zmiana zdalnego schowka, której jeszcze nie pobrano.
+    /// A change of the remote clipboard that has not been fetched yet.
     Changed(Vec<ClipKind>, bool),
-    /// Dane pobrane, gdy okno sesji nie miało już fokusu.
+    /// Data fetched when the session window no longer had focus.
     Ready(Ready),
 }
 
-/// Co zrobić po powrocie fokusu (`ClipSync::take_pending`).
+/// What to do after focus returns (`ClipSync::take_pending`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Resume {
-    /// Pobrać odłożoną zmianę zdalną.
+    /// Fetch the deferred remote change.
     Fetch(Fetch),
-    /// Wstawić gotowe dane.
+    /// Set the ready data.
     Put(Ready),
 }
 
-/// Los danych, które przyszły ze zdalnego schowka (`ClipSync::arrived`).
+/// Fate of data that arrived from the remote clipboard (`ClipSync::arrived`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Arrived {
-    /// Okno ma fokus: wstawić teraz.
+    /// The window has focus: set now.
     Apply(Ready),
-    /// Brak fokusu: dane czekają na jego powrót.
+    /// No focus: the data waits for it to return.
     Held,
-    /// Brak fokusu, a czeka już nowsza zmiana zdalna: dane przepadają.
+    /// No focus, and a newer remote change is already waiting: the data is dropped.
     Superseded,
 }
 
-/// Stan synchronizacji schowka jednej sesji.
+/// Clipboard sync state of one session.
 pub struct ClipSync {
-    /// Czy okno sesji ma fokus: tylko wtedy ogłaszamy zmiany lokalnego schowka i przyjmujemy zdalne.
+    /// Whether the session window has focus: only then do we announce local clipboard changes and
+    /// accept remote ones.
     pub watching: AtomicBool,
-    /// Ostatnio widziana zawartość schowka. Blokada obejmuje cały odczyt i zapis schowka, żeby
-    /// sprawdzanie zmian nie wpadło między wstawienie a zapis odcisku.
+    /// Last seen clipboard contents. The lock covers the whole clipboard read and write, so that a
+    /// change check does not fall between setting and recording the fingerprint.
     last: Mutex<Seen>,
-    /// Migawka z chwili ostatniego ogłoszenia: serwer dostaje dane tylko z niej, nigdy z bieżącego
-    /// schowka, więc nie odczyta niczego, co skopiowano później w innym programie.
+    /// Snapshot from the moment of the last announcement: the server gets data only from it, never
+    /// from the current clipboard, so it will not read anything copied later in another program.
     announced: Mutex<Option<Snapshot>>,
-    /// Zmiana zdalnego schowka albo gotowe dane z niej, które przyszły bez fokusu; czekają na
-    /// powrót fokusu (`take_pending`). Pod tą blokadą sprawdzamy też `watching`, żeby odłożenie nie
-    /// minęło się z powrotem fokusu.
+    /// A change of the remote clipboard, or ready data from it, that arrived without focus; they
+    /// wait for focus to return (`take_pending`). Under this lock we also check `watching`, so that
+    /// deferring does not miss the return of focus.
     pending: Mutex<Option<Pending>>,
     pub remote: Mutex<RemoteAssembler>,
     download_root: PathBuf,
@@ -460,8 +467,9 @@ impl ClipSync {
         }
     }
 
-    /// Ogłoszenie, jeśli lokalny schowek zmienił się od ostatniego (blokujące, woła się z `spawn_blocking`).
-    /// Ogłoszenie unieważnia odłożoną zmianę zdalną: wygrywa nowsza zmiana lokalna.
+    /// An announcement, if the local clipboard changed since the last one (blocking, called from
+    /// `spawn_blocking`). An announcement invalidates the deferred remote change: the newer local
+    /// change wins.
     pub fn local_announcement(&self) -> Option<ToWorker> {
         let mut last = self.last.lock().expect("clip");
         let snap = last.observe(snapshot())?;
@@ -473,13 +481,15 @@ impl ClipSync {
         msg
     }
 
-    /// Zapomina ogłoszoną migawkę (np. po wyłączeniu schowka): serwer nie dostanie już tych danych.
+    /// Forgets the announced snapshot (e.g. after the clipboard is turned off): the server will no
+    /// longer get this data.
     pub fn forget_announced(&self) {
         *self.announced.lock().expect("clip") = None;
         *self.last.lock().expect("clip") = Seen::default();
     }
 
-    /// Odpowiedź na prośbę serwera o dane: tylko ogłoszone rodzaje z ogłoszonej migawki.
+    /// Answer to the server's request for data: only the announced kinds from the announced
+    /// snapshot.
     pub fn answer(&self, kind: ClipKind) -> ToWorker {
         let data = self
             .announced
@@ -492,8 +502,8 @@ impl ClipSync {
         ToWorker::ClipData { kind, data }
     }
 
-    /// Zdalny schowek się zmienił. Z fokusem zwraca, co pobrać; bez fokusu odkłada zmianę (także
-    /// zamiast gotowych danych odłożonych wcześniej: nowsza zmiana wygrywa).
+    /// The remote clipboard changed. With focus returns what to fetch; without focus defers the
+    /// change (also in place of ready data deferred earlier: the newer change wins).
     pub fn on_remote(&self, kinds: Vec<ClipKind>, files: bool) -> Option<Fetch> {
         let mut pending = self.pending.lock().expect("clip");
         if self.watching.load(Ordering::Relaxed) {
@@ -505,10 +515,10 @@ impl ClipSync {
         }
     }
 
-    /// Po powrocie fokusu: odłożona zmiana zdalna do pobrania albo gotowe dane do wstawienia.
+    /// After focus returns: a deferred remote change to fetch or ready data to set.
     pub fn take_pending(&self) -> Option<Resume> {
         let mut pending = self.pending.lock().expect("clip");
-        // Fokus mógł zniknąć w międzyczasie: wtedy wszystko czeka dalej.
+        // Focus may have gone in the meantime: then everything keeps waiting.
         if !self.watching.load(Ordering::Relaxed) {
             return None;
         }
@@ -523,10 +533,11 @@ impl ClipSync {
         }
     }
 
-    /// Dane ze zdalnego schowka przyszły (pobrane na prośbę wysłaną z fokusem). Bez fokusu nie
-    /// trafiają do schowka lokalnego, bo podmieniłyby schowek używany w innym programie (serwer może
-    /// odpowiedzieć dowolnie później): czekają gotowe na powrót fokusu, bez ponownego pobierania.
-    /// Odłożona w międzyczasie nowsza zmiana zdalna wygrywa i wtedy te dane przepadają.
+    /// Data from the remote clipboard arrived (fetched on a request sent with focus). Without focus
+    /// it does not go to the local clipboard, because it would replace the clipboard used in
+    /// another program (the server may answer arbitrarily later): it waits ready for focus to
+    /// return, without fetching again. A newer remote change deferred in the meantime wins, and
+    /// then this data is dropped.
     pub fn arrived(&self, ready: Ready) -> Arrived {
         let mut pending = self.pending.lock().expect("clip");
         if self.watching.load(Ordering::Relaxed) {
@@ -539,7 +550,8 @@ impl ClipSync {
         Arrived::Held
     }
 
-    /// Ustawia element ze zdalnego schowka i zapamiętuje odcisk, żeby go nie odesłać (blokujące).
+    /// Sets an item from the remote clipboard and remembers the fingerprint so as not to send it
+    /// back (blocking).
     pub fn apply(&self, item: Item) -> SetResult {
         let mut last = self.last.lock().expect("clip");
         Self::finish_apply(&mut last, ask(|tx| Req::Item(item, tx)))
@@ -550,9 +562,9 @@ impl ClipSync {
         Self::finish_apply(&mut last, ask(|tx| Req::Files(paths, tx)))
     }
 
-    /// Po próbie wstawienia: odcisk tylko po sukcesie. Bez odpowiedzi wątku schowka (limit czasu)
-    /// dane mogły jeszcze trafić do schowka, więc następny odczyt jest przyjmowany bez ogłaszania,
-    /// żeby nie wróciły do serwera jako echo.
+    /// After an attempt to set: the fingerprint only after success. Without an answer from the
+    /// clipboard thread (time limit) the data may still have reached the clipboard, so the next
+    /// read is accepted without announcing, so that it does not come back to the server as an echo.
     fn finish_apply(last: &mut Seen, reply: Option<SetResult>) -> SetResult {
         match reply {
             Some(Ok(())) => {
@@ -567,12 +579,14 @@ impl ClipSync {
         }
     }
 
-    /// Nowy katalog na pobierane pliki; poprzedni z tej sesji jest usuwany, żeby nie rosły w nieskończoność.
+    /// A new directory for downloaded files; the previous one of this session is removed, so that
+    /// they do not grow without end.
     pub fn next_download_dir(&self) -> PathBuf {
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         if n > 0 {
-            // Usuwanie do 5000 plików trwa: robi to osobny wątek, żeby nie wstrzymywać pętli zdarzeń
-            // sesji (obrazu). Proces RDP przerwał już pobieranie do tego katalogu.
+            // Removing up to 5000 files takes time: a separate thread does it, so as not to hold up
+            // the session's event loop (the image). The RDP process has already stopped downloading
+            // to this directory.
             let old = self.download_root.join((n - 1).to_string());
             std::thread::spawn(move || {
                 let _ = std::fs::remove_dir_all(old);
@@ -622,20 +636,26 @@ mod tests {
             answer.recv_timeout(Duration::from_secs(5)).ok()
         };
         assert_eq!(ask(1), Some(1));
-        assert_eq!(ask(13), None, "żądanie z paniką zostaje bez odpowiedzi");
-        assert_eq!(ask(2), Some(101), "wątek żyje, a stan został odtworzony");
+        assert_eq!(ask(13), None, "a request that panics stays unanswered");
+        assert_eq!(
+            ask(2),
+            Some(101),
+            "the thread is alive and the state was restored"
+        );
         drop(tx);
         worker.join().unwrap();
     }
 
     #[test]
     fn failed_clipboard_read_is_not_an_empty_clipboard() {
-        // `Snapshot` celowo nie ma `Debug` (zawartość schowka nie trafia do logów), więc porównujemy tekst.
+        // `Snapshot` deliberately has no `Debug` (clipboard contents do not go to logs), so we
+        // compare text.
         let mut seen = Seen::default();
         let mut see = |s: Option<Snapshot>| seen.observe(s).and_then(|s| s.text);
         assert_eq!(see(Some(text("a"))).as_deref(), Some("a"));
-        assert_eq!(see(Some(text("a"))), None, "bez zmiany");
-        // Brak odczytu (limit czasu) nie zmienia stanu: ta sama zawartość nie jest ogłaszana drugi raz.
+        assert_eq!(see(Some(text("a"))), None, "no change");
+        // No read (time limit) does not change the state: the same contents are not announced a
+        // second time.
         assert_eq!(see(None), None);
         assert_eq!(see(Some(text("a"))), None);
         assert_eq!(see(Some(text("b"))).as_deref(), Some("b"));
@@ -644,10 +664,10 @@ mod tests {
     #[test]
     fn remote_item_is_not_echoed_even_when_read_back_fails() {
         let mut seen = Seen::default();
-        // Odczyt po wstawieniu się udał: ta zawartość jest znana.
+        // The read after setting succeeded: these contents are known.
         seen.applied(Some(text("ze zdalnej")));
         assert!(seen.observe(Some(text("ze zdalnej"))).is_none());
-        // Odczyt po wstawieniu się nie udał: następny udany odczyt jest przyjmowany bez ogłaszania.
+        // The read after setting failed: the next successful read is accepted without announcing.
         seen.applied(None);
         assert!(seen.observe(None).is_none());
         assert!(seen.observe(Some(text("ze zdalnej 2"))).is_none());
@@ -687,7 +707,7 @@ mod tests {
                 alt: Some("x".into())
             })
         );
-        // Po złożeniu kolejny tekst jest zwykłym tekstem.
+        // After assembling, the next text is ordinary text.
         assert_eq!(
             a.on_blob(ClipKind::Text, b"y".to_vec()),
             Outcome::Set(Item::Text("y".into()))
@@ -789,15 +809,12 @@ mod tests {
         std::fs::write(first.join("a"), b"x").unwrap();
         let second = sync.next_download_dir();
         assert_ne!(first, second);
-        // Usuwanie działa w tle; czekamy najwyżej 5 s.
+        // Removal runs in the background; we wait at most 5 s.
         let start = std::time::Instant::now();
         while first.exists() && start.elapsed() < std::time::Duration::from_secs(5) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(
-            !first.exists(),
-            "poprzedni katalog powinien zostać usunięty"
-        );
+        assert!(!first.exists(), "the previous directory should be removed");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -808,16 +825,16 @@ mod tests {
             ToWorker::ClipData { data, .. } => data,
             other => panic!("{other:?}"),
         };
-        // Nic nie ogłoszono: serwer nie dostaje niczego.
+        // Nothing was announced: the server gets nothing.
         assert!(data(sync.answer(ClipKind::Text)).is_empty());
         *sync.announced.lock().unwrap() = Some(Snapshot {
-            text: Some("ogłoszony".into()),
+            text: Some("announced".into()),
             ..Default::default()
         });
-        assert_eq!(data(sync.answer(ClipKind::Text)), "ogłoszony".as_bytes());
+        assert_eq!(data(sync.answer(ClipKind::Text)), "announced".as_bytes());
         assert!(
             data(sync.answer(ClipKind::Html)).is_empty(),
-            "rodzaj nieogłoszony"
+            "a kind not announced"
         );
         sync.forget_announced();
         assert!(data(sync.answer(ClipKind::Text)).is_empty());
@@ -827,7 +844,7 @@ mod tests {
     fn remote_change_without_focus_waits_for_focus() {
         let sync = ClipSync::new(std::env::temp_dir().join("mrm-clip-pending"));
         assert_eq!(sync.on_remote(vec![ClipKind::Text], false), None);
-        assert_eq!(sync.take_pending(), None, "bez fokusu nic nie rusza");
+        assert_eq!(sync.take_pending(), None, "without focus nothing moves");
         sync.watching.store(true, Ordering::Relaxed);
         assert_eq!(
             sync.take_pending(),
@@ -836,7 +853,7 @@ mod tests {
         assert_eq!(
             sync.take_pending(),
             None,
-            "odłożona zmiana jest pobierana raz"
+            "the deferred change is fetched once"
         );
         assert_eq!(
             sync.on_remote(vec![ClipKind::Image], false),
@@ -853,18 +870,22 @@ mod tests {
             sync.on_remote(vec![ClipKind::Text], false),
             Some(Fetch::Kind(ClipKind::Text))
         );
-        // Z fokusem dane idą do schowka od razu.
+        // With focus the data goes to the clipboard right away.
         let item = || Ready::Item(Item::Text("zdalny".into()));
         assert_eq!(sync.arrived(item()), Arrived::Apply(item()));
-        // Użytkownik przeszedł do innego programu, zanim serwer odpowiedział: dane czekają gotowe.
+        // The user moved to another program before the server answered: the data waits ready.
         sync.watching.store(false, Ordering::Relaxed);
         assert_eq!(sync.arrived(item()), Arrived::Held);
-        assert_eq!(sync.take_pending(), None, "bez fokusu dane czekają dalej");
+        assert_eq!(
+            sync.take_pending(),
+            None,
+            "without focus the data keeps waiting"
+        );
         sync.watching.store(true, Ordering::Relaxed);
         assert_eq!(sync.take_pending(), Some(Resume::Put(item())));
-        assert_eq!(sync.take_pending(), None, "wstawiane są raz");
+        assert_eq!(sync.take_pending(), None, "it is set once");
 
-        // Pliki tak samo: po powrocie fokusu wstawiane są pobrane ścieżki, bez nowego `Fetch`.
+        // Files likewise: after focus returns the downloaded paths are set, without a new `Fetch`.
         let files = || Ready::Files(vec![PathBuf::from("/tmp/clip/0/a.txt")]);
         sync.watching.store(false, Ordering::Relaxed);
         assert_eq!(sync.arrived(files()), Arrived::Held);
@@ -875,15 +896,15 @@ mod tests {
     #[test]
     fn newer_remote_change_wins_with_late_data() {
         let sync = ClipSync::new(std::env::temp_dir().join("mrm-clip-newer"));
-        // Gotowe dane czekają, a potem bez fokusu przychodzi nowsza zmiana: pobieramy nowszą.
+        // Ready data waits, and then a newer change arrives without focus: we fetch the newer one.
         assert_eq!(
-            sync.arrived(Ready::Item(Item::Text("stary".into()))),
+            sync.arrived(Ready::Item(Item::Text("old".into()))),
             Arrived::Held
         );
         assert_eq!(sync.on_remote(vec![ClipKind::Image], true), None);
-        // Spóźniona odpowiedź na starszą zmianę nie zastępuje odłożonej nowszej.
+        // A late answer to an older change does not replace the deferred newer one.
         assert_eq!(
-            sync.arrived(Ready::Item(Item::Text("spóźniony".into()))),
+            sync.arrived(Ready::Item(Item::Text("late".into()))),
             Arrived::Superseded
         );
         sync.watching.store(true, Ordering::Relaxed);
@@ -893,11 +914,12 @@ mod tests {
     #[test]
     fn failed_set_is_reported_and_does_not_record_a_fingerprint() {
         let mut last = Seen::default();
-        let err = ClipSync::finish_apply(&mut last, Some(Err("odmowa".into())));
-        assert!(err.unwrap_err().contains("odmowa"));
+        let err = ClipSync::finish_apply(&mut last, Some(Err("refused".into())));
+        assert!(err.unwrap_err().contains("refused"));
         assert_eq!(last.fp, None);
         assert!(!last.adopt_next);
-        // Brak odpowiedzi wątku: dane mogły jednak trafić do schowka, więc nie wracają jako echo.
+        // No answer from the thread: the data may have reached the clipboard after all, so it does
+        // not come back as an echo.
         assert!(ClipSync::finish_apply(&mut last, None).is_err());
         assert!(last.adopt_next);
     }
