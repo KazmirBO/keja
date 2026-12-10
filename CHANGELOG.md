@@ -2,6 +2,36 @@
 
 Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
 
+## 0.1.3 - 2026-12-10
+
+Wydanie stabilne. Zbiera zmiany z wydań wstępnych 0.1.3-rc1 do 0.1.3-rc5; ich szczegółowe opisy są niżej. Kod jest ten sam co w rc5, zmienia się tylko numer wersji. Pakiety są niepodpisane, więc Windows przy instalacji ostrzega o nieznanym wydawcy.
+
+Potwierdzone w działającym programie (zgłoszenia z 10.12.2026): połączenie RDP ze starszym serwerem Windows, czyli druga próba TLS przez Schannel i pomiar łącza po licencjonowaniu, oraz połączenie SSH ze starszym przełącznikiem. Nowe funkcje z rc3 i sesja RDP na nowszym stosie IronRDP (schowek, zmiana rozdzielczości) mają zgłoszenie ogólne, bez rozpisania na kroki. Niepotwierdzone z prawdziwym serwerem: druga próba TLS z Linuksa (OpenSSL), poprawki RDP z rc1 (licencjonowanie usług pulpitu zdalnego, długie sesje na Windows), Kerberos, karty i WebAuthn przez RDP.
+
+### Przed aktualizacją
+
+- Format pliku z hostami się nie zmienił: wersja 0.1.2 otwiera plik zapisany przez 0.1.3 i odwrotnie.
+- Pakiet deb zależy teraz także od `libssl3` (jest w Ubuntu 22.04 i w Debianie 12).
+- Budowa ze źródeł wymaga Rusta 1.94, a na Linuksie nagłówków OpenSSL (`libssl-dev`).
+
+### Zmiany względem 0.1.2
+
+- RDP, starsze serwery Windows: druga próba TLS biblioteką systemu (Schannel na Windows, OpenSSL na Linuksie), gdy serwer nie ma nowoczesnych szyfrów (rc4), oraz odpowiedź na pomiar łącza, który serwer wysyła w trakcie licencjonowania i po nim (rc1, rc5).
+- RDP: długie sesje na Windows nie urywają się już błędem "cannot decrypt peer's message" (rc1). Proces RDP działa na nowszym stosie IronRDP, a wadliwa bitmapa z serwera nie kończy sesji (rc3).
+- SSH i urządzenia sieciowe: połączenie ze starszymi przełącznikami, które przy wymianie kluczy group-exchange podają małą grupę DH, dokładniejsze komunikaty o brakujących algorytmach i o niedostępnym agencie na Windows (rc2).
+- SSH: pytania serwera przy logowaniu, np. o kod jednorazowy, także w logowaniu łańcuchowym (klucz, potem kod) (rc3).
+- Terminal: szukanie w buforze i odnośniki kopiowane przez Ctrl+klik (rc3).
+- Plik z hostami i ustawienia: przyjęcie istniejącego pliku przy pierwszym uruchomieniu, lista zaufanych kluczy hostów i certyfikatów RDP z usuwaniem, wybór ścieżek systemowym oknem, ostatnio używane hosty w szybkim łączeniu, pytanie przed blokadą pliku przy połączonych sesjach i podpowiedzi pierwszych kroków w pustym drzewie (rc3).
+- Dziennik diagnostyczny: wpisy o pytaniach o zaufanie i ich wyniku (rc2) oraz o drugiej próbie TLS (rc4).
+- Zależności: Tauri 2.13.0, russh 0.66.1, Svelte 5.60.2, Vite 8.4.1 i pozostałe paczki na najnowszych zgodnych wersjach (rc3). Usunięte porady bezpieczeństwa: RUSTSEC-2026-0649 i RUSTSEC-2026-0650 (`serde_json`, rc1), RUSTSEC-2026-0620 (`curve25519-dalek`, rc3), RUSTSEC-2026-0662 (`p521` i `ecdsa`, rc5).
+- Pakiet deb: wpis w menu ma kategorie `Network;RemoteAccess` (rc3).
+
+### Pakiety
+
+- `keja_0.1.3_x64-setup.exe` - instalator dla Windows (NSIS, 64 bity).
+- `keja_0.1.3_amd64.deb` - pakiet dla Debiana i Ubuntu (od Ubuntu 22.04 i Debiana 12).
+- `SHA256SUMS` - sumy kontrolne pakietów.
+
 ## 0.1.3-rc5 - 2026-12-10
 
 Wydanie wstępne, piąty kandydat do wersji 0.1.3: pakiety są niepodpisane. Dwie zmiany względem rc4: poprawka łączenia RDP ze starszym serwerem Windows i aktualizacja dwóch paczek kryptograficznych po poradzie bezpieczeństwa. Poprawka RDP jest sprawdzona testami jednostkowymi i czeka na próbę z prawdziwym serwerem. Druga próba TLS przez Schannel z rc4 zadziałała na prawdziwym serwerze (2026-12-10).
