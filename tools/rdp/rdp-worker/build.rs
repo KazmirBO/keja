@@ -4,7 +4,7 @@
 // process would require VCRUNTIME140.dll, which a clean Windows does not have, and every RDP
 // connection would end with a process start error. UCRT is part of Windows 10 and 11. The list of
 // libraries comes from `static_vcruntime` 3.0 (MIT OR Apache-2.0); a separate dependency is not
-// needed for a few lines. The result is checked by a step of the `wydanie` workflow.
+// needed for a few lines. The result is checked by a step of the `release` workflow.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {

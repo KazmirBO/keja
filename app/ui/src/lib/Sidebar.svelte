@@ -211,12 +211,12 @@
   }
 
   const syncLabels = (): Record<string, string> => ({
-    aktualny: t('shell.sidebar.sync_ok'), brak_pliku: t('shell.sidebar.sync_no_file'), lokalne_zmiany: t('shell.sidebar.sync_local'),
-    zdalne_zmiany: t('shell.sidebar.sync_remote'), konflikt: t('shell.sidebar.sync_conflict'),
+    in_sync: t('shell.sidebar.sync_ok'), no_file: t('shell.sidebar.sync_no_file'), local_changes: t('shell.sidebar.sync_local'),
+    remote_changes: t('shell.sidebar.sync_remote'), conflict: t('shell.sidebar.sync_conflict'),
   });
   const syncLabel = $derived(!ui.sync?.folder ? t('shell.sidebar.sync_off') : ui.sync.error ? t('shell.sidebar.sync_error') : syncLabels()[ui.sync.status ?? ''] ?? '');
   // A dot (shape, not color) means that something waits for attention.
-  const syncPending = $derived(!!ui.sync?.folder && (!!ui.sync.error || (ui.sync.status !== null && ui.sync.status !== 'aktualny')));
+  const syncPending = $derived(!!ui.sync?.folder && (!!ui.sync.error || (ui.sync.status !== null && ui.sync.status !== 'in_sync')));
 
   // Locking disconnects sessions, so the button tooltip says so when some are connected.
   const liveSessions = $derived(ui.tabs.filter((tab) => tab.live).length);
@@ -352,7 +352,7 @@
   <div class="foot">
     <button class="icon-btn" aria-label={t('shell.sidebar.settings')} title={t('shell.sidebar.settings')} onclick={onSettings}><Icon name="sliders" /></button>
     <button class="icon-btn sync" aria-label={t('shell.sidebar.sync', { state: syncLabel })} title={t('shell.sidebar.sync', { state: syncLabel })} onclick={onSync}>
-      <Icon name={ui.sync?.status === 'konflikt' ? 'alert' : 'sync'} />
+      <Icon name={ui.sync?.status === 'conflict' ? 'alert' : 'sync'} />
       {#if syncPending}<span class="dot"></span>{/if}
     </button>
     <button class="icon-btn" aria-label={lockTitle} title={lockTitle} onclick={onLock}><Icon name="lock" /></button>

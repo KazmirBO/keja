@@ -152,11 +152,15 @@ impl std::fmt::Debug for StoredKey {
 }
 
 macro_rules! fields {
-    ($($name:ident : $ty:ty),* $(,)?) => {
+    ($($(#[$attr:meta])* $name:ident : $ty:ty),* $(,)?) => {
         /// Overridable settings. `None` = inherit.
         #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
         pub struct Fields {
-            $(#[serde(default, skip_serializing_if = "Option::is_none")] pub $name: Option<$ty>,)*
+            $(
+                $(#[$attr])*
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub $name: Option<$ty>,
+            )*
         }
 
         /// Manual `Debug`: the `password` field is masked so that `{:?}` on a document, host or
@@ -231,6 +235,8 @@ fields! {
     // Legacy SSH algorithms (SHA-1 key exchange and hashes, CBC ciphers) for old servers.
     ssh_legacy: bool,
     jump_host: Id,
+    // Terminal scheme identifier (see `scheme_id`); files written by 0.1.x use the old identifiers.
+    #[serde(deserialize_with = "de_opt_scheme")]
     terminal_scheme: String,
     rdp_multimon: bool,
     rdp_kerberos: bool,
@@ -371,7 +377,7 @@ impl Tree {
         self.folders
             .iter_mut()
             .find(|f| f.id == folder)
-            .expect("sprawdzone")
+            .expect("checked")
             .parent = parent;
         Ok(())
     }
@@ -503,8 +509,9 @@ pub struct Settings {
     /// "dark", "light" or "system".
     pub theme: String,
     pub terminal_font_size: u8,
-    /// Default terminal scheme ("domyslny", "szary", "kontrast" or "kolorowy").
-    #[serde(default = "default_terminal_scheme")]
+    /// Default terminal scheme ("default", "gray", "contrast" or "color"); see `scheme_id` for
+    /// the identifiers of older files.
+    #[serde(default = "default_terminal_scheme", deserialize_with = "de_scheme")]
     pub terminal_scheme: String,
     /// Overridden shortcuts: action id -> combination, e.g. "quick_connect" -> "Ctrl+K".
     #[serde(default)]
@@ -582,7 +589,32 @@ fn default_keepalive_secs() -> u16 {
 }
 
 fn default_terminal_scheme() -> String {
-    "domyslny".into()
+    "default".into()
+}
+
+/// Current identifier of a terminal scheme. Versions up to 0.1.x stored Polish words (`domyslny`,
+/// `szary`, `kontrast`, `kolorowy`); hosts files and export files written by them are still read,
+/// and the next save writes the current identifiers. Unknown values pass through unchanged.
+pub fn scheme_id(id: &str) -> &str {
+    match id {
+        "domyslny" => "default",
+        "szary" => "gray",
+        "kontrast" => "contrast",
+        "kolorowy" => "color",
+        other => other,
+    }
+}
+
+fn de_scheme<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    Ok(scheme_id(&id).to_owned())
+}
+
+fn de_opt_scheme<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let id = Option::<String>::deserialize(d)?;
+    Ok(id.map(|id| scheme_id(&id).to_owned()))
 }
 
 impl Default for Settings {
@@ -779,20 +811,20 @@ mod tests {
     fn remove_host_clears_bastion_refs_on_folders_defaults_and_hosts() {
         let mut t = Tree::default();
         let dir = t.add_folder("Dir", None).unwrap();
-        let brama = t.add_host("brama", "b", Protocol::Ssh, None).unwrap();
+        let gateway = t.add_host("gateway", "b", Protocol::Ssh, None).unwrap();
         let other = t.add_host("other", "i", Protocol::Ssh, None).unwrap();
         let web = t.add_host("web", "w", Protocol::Ssh, Some(dir)).unwrap();
-        t.defaults.jump_host = Some(brama);
-        t.folders[0].fields.jump_host = Some(brama);
-        t.hosts[1].fields.jump_host = Some(brama);
+        t.defaults.jump_host = Some(gateway);
+        t.folders[0].fields.jump_host = Some(gateway);
+        t.hosts[1].fields.jump_host = Some(gateway);
         t.hosts[2].fields.jump_host = Some(other);
-        t.remove_host(brama).unwrap();
+        t.remove_host(gateway).unwrap();
         assert_eq!(t.defaults.jump_host, None);
         assert_eq!(t.folders[0].fields.jump_host, None);
         assert_eq!(t.host(other).unwrap().fields.jump_host, None);
         // A reference to another, existing host stays.
         assert_eq!(t.host(web).unwrap().fields.jump_host, Some(other));
-        assert_eq!(t.remove_host(brama), Err(Error::NoHost(brama)));
+        assert_eq!(t.remove_host(gateway), Err(Error::NoHost(gateway)));
     }
 
     #[test]
@@ -953,7 +985,7 @@ mod tests {
     #[test]
     fn settings_keep_scheme_and_shortcuts_and_read_old_files() {
         let mut st = Settings {
-            terminal_scheme: "szary".into(),
+            terminal_scheme: "gray".into(),
             ..Settings::default()
         };
         st.shortcuts
@@ -963,8 +995,38 @@ mod tests {
         // A file saved before the fields were added.
         let old: Settings =
             serde_json::from_str(r#"{"theme":"dark","terminal_font_size":14}"#).unwrap();
-        assert_eq!(old.terminal_scheme, "domyslny");
+        assert_eq!(old.terminal_scheme, "default");
         assert!(old.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn scheme_identifiers_of_older_files_are_read_as_current_ones() {
+        // Settings and host fields written by 0.1.x.
+        let old: Settings = serde_json::from_str(
+            r#"{"theme":"dark","terminal_font_size":14,"terminal_scheme":"kolorowy"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.terminal_scheme, "color");
+        for (stored, current) in [
+            ("domyslny", "default"),
+            ("szary", "gray"),
+            ("kontrast", "contrast"),
+            ("kolorowy", "color"),
+            ("gray", "gray"),
+            ("something-else", "something-else"),
+        ] {
+            let f: Fields =
+                serde_json::from_str(&format!(r#"{{"terminal_scheme":"{stored}"}}"#)).unwrap();
+            assert_eq!(f.terminal_scheme.as_deref(), Some(current));
+        }
+        // No value and an explicit null both mean "inherit".
+        let none: Fields = serde_json::from_str("{}").unwrap();
+        assert_eq!(none.terminal_scheme, None);
+        let null: Fields = serde_json::from_str(r#"{"terminal_scheme":null}"#).unwrap();
+        assert_eq!(null.terminal_scheme, None);
+        // What is written back uses the current identifiers.
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(saved.contains(r#""terminal_scheme":"color""#), "{saved}");
     }
 
     #[test]
@@ -1113,7 +1175,7 @@ mod tests {
 
     fn stored_key(tag: &str) -> StoredKey {
         StoredKey {
-            openssh: format!("sekret-{tag}"),
+            openssh: format!("hidden-{tag}"),
             algorithm: "ssh-ed25519".into(),
             fingerprint: format!("SHA256:{tag}"),
         }
@@ -1153,24 +1215,24 @@ mod tests {
     #[test]
     fn stored_key_debug_hides_secret() {
         let fields = Fields {
-            ssh_key: Some(stored_key("odcisk1")),
+            ssh_key: Some(stored_key("print1")),
             ..Fields::default()
         };
         let dbg = format!("{fields:?}");
-        assert!(!dbg.contains("sekret-"), "{dbg}");
-        assert!(dbg.contains("SHA256:odcisk1"), "{dbg}");
+        assert!(!dbg.contains("hidden-"), "{dbg}");
+        assert!(dbg.contains("SHA256:print1"), "{dbg}");
     }
 
     #[test]
     fn fields_debug_hides_password() {
         let fields = Fields {
             password: Some("HIDDEN-PASS".into()),
-            username: Some("jan".into()),
+            username: Some("john".into()),
             ..Fields::default()
         };
         let dbg = format!("{fields:?}");
         assert!(!dbg.contains("HIDDEN-PASS"), "{dbg}");
-        assert!(dbg.contains("***") && dbg.contains("jan"), "{dbg}");
+        assert!(dbg.contains("***") && dbg.contains("john"), "{dbg}");
         let mut t = Tree::default();
         t.add_host("h", "h", Protocol::Ssh, None).unwrap();
         t.hosts[0].fields = fields;
@@ -1206,26 +1268,26 @@ mod tests {
     #[test]
     fn bastion_in_own_folder_keeps_gateway_from_outer_folder() {
         let mut t = Tree::default();
-        let firma = t.add_folder("Firma", None).unwrap();
-        let prod = t.add_folder("Prod", Some(firma)).unwrap();
-        let brama = t.add_host("brama", "x", Protocol::Ssh, None).unwrap();
+        let company = t.add_folder("Company", None).unwrap();
+        let prod = t.add_folder("Prod", Some(company)).unwrap();
+        let gateway = t.add_host("gateway", "x", Protocol::Ssh, None).unwrap();
         let b = t
             .add_host("bastion", "b", Protocol::Ssh, Some(prod))
             .unwrap();
         let web = t.add_host("web", "w", Protocol::Ssh, Some(prod)).unwrap();
-        t.folders[0].fields.jump_host = Some(brama);
+        t.folders[0].fields.jump_host = Some(gateway);
         t.folders[1].fields.jump_host = Some(b);
         // A bastion skips only the level that points to itself and goes on through the gateway.
-        assert_eq!(t.jump_chain(b).unwrap(), vec![brama]);
+        assert_eq!(t.jump_chain(b).unwrap(), vec![gateway]);
         assert_eq!(
             t.resolve(b).unwrap().sources.jump_host,
-            Some(Source::Folder(firma))
+            Some(Source::Folder(company))
         );
-        assert_eq!(t.jump_chain(web).unwrap(), vec![brama, b]);
+        assert_eq!(t.jump_chain(web).unwrap(), vec![gateway, b]);
         // The same for a gateway from the default settings.
         t.folders[0].fields.jump_host = None;
-        t.defaults.jump_host = Some(brama);
-        assert_eq!(t.jump_chain(web).unwrap(), vec![brama, b]);
+        t.defaults.jump_host = Some(gateway);
+        assert_eq!(t.jump_chain(web).unwrap(), vec![gateway, b]);
         // Default settings that point to the host itself are skipped too.
         t.defaults.jump_host = Some(b);
         assert_eq!(t.jump_chain(b).unwrap(), Vec::<Id>::new());

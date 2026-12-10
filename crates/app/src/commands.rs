@@ -202,7 +202,7 @@ pub(crate) async fn adopt_in(state: &AppState, data: Vec<u8>) -> Result<(), Stri
 }
 
 /// Undoes `adopt_vault` when the adopted file cannot be unlocked (wrong file or unknown password):
-/// the file gets the name `<file>.odrzucony-<time>` (returned by the command) and the program goes
+/// the file gets the name `<file>.rejected-<time>` (returned by the command) and the program goes
 /// back to the first run. Works only for a file adopted in this run of the program that has not
 /// been unlocked or changed since then; it touches no other file.
 #[tauri::command]
@@ -245,7 +245,7 @@ pub(crate) async fn discard_in(state: &AppState) -> Result<String, String> {
     crate::hwkey::clear(state);
     crate::mfa::clear(state);
     drop(guard);
-    state.log("moved the adopted hosts file aside under a name ending with .odrzucony");
+    state.log("moved the adopted hosts file aside under a name ending with .rejected");
     Ok(aside.display().to_string())
 }
 
@@ -657,7 +657,7 @@ pub async fn save_folder(state: State<'_, AppState>, input: FolderInput) -> Resu
                 .folders
                 .iter_mut()
                 .find(|f| f.id == id)
-                .expect("istnieje");
+                .expect("exists");
             f.name = input.name.trim().to_owned();
             f.fields = input.fields.apply(&f.fields, imported);
             check_jumps(&before, &doc.tree)?;
@@ -739,7 +739,7 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
                 .hosts
                 .iter_mut()
                 .find(|h| h.id == id)
-                .expect("istnieje");
+                .expect("exists");
             h.name = input.name.trim().to_owned();
             h.address = input.address.trim().to_owned();
             h.protocol = input.protocol;
@@ -838,7 +838,7 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
     }
     if !matches!(
         settings.terminal_scheme.as_str(),
-        "domyslny" | "szary" | "kontrast" | "kolorowy"
+        "default" | "gray" | "contrast" | "color"
     ) {
         return Err(lang::pick(
             "Unknown terminal color scheme.",
@@ -962,7 +962,7 @@ mod tests {
             ..Settings::default()
         };
         assert!(validate_settings(&unknown_scheme).is_err());
-        assert!(with(|s| s.terminal_scheme = "kolorowy".into()).is_ok());
+        assert!(with(|s| s.terminal_scheme = "color".into()).is_ok());
     }
 
     #[tokio::test]
@@ -1004,8 +1004,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // A file from "another computer"; the password is created during the test, it is not a
         // constant in the code.
-        let source = dir.join("zrodlo.mrm");
-        let secret = format!("{}-z-innego-komputera", std::process::id());
+        let source = dir.join("source.mrm");
+        let secret = format!("{}-from-another-computer", std::process::id());
         drop(
             Vault::create(
                 &source,
@@ -1040,7 +1040,7 @@ mod tests {
         // A freshly adopted file can be set aside (wrong file or unknown password) and chosen
         // again.
         let aside = discard_in(&state).await.unwrap();
-        assert!(aside.contains(".odrzucony-"), "{aside}");
+        assert!(aside.contains(".rejected-"), "{aside}");
         assert!(!path.exists());
         assert_eq!(std::fs::read(&aside).unwrap(), data);
         assert!(
@@ -1101,7 +1101,7 @@ mod tests {
         let src = save_host_in(
             &state,
             HostInput {
-                name: "zrodlo".into(),
+                name: "source".into(),
                 address: "10.0.0.1".into(),
                 ..input(
                     None,

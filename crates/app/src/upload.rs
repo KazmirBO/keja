@@ -307,8 +307,8 @@ mod tests {
             "The server does not offer SFTP (no sftp subsystem)"
         );
         assert_eq!(
-            message(&ssh::Error::Sftp("zapis: x".into())),
-            "SFTP: zapis: x"
+            message(&ssh::Error::Sftp("write: x".into())),
+            "SFTP: write: x"
         );
     }
 }

@@ -176,7 +176,7 @@ async fn unknown_frame_kind_after_greeting_ends_the_session_with_an_error() {
 #[tokio::test]
 async fn invalid_frame_length_after_greeting_ends_the_session_with_an_error() {
     // A length of zero is invalid.
-    assert_corrupt_frame_ends_session("dlugosc0", &0u32.to_le_bytes()).await;
+    assert_corrupt_frame_ends_session("length0", &0u32.to_le_bytes()).await;
 }
 
 #[tokio::test]
@@ -192,12 +192,12 @@ async fn unknown_control_message_is_skipped_and_the_session_goes_on() {
     // does a frame that is not JSON at all. After both the session goes on and the next message
     // arrives.
     let mut bytes = hello_frame();
-    bytes.extend(raw_frame(1, br#"{"t":"wariant_z_przyszlosci","x":1}"#));
+    bytes.extend(raw_frame(1, br#"{"t":"variant_from_the_future","x":1}"#));
     bytes.extend(raw_frame(1, b"this is not json"));
     rdp_proto::write_json(
         &mut bytes,
         &FromWorker::Notice {
-            message: "dalej".into(),
+            message: "next".into(),
         },
     )
     .unwrap();
@@ -206,7 +206,7 @@ async fn unknown_control_message_is_skipped_and_the_session_goes_on() {
         let Event::Worker(FromWorker::Log { message }) = ev else {
             panic!("expected a log entry, got {ev:?}")
         };
-        assert!(!message.contains("wariant_z_przyszlosci"), "{message}");
+        assert!(!message.contains("variant_from_the_future"), "{message}");
         assert!(!message.contains("this is not json"), "{message}");
     }
     let Event::Worker(FromWorker::Notice { message }) = &got[2] else {
@@ -215,7 +215,7 @@ async fn unknown_control_message_is_skipped_and_the_session_goes_on() {
             got[2]
         )
     };
-    assert_eq!(message, "dalej");
+    assert_eq!(message, "next");
 }
 
 #[tokio::test]
@@ -225,7 +225,7 @@ async fn repeated_hello_is_skipped() {
     rdp_proto::write_json(
         &mut bytes,
         &FromWorker::Notice {
-            message: "dalej".into(),
+            message: "next".into(),
         },
     )
     .unwrap();
@@ -234,7 +234,7 @@ async fn repeated_hello_is_skipped() {
     else {
         panic!("expected a message after the repeated greeting")
     };
-    assert_eq!(message, "dalej");
+    assert_eq!(message, "next");
 }
 
 #[tokio::test]
@@ -248,7 +248,7 @@ async fn pointer_frame_arrives_as_pointer_event() {
     };
     let mut bytes = hello_frame();
     rdp_proto::write_pointer(&mut bytes, &pointer).unwrap();
-    let Event::Pointer(got) = first_event(&fake_worker_bytes("wskaznik", &bytes)).await else {
+    let Event::Pointer(got) = first_event(&fake_worker_bytes("pointer", &bytes)).await else {
         panic!("expected a pointer")
     };
     assert_eq!(got, pointer);
@@ -259,14 +259,14 @@ async fn pointer_default_and_hidden_arrive_in_order() {
     let mut bytes = hello_frame();
     rdp_proto::write_json(&mut bytes, &FromWorker::PointerHidden).unwrap();
     let Event::Worker(FromWorker::PointerHidden) =
-        first_event(&fake_worker_bytes("ukryty", &bytes)).await
+        first_event(&fake_worker_bytes("hidden", &bytes)).await
     else {
         panic!("expected a hidden pointer")
     };
     let mut bytes = hello_frame();
     rdp_proto::write_json(&mut bytes, &FromWorker::PointerDefault).unwrap();
     let Event::Worker(FromWorker::PointerDefault) =
-        first_event(&fake_worker_bytes("domyslny", &bytes)).await
+        first_event(&fake_worker_bytes("default", &bytes)).await
     else {
         panic!("expected the default pointer")
     };
@@ -286,7 +286,7 @@ fn pointer_frame_raw(w: u16, h: u16, data_len: usize) -> Vec<u8> {
 async fn pointer_frame_with_bad_dimensions_ends_the_session_with_an_error() {
     // A side of zero, a side above the limit (data matching the dimensions) and a data length that
     // does not match the dimensions.
-    assert_corrupt_frame_ends_session("wsk-zero", &pointer_frame_raw(0, 4, 0)).await;
+    assert_corrupt_frame_ends_session("ptr-zero", &pointer_frame_raw(0, 4, 0)).await;
     assert_corrupt_frame_ends_session("ptr-big", &pointer_frame_raw(385, 1, 385 * 4)).await;
-    assert_corrupt_frame_ends_session("wsk-dlugosc", &pointer_frame_raw(4, 4, 63)).await;
+    assert_corrupt_frame_ends_session("ptr-length", &pointer_frame_raw(4, 4, 63)).await;
 }

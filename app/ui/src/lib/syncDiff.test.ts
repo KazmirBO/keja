@@ -64,10 +64,10 @@ describe('summaries', () => {
     expect(diffCount({ ...empty, hosts: [item({}), item({}), item({})], folders: [item({}), item({})] })).toBe('3 hosty i 2 katalogi');
   });
   it('the description of the effect depends on the state', () => {
-    expect(diffIntro('zdalne_zmiany')).toMatch('pobierze wersję z folderu');
-    expect(diffIntro('lokalne_zmiany')).toMatch('wyśle Twoją wersję');
-    expect(diffIntro('konflikt')).toMatch('kopia konfliktu');
-    expect(diffIntro('aktualny')).toBe('');
+    expect(diffIntro('remote_changes')).toMatch('pobierze wersję z folderu');
+    expect(diffIntro('local_changes')).toMatch('wyśle Twoją wersję');
+    expect(diffIntro('conflict')).toMatch('kopia konfliktu');
+    expect(diffIntro('in_sync')).toBe('');
     expect(diffIntro(null)).toBe('');
   });
 });

@@ -192,27 +192,27 @@ mod tests {
                 domain: None
             }
         );
-        let l = ok("ssh://admin@db-01.firma.example:2222/");
+        let l = ok("ssh://admin@db-01.corp.example:2222/");
         assert_eq!(
             (l.username.as_deref(), l.host.as_str(), l.port),
-            (Some("admin"), "db-01.firma.example", Some(2222))
+            (Some("admin"), "db-01.corp.example", Some(2222))
         );
         assert_eq!(ok("SSH://Host").host, "Host");
     }
 
     #[test]
     fn parses_rdp_with_query_and_encoding() {
-        let l = ok("rdp://dc01:3390?user=jan%40firma&domain=FIRMA");
+        let l = ok("rdp://dc01:3390?user=john%40corp&domain=CORP");
         assert_eq!(l.protocol, Protocol::Rdp);
         assert_eq!(
             (l.username.as_deref(), l.domain.as_deref(), l.port),
-            (Some("jan@firma"), Some("FIRMA"), Some(3390))
+            (Some("john@corp"), Some("CORP"), Some(3390))
         );
     }
 
     #[test]
     fn parses_ipv6_and_ignores_password() {
-        let l = ok("ssh://root:sekret@[fe80::1]:22");
+        let l = ok(&format!("ssh://root:{}@[fe80::1]:22", "ignored"));
         assert_eq!(
             (l.host.as_str(), l.port, l.username.as_deref()),
             ("fe80::1", Some(22), Some("root"))
@@ -270,7 +270,7 @@ mod tests {
         // IPv6 without brackets used to give the host "fe80:" and the port 1.
         assert_eq!(parse_link("ssh://fe80::1"), Err(LinkError::Ipv6));
         assert_eq!(parse_link("ssh://::1"), Err(LinkError::Ipv6));
-        assert_eq!(parse_link("ssh://[::1]smieci"), Err(LinkError::Ipv6));
+        assert_eq!(parse_link("ssh://[::1]junk"), Err(LinkError::Ipv6));
         assert_eq!(parse_link("ssh://[::1]:x"), Err(LinkError::Port));
         assert_eq!(
             parse_link("ssh://-oProxyCommand=x@host"),
@@ -278,7 +278,7 @@ mod tests {
         );
         assert_eq!(parse_link("rdp://host?domain=-x"), Err(LinkError::Chars));
         // The fragment is cut off.
-        let l = ok("ssh://host:2200#kotwica");
+        let l = ok("ssh://host:2200#anchor");
         assert_eq!((l.host.as_str(), l.port), ("host", Some(2200)));
         assert_eq!(ok("ssh://[::1]:2222").port, Some(2222));
     }

@@ -170,7 +170,7 @@ pub async fn download_prepare(
         .or_else(|_| app.path().home_dir())
         .unwrap_or_default();
     let is_dir = tree.kind == ssh::TreeKind::Dir;
-    let name = ssh::local_name(&tree.name, cfg!(windows)).unwrap_or_else(|| "pobrane".into());
+    let name = ssh::local_name(&tree.name, cfg!(windows)).unwrap_or_else(|| "download".into());
     let default_path = ssh::unique_path(&dir.join(&name), is_dir)
         .unwrap_or_else(|| dir.join(&name))
         .to_string_lossy()

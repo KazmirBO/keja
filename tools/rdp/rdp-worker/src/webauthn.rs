@@ -157,7 +157,7 @@ mod tests {
     use super::*;
 
     fn bytes(message: &DvcMessage) -> Vec<u8> {
-        ironrdp_core::encode_vec(message.as_ref()).expect("kodowanie")
+        ironrdp_core::encode_vec(message.as_ref()).expect("encoding")
     }
 
     fn listener() -> Listener {
@@ -195,7 +195,7 @@ mod tests {
         .expect("request");
         let out = channel.process(5, &request).expect("response");
         assert_eq!(out.len(), 1);
-        let response = RdpewaResponse::decode(&bytes(&out[0])).expect("dekodowanie");
+        let response = RdpewaResponse::decode(&bytes(&out[0])).expect("decoding");
         assert_eq!(response.hresult, S_OK);
         assert_eq!(response.payload_u32().expect("version"), 7);
     }
@@ -216,7 +216,7 @@ mod tests {
             channel_id: 9,
             data: vec![1, 2, 3],
         })
-        .expect("kodowanie");
+        .expect("encoding");
         assert_eq!(messages.len(), 1);
     }
 }

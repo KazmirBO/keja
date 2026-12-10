@@ -339,7 +339,7 @@ mod tests {
                 let _ = tx.send(e);
             }),
         )
-        .expect("hak klawiatury");
+        .expect("keyboard hook");
         if !inject(0, u16::from(F13), KEYEVENTF_SCANCODE) {
             stop();
             report("hook test skipped: the system did not accept the injected key");
@@ -365,11 +365,11 @@ mod tests {
         assert_eq!(rx.recv_timeout(wait).ok(), key(true));
         assert!(inject(VK_F13, 0, KEYEVENTF_KEYUP));
         assert_eq!(rx.recv_timeout(wait).ok(), key(false));
-        let stats = stop().expect("liczniki haka");
+        let stats = stop().expect("hook counters");
         assert!(stats.calls >= 4, "{stats:?}");
         assert!(stats.swallowed >= 4, "{stats:?}");
         assert!(stats.injected >= 4, "{stats:?}");
-        report(&format!("hak sprawdzony na prawdziwym systemie: {stats:?}"));
+        report(&format!("hook checked on a real system: {stats:?}"));
 
         // Right Shift: the system marks it as an extended key, and it is to reach the session
         // without that marker. A separate installation of the hook, so that the counters concern
@@ -382,7 +382,7 @@ mod tests {
                 let _ = tx.send(e);
             }),
         )
-        .expect("hak klawiatury");
+        .expect("keyboard hook");
         let shift = |down| {
             Some(Event::Key(Key {
                 scancode: 0x36,
@@ -394,7 +394,7 @@ mod tests {
         assert_eq!(rx.recv_timeout(wait).ok(), shift(true));
         assert!(inject(0, 0x36, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP));
         assert_eq!(rx.recv_timeout(wait).ok(), shift(false));
-        let stats = stop().expect("liczniki haka");
-        report(&format!("prawy Shift na prawdziwym systemie: {stats:?}"));
+        let stats = stop().expect("hook counters");
+        report(&format!("right Shift on a real system: {stats:?}"));
     }
 }

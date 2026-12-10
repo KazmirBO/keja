@@ -194,7 +194,7 @@ impl KeySection {
         let mut slots = Vec::with_capacity(count);
         for _ in 0..count {
             let id_len = usize::from(u16::from_le_bytes(
-                take(&mut rest, 2)?.try_into().expect("2 bajty"),
+                take(&mut rest, 2)?.try_into().expect("2 bytes"),
             ));
             if id_len == 0 || id_len > MAX_CREDENTIAL {
                 return Err(Error::BadKeys);
@@ -1162,7 +1162,7 @@ fn parse_header_as(magic: &[u8; 4], data: &[u8]) -> Result<Header> {
         }
         other => return Err(Error::UnsupportedVersion(other)),
     };
-    let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().expect("4 bajty"));
+    let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().expect("4 bytes"));
     let kdf = KdfParams {
         m_cost: u32_at(5),
         t_cost: u32_at(9),
@@ -1280,7 +1280,7 @@ pub fn header_info(data: &[u8]) -> Result<HeaderInfo> {
 
 /// Sets backup number `n` as the main file `path` (when the file is missing or damaged). The backup
 /// must have the structure of a hosts file and stays in place. An existing main file is not
-/// removed: it gets the name `<file>.uszkodzony-<time>`, which the function returns. The backup
+/// removed: it gets the name `<file>.damaged-<time>`, which the function returns. The backup
 /// goes into place through a temporary file and `rename`, so an interrupted operation does not
 /// leave half a file.
 pub fn promote_backup(path: &Path, n: usize) -> Result<Option<PathBuf>> {
@@ -1288,7 +1288,7 @@ pub fn promote_backup(path: &Path, n: usize) -> Result<Option<PathBuf>> {
     validate_bytes(&data)?;
     let tmp = write_tmp(path, &data)?;
     let aside = if path.exists() {
-        let aside = aside_name(path, "uszkodzony");
+        let aside = aside_name(path, "damaged");
         if let Err(e) = fs::rename(path, &aside) {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
@@ -1325,10 +1325,10 @@ fn aside_name(path: &Path, label: &str) -> PathBuf {
     aside
 }
 
-/// Sets the file `path` aside under the name `<file>.odrzucony-<time>` and returns it. It removes
+/// Sets the file `path` aside under the name `<file>.rejected-<time>` and returns it. It removes
 /// nothing: it is for withdrawing a file accepted by `adopt_bytes` that could not be unlocked.
 pub fn set_aside(path: &Path) -> Result<PathBuf> {
-    let aside = aside_name(path, "odrzucony");
+    let aside = aside_name(path, "rejected");
     fs::rename(path, &aside)?;
     sync_dir(path);
     Ok(aside)
@@ -1433,7 +1433,7 @@ mod tests {
     /// Takes the file's directory away for a moment, so the save fails before `rename` and before
     /// the rotation.
     fn block_dir(p: &Tmp) -> PathBuf {
-        let moved = p.dir.with_extension("zabrany");
+        let moved = p.dir.with_extension("moved");
         fs::rename(&p.dir, &moved).unwrap();
         moved
     }
@@ -1482,7 +1482,7 @@ mod tests {
             let mut bad = orig.clone();
             bad[idx] ^= 1;
             fs::write(&p, &bad).unwrap();
-            assert!(Vault::open::<Doc>(&p, "x").is_err(), "bajt {idx}");
+            assert!(Vault::open::<Doc>(&p, "x").is_err(), "byte {idx}");
         }
     }
 
@@ -1598,7 +1598,7 @@ mod tests {
         assert_eq!(v.verify_file(&p).unwrap(), Verified::SameKey);
         let data = fs::read(&p).unwrap();
         // Truncated in the middle of the ciphertext.
-        let cut = p.with_extension("obciety");
+        let cut = p.with_extension("truncated");
         fs::write(&cut, &data[..HEADER_LEN + (data.len() - HEADER_LEN) / 2]).unwrap();
         assert!(matches!(v.verify_file(&cut), Err(Error::Decrypt)));
         // A changed byte of the ciphertext.
@@ -1672,11 +1672,11 @@ mod tests {
         #[cfg(unix)]
         {
             // The former fixed name of the temporary file must not redirect the save.
-            let victim = p.dir.join("ofiara.txt");
-            fs::write(&victim, b"nietkniete").unwrap();
+            let victim = p.dir.join("victim.txt");
+            fs::write(&victim, b"untouched").unwrap();
             std::os::unix::fs::symlink(&victim, p.dir.join("hosts.mrm.tmp")).unwrap();
             v.save(&doc(2)).unwrap();
-            assert_eq!(fs::read(&victim).unwrap(), b"nietkniete");
+            assert_eq!(fs::read(&victim).unwrap(), b"untouched");
             assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(2));
             fs::remove_file(p.dir.join("hosts.mrm.tmp")).unwrap();
         }
@@ -1797,7 +1797,7 @@ mod tests {
         let p = tmp("read-file");
         let v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         // Copy of the file with later content (the same key, like the file from the sync folder).
-        let other = p.dir.join("zdalny.mrm");
+        let other = p.dir.join("remote.mrm");
         v.save(&doc(3)).unwrap();
         fs::copy(&*p, &other).unwrap();
         v.save(&doc(1)).unwrap();
@@ -1805,15 +1805,15 @@ mod tests {
         // A damaged byte of the content: an error, not an empty result.
         let mut bytes = fs::read(&other).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
-        let broken = p.dir.join("uszkodzony.mrm");
+        let broken = p.dir.join("damaged.mrm");
         fs::write(&broken, &bytes).unwrap();
         assert!(matches!(v.read_file::<Doc>(&broken), Err(Error::Decrypt)));
         // A file with a different password (a different salt): cannot be read without the password.
-        let foreign = p.dir.join("obcy.mrm");
+        let foreign = p.dir.join("foreign.mrm");
         Vault::create(&foreign, "other-pass", KdfParams::FAST_FOR_TESTS, &doc(2)).unwrap();
         assert_eq!(v.read_file::<Doc>(&foreign).unwrap(), None);
         // This is not a hosts file.
-        let junk = p.dir.join("smieci.mrm");
+        let junk = p.dir.join("junk.mrm");
         fs::write(&junk, b"anything").unwrap();
         assert!(matches!(v.read_file::<Doc>(&junk), Err(Error::BadMagic)));
         assert!(matches!(
@@ -1913,7 +1913,7 @@ mod tests {
         let salt = Vault::new_key_salt().unwrap();
         v.add_key(
             &doc(2),
-            " Niebieski ",
+            " Blue ",
             b"cred-a",
             &salt,
             &device_secret(1, b"cred-a", &salt),
@@ -1924,7 +1924,7 @@ mod tests {
             v.keys(),
             vec![KeyInfo {
                 credential: b"cred-a".to_vec(),
-                name: "Niebieski".into()
+                name: "Blue".into()
             }]
         );
         // The file has version 2 with the keys flag, and neither the secret nor the data key lies
@@ -2129,7 +2129,7 @@ mod tests {
         v.save(&doc(2)).unwrap();
         // The backup from before the keys under its own name: the next saves shift the backup
         // numbers.
-        let plain_backup = p.dir.join("sprzed-kluczy.mrm");
+        let plain_backup = p.dir.join("before-keys.mrm");
         fs::copy(backup_file(&p, 1), &plain_backup).unwrap();
         let salt = Vault::new_key_salt().unwrap();
         for i in 0..MAX_KEYS as u8 {
@@ -2171,13 +2171,13 @@ mod tests {
             Err(Error::Decrypt)
         ));
         // The same file in the sync folder: the same list of keys gives a full check.
-        let remote = p.dir.join("zdalny.mrm");
+        let remote = p.dir.join("remote.mrm");
         fs::copy(&*p, &remote).unwrap();
         assert_eq!(v.verify_file(&remote).unwrap(), Verified::SameKey);
         assert_eq!(v.read_file::<Doc>(&remote).unwrap(), Some(doc(4)));
         let mut broken = fs::read(&remote).unwrap();
         *broken.last_mut().unwrap() ^= 1;
-        let bad = p.dir.join("zepsuty.mrm");
+        let bad = p.dir.join("broken.mrm");
         fs::write(&bad, &broken).unwrap();
         assert!(matches!(v.verify_file(&bad), Err(Error::Decrypt)));
         // After a key is removed the remote copy has a different list of keys: it cannot be checked
@@ -2305,7 +2305,7 @@ mod tests {
     #[test]
     fn unreadable_newest_backup_does_not_fail_save() {
         use std::os::unix::fs::PermissionsExt;
-        let p = tmp("bak-nieczytelna");
+        let p = tmp("bak-unreadable");
         let mut v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(0)).unwrap();
         v.set_backup_count(3);
         v.save(&doc(1)).unwrap();
@@ -2365,7 +2365,7 @@ mod tests {
         let mut broken = fs::read(&before).unwrap();
         let mid = broken.len() - 20;
         broken[mid] ^= 1;
-        let bad = p.dir.join("zepsuty.mrm");
+        let bad = p.dir.join("broken.mrm");
         fs::write(&bad, &broken).unwrap();
         assert!(matches!(v.verify_file(&bad), Err(Error::Decrypt)));
         assert!(matches!(v.read_file::<Doc>(&bad), Err(Error::Decrypt)));
@@ -2391,22 +2391,22 @@ mod tests {
 
     #[test]
     fn promote_backup_replaces_damaged_or_missing_file_and_keeps_it() {
-        let p = tmp("ratunek");
+        let p = tmp("rescue");
         let v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         v.save(&doc(2)).unwrap();
         drop(v);
         // The damaged main file goes away under its own name, backup number 1 takes its place.
-        fs::write(&*p, b"MRMV zepsuty").unwrap();
+        fs::write(&*p, b"MRMV broken").unwrap();
         let aside = promote_backup(&p, 1)
             .unwrap()
             .expect("the damaged file is kept");
-        assert_eq!(fs::read(&aside).unwrap(), b"MRMV zepsuty");
+        assert_eq!(fs::read(&aside).unwrap(), b"MRMV broken");
         assert!(
             aside
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("hosts.mrm.uszkodzony-")
+                .starts_with("hosts.mrm.damaged-")
         );
         assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(1));
         assert!(backup_file(&p, 1).exists(), "the backup stays in place");
@@ -2426,10 +2426,10 @@ mod tests {
     #[test]
     fn adopt_bytes_places_a_valid_file_only_where_none_exists() {
         // A file from another computer: the same bytes, the same password.
-        let src = tmp("przyjecie-zrodlo");
+        let src = tmp("adopt-source");
         drop(Vault::create(&src, "x", KdfParams::FAST_FOR_TESTS, &doc(3)).unwrap());
         let data = fs::read(&*src).unwrap();
-        let p = tmp("przyjecie");
+        let p = tmp("adopt");
         adopt_bytes(&p, &data).unwrap();
         assert_eq!(fs::read(&*p).unwrap(), data);
         assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(3));
@@ -2468,7 +2468,7 @@ mod tests {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("hosts.mrm.odrzucony-")
+                .starts_with("hosts.mrm.rejected-")
         );
         adopt_bytes(&p, &data).unwrap();
         let second = set_aside(&p).unwrap();

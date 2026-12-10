@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Uprawnienia głównego okna",
+  "description": "Permissions of the main window",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",

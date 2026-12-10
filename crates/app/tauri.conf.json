@@ -42,7 +42,7 @@
     "externalBin": [
       "binaries/keja-rdp-worker"
     ],
-    "shortDescription": "Klient SSH i RDP z drzewem hostów",
+    "shortDescription": "SSH and RDP client with a host tree",
     "category": "Utility",
     "linux": {
       "deb": {

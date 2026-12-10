@@ -272,7 +272,7 @@ mod tests {
 
     struct Sample {
         doc: Document,
-        firma: Id,
+        company: Id,
         prod: Id,
         db: Id,
         web: Id,
@@ -281,8 +281,8 @@ mod tests {
     fn sample() -> Sample {
         let mut doc = Document::default();
         let t = &mut doc.tree;
-        let firma = t.add_folder("Firma", None).unwrap();
-        let prod = t.add_folder("Produkcja", Some(firma)).unwrap();
+        let company = t.add_folder("Company", None).unwrap();
+        let prod = t.add_folder("Production", Some(company)).unwrap();
         let db = t
             .add_host("db", "10.0.0.5", Protocol::Ssh, Some(prod))
             .unwrap();
@@ -301,7 +301,7 @@ mod tests {
         });
         Sample {
             doc,
-            firma,
+            company,
             prod,
             db,
             web,
@@ -325,7 +325,7 @@ mod tests {
         let s = sample();
         let mut remote = s.doc.clone();
         // In the folder: a new folder with a host, and the host web removed.
-        let test = remote.tree.add_folder("Test", Some(s.firma)).unwrap();
+        let test = remote.tree.add_folder("Test", Some(s.company)).unwrap();
         let new = remote
             .tree
             .add_host("new", "10.0.1.1", Protocol::Rdp, Some(test))
@@ -336,18 +336,18 @@ mod tests {
         assert_eq!(d.folders[0].side, Side::RemoteOnly);
         assert_eq!(
             (d.folders[0].name.as_str(), d.folders[0].path.as_str()),
-            ("Test", "Firma")
+            ("Test", "Company")
         );
         assert_eq!(d.hosts.len(), 2);
         let only_remote = d.hosts.iter().find(|h| h.id == new).unwrap();
         assert_eq!(only_remote.side, Side::RemoteOnly);
-        assert_eq!(only_remote.path, "Firma / Test");
+        assert_eq!(only_remote.path, "Company / Test");
         assert_eq!(only_remote.address.as_deref(), Some("10.0.1.1"));
         assert_eq!(only_remote.protocol, Some(Protocol::Rdp));
         assert!(only_remote.changes.is_empty());
         let only_local = d.hosts.iter().find(|h| h.id == s.web).unwrap();
         assert_eq!(only_local.side, Side::LocalOnly);
-        assert_eq!(only_local.path, "Firma / Produkcja");
+        assert_eq!(only_local.path, "Company / Production");
         // Swapping the sides only swaps the sides.
         let back = diff(&remote, &s.doc);
         assert_eq!(
@@ -366,7 +366,7 @@ mod tests {
         let mut remote = s.doc.clone();
         {
             let h = host_mut(&mut remote, s.db);
-            h.name = "baza".into();
+            h.name = "database".into();
             h.address = "10.0.0.50".into();
             h.protocol = Protocol::Rdp;
             h.folder = None;
@@ -389,14 +389,14 @@ mod tests {
         // The name, address and position of an entry are local.
         assert_eq!(
             (item.name.as_str(), item.path.as_str()),
-            ("db", "Firma / Produkcja")
+            ("db", "Company / Production")
         );
         assert_eq!(
             item.changes,
             vec![
                 Change::Name {
                     local: "db".into(),
-                    remote: "baza".into()
+                    remote: "database".into()
                 },
                 Change::Address {
                     local: "10.0.0.5".into(),
@@ -407,7 +407,7 @@ mod tests {
                     remote: Protocol::Rdp
                 },
                 Change::Location {
-                    local: "Firma / Produkcja".into(),
+                    local: "Company / Production".into(),
                     remote: String::new()
                 },
                 Change::Favorite,
@@ -436,7 +436,7 @@ mod tests {
             "hidden note",
             "postgres",
         ] {
-            assert!(!json.contains(secret), "{secret} w wyniku: {json}");
+            assert!(!json.contains(secret), "{secret} in the result: {json}");
         }
         assert!(
             json.contains(r#"{"kind":"part","part":"passwords"}"#),
@@ -479,11 +479,11 @@ mod tests {
             d.folders[0].changes,
             vec![
                 Change::Name {
-                    local: "Produkcja".into(),
+                    local: "Production".into(),
                     remote: "Prod".into()
                 },
                 Change::Location {
-                    local: "Firma".into(),
+                    local: "Company".into(),
                     remote: String::new()
                 },
                 Change::Part {
@@ -501,19 +501,22 @@ mod tests {
         // The requirement of an additional factor alone is a difference too, and its secret does
         // not reach the result.
         let mut with_totp = s.doc.clone();
-        with_totp.mfa.totp = Some(crate::mfa::Totp::new(b"sekret-totp-12345678".to_vec(), &[]));
+        with_totp.mfa.totp = Some(crate::mfa::Totp::new(b"seed-value-12345678".to_vec(), &[]));
         let d = diff(&s.doc, &with_totp);
         assert!(d.mfa_differ && !d.is_empty());
         assert!(d.hosts.is_empty() && d.folders.is_empty());
         let json = serde_json::to_string(&d).unwrap();
-        assert!(!json.contains("sekret") && !json.contains("115"), "{json}");
+        assert!(
+            !json.contains("seed-value") && !json.contains("115"),
+            "{json}"
+        );
     }
 
     #[test]
     fn output_is_sorted_and_survives_folder_cycle() {
         let s = sample();
         let mut remote = s.doc.clone();
-        for name in ["zebra", "Alfa", "beta"] {
+        for name in ["zebra", "Alpha", "beta"] {
             remote
                 .tree
                 .add_host(name, "x", Protocol::Ssh, None)
@@ -521,13 +524,13 @@ mod tests {
         }
         let d = diff(&s.doc, &remote);
         let names: Vec<&str> = d.hosts.iter().map(|h| h.name.as_str()).collect();
-        assert_eq!(names, ["Alfa", "beta", "zebra"]);
+        assert_eq!(names, ["Alpha", "beta", "zebra"]);
         // A cycle of folders in the data from the folder does not make the comparison loop.
         let mut cyc = s.doc.clone();
         cyc.tree
             .folders
             .iter_mut()
-            .find(|f| f.id == s.firma)
+            .find(|f| f.id == s.company)
             .unwrap()
             .parent = Some(s.prod);
         let d = diff(&s.doc, &cyc);

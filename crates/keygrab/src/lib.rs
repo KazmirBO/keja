@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn error_messages_are_polish() {
+    fn error_messages_name_the_cause() {
         assert!(Error::Unsupported.to_string().contains("Windows"));
         assert!(Error::HookFailed(5).to_string().contains('5'));
     }

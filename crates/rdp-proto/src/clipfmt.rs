@@ -376,8 +376,8 @@ mod tests {
         bad.push(0);
         assert_eq!(cf_html_to_html(&bad).as_deref(), Some("<i>x</i>"));
         assert_eq!(
-            cf_html_to_html(b"<p>goly</p>").as_deref(),
-            Some("<p>goly</p>")
+            cf_html_to_html(b"<p>bare</p>").as_deref(),
+            Some("<p>bare</p>")
         );
         assert_eq!(cf_html_to_html(b"no markers"), None);
     }
@@ -415,7 +415,7 @@ mod tests {
             (None, "COM\u{b9}"),
             (None, "LPT\u{b3}.txt"),
             (None, "CON .txt"),
-            (None, "zly\u{0}znak"),
+            (None, "bad\u{0}char"),
             (None, ""),
             (None, "a/b"),
         ] {
@@ -423,8 +423,8 @@ mod tests {
         }
         // Trailing dots and spaces are trimmed (as in Windows), not let through.
         assert_eq!(
-            safe_relative_path(None, "kropki..."),
-            Some(Path::new("kropki").into())
+            safe_relative_path(None, "dots..."),
+            Some(Path::new("dots").into())
         );
         let deep = "d\\".repeat(40);
         assert_eq!(safe_relative_path(Some(&deep), "a"), None);
