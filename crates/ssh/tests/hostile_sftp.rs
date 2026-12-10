@@ -290,7 +290,7 @@ async fn endless_directory_is_read_with_a_limit() {
         .await
         .expect("przegląd katalogu bez końca musi się zakończyć")
         .unwrap_err();
-    assert!(err.to_string().contains("więcej niż"), "{err}");
+    assert!(err.to_string().contains("more than"), "{err}");
     session.disconnect().await;
 }
 
@@ -325,7 +325,7 @@ async fn file_larger_than_announced_does_not_fill_the_disk() {
     let err = ssh::fetch_to(&sftp, &tree, &target, &never, &|_, _| {}, false)
         .await
         .unwrap_err();
-    assert!(err.message.contains("większy"), "{}", err.message);
+    assert!(err.message.contains("much larger"), "{}", err.message);
     // Do dziennika trafia sam etap, bez ścieżki.
     assert!(!err.log.contains(&*dir.0.to_string_lossy()), "{}", err.log);
     assert!(!target.exists());

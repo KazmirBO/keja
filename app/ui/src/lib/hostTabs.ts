@@ -19,11 +19,12 @@ export function visibleTabs(protocol: Protocol | null): HostTab[] {
   return ['general', 'login', 'connection', 'terminal', 'redirects'];
 }
 
-// Komunikaty backendu zawierają nazwy hosta albo bastionu, więc dopasowanie idzie po początku tekstu
+// Komunikaty backendu przychodzą w języku interfejsu (biblioteki) albo jeszcze po polsku (aplikacja),
+// więc reguły mają oba warianty. Zawierają nazwy hosta albo bastionu, więc dopasowanie idzie po początku tekstu
 // (reguły `exact`), a podciąg wolno sprawdzać tylko w stałych fragmentach bez danych użytkownika.
 const RULES: [HostTab, string[]][] = [
-  ['connection', ['Zmiana psuje łańcuch bastionów', 'cykl w łańcuchu bastionów', 'bastion musi być']],
-  ['general', ['Nazwa i adres hosta', 'Nazwa katalogu', 'przeniesienie utworzyłoby cykl katalogów']],
+  ['connection', ['Zmiana psuje łańcuch bastionów', 'cykl w łańcuchu bastionów', 'cycle in the bastion chain', 'bastion musi być', 'a bastion must be']],
+  ['general', ['Nazwa i adres hosta', 'Nazwa katalogu', 'przeniesienie utworzyłoby cykl katalogów', 'the move would create a folder cycle']],
   ['login', ['KEY_', 'Ścieżka klucza']],
   ['terminal', ['Typ terminala', 'Rozmiar czcionki terminala', 'Polecenie po zalogowaniu']],
 ];

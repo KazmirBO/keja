@@ -152,7 +152,7 @@ async fn modern_mode_points_at_legacy_algorithms() {
         "{err:?}"
     );
     let text = err.to_string();
-    assert!(text.contains("Starsze algorytmy SSH"), "{text}");
+    assert!(text.contains("Legacy SSH algorithms"), "{text}");
     assert!(
         text.contains("diffie-hellman-group-exchange-sha1, diffie-hellman-group1-sha1"),
         "{text}"
@@ -174,7 +174,7 @@ async fn legacy_mode_falls_back_from_group_exchange() {
         .unwrap();
     assert!(matches!(session.auth_used(), [AuthUsed::Password]));
     assert!(
-        matches!(session.notes(), [note] if note.contains("group-exchange nie powiodła się")),
+        matches!(session.notes(), [note] if note.contains("group-exchange key exchange failed")),
         "{:?}",
         session.notes()
     );
@@ -184,7 +184,7 @@ async fn legacy_mode_falls_back_from_group_exchange() {
         .await
         .unwrap();
     assert!(
-        matches!(session.notes(), [note] if note.contains("pominięto wymianę kluczy group-exchange")),
+        matches!(session.notes(), [note] if note.contains("skipped group-exchange key exchange")),
         "{:?}",
         session.notes()
     );

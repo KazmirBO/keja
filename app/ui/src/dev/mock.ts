@@ -684,6 +684,9 @@ const handlers: Record<string, Handler> = {
     if (language !== 'pl' && language !== 'en') throw 'Nieznany język interfejsu.';
     uiLanguage = language;
   },
+  ui_language: ({ language }) => {
+    if (language !== 'pl' && language !== 'en') throw 'Nieznany język interfejsu.';
+  },
   open_releases_page: () => {
     if (params.get('update') === 'nobrowser') throw 'Nie udało się otworzyć przeglądarki. Adres strony wydań: https://github.com/KazmirBO/keja/releases';
     diag.push(`${Math.floor(Date.now() / 1000)} otwarto stronę wydań (atrapa)`);

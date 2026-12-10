@@ -305,7 +305,7 @@ async fn without_a_password_every_question_goes_to_the_user() {
     assert!(matches!(err, Error::AuthFailed { .. }), "{err:?}");
     assert!(!err.password_may_help());
     let text = err.to_string();
-    assert!(text.contains("pytania serwera"), "{text}");
+    assert!(text.contains("server questions"), "{text}");
     assert!(
         !text.contains(test_password()) && !text.contains("000 000"),
         "{text}"

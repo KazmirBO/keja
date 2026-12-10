@@ -21,19 +21,19 @@ pub const MAX_CSV: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
-    #[error("plik jest za duży")]
+    #[error("{}", lang::tr!("the file is too large", "plik jest za duży"))]
     TooLarge,
-    #[error("plik nie jest tekstem w kodowaniu UTF-8 (zapisz go jako UTF-8)")]
+    #[error("{}", lang::tr!("the file is not UTF-8 text (save it as UTF-8)", "plik nie jest tekstem w kodowaniu UTF-8 (zapisz go jako UTF-8)"))]
     NotText,
-    #[error("plik jest pusty albo nie ma wiersza nagłówka")]
+    #[error("{}", lang::tr!("the file is empty or has no header row", "plik jest pusty albo nie ma wiersza nagłówka"))]
     Empty,
-    #[error("brak kolumny {0} w nagłówku (wymagane: nazwa, adres, protokol; opcjonalnie: katalog)")]
+    #[error("{}", lang::tr!("column {0} is missing in the header (required: nazwa, adres, protokol; optional: katalog)", "brak kolumny {0} w nagłówku (wymagane: nazwa, adres, protokol; opcjonalnie: katalog)", .0))]
     MissingColumn(&'static str),
-    #[error("wiersz {row}: {reason}")]
+    #[error("{}", lang::tr!("row {row}: {reason}", "wiersz {row}: {reason}"))]
     Row { row: usize, reason: &'static str },
-    #[error("plik nie zawiera żadnego hosta")]
+    #[error("{}", lang::tr!("the file contains no hosts", "plik nie zawiera żadnego hosta"))]
     NoHosts,
-    #[error("plik zawiera za dużo hostów i katalogów")]
+    #[error("{}", lang::tr!("the file contains too many hosts and folders", "plik zawiera za dużo hostów i katalogów"))]
     TooMany,
 }
 
@@ -127,7 +127,7 @@ fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> 
     if quoted {
         return Err(Error::Row {
             row: start,
-            reason: "niezamknięty cudzysłów",
+            reason: lang::pick("unclosed quotation mark", "niezamknięty cudzysłów"),
         });
     }
     if !field.is_empty() || !fields.is_empty() {
@@ -212,18 +212,26 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         let name = get(name_col);
         let address = get(addr_col);
         if name.is_empty() {
-            return Err(fail("brak nazwy"));
+            return Err(fail(lang::pick("the name is missing", "brak nazwy")));
         }
         if address.is_empty() {
-            return Err(fail("brak adresu"));
+            return Err(fail(lang::pick("the address is missing", "brak adresu")));
         }
         let protocol = match get(proto_col).to_lowercase().as_str() {
             "ssh" => Protocol::Ssh,
             "rdp" => Protocol::Rdp,
-            _ => return Err(fail("protokół musi być ssh albo rdp")),
+            _ => {
+                return Err(fail(lang::pick(
+                    "the protocol must be ssh or rdp",
+                    "protokół musi być ssh albo rdp",
+                )));
+            }
         };
         if !seen.insert(address.to_lowercase()) {
-            return Err(fail("adres powtarza się we wcześniejszym wierszu"));
+            return Err(fail(lang::pick(
+                "the address repeats an earlier row",
+                "adres powtarza się we wcześniejszym wierszu",
+            )));
         }
         let path: Vec<String> = folder_col
             .map(get)
@@ -236,7 +244,10 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         // Limity sprawdzane przy wierszu, zanim powstaną katalogi: głęboka ścieżka albo ogromna
         // lista nie może zająć pamięci, zanim `transfer::check` odrzuci pakiet.
         if path.len() > transfer::MAX_DEPTH {
-            return Err(fail("ścieżka katalogu ma za dużo poziomów (najwyżej 32)"));
+            return Err(fail(lang::pick(
+                "the folder path has too many levels (32 at most)",
+                "ścieżka katalogu ma za dużo poziomów (najwyżej 32)",
+            )));
         }
         add_folders(&mut folders, &path);
         if folders.len() + hosts.len() >= transfer::MAX_ITEMS {
@@ -446,35 +457,35 @@ mod tests {
             err("nazwa,adres,protokol\na,a.example,ssh\n,b.example,ssh\n"),
             Error::Row {
                 row: 3,
-                reason: "brak nazwy"
+                reason: "the name is missing"
             }
         );
         assert_eq!(
             err("nazwa,adres,protokol\na,,ssh\n"),
             Error::Row {
                 row: 2,
-                reason: "brak adresu"
+                reason: "the address is missing"
             }
         );
         assert_eq!(
             err("nazwa,adres,protokol\na,a.example,telnet\n"),
             Error::Row {
                 row: 2,
-                reason: "protokół musi być ssh albo rdp"
+                reason: "the protocol must be ssh or rdp"
             }
         );
         assert_eq!(
             err("nazwa,adres,protokol\na,a.example,ssh\n\nb,A.EXAMPLE,rdp\n"),
             Error::Row {
                 row: 4,
-                reason: "adres powtarza się we wcześniejszym wierszu"
+                reason: "the address repeats an earlier row"
             }
         );
         assert_eq!(
             err("nazwa,adres,protokol\n\"a,a.example,ssh\n"),
             Error::Row {
                 row: 2,
-                reason: "niezamknięty cudzysłów"
+                reason: "unclosed quotation mark"
             }
         );
         assert_eq!(err("n\0a\0z\0w\0a\0"), Error::NotText);
@@ -484,7 +495,7 @@ mod tests {
             err("nazwa,adres,protokol\n\"a\nb\",a.example,ssh\nc,,ssh\n"),
             Error::Row {
                 row: 4,
-                reason: "brak adresu"
+                reason: "the address is missing"
             }
         );
     }
@@ -519,7 +530,7 @@ mod tests {
             err,
             Some(Error::Row {
                 row: 3,
-                reason: "brak adresu"
+                reason: "the address is missing"
             })
         );
     }
@@ -544,7 +555,7 @@ mod tests {
             err,
             Some(Error::Row {
                 row: 2,
-                reason: "ścieżka katalogu ma za dużo poziomów (najwyżej 32)"
+                reason: "the folder path has too many levels (32 at most)"
             })
         );
     }

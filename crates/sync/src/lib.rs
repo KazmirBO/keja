@@ -15,21 +15,21 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("błąd wejścia/wyjścia: {0}")]
+    #[error("{}", lang::tr!("I/O error: {}", "błąd wejścia/wyjścia: {}", .0))]
     Io(#[from] io::Error),
-    #[error("brak lokalnego pliku z hostami")]
+    #[error("{}", lang::tr!("the local hosts file is missing", "brak lokalnego pliku z hostami"))]
     LocalMissing,
-    #[error("brak zdalnego pliku do pobrania")]
+    #[error("{}", lang::tr!("there is no remote file to download", "brak zdalnego pliku do pobrania"))]
     RemoteMissing,
-    #[error("folder synchronizacji nie istnieje: {0}")]
+    #[error("{}", lang::tr!("the sync folder does not exist: {}", "folder synchronizacji nie istnieje: {}", .0.display()))]
     NoFolder(PathBuf),
-    #[error("operacja wymaga rozstrzygnięcia konfliktu")]
+    #[error("{}", lang::tr!("the operation requires resolving the conflict first", "operacja wymaga rozstrzygnięcia konfliktu"))]
     Conflict,
-    #[error("plik w folderze synchronizacji nie jest zwykłym plikiem: {0}")]
+    #[error("{}", lang::tr!("the file in the sync folder is not a regular file: {}", "plik w folderze synchronizacji nie jest zwykłym plikiem: {}", .0.display()))]
     NotRegular(PathBuf),
-    #[error("plik jest za duży na plik z hostami (ponad 64 MiB): {0}")]
+    #[error("{}", lang::tr!("the file is too large for a hosts file (over 64 MiB): {}", "plik jest za duży na plik z hostami (ponad 64 MiB): {}", .0.display()))]
     TooLarge(PathBuf),
-    #[error("plik w folderze synchronizacji zmienił się w trakcie, spróbuj ponownie")]
+    #[error("{}", lang::tr!("the file in the sync folder changed in the meantime, try again", "plik w folderze synchronizacji zmienił się w trakcie, spróbuj ponownie"))]
     Changed,
 }
 

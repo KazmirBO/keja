@@ -87,8 +87,18 @@ fn map_hr(hr: HRESULT) -> Error {
         NTE_NOT_FOUND => Error::NotRegistered,
         NTE_EXISTS => Error::AlreadyRegistered,
         NTE_DEVICE_NOT_FOUND => Error::NoDevice,
-        NTE_NOT_SUPPORTED => Error::Unsupported("system albo klucz odrzucił operację".into()),
-        other => Error::Other(format!("WebAuthn zwrócił kod 0x{:08X}", other as u32)),
+        NTE_NOT_SUPPORTED => Error::Unsupported(
+            lang::pick(
+                "the system or the key rejected the operation",
+                "system albo klucz odrzucił operację",
+            )
+            .into(),
+        ),
+        other => Error::Other(lang::tr!(
+            "WebAuthn returned code 0x{:08X}",
+            "WebAuthn zwrócił kod 0x{:08X}",
+            other as u32
+        )),
     }
 }
 
@@ -235,7 +245,13 @@ impl Authenticator for WinKey {
             return Err(map_hr(hr));
         }
         if out.is_null() {
-            return Err(Error::Other("system nie zwrócił poświadczenia".into()));
+            return Err(Error::Other(
+                lang::pick(
+                    "the system did not return a credential",
+                    "system nie zwrócił poświadczenia",
+                )
+                .into(),
+            ));
         }
         // SAFETY: po sukcesie `out` wskazuje na strukturę przydzieloną przez API; czytamy
         // tylko pola obecne w jej wersji i zwalniamy ją dokładnie raz.
@@ -248,10 +264,22 @@ impl Authenticator for WinKey {
             (id, enabled)
         };
         if !enabled {
-            return Err(Error::Unsupported("klucz nie obsługuje hmac-secret".into()));
+            return Err(Error::Unsupported(
+                lang::pick(
+                    "the key does not support hmac-secret",
+                    "klucz nie obsługuje hmac-secret",
+                )
+                .into(),
+            ));
         }
         if id.is_empty() {
-            return Err(Error::Other("system nie zwrócił poświadczenia".into()));
+            return Err(Error::Other(
+                lang::pick(
+                    "the system did not return a credential",
+                    "system nie zwrócił poświadczenia",
+                )
+                .into(),
+            ));
         }
         Ok(id)
     }
@@ -313,7 +341,13 @@ impl Authenticator for WinKey {
             return Err(map_hr(hr));
         }
         if out.is_null() {
-            return Err(Error::Other("system nie zwrócił odpowiedzi klucza".into()));
+            return Err(Error::Other(
+                lang::pick(
+                    "the system did not return the key response",
+                    "system nie zwrócił odpowiedzi klucza",
+                )
+                .into(),
+            ));
         }
         // SAFETY: po sukcesie `out` wskazuje na strukturę przydzieloną przez API; czytamy
         // tylko pola obecne w jej wersji, kopiujemy dane i zwalniamy ją dokładnie raz.
@@ -333,15 +367,32 @@ impl Authenticator for WinKey {
             WebAuthNFreeAssertion(out);
             (credential, auth_data, secret)
         };
-        let secret = secret
-            .ok_or_else(|| Error::Unsupported("klucz nie zwrócił sekretu hmac-secret".into()))?;
+        let secret = secret.ok_or_else(|| {
+            Error::Unsupported(
+                lang::pick(
+                    "the key did not return the hmac-secret secret",
+                    "klucz nie zwrócił sekretu hmac-secret",
+                )
+                .into(),
+            )
+        })?;
         // Sekret z operacji bez sprawdzenia użytkownika jest inny niż z PIN-em.
         if auth_data.get(32).is_none_or(|flags| flags & FLAG_UV == 0) {
-            return Err(Error::Other("klucz nie potwierdził PIN-u".into()));
+            return Err(Error::Other(
+                lang::pick(
+                    "the key did not confirm the PIN",
+                    "klucz nie potwierdził PIN-u",
+                )
+                .into(),
+            ));
         }
         if !credentials.contains(&credential) {
             return Err(Error::Other(
-                "klucz odpowiedział nieznanym poświadczeniem".into(),
+                lang::pick(
+                    "the key answered with an unknown credential",
+                    "klucz odpowiedział nieznanym poświadczeniem",
+                )
+                .into(),
             ));
         }
         Ok(Secret { credential, secret })

@@ -20,8 +20,15 @@ pub struct HidKey;
 /// Biblioteka zgłasza błędy tekstem i w kilku miejscach panikuje (brak dostępu do udev,
 /// nietypowa odpowiedź urządzenia), więc każde wywołanie idzie przez tę osłonę.
 fn guarded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    catch_unwind(AssertUnwindSafe(f))
-        .unwrap_or_else(|_| Err(Error::Other("biblioteka klucza przerwała działanie".into())))
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(Error::Other(
+            lang::pick(
+                "the key library stopped working",
+                "biblioteka klucza przerwała działanie",
+            )
+            .into(),
+        ))
+    })
 }
 
 /// Otwiera jedyny podłączony klucz FIDO.
@@ -36,7 +43,13 @@ fn open() -> Result<FidoKeyHid, Error> {
     // Biblioteka domyślnie wypisuje prośbę o dotknięcie klucza na standardowe wyjście.
     cfg.enable_keep_alive_msg = false;
     FidoKeyHidFactory::create_by_params(&[device.param], &cfg).map_err(|_| {
-        Error::Other("nie udało się otworzyć klucza (brak dostępu do urządzenia?)".into())
+        Error::Other(
+            lang::pick(
+                "could not open the key (no access to the device?)",
+                "nie udało się otworzyć klucza (brak dostępu do urządzenia?)",
+            )
+            .into(),
+        )
     })
 }
 
@@ -66,7 +79,13 @@ fn map_err(device: &FidoKeyHid, e: &str) -> Error {
     } else if has("CTAP2_ERR_KEEPALIVE_CANCEL") || has("CTAP2_ERR_OPERATION_DENIED") {
         Error::Cancelled
     } else if has("CTAP2_ERR_UNSUPPORTED_EXTENSION") || has("CTAP2_ERR_UNSUPPORTED_OPTION") {
-        Error::Unsupported("klucz nie obsługuje hmac-secret".into())
+        Error::Unsupported(
+            lang::pick(
+                "the key does not support hmac-secret",
+                "klucz nie obsługuje hmac-secret",
+            )
+            .into(),
+        )
     } else {
         // Tekst biblioteki to nazwa kodu stanu albo opis błędu transportu, bez danych użytkownika.
         Error::Other(e.to_owned())
@@ -109,10 +128,22 @@ impl Authenticator for HidKey {
                 .iter()
                 .any(|e| matches!(e, MakeExt::HmacSecret(Some(true))));
             if !enabled {
-                return Err(Error::Unsupported("klucz nie obsługuje hmac-secret".into()));
+                return Err(Error::Unsupported(
+                    lang::pick(
+                        "the key does not support hmac-secret",
+                        "klucz nie obsługuje hmac-secret",
+                    )
+                    .into(),
+                ));
             }
             if att.credential_descriptor.id.is_empty() {
-                return Err(Error::Other("klucz nie zwrócił poświadczenia".into()));
+                return Err(Error::Other(
+                    lang::pick(
+                        "the key did not return a credential",
+                        "klucz nie zwrócił poświadczenia",
+                    )
+                    .into(),
+                ));
             }
             Ok(att.credential_descriptor.id)
         })
@@ -140,13 +171,18 @@ impl Authenticator for HidKey {
             let assertions = device
                 .get_assertion_with_args(&builder.build())
                 .map_err(|e| map_err(&device, &e.to_string()))?;
-            let mut assertion = assertions
-                .into_iter()
-                .next()
-                .ok_or_else(|| Error::Other("klucz nie odpowiedział".into()))?;
+            let mut assertion = assertions.into_iter().next().ok_or_else(|| {
+                Error::Other(lang::pick("the key did not respond", "klucz nie odpowiedział").into())
+            })?;
             // Sekret z operacji bez sprawdzenia użytkownika jest inny niż z PIN-em.
             if !assertion.flags.user_verified_result {
-                return Err(Error::Other("klucz nie potwierdził PIN-u".into()));
+                return Err(Error::Other(
+                    lang::pick(
+                        "the key did not confirm the PIN",
+                        "klucz nie potwierdził PIN-u",
+                    )
+                    .into(),
+                ));
             }
             // Źródło zerujemy po skopiowaniu; wewnętrzne bufory biblioteki zostają poza naszym zasięgiem.
             let secret = assertion
@@ -161,7 +197,13 @@ impl Authenticator for HidKey {
                     _ => None,
                 })
                 .ok_or_else(|| {
-                    Error::Unsupported("klucz nie zwrócił sekretu hmac-secret".into())
+                    Error::Unsupported(
+                        lang::pick(
+                            "the key did not return the hmac-secret secret",
+                            "klucz nie zwrócił sekretu hmac-secret",
+                        )
+                        .into(),
+                    )
                 })?;
             // Klucz może pominąć identyfikator, gdy pytanie dotyczyło jednego poświadczenia.
             let credential = if assertion.credential_id.is_empty() && credentials.len() == 1 {
@@ -171,7 +213,11 @@ impl Authenticator for HidKey {
             };
             if !credentials.contains(&credential) {
                 return Err(Error::Other(
-                    "klucz odpowiedział nieznanym poświadczeniem".into(),
+                    lang::pick(
+                        "the key answered with an unknown credential",
+                        "klucz odpowiedział nieznanym poświadczeniem",
+                    )
+                    .into(),
                 ));
             }
             Ok(Secret { credential, secret })

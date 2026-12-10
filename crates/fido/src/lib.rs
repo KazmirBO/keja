@@ -36,34 +36,34 @@ pub const SECRET_LEN: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("nie znaleziono klucza sprzętowego")]
+    #[error("{}", lang::tr!("no hardware key was found", "nie znaleziono klucza sprzętowego"))]
     NoDevice,
-    #[error("podłączono więcej niż jeden klucz sprzętowy")]
+    #[error("{}", lang::tr!("more than one hardware key is connected", "podłączono więcej niż jeden klucz sprzętowy"))]
     ManyDevices,
-    #[error("klucz wymaga PIN-u")]
+    #[error("{}", lang::tr!("the key requires a PIN", "klucz wymaga PIN-u"))]
     PinRequired,
-    #[error("nieprawidłowy PIN klucza")]
+    #[error("{}", lang::tr!("wrong key PIN", "nieprawidłowy PIN klucza"))]
     PinInvalid {
         /// Ile prób zostało, jeśli klucz to podał.
         retries: Option<u32>,
     },
-    #[error("PIN klucza jest zablokowany")]
+    #[error("{}", lang::tr!("the key PIN is blocked", "PIN klucza jest zablokowany"))]
     PinBlocked,
-    #[error("klucz wstrzymał sprawdzanie PIN-u do ponownego włożenia")]
+    #[error("{}", lang::tr!("the key suspended PIN checks until it is inserted again", "klucz wstrzymał sprawdzanie PIN-u do ponownego włożenia"))]
     PinAuthBlocked,
-    #[error("klucz nie ma ustawionego PIN-u")]
+    #[error("{}", lang::tr!("the key has no PIN set", "klucz nie ma ustawionego PIN-u"))]
     PinNotSet,
-    #[error("ten klucz nie jest zarejestrowany")]
+    #[error("{}", lang::tr!("this key is not registered", "ten klucz nie jest zarejestrowany"))]
     NotRegistered,
-    #[error("ten klucz jest już zarejestrowany")]
+    #[error("{}", lang::tr!("this key is already registered", "ten klucz jest już zarejestrowany"))]
     AlreadyRegistered,
-    #[error("operacja anulowana")]
+    #[error("{}", lang::tr!("operation cancelled", "operacja anulowana"))]
     Cancelled,
-    #[error("minął czas na dotknięcie klucza")]
+    #[error("{}", lang::tr!("the time to touch the key ran out", "minął czas na dotknięcie klucza"))]
     Timeout,
-    #[error("klucz albo system nie obsługuje tej funkcji: {0}")]
+    #[error("{}", lang::tr!("the key or the system does not support this feature: {0}", "klucz albo system nie obsługuje tej funkcji: {0}", .0))]
     Unsupported(String),
-    #[error("błąd klucza sprzętowego: {0}")]
+    #[error("{}", lang::tr!("hardware key error: {0}", "błąd klucza sprzętowego: {0}", .0))]
     Other(String),
 }
 

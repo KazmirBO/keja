@@ -85,7 +85,13 @@ impl Session {
                     }
                     ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                     ChannelMsg::Failure => {
-                        return Err(Error::Protocol("serwer odrzucił polecenie".into()));
+                        return Err(Error::Protocol(
+                            lang::pick(
+                                "the server rejected the command",
+                                "serwer odrzucił polecenie",
+                            )
+                            .into(),
+                        ));
                     }
                     ChannelMsg::Close => break,
                     _ => {}
@@ -97,7 +103,9 @@ impl Session {
             Ok(res) => res,
             Err(_) => {
                 let _ = channel.close().await;
-                Err(Error::Timeout("polecenie na serwerze".into()))
+                Err(Error::Timeout(
+                    lang::pick("the command on the server", "polecenie na serwerze").into(),
+                ))
             }
         }
     }
@@ -137,7 +145,13 @@ impl Sftp {
         let path = match self.inner.canonicalize(requested.as_str()).await {
             Ok(p) => p,
             Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(requested)),
-            Err(e) => return Err(Error::Sftp(format!("katalog: {}", describe(&e)))),
+            Err(e) => {
+                return Err(Error::Sftp(lang::tr!(
+                    "directory: {}",
+                    "katalog: {}",
+                    describe(&e)
+                )));
+            }
         };
         // OpenSSH rozwiązuje także ścieżkę do nieistniejącego katalogu, więc jego brak wychodzi
         // dopiero tutaj.
@@ -147,7 +161,13 @@ impl Sftp {
         {
             Ok(d) => d,
             Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(path)),
-            Err(e) => return Err(Error::Sftp(format!("odczyt katalogu: {}", describe(&e)))),
+            Err(e) => {
+                return Err(Error::Sftp(lang::tr!(
+                    "reading the directory: {}",
+                    "odczyt katalogu: {}",
+                    describe(&e)
+                )));
+            }
         };
         let mut entries = Vec::new();
         let mut more = read.extra + read.bad;

@@ -107,7 +107,7 @@ async fn worker_without_greeting_is_rejected_with_a_clear_error() {
     let Event::Worker(FromWorker::Error { message }) = first_event(&worker).await else {
         panic!("oczekiwano błędu wersji")
     };
-    assert!(message.contains("innej wersji"), "{message}");
+    assert!(message.contains("a different version"), "{message}");
     assert!(
         message.contains(&worker.script.display().to_string()),
         "{message}"
@@ -125,7 +125,7 @@ async fn worker_with_other_protocol_version_is_rejected() {
     let Event::Worker(FromWorker::Error { message }) = first_event(&worker).await else {
         panic!("oczekiwano błędu wersji")
     };
-    assert!(message.contains("innej wersji"), "{message}");
+    assert!(message.contains("a different version"), "{message}");
 }
 
 /// Poprawne powitanie jako bajty ramki.
@@ -162,10 +162,7 @@ async fn assert_corrupt_frame_ends_session(name: &str, corrupt: &[u8]) {
     else {
         panic!("oczekiwano błędu po uszkodzonej ramce")
     };
-    assert!(
-        message.contains("zakończył się nieoczekiwanie"),
-        "{message}"
-    );
+    assert!(message.contains("ended unexpectedly"), "{message}");
 }
 
 #[tokio::test]

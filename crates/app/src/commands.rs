@@ -841,7 +841,7 @@ mod tests {
             .fields
             .jump_host = Some(a);
         let e = check_jumps(&before, &t).unwrap_err();
-        assert!(e.contains("cykl"), "{e}");
+        assert!(e.contains("cycle"), "{e}");
     }
 
     #[test]

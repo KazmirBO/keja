@@ -291,7 +291,7 @@ mod tests {
         );
         assert_eq!(
             message(&ssh::Error::SftpUnavailable),
-            "Serwer nie udostępnia SFTP (brak podsystemu sftp)"
+            "The server does not offer SFTP (no sftp subsystem)"
         );
         assert_eq!(
             message(&ssh::Error::Sftp("zapis: x".into())),

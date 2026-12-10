@@ -15,6 +15,7 @@ unsafe_op_in_unsafe_fn = "deny"
 all = { level = "warn", priority = -1 }
 
 [dependencies]
+lang = { path = "../lang" }
 getrandom = "0.4.4"
 # Cecha zeroize: stan HMAC liczony z sekretem klucza sprzętowego jest zerowany przy zwalnianiu.
 hmac = { version = "0.13.0", features = ["zeroize"] }

@@ -99,6 +99,18 @@ fn main() {
             // Pliki pobrane przez schowek RDP z poprzednich uruchomień nie są już potrzebne.
             let _ = std::fs::remove_dir_all(dir.join("clip"));
             let state = state::AppState::new(dir.join("hosts.mrm"));
+            // Zapisany wybór języka obowiązuje od startu także dla komunikatów backendu. Bez wyboru
+            // zostaje angielski, dopóki interfejs nie zgłosi języka systemu (`ui_language`).
+            if let Some(saved) = state
+                .config
+                .lock()
+                .expect("config")
+                .language
+                .as_deref()
+                .and_then(lang::Lang::from_code)
+            {
+                lang::set(saved);
+            }
             // Link ssh:// albo rdp:// z wiersza poleceń czeka na odblokowanie pliku.
             // `args_os`: argument z niepoprawnym UTF-8 nie może zatrzymać startu (std::env::args panikuje).
             *state.pending_link.lock().expect("pending") = link_in(
@@ -199,6 +211,7 @@ fn main() {
             maintenance::set_check_updates,
             maintenance::set_prerelease_updates,
             maintenance::set_language,
+            maintenance::ui_language,
             maintenance::open_releases_page,
             maintenance::resolve_link,
             maintenance::take_pending_link,

@@ -174,7 +174,7 @@ async fn failed_login_names_user_and_methods() {
         } => {
             assert_eq!(
                 (user.as_str(), offered.as_str(), tried.as_str()),
-                (USER, "password", "hasło")
+                (USER, "password", "password")
             );
             assert!(*password_possible && !*dropped);
         }
@@ -182,7 +182,7 @@ async fn failed_login_names_user_and_methods() {
     }
     let text = err.to_string();
     assert!(
-        text.contains("użytkownik admin") && text.contains("serwer przyjmuje: password"),
+        text.contains("user admin") && text.contains("the server accepts: password"),
         "{text}"
     );
     assert!(
@@ -200,7 +200,7 @@ async fn failed_login_names_user_and_methods() {
         "{err:?}"
     );
     assert!(
-        err.to_string().contains("serwer przyjmuje tylko password"),
+        err.to_string().contains("the server accepts only password"),
         "{err}"
     );
     assert!(err.password_may_help());

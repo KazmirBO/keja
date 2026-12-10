@@ -233,6 +233,8 @@ export const api = {
   setPrereleaseUpdates: (enabled: boolean) => call<void>('set_prerelease_updates', { enabled }),
   /** Zapisuje język interfejsu dla tego komputera (`pl` albo `en`); działa także przy zablokowanym pliku. */
   setLanguage: (language: string) => call<void>('set_language', { language }),
+  /** Zgłasza backendowi język, w którym działa interfejs (bez zapisu wyboru). */
+  uiLanguage: (language: string) => call<void>('ui_language', { language }),
   openReleasesPage: () => call<void>('open_releases_page'),
   setRdpClipboard: (enabled: boolean) => call<void>('set_rdp_clipboard', { enabled }),
   setBackupCount: (count: number) => call<void>('set_backup_count', { count }),

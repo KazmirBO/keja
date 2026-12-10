@@ -18,15 +18,15 @@ pub type Id = Uuid;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
-    #[error("nie ma takiego katalogu")]
+    #[error("{}", lang::tr!("there is no such folder", "nie ma takiego katalogu"))]
     NoFolder(Id),
-    #[error("nie ma takiego hosta")]
+    #[error("{}", lang::tr!("there is no such host", "nie ma takiego hosta"))]
     NoHost(Id),
-    #[error("przeniesienie utworzyłoby cykl katalogów")]
+    #[error("{}", lang::tr!("the move would create a folder cycle", "przeniesienie utworzyłoby cykl katalogów"))]
     FolderCycle,
-    #[error("cykl w łańcuchu bastionów")]
+    #[error("{}", lang::tr!("cycle in the bastion chain", "cykl w łańcuchu bastionów"))]
     JumpCycle,
-    #[error("bastion musi być hostem SSH")]
+    #[error("{}", lang::tr!("a bastion must be an SSH host", "bastion musi być hostem SSH"))]
     JumpNotSsh,
 }
 

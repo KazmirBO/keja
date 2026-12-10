@@ -94,7 +94,7 @@ impl RemoteFile {
         self.file
             .read(buf)
             .await
-            .map_err(|e| Error::Sftp(format!("odczyt: {e}")))
+            .map_err(|e| Error::Sftp(lang::tr!("read: {e}", "odczyt: {e}")))
     }
 }
 
@@ -105,24 +105,43 @@ impl Sftp {
     pub async fn scan(&self, path: &str) -> Result<Tree> {
         let path = path.trim();
         if !path.starts_with('/') || path.chars().any(char::is_control) {
-            return Err(Error::Sftp("niepoprawna ścieżka na serwerze".into()));
+            return Err(Error::Sftp(
+                lang::pick(
+                    "invalid path on the server",
+                    "niepoprawna ścieżka na serwerze",
+                )
+                .into(),
+            ));
         }
         let name = match last_part(path) {
-            "" => "katalog-glowny".to_string(),
+            "" => lang::pick("root-directory", "katalog-glowny").to_string(),
             n => n.to_string(),
         };
         let root = match self.inner.canonicalize(path).await {
             Ok(p) => p,
-            Err(e) => return Err(Error::Sftp(format!("ścieżka: {}", describe(&e)))),
+            Err(e) => {
+                return Err(Error::Sftp(lang::tr!(
+                    "path: {}",
+                    "ścieżka: {}",
+                    describe(&e)
+                )));
+            }
         };
         let meta = match self.inner.metadata(root.as_str()).await {
             Ok(m) => m,
             Err(e) if is_no_such_file(&e) => {
-                return Err(Error::Sftp(format!(
+                return Err(Error::Sftp(lang::tr!(
+                    "{path}: no such file or directory",
                     "{path}: nie ma takiego pliku ani katalogu"
                 )));
             }
-            Err(e) => return Err(Error::Sftp(format!("ścieżka: {}", describe(&e)))),
+            Err(e) => {
+                return Err(Error::Sftp(lang::tr!(
+                    "path: {}",
+                    "ścieżka: {}",
+                    describe(&e)
+                )));
+            }
         };
         let mut tree = Tree {
             root,
@@ -145,14 +164,23 @@ impl Sftp {
             FileType::Dir => tree.kind = TreeKind::Dir,
             _ => {
                 return Err(Error::Sftp(
-                    "to nie jest zwykły plik ani katalog".to_string(),
+                    lang::pick(
+                        "this is not a regular file or a directory",
+                        "to nie jest zwykły plik ani katalog",
+                    )
+                    .to_string(),
                 ));
             }
         }
         // Przegląd w głąb ze stosem; katalog trafia do listy, zanim zostanie przeczytany. Katalogi
         // są czytane z limitem (`read_dir_limited`), więc serwer, który nie kończy listy, nie zajmie
         // całej pamięci; każda przeczytana pozycja, także pominięta, zużywa `MAX_SCAN_ENTRIES`.
-        let too_many = || Error::Sftp(format!("katalog ma więcej niż {MAX_FETCH_ITEMS} elementów"));
+        let too_many = || {
+            Error::Sftp(lang::tr!(
+                "the directory has more than {MAX_FETCH_ITEMS} items",
+                "katalog ma więcej niż {MAX_FETCH_ITEMS} elementów"
+            ))
+        };
         let mut seen = 0usize;
         let mut path_bytes = 0usize;
         let mut stack: Vec<Vec<String>> = vec![Vec::new()];
@@ -169,7 +197,11 @@ impl Sftp {
             let read = match self.read_dir_limited(dir.as_str(), budget, budget).await {
                 Ok(d) => d,
                 Err(e) if rel.is_empty() => {
-                    return Err(Error::Sftp(format!("odczyt katalogu: {}", describe(&e))));
+                    return Err(Error::Sftp(lang::tr!(
+                        "reading the directory: {}",
+                        "odczyt katalogu: {}",
+                        describe(&e)
+                    )));
                 }
                 Err(_) => {
                     tree.unreadable += 1;
@@ -190,14 +222,19 @@ impl Sftp {
                     path_bytes += child.iter().map(String::len).sum::<usize>();
                     if path_bytes > MAX_SCAN_PATH_BYTES {
                         return Err(Error::Sftp(
-                            "ścieżki w katalogu są za długie do pobrania".to_string(),
+                            lang::pick(
+                                "paths in the directory are too long to download",
+                                "ścieżki w katalogu są za długie do pobrania",
+                            )
+                            .to_string(),
                         ));
                     }
                 }
                 match meta.file_type() {
                     FileType::Dir => {
                         if child.len() > MAX_FETCH_DEPTH {
-                            return Err(Error::Sftp(format!(
+                            return Err(Error::Sftp(lang::tr!(
+                                "the directory is nested deeper than {MAX_FETCH_DEPTH} levels",
                                 "katalog jest zagnieżdżony głębiej niż {MAX_FETCH_DEPTH} poziomy"
                             )));
                         }
@@ -234,11 +271,13 @@ impl Sftp {
 
     /// Otwiera plik do czytania.
     pub async fn open_read(&self, path: &str) -> Result<RemoteFile> {
-        let file = self
-            .inner
-            .open(path)
-            .await
-            .map_err(|e| Error::Sftp(format!("otwarcie pliku: {}", describe(&e))))?;
+        let file = self.inner.open(path).await.map_err(|e| {
+            Error::Sftp(lang::tr!(
+                "opening the file: {}",
+                "otwarcie pliku: {}",
+                describe(&e)
+            ))
+        })?;
         Ok(RemoteFile { file })
     }
 }
@@ -511,8 +550,8 @@ impl Copy<'_> {
     async fn all(&mut self, tree: &Tree, target: &Path) -> std::result::Result<(), Fail> {
         if path_taken(target) {
             return Err(fail(
-                "cel zajęty",
-                format!("{} już istnieje.", target.display()),
+                "target taken",
+                lang::tr!("{} already exists.", "{} już istnieje.", target.display()),
             ));
         }
         if tree.kind == TreeKind::File {
@@ -522,8 +561,12 @@ impl Copy<'_> {
         }
         std::fs::create_dir(target).map_err(|e| {
             fail(
-                format!("tworzenie katalogu: {}", e.kind()),
-                format!("Nie można utworzyć katalogu {}: {e}", target.display()),
+                format!("creating the directory: {}", e.kind()),
+                lang::tr!(
+                    "Cannot create the directory {}: {e}",
+                    "Nie można utworzyć katalogu {}: {e}",
+                    target.display()
+                ),
             )
         })?;
         // Ścieżka lokalna każdego katalogu z drzewa (po oczyszczeniu nazw i uniknięciu kolizji).
@@ -545,8 +588,12 @@ impl Copy<'_> {
             let wanted = parent.join(&name);
             let Some(path) = unique_path(&wanted, dir) else {
                 return Err(fail(
-                    "brak wolnej nazwy",
-                    format!("Brak wolnej nazwy dla {}.", wanted.display()),
+                    "no free name",
+                    lang::tr!(
+                        "No free name for {}.",
+                        "Brak wolnej nazwy dla {}.",
+                        wanted.display()
+                    ),
                 ));
             };
             if name != raw[0] || path != wanted {
@@ -555,8 +602,12 @@ impl Copy<'_> {
             if dir {
                 std::fs::create_dir(&path).map_err(|e| {
                     fail(
-                        format!("tworzenie katalogu: {}", e.kind()),
-                        format!("Nie można utworzyć katalogu {}: {e}", path.display()),
+                        format!("creating the directory: {}", e.kind()),
+                        lang::tr!(
+                            "Cannot create the directory {}: {e}",
+                            "Nie można utworzyć katalogu {}: {e}",
+                            path.display()
+                        ),
                     )
                 })?;
                 dirs.insert(item.rel.clone(), path);
@@ -600,8 +651,9 @@ impl Copy<'_> {
             .map_err(|e| {
                 let dir = path.parent().map(|p| p.display().to_string());
                 fail(
-                    format!("tworzenie pliku tymczasowego: {}", e.kind()),
-                    format!(
+                    format!("creating the temporary file: {}", e.kind()),
+                    lang::tr!(
+                        "Cannot create a file in {}: {e}",
                         "Nie można utworzyć pliku w {}: {e}",
                         dir.unwrap_or_default()
                     ),
@@ -633,8 +685,11 @@ impl Copy<'_> {
     ) -> std::result::Result<bool, Fail> {
         let write_err = |e: std::io::Error| {
             fail(
-                format!("zapis na dysk: {}", e.kind()),
-                format!("Zapis na dysk nie powiódł się: {e}"),
+                format!("writing to disk: {}", e.kind()),
+                lang::tr!(
+                    "Writing to disk failed: {e}",
+                    "Zapis na dysk nie powiódł się: {e}"
+                ),
             )
         };
         let cancel = self.cancel;
@@ -652,7 +707,7 @@ impl Copy<'_> {
                 Ok(n) => n,
                 // Błąd odczytu po przerwaniu (np. zamknięte połączenie) to tylko skutek przerwania.
                 Err(_) if self.cancelled() => return Ok(false),
-                Err(e) => return Err(fail("odczyt z serwera", e.to_string())),
+                Err(e) => return Err(fail("reading from the server", e.to_string())),
             };
             if n == 0 {
                 break;
@@ -660,8 +715,9 @@ impl Copy<'_> {
             copied += n as u64;
             if copied > limit {
                 return Err(fail(
-                    "plik większy niż w przeglądzie",
-                    format!(
+                    "file larger than in the scan",
+                    lang::tr!(
+                        "{} is much larger on the server than the scan reported; the download was stopped so that the disk does not fill up.",
                         "{} jest na serwerze znacznie większy, niż podał przegląd; pobieranie przerwano, żeby nie zapełnić dysku.",
                         path.display()
                     ),
@@ -683,8 +739,9 @@ impl Copy<'_> {
 async fn place(temp: &Path, path: &Path) -> std::result::Result<(), Fail> {
     let taken = || {
         fail(
-            "cel powstał w trakcie pobierania",
-            format!(
+            "target appeared during the download",
+            lang::tr!(
+                "{} appeared during the download; it was not overwritten.",
                 "{} powstał w trakcie pobierania; nie został nadpisany.",
                 path.display()
             ),
@@ -700,8 +757,12 @@ async fn place(temp: &Path, path: &Path) -> std::result::Result<(), Fail> {
     }
     tokio::fs::rename(temp, path).await.map_err(|e| {
         fail(
-            format!("nadanie nazwy: {}", e.kind()),
-            format!("Nie można zapisać {}: {e}", path.display()),
+            format!("renaming: {}", e.kind()),
+            lang::tr!(
+                "Cannot save {}: {e}",
+                "Nie można zapisać {}: {e}",
+                path.display()
+            ),
         )
     })
 }

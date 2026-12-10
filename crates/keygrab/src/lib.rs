@@ -89,17 +89,18 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unsupported => {
-                write!(
-                    f,
-                    "Przechwytywanie klawiszy systemowych działa tylko w Windows"
-                )
-            }
-            Error::AlreadyActive => write!(f, "Przechwytywanie klawiszy jest już włączone"),
-            Error::HookFailed(code) => write!(
-                f,
+            Error::Unsupported => f.write_str(lang::pick(
+                "Capturing system keys works only on Windows",
+                "Przechwytywanie klawiszy systemowych działa tylko w Windows",
+            )),
+            Error::AlreadyActive => f.write_str(lang::pick(
+                "Key capture is already on",
+                "Przechwytywanie klawiszy jest już włączone",
+            )),
+            Error::HookFailed(code) => f.write_str(&lang::tr!(
+                "Could not install the keyboard hook (system error code: {code})",
                 "Nie udało się założyć haka klawiatury (kod błędu systemu: {code})"
-            ),
+            )),
         }
     }
 }
