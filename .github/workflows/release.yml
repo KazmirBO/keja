@@ -1,11 +1,11 @@
 name: wydanie
-# Buduje pakiety instalacyjne (deb i instalator NSIS) skryptem scripts/build-release.sh.
-# Uruchomiony ręcznie z gałęzi main tworzy tag v<wersja> i wydanie na GitHubie z plikami, sumami
-# SHA256SUMS, atestacją pochodzenia oraz opisem z CHANGELOG.md; wersja pochodzi z
-# crates/app/tauri.conf.json. W pull requeście, który zmienia pakowanie, robi tylko próbną budowę,
-# bez tagu i wydania.
-# Akcje są przypięte do pełnych SHA (komentarz podaje wersję), a Rust do konkretnej wersji, tak samo
-# jak w ci.yml; aktualizacje SHA proponuje Dependabot (.github/dependabot.yml).
+# Builds the installation packages (deb and the NSIS installer) with the scripts/build-release.sh
+# script. Run by hand from the main branch it creates the tag v<version> and a GitHub release with
+# the files, the SHA256SUMS checksums, a provenance attestation and a description from CHANGELOG.md;
+# the version comes from crates/app/tauri.conf.json. In a pull request that changes packaging it
+# only does a trial build, without a tag and a release. Actions are pinned to full SHAs (the comment
+# gives the version), and Rust to a specific version, the same as in ci.yml; Dependabot proposes SHA
+# updates (.github/dependabot.yml).
 on:
   workflow_dispatch:
     inputs:
@@ -25,13 +25,14 @@ permissions:
 jobs:
   build:
     strategy:
-      # Błąd na jednym systemie nie przerywa drugiego: wynik obu jest potrzebny osobno.
+      # A failure on one system does not stop the other: the result of each is needed separately.
       fail-fast: false
       matrix:
         include:
-          # Pakiet deb powstaje na najstarszym obsługiwanym systemie, bo binarki wymagają glibc
-          # z systemu budowy (22.04: 2.35, tyle deklaruje bundle.linux.deb.depends). Obraz jest
-          # przypięty, a nie ubuntu-latest, żeby wymaganie nie rosło samo między wydaniami.
+          # The deb package is built on the oldest supported system, because the binaries require
+          # the glibc of the build system (22.04: 2.35, which is what bundle.linux.deb.depends
+          # declares). The image is pinned, not ubuntu-latest, so that the requirement does not grow
+          # by itself between releases.
           - os: ubuntu-22.04
             bundle: deb
           - os: windows-latest
@@ -50,15 +51,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      # Pakowanie (inaczej niż sama kompilacja) wymaga biblioteki appindicator widocznej przez pkg-config:
-      # Tauri dopisuje ją do zależności pakietu deb z powodu ikony w zasobniku.
+      # Packaging (unlike compilation alone) needs the appindicator library visible through
+      # pkg-config: Tauri adds it to the dependencies of the deb package because of the tray icon.
       - name: Zależności systemowe Tauri (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libudev-dev libssl-dev libayatana-appindicator3-dev
       - name: Budowa pakietu
         shell: bash
         run: bash scripts/build-release.sh --bundles ${{ matrix.bundle }}
-      # Pliki wydania dostają stałe nazwy z wersją, niezależne od nazw nadawanych przez Tauri.
+      # Release files get fixed names with the version, independent of the names given by Tauri.
       - name: Pliki wydania
         shell: bash
         run: |
@@ -70,10 +71,10 @@ jobs:
             nsis) cp target/release/bundle/nsis/*.exe "dist/keja_${version}_x64-setup.exe" ;;
           esac
           ls -l dist
-      # Pakiet deb musi deklarować libudev1 (binarka ma NEEDED libudev.so.1), libssl3 (proces RDP ma
-      # NEEDED libssl.so.3 dla zapasowego TLS) i wersję libc6 nie niższą
-      # niż najwyższa wersja symboli GLIBC_ w binarkach, inaczej instaluje się na systemie, na którym
-      # program nie wystartuje.
+      # The deb package must declare libudev1 (the binary has NEEDED libudev.so.1), libssl3 (the RDP
+      # process has NEEDED libssl.so.3 for the fallback TLS) and a libc6 version not lower than the
+      # highest GLIBC_ symbol version in the binaries, otherwise it installs on a system on which
+      # the program will not start.
       - name: Kontrola zależności pakietu deb
         if: matrix.bundle == 'deb'
         shell: bash
@@ -99,8 +100,9 @@ jobs:
             echo "Binarki wymagają glibc $needed, a pakiet deklaruje libc6 (>= $declared)" >&2
             exit 1
           fi
-      # Czysty Windows nie ma VCRUNTIME140.dll: aplikacja (tauri-build) i proces RDP (build.rs w
-      # tools/rdp/rdp-worker) łączą vcruntime statycznie, a ta kontrola pilnuje, żeby tak zostało.
+      # A clean Windows has no VCRUNTIME140.dll: the application (tauri-build) and the RDP process
+      # (build.rs in tools/rdp/rdp-worker) link vcruntime statically, and this check makes sure it
+      # stays that way.
       - name: Kontrola środowiska VC++ (Windows)
         if: matrix.bundle == 'nsis'
         shell: pwsh
@@ -122,22 +124,22 @@ jobs:
           path: dist/*
           if-no-files-found: error
   release:
-    # Tag i wydanie powstają tylko przy ręcznym uruchomieniu z gałęzi main.
+    # The tag and the release are created only on a manual run from the main branch.
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      # Odczyt wyników workflow ci dla tego commitu.
+      # Reading the results of the ci workflow for this commit.
       actions: read
-      # Atestacja pochodzenia (Sigstore i API atestacji GitHuba); bez sekretów.
+      # Provenance attestation (Sigstore and the GitHub attestation API); no secrets.
       id-token: write
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Wydanie tylko z commitu, dla którego workflow ci zakończył się sukcesem.
+      # A release only from a commit for which the ci workflow ended with success.
       - name: Wynik CI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -155,15 +157,16 @@ jobs:
         run: |
           version="$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' crates/app/tauri.conf.json | head -n 1)"
           test -n "$version"
-          # Opis wydania to sekcja tej wersji z CHANGELOG.md (od nagłówka "## <wersja> - <data>" do
-          # następnego "## "). Spacja po numerze jest częścią wzorca, żeby wersja 0.1.1 nie zabrała
-          # także sekcji 0.1.1-rc1.
+          # The release description is the section of this version from CHANGELOG.md (from the
+          # heading "## <version> - <date>" to the next "## "). The space after the number is part
+          # of the pattern, so that version 0.1.1 does not also take the 0.1.1-rc1 section.
           awk -v v="$version" 'index($0, "## " v " ") == 1 { p = 1; next } /^## / { p = 0 } p' CHANGELOG.md > notes.md
           if ! grep -q '[^[:space:]]' notes.md; then
             echo "Brak sekcji $version w CHANGELOG.md" >&2
             exit 1
           fi
-          # Sumy SHA256 plików wydania; sprawdzenie: `sha256sum -c --ignore-missing SHA256SUMS`.
+          # SHA256 checksums of the release files; verification: `sha256sum -c --ignore-missing
+          # SHA256SUMS`.
           (cd dist && sha256sum keja_* > ../SHA256SUMS)
           mv SHA256SUMS dist/
           cat dist/SHA256SUMS
@@ -178,7 +181,8 @@ jobs:
           version="$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' crates/app/tauri.conf.json | head -n 1)"
           test -n "$version"
           tag="v$version"
-          # Commit, na który wskazuje tag (pusty, gdy tagu nie ma); tag opisany jest rozwijany do commitu.
+          # Commit the tag points at (empty when there is no tag); an annotated tag is peeled to the
+          # commit.
           tag_commit() {
             local ref type sha
             if ! ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha' 2> tag-err.txt)"; then
@@ -190,8 +194,9 @@ jobs:
             fi
             type="${ref%% *}"
             sha="${ref#* }"
-            # Funkcja działa w podstawieniu "$(...)", gdzie bash wyłącza set -e, więc każdy błąd
-            # trzeba zwrócić jawnie: pusty wynik znaczy "tagu nie ma" i przepuściłby wydanie.
+            # The function runs in a "$(...)" substitution, where bash turns set -e off, so every
+            # error has to be returned explicitly: an empty result means "there is no tag" and would
+            # let the release through.
             if [ "$type" = "tag" ]; then
               sha="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)" || return 1
             elif [ "$type" != "commit" ]; then
@@ -201,15 +206,16 @@ jobs:
             test -n "$sha" || return 1
             echo "$sha"
           }
-          # GitHub pomija --target, gdy tag już istnieje, więc tag wskazujący inny commit dałby
-          # wydanie, którego źródła nie odpowiadają binarkom.
+          # GitHub ignores --target when the tag already exists, so a tag pointing at another commit
+          # would give a release whose sources do not match the binaries.
           existing="$(tag_commit)"
           if [ -n "$existing" ] && [ "$existing" != "$GITHUB_SHA" ]; then
             echo "Tag $tag już istnieje i wskazuje na $existing, a nie na $GITHUB_SHA" >&2
             exit 1
           fi
-          # Wydanie powstaje jako szkic i jest publikowane dopiero po wgraniu wszystkich plików, więc
-          # przerwane wgrywanie nie zostawia niepełnego wydania, a ponowne uruchomienie dokańcza szkic.
+          # The release is created as a draft and published only after all files are uploaded, so an
+          # interrupted upload does not leave an incomplete release, and a re-run completes the
+          # draft.
           if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null)"; then
             if [ "$draft" != "true" ]; then
               echo "Wydanie $tag jest już opublikowane" >&2
