@@ -86,7 +86,9 @@ fn main() {
                     let ok = app_page(url, dev_url);
                     if !ok && let Some(state) = webview.try_state::<state::AppState>() {
                         // Bez adresu: mógłby zawierać ścieżkę albo nazwę pliku.
-                        state.log("Zablokowano przejście okna na adres spoza aplikacji.");
+                        state.log(
+                            "Blocked window navigation to an address outside the application.",
+                        );
                     }
                     ok
                 })
@@ -229,7 +231,7 @@ fn main() {
             keys::rdp_grab_keys,
         ])
         .run(tauri::generate_context!())
-        .expect("błąd uruchamiania aplikacji");
+        .expect("error while running the application");
 }
 
 #[cfg(test)]

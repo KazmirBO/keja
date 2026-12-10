@@ -54,8 +54,7 @@ pub fn spawn(app: AppHandle) {
             let Some(minutes) = minutes else { continue };
             let idle = state.activity.lock().expect("activity").idle_for();
             if should_lock(minutes, idle) {
-                crate::commands::lock_all(&app, &state, "zablokowano plik z hostami (bezczynność)")
-                    .await;
+                crate::commands::lock_all(&app, &state, "hosts file locked (inactivity)").await;
             }
         }
     });

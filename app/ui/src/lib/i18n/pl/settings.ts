@@ -1,6 +1,6 @@
 // Teksty obszaru "settings" po polsku. Klucze zaczynają się od `settings.`.
 export const settings = {
-  'settings.language_hint': 'Zmiana działa od razu i dotyczy tego komputera. Obejmuje teksty interfejsu; komunikaty błędów i dziennik diagnostyczny zostają po polsku.',
+  'settings.language_hint': 'Zmiana działa od razu i dotyczy tego komputera. Dziennik diagnostyczny jest zawsze po angielsku.',
   'settings.dialog.title': 'Ustawienia',
   'settings.dialog.categories': 'Kategorie ustawień',
   'settings.dialog.password_changed': 'Hasło główne zostało zmienione.',

@@ -67,7 +67,11 @@ async fn sync_view(state: &AppState) -> SyncView {
         };
     };
     let res = if state.sync_checking.swap(true, Ordering::SeqCst) {
-        Err("Folder synchronizacji nie odpowiada.".to_string())
+        Err(lang::pick(
+            "The sync folder does not respond.",
+            "Folder synchronizacji nie odpowiada.",
+        )
+        .to_string())
     } else {
         let done = CheckDone(state.sync_checking.clone());
         let (path, dir) = (state.path.clone(), folder.clone());
@@ -107,14 +111,22 @@ pub async fn sync_set_folder(
     if let Some(f) = &folder {
         // Ścieżka względna zależałaby od katalogu, z którego uruchomiono program.
         if !f.is_absolute() {
-            return Err("Ścieżka folderu musi być bezwzględna.".into());
+            return Err(lang::pick(
+                "The folder path must be absolute.",
+                "Ścieżka folderu musi być bezwzględna.",
+            )
+            .into());
         }
         let dir = f.clone();
         if !state
             .folder_io(FOLDER_TIMEOUT, move || dir.is_dir())
             .await?
         {
-            return Err(format!("Folder nie istnieje: {}", f.display()));
+            return Err(lang::tr!(
+                "The folder does not exist: {}",
+                "Folder nie istnieje: {}",
+                f.display()
+            ));
         }
     }
     {
@@ -123,7 +135,7 @@ pub async fn sync_set_folder(
         c.sync_base = None;
     }
     state.save_config()?;
-    state.log("synchronizacja: zmieniono folder");
+    state.log("sync: folder changed");
     Ok(sync_view(&state).await)
 }
 
@@ -173,9 +185,9 @@ fn removed_factor(
         || ours.is_some_and(|i| i.protected && !i.hardware_key);
     if local_key && !theirs.hardware_key {
         return Some(
-            "Zdalny plik nie wymaga klucza sprzętowego, którym jest chroniony plik na tym komputerze, \
+            lang::pick("The remote file does not require the security key that protects the file on this computer, so it was not downloaded (it could be a planted older version). If the key was removed on purpose on another computer, remove it here too (Settings) and sync again.", "Zdalny plik nie wymaga klucza sprzętowego, którym jest chroniony plik na tym komputerze, \
              więc go nie pobrano (mogłaby to być podrzucona starsza wersja). Jeśli klucz usunięto \
-             celowo na innym komputerze, usuń go także tutaj (Ustawienia) i zsynchronizuj ponownie."
+             celowo na innym komputerze, usuń go także tutaj (Ustawienia) i zsynchronizuj ponownie.")
                 .into(),
         );
     }
@@ -195,9 +207,9 @@ fn removed_factor(
         }
     };
     codes_gone.then(|| {
-        "Zdalny plik nie wymaga kodów jednorazowych, które chronią plik na tym komputerze, więc go \
+        lang::pick("The remote file does not require the one-time codes that protect the file on this computer, so it was not downloaded (it could be a planted older version). If the codes were turned off on purpose on another computer, turn them off here too (Settings) and sync again.", "Zdalny plik nie wymaga kodów jednorazowych, które chronią plik na tym komputerze, więc go \
          nie pobrano (mogłaby to być podrzucona starsza wersja). Jeśli kody wyłączono celowo \
-         na innym komputerze, wyłącz je także tutaj (Ustawienia) i zsynchronizuj ponownie."
+         na innym komputerze, wyłącz je także tutaj (Ustawienia) i zsynchronizuj ponownie.")
             .into()
     })
 }
@@ -234,7 +246,11 @@ async fn sync_pull_locked(
     let (new_base, pulled) = match (status, keep) {
         (sync::Status::InSync, _) => (local_hash, false),
         (sync::Status::Conflict, None) => {
-            return Err("Konflikt: wybierz, którą wersję zachować.".to_string());
+            return Err(lang::pick(
+                "Conflict: choose which version to keep.",
+                "Konflikt: wybierz, którą wersję zachować.",
+            )
+            .to_string());
         }
         (st, k) if pulls(st, k) => {
             let data = remote
@@ -247,15 +263,14 @@ async fn sync_pull_locked(
                 None => Ok(()),
             });
             if let Err(e) = checked {
-                state.log(format!("synchronizacja: odmowa pobrania, zdalny plik: {e}"));
-                return Err(format!(
+                state.log(format!("sync: download refused, remote file: {e}"));
+                return Err(lang::tr!(
+                    "The remote file does not look like a valid hosts file ({e}). It was not downloaded, the local file stays unchanged.",
                     "Zdalny plik nie wygląda na poprawny plik z hostami ({e}). Nie pobrano go, lokalny plik zostaje bez zmian."
                 ));
             }
             if let Some(msg) = removed_factor(local.as_deref(), data, guard.as_ref()) {
-                state.log(
-                    "synchronizacja: odmowa pobrania, zdalny plik zdejmuje składnik otwierania",
-                );
+                state.log("sync: download refused, the remote file removes an opening factor");
                 return Err(msg);
             }
             let hash = sync::pull_bytes(&state.path, local.as_deref(), data, base).map_err(err)?;
@@ -279,7 +294,7 @@ async fn sync_pull_locked(
     if pulled {
         state.cancel_trust();
         state.log(
-            "synchronizacja: poprzednia lokalna wersja zachowana w pliku z końcówką .przed-pobraniem",
+            "sync: the previous local version was kept in a file ending with .przed-pobraniem",
         );
     }
     Ok(SyncOutcome {
@@ -300,22 +315,28 @@ pub async fn sync_run(
         None => None,
         Some("local") => Some(sync::Keep::Local),
         Some("remote") => Some(sync::Keep::Remote),
-        Some(_) => return Err("Nieznany wybór rozstrzygnięcia.".into()),
+        Some(_) => {
+            return Err(lang::pick(
+                "Unknown resolution choice.",
+                "Nieznany wybór rozstrzygnięcia.",
+            )
+            .into());
+        }
     };
     let (folder, base) = {
         let c = state.config.lock().expect("config");
         (
-            c.sync_folder
-                .clone()
-                .ok_or("Synchronizacja nie jest skonfigurowana.")?,
+            c.sync_folder.clone().ok_or(lang::pick(
+                "Sync is not configured.",
+                "Synchronizacja nie jest skonfigurowana.",
+            ))?,
             c.sync_base.clone(),
         )
     };
     let out = sync_pull_locked(&state, &folder, base.as_deref(), keep).await?;
     if out.pulled {
         // Klucz już zniknął pod blokadą; `lock_all` dokańcza resztę (zaufanie, sesje, zdarzenie).
-        crate::commands::lock_all(&app, &state, "synchronizacja: plik zablokowany po pobraniu")
-            .await;
+        crate::commands::lock_all(&app, &state, "sync: file locked after the download").await;
     }
     let same_folder = {
         let mut c = state.config.lock().expect("config");
@@ -329,13 +350,13 @@ pub async fn sync_run(
         // Błąd zapisu jest już w dzienniku; utracona baza daje najwyżej ostrożny konflikt.
         let _ = state.save_config();
     } else {
-        state.log("synchronizacja: folder zmieniono w trakcie, bazy nie zapisano");
+        state.log("sync: the folder was changed meanwhile, the base was not saved");
     }
     state.log(format!(
-        "synchronizacja: {}{}",
+        "sync: {}{}",
         status_name(out.status),
         if out.pulled {
-            ", pobrano zdalną wersję"
+            ", remote version downloaded"
         } else {
             ""
         }
@@ -360,7 +381,11 @@ pub struct SyncDiff {
 /// komunikaty błędów nie przytaczają treści pliku.
 async fn sync_diff_for(state: &AppState, folder: &std::path::Path) -> Result<SyncDiff, String> {
     if state.inner.lock().await.is_none() {
-        return Err("Plik z hostami jest zablokowany".into());
+        return Err(lang::pick(
+            "The hosts file is locked",
+            "Plik z hostami jest zablokowany",
+        )
+        .into());
     }
     // Odczyt folderu poza blokadą dokumentu i z limitem czasu.
     let dir = folder.to_owned();
@@ -368,24 +393,34 @@ async fn sync_diff_for(state: &AppState, folder: &std::path::Path) -> Result<Syn
         .folder_io(FOLDER_TIMEOUT, move || sync::read_remote(&dir))
         .await?
         .map_err(err)?
-        .ok_or("W folderze synchronizacji nie ma jeszcze pliku z hostami.")?;
+        .ok_or(lang::pick(
+            "There is no hosts file in the sync folder yet.",
+            "W folderze synchronizacji nie ma jeszcze pliku z hostami.",
+        ))?;
     // Blokada dokumentu na czas porównania, żeby porównywać spójną wersję lokalną.
     let guard = state.inner.lock().await;
-    let u = guard.as_ref().ok_or("Plik z hostami jest zablokowany")?;
-    vault::validate_bytes(&remote)
-        .map_err(|e| format!("Plik w folderze nie wygląda na poprawny plik z hostami ({e})."))?;
+    let u = guard.as_ref().ok_or(lang::pick(
+        "The hosts file is locked",
+        "Plik z hostami jest zablokowany",
+    ))?;
+    vault::validate_bytes(&remote).map_err(|e| {
+        lang::tr!(
+            "The file in the folder does not look like a valid hosts file ({e}).",
+            "Plik w folderze nie wygląda na poprawny plik z hostami ({e})."
+        )
+    })?;
     let other = u
         .vault
         .read_bytes::<Document>(&remote)
         .map_err(|e| match e {
             vault::Error::Decrypt => {
-                "Plik w folderze jest uszkodzony: nie przechodzi uwierzytelnienia.".to_string()
+                lang::pick("The file in the folder is damaged: it does not pass authentication.", "Plik w folderze jest uszkodzony: nie przechodzi uwierzytelnienia.").to_string()
             }
             vault::Error::Serde(_) => {
-                "Plik w folderze ma nieznaną strukturę (być może pochodzi z nowszej wersji programu)."
+                lang::pick("The file in the folder has an unknown structure (it may come from a newer version of the program).", "Plik w folderze ma nieznaną strukturę (być może pochodzi z nowszej wersji programu).")
                     .to_string()
             }
-            other => format!("Nie można odczytać pliku z folderu: {other}."),
+            other => lang::tr!("Cannot read the file from the folder: {other}.", "Nie można odczytać pliku z folderu: {other}."),
         })?;
     Ok(match other {
         None => SyncDiff {
@@ -408,7 +443,10 @@ pub async fn sync_diff(state: State<'_, AppState>) -> Result<SyncDiff, String> {
         .expect("config")
         .sync_folder
         .clone()
-        .ok_or("Synchronizacja nie jest skonfigurowana.")?;
+        .ok_or(lang::pick(
+            "Sync is not configured.",
+            "Synchronizacja nie jest skonfigurowana.",
+        ))?;
     sync_diff_for(&state, &folder).await
 }
 
@@ -452,7 +490,13 @@ pub(crate) async fn read_backup(
     n: usize,
     password: String,
 ) -> Result<Document, String> {
-    let bad_password = || "Nieprawidłowe hasło dla tej kopii albo uszkodzona kopia.".to_string();
+    let bad_password = || {
+        lang::pick(
+            "Wrong password for this backup or a damaged backup.",
+            "Nieprawidłowe hasło dla tej kopii albo uszkodzona kopia.",
+        )
+        .to_string()
+    };
     let file = vault::backup_file(&state.path, n);
     let password = zeroize::Zeroizing::new(password);
     let (probe_file, probe) = (file.clone(), password.clone());
@@ -464,14 +508,17 @@ pub(crate) async fn read_backup(
         Ok(doc) => Ok(doc),
         Err(vault::Error::NeedsKey) => {
             let guard = state.inner.lock().await;
-            let u = guard.as_ref().ok_or("Plik z hostami jest zablokowany")?;
+            let u = guard.as_ref().ok_or(lang::pick(
+                "The hosts file is locked",
+                "Plik z hostami jest zablokowany",
+            ))?;
             // Argon2 liczy się długo: `block_in_place` nie zatrzymuje innych zadań tokio.
             tokio::task::block_in_place(|| u.vault.open_sibling::<Document>(&file, &password))
                 .map_err(|e| match e {
                     vault::Error::Decrypt => bad_password(),
                     vault::Error::NeedsKey => {
-                        "Ta kopia ma inną listę kluczy sprzętowych niż otwarty plik, więc program \
-                         nie może jej odczytać."
+                        lang::pick("This backup has a different list of security keys than the open file, so the program cannot read it.", "Ta kopia ma inną listę kluczy sprzętowych niż otwarty plik, więc program \
+                         nie może jej odczytać.")
                             .to_string()
                     }
                     other => other.to_string(),
@@ -559,19 +606,23 @@ pub async fn rescue_backup(state: State<'_, AppState>, n: usize) -> Result<Optio
 
 async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, String> {
     if !(1..=MAX_BACKUPS).contains(&n) {
-        return Err("Nieprawidłowy numer kopii.".into());
+        return Err(lang::pick("Invalid backup number.", "Nieprawidłowy numer kopii.").into());
     }
     // Blokada dokumentu wyklucza równoczesne odblokowanie i tworzenie pliku.
     let guard = state.inner.lock().await;
     if guard.is_some() {
-        return Err("Plik z hostami jest odblokowany; kopie przywraca się w Ustawieniach.".into());
+        return Err(lang::pick(
+            "The hosts file is unlocked; backups are restored in Settings.",
+            "Plik z hostami jest odblokowany; kopie przywraca się w Ustawieniach.",
+        )
+        .into());
     }
     let path = state.path.clone();
     let aside = tokio::task::spawn_blocking(move || {
         if rescue_candidate(&path).is_none() {
             return Err(
-                "Plik z hostami ma poprawną strukturę, więc nie zastąpiono go kopią. Jeśli hasło \
-                 się nie zgadza, kopie przywraca się w Ustawieniach po odblokowaniu."
+                lang::pick("The hosts file has a valid structure, so it was not replaced with the backup. If the password does not match, backups are restored in Settings after unlocking.", "Plik z hostami ma poprawną strukturę, więc nie zastąpiono go kopią. Jeśli hasło \
+                 się nie zgadza, kopie przywraca się w Ustawieniach po odblokowaniu.")
                     .to_string(),
             );
         }
@@ -584,9 +635,9 @@ async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, 
     crate::mfa::clear(state);
     drop(guard);
     state.log(format!(
-        "przywrócono kopię nr {n} jako plik z hostami{}",
+        "restored backup no. {n} as the hosts file{}",
         if aside.is_some() {
-            "; uszkodzony plik zachowano pod nazwą z końcówką .uszkodzony"
+            "; the damaged file was kept under a name ending with .uszkodzony"
         } else {
             ""
         }
@@ -607,7 +658,7 @@ pub async fn restore_backup(
 /// Przywraca kopię nr `n`; wspólna część komendy i testów.
 pub(crate) async fn restore_in(state: &AppState, n: usize, password: String) -> Result<(), String> {
     if !(1..=MAX_BACKUPS).contains(&n) {
-        return Err("Nieprawidłowy numer kopii.".into());
+        return Err(lang::pick("Invalid backup number.", "Nieprawidłowy numer kopii.").into());
     }
     let doc = read_backup(state, n, password).await?;
     // Dodatkowy składnik (kody jednorazowe) zostaje bieżący: kopia nie może go wyłączyć bez kodu
@@ -621,10 +672,10 @@ pub(crate) async fn restore_in(state: &AppState, n: usize, password: String) -> 
             Ok(differs)
         })
         .await?;
-    state.log(format!("przywrócono kopię nr {n}"));
+    state.log(format!("restored backup no. {n}"));
     if differs {
         state.log(format!(
-            "przywrócono kopię nr {n}; ustawienia kodów jednorazowych zostają bieżące"
+            "restored backup no. {n}; the one-time code settings stay as they are now"
         ));
     }
     Ok(())
@@ -694,7 +745,8 @@ fn local_config(state: &AppState) -> LocalConfig {
 #[tauri::command]
 pub async fn set_backup_count(state: State<'_, AppState>, count: usize) -> Result<(), String> {
     if !(1..=MAX_BACKUPS).contains(&count) {
-        return Err(format!(
+        return Err(lang::tr!(
+            "The number of backups must be a number from 1 to {MAX_BACKUPS}.",
             "Liczba kopii zapasowych musi być liczbą od 1 do {MAX_BACKUPS}."
         ));
     }
@@ -705,7 +757,7 @@ pub async fn set_backup_count(state: State<'_, AppState>, count: usize) -> Resul
         u.vault.set_backup_count(count);
     }
     let removed = prune_backups(&state.path, count);
-    state.log(format!("kopie zapasowe: limit {count}, usunięto {removed}"));
+    state.log(format!("backups: limit {count}, removed {removed}"));
     Ok(())
 }
 
@@ -746,7 +798,7 @@ pub async fn set_prerelease_updates(
 #[tauri::command]
 pub async fn set_language(state: State<'_, AppState>, language: String) -> Result<(), String> {
     let Some(chosen) = known_language(&language) else {
-        return Err("Nieznany język interfejsu.".into());
+        return Err(lang::pick("Unknown interface language.", "Nieznany język interfejsu.").into());
     };
     lang::set(chosen);
     state.config.lock().expect("config").language = Some(language);
@@ -758,7 +810,7 @@ pub async fn set_language(state: State<'_, AppState>, language: String) -> Resul
 #[tauri::command]
 pub fn ui_language(language: String) -> Result<(), String> {
     let Some(shown) = known_language(&language) else {
-        return Err("Nieznany język interfejsu.".into());
+        return Err(lang::pick("Unknown interface language.", "Nieznany język interfejsu.").into());
     };
     lang::set(shown);
     Ok(())
@@ -803,8 +855,9 @@ pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
             Ok(())
         }
         Err(e) => {
-            state.log(format!("nie udało się otworzyć strony wydań: {e}"));
-            Err(format!(
+            state.log(format!("could not open the releases page: {e}"));
+            Err(lang::tr!(
+                "Could not open the browser. Address of the releases page: {RELEASES_URL}",
                 "Nie udało się otworzyć przeglądarki. Adres strony wydań: {RELEASES_URL}"
             ))
         }
@@ -820,9 +873,9 @@ pub async fn set_rdp_clipboard(state: State<'_, AppState>, enabled: bool) -> Res
         crate::rdp_sessions::clipboard_disabled(&state);
     }
     state.log(if enabled {
-        "schowek RDP włączony"
+        "RDP clipboard on"
     } else {
-        "schowek RDP wyłączony"
+        "RDP clipboard off"
     });
     saved
 }
@@ -873,7 +926,8 @@ fn link_view(doc: &Document, link: Link) -> LinkView {
 
 #[tauri::command]
 pub async fn resolve_link(state: State<'_, AppState>, url: String) -> Result<LinkView, String> {
-    let link = parse_link(&url).map_err(|e| format!("Nieprawidłowy link: {e}."))?;
+    let link = parse_link(&url)
+        .map_err(|e| lang::tr!("Invalid link: {e}.", "Nieprawidłowy link: {e}."))?;
     state.read(|doc| Ok(link_view(doc, link))).await
 }
 
@@ -1006,7 +1060,7 @@ mod tests {
             .await
             .unwrap();
         let e = restore_in(&state, 0, "haslo".into()).await.unwrap_err();
-        assert!(e.contains("numer"), "{e}");
+        assert!(e.contains("number"), "{e}");
         restore_in(&state, 1, "haslo".into()).await.unwrap();
         // Drzewo pochodzi z kopii, a wymóg kodu zostaje.
         state
@@ -1023,7 +1077,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|l| l.contains("zostają bieżące"))
+                .any(|l| l.contains("stay as they are now"))
         );
     }
 
@@ -1033,7 +1087,7 @@ mod tests {
         let (state, _rx) = unlocked(path.clone()).await;
         // Bez pliku w folderze nie ma czego porównywać.
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
-        assert!(e.contains("nie ma jeszcze pliku"), "{e}");
+        assert!(e.contains("no hosts file in the sync folder yet"), "{e}");
         // Zsynchronizowane: brak różnic.
         sync::sync(&path, &remote, None, None).unwrap();
         let same = sync_diff_for(&state, &remote).await.unwrap();
@@ -1090,14 +1144,14 @@ mod tests {
         *broken.last_mut().unwrap() ^= 1;
         std::fs::write(sync::remote_path(&remote), &broken).unwrap();
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
-        assert!(e.contains("uszkodzony"), "{e}");
+        assert!(e.contains("damaged"), "{e}");
         std::fs::write(sync::remote_path(&remote), b"to nie jest plik z hostami").unwrap();
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
-        assert!(e.contains("nie wygląda na poprawny plik"), "{e}");
+        assert!(e.contains("does not look like a valid hosts file"), "{e}");
         // Zablokowany plik lokalny.
         *state.inner.lock().await = None;
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
-        assert!(e.contains("zablokowany"), "{e}");
+        assert!(e.contains("is locked"), "{e}");
     }
 
     #[tokio::test]
@@ -1149,7 +1203,7 @@ mod tests {
             .await
             .err()
             .expect("odmowa");
-        assert!(err.contains("Nie pobrano"), "{err}");
+        assert!(err.contains("was not downloaded"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!sync::pre_pull_copy(&path).exists());
         assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
@@ -1179,7 +1233,7 @@ mod tests {
             .await
             .err()
             .expect("odmowa");
-        assert!(err.contains("Nie pobrano"), "{err}");
+        assert!(err.contains("was not downloaded"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!sync::pre_pull_copy(&path).exists());
         assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
@@ -1232,7 +1286,7 @@ mod tests {
             .await
             .err()
             .expect("odmowa");
-        assert!(err.contains("klucza sprzętowego"), "{err}");
+        assert!(err.contains("security key"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), local);
         assert!(!sync::pre_pull_copy(&path).exists());
         assert!(state.inner.lock().await.is_some(), "plik nadal odblokowany");
@@ -1242,7 +1296,7 @@ mod tests {
             .await
             .err()
             .expect("odmowa bez odblokowania");
-        assert!(err.contains("klucza sprzętowego"), "{err}");
+        assert!(err.contains("security key"), "{err}");
         *state.inner.lock().await = saved;
         // Klucz usunięty także tutaj: zdalną wersję można wybrać w konflikcie.
         {
@@ -1296,7 +1350,7 @@ mod tests {
                 .await
                 .err()
                 .unwrap_or_else(|| panic!("odmowa: {name}"));
-            assert!(err.contains("kodów jednorazowych"), "{name}: {err}");
+            assert!(err.contains("one-time codes"), "{name}: {err}");
             assert_eq!(std::fs::read(&path).unwrap(), local, "{name}");
         }
         // Zdalna zmiana, która zachowuje kody, jest pobierana jak dotąd.
@@ -1318,7 +1372,7 @@ mod tests {
         // Plik o poprawnej strukturze: nic do proponowania ani przywracania.
         assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
         let e = rescue_backup_in(&state, 1).await.unwrap_err();
-        assert!(e.contains("poprawną strukturę"), "{e}");
+        assert!(e.contains("valid structure"), "{e}");
         // Plik z nowszej wersji programu (nieznana wersja formatu albo nieznane flagi) nie jest
         // uszkodzony: bez propozycji i bez zastępowania kopią.
         let good = std::fs::read(&path).unwrap();
@@ -1337,7 +1391,7 @@ mod tests {
         let offer = backup_rescue_in(&state).await.unwrap().expect("propozycja");
         assert_eq!((offer.n, offer.missing), (1, false));
         let e = rescue_backup_in(&state, 0).await.unwrap_err();
-        assert!(e.contains("numer"), "{e}");
+        assert!(e.contains("number"), "{e}");
         let aside = rescue_backup_in(&state, 1)
             .await
             .unwrap()
@@ -1369,7 +1423,7 @@ mod tests {
     fn unlock_error_points_to_newest_backup() {
         let (path, _) = dirs("komunikat");
         let msg = crate::commands::unlock_err(vault::Error::Truncated, &path);
-        assert!(!msg.contains("kopia zapasowa"), "{msg}");
+        assert!(!msg.contains("newest backup"), "{msg}");
         std::fs::write(vault::backup_file(&path, 2), b"x").unwrap();
         let msg = crate::commands::unlock_err(vault::Error::Truncated, &path);
         assert!(
@@ -1377,10 +1431,10 @@ mod tests {
             "{msg}"
         );
         let msg = crate::commands::unlock_err(vault::Error::Decrypt, &path);
-        assert!(msg.contains("Jeśli hasło jest poprawne"), "{msg}");
+        assert!(msg.contains("If the password is correct"), "{msg}");
         // Błąd niezwiązany z treścią pliku nie podsuwa kopii.
         let msg = crate::commands::unlock_err(vault::Error::NeedsKey, &path);
-        assert!(!msg.contains("kopia zapasowa"), "{msg}");
+        assert!(!msg.contains("newest backup"), "{msg}");
     }
 
     #[tokio::test]

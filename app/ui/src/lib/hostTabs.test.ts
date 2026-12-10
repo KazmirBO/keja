@@ -26,6 +26,15 @@ describe('errorTab', () => {
     expect(errorTab('Rozmiar czcionki terminala musi być liczbą od 9 do 32.')).toBe('terminal');
     expect(errorTab('Polecenie po zalogowaniu może mieć')).toBe('terminal');
   });
+  it('wskazuje zakładkę błędu także dla komunikatów po angielsku', () => {
+    expect(errorTab('Host name and address are required.')).toBe('general');
+    expect(errorTab('The folder name cannot be empty.')).toBe('general');
+    expect(errorTab('The key path must be absolute or start with ~/.')).toBe('login');
+    expect(errorTab('The change breaks the bastion chain of host db: cycle in the bastion chain.')).toBe('connection');
+    expect(errorTab('The terminal type can have at most 64 characters')).toBe('terminal');
+    expect(errorTab('The terminal font size must be a number from 9 to 32.')).toBe('terminal');
+    expect(errorTab('The command after login can have at most 1024 characters')).toBe('terminal');
+  });
   it('nazwa hosta w komunikacie nie zmienia zakładki', () => {
     expect(errorTab('Zmiana psuje łańcuch bastionów hosta Nazwa-jump: x.')).toBe('connection');
   });

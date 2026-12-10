@@ -197,7 +197,7 @@ enum Req {
 }
 
 /// Błąd, gdy nie udało się utworzyć dostępu do schowka systemowego.
-const NO_CLIPBOARD: &str = "brak dostępu do schowka systemowego";
+const NO_CLIPBOARD: &str = "no access to the system clipboard";
 
 /// Limit czasu odpowiedzi wątku schowka. Brak odpowiedzi to brak wiedzy o schowku, a nie pusty schowek.
 const HOST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -258,7 +258,7 @@ fn host() -> &'static Mutex<mpsc::Sender<Req>> {
             .name("schowek".into())
             // Po panice instancja schowka jest tworzona od nowa przy następnym żądaniu.
             .spawn(move || serve(rx, None, handle_req, |cb| *cb = None))
-            .expect("wątek schowka");
+            .expect("clipboard thread");
         Mutex::new(tx)
     })
 }
@@ -287,10 +287,17 @@ pub async fn read_clipboard_text() -> Result<String, String> {
     let reply = tokio::task::spawn_blocking(|| ask(Req::Text))
         .await
         .map_err(|e| e.to_string())?
-        .ok_or("Nie można odczytać schowka.")?;
+        .ok_or(lang::pick(
+            "Cannot read the clipboard.",
+            "Nie można odczytać schowka.",
+        ))?;
     let text = reply.unwrap_or_default();
     if text.len() > MAX_PASTE {
-        return Err("Tekst w schowku jest za duży do wklejenia (limit 1 MiB).".into());
+        return Err(lang::pick(
+            "The text in the clipboard is too large to paste (the limit is 1 MiB).",
+            "Tekst w schowku jest za duży do wklejenia (limit 1 MiB).",
+        )
+        .into());
     }
     Ok(text)
 }
@@ -552,10 +559,10 @@ impl ClipSync {
                 last.applied(snapshot());
                 Ok(())
             }
-            Some(Err(e)) => Err(format!("nie udało się ustawić schowka: {e}")),
+            Some(Err(e)) => Err(format!("could not set the clipboard: {e}")),
             None => {
                 last.applied(None);
-                Err("schowek systemowy nie odpowiedział".into())
+                Err("the system clipboard did not respond".into())
             }
         }
     }
