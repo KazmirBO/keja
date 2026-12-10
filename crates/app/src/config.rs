@@ -78,10 +78,10 @@ impl Config {
                     let warning = c.sanitize();
                     return (c, warning);
                 }
-                Err(e) => format!("uszkodzona konfiguracja ({e})"),
+                Err(e) => format!("damaged configuration ({e})"),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
-            Err(e) => format!("nie można odczytać konfiguracji ({e})"),
+            Err(e) => format!("cannot read the configuration ({e})"),
         };
         // Wolna nazwa (.bad, .bad-2, ...): kolejne uszkodzenie nie może zatrzeć wcześniej odłożonego pliku.
         let with_suffix = |suffix: &str| {
@@ -96,10 +96,10 @@ impl Config {
         (
             Self::default(),
             Some(format!(
-                "{problem}, użyto wartości domyślnych{}",
+                "{problem}, default values were used{}",
                 match kept.and_then(|b| b.file_name()) {
                     Some(name) =>
-                        format!("; poprzedni plik zachowano jako {}", name.to_string_lossy()),
+                        format!("; the previous file was kept as {}", name.to_string_lossy()),
                     None => String::new(),
                 }
             )),
@@ -116,17 +116,17 @@ impl Config {
         if self.sync_folder.as_ref().is_some_and(|f| !f.is_absolute()) {
             self.sync_folder = None;
             self.sync_base = None;
-            notes.push("pominięto folder synchronizacji podany jako ścieżka względna".to_string());
+            notes.push("skipped the sync folder given as a relative path".to_string());
         }
         let count = self.backup_count.clamp(1, MAX_BACKUPS);
         if count != self.backup_count {
             notes.push(format!(
-                "liczba kopii zapasowych {} poza zakresem 1..{MAX_BACKUPS}, użyto {count}",
+                "number of backups {} outside the range 1..{MAX_BACKUPS}, used {count}",
                 self.backup_count
             ));
             self.backup_count = count;
         }
-        (!notes.is_empty()).then(|| format!("konfiguracja: {}", notes.join("; ")))
+        (!notes.is_empty()).then(|| format!("configuration: {}", notes.join("; ")))
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -208,8 +208,8 @@ mod tests {
         assert_eq!(c.sync_folder, None);
         assert_eq!(c.sync_base, None);
         let warning = warning.unwrap();
-        assert!(warning.contains("kopii"));
-        assert!(warning.contains("względna"));
+        assert!(warning.contains("number of backups"));
+        assert!(warning.contains("relative path"));
         assert!(!warning.contains("Sync"), "bez ścieżek w dzienniku");
         std::fs::write(&p, br#"{"backup_count":0}"#).unwrap();
         assert_eq!(Config::load(&p).0.backup_count, 1);

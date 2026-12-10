@@ -43,7 +43,7 @@ pub async fn remote_cwd(state: State<'_, AppState>, id: Uuid) -> Result<Option<S
         Ok(cwd) => Ok(cwd),
         Err(e) => {
             state.log(format!(
-                "SFTP: {}: nie ustalono katalogu powłoki: {e}",
+                "SFTP: {}: shell directory not determined: {e}",
                 live.name
             ));
             Ok(None)

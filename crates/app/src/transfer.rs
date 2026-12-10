@@ -16,7 +16,7 @@ use vault::KdfParams;
 use zeroize::Zeroizing;
 
 use crate::dto::{
-    COMMAND_ERROR, FONT_ERROR, PATH_ERROR, TERM_ERROR, is_network_path, valid_key_path,
+    command_error, font_error, is_network_path, path_error, term_error, valid_key_path,
 };
 use crate::state::AppState;
 
@@ -67,17 +67,33 @@ pub fn export_default_path(app: tauri::AppHandle) -> String {
 fn export_path(raw: &str) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err("Podaj ścieżkę pliku eksportu.".into());
+        return Err(lang::pick(
+            "Enter the path of the export file.",
+            "Podaj ścieżkę pliku eksportu.",
+        )
+        .into());
     }
     if raw.len() > 4096 || raw.chars().any(char::is_control) {
-        return Err("Ścieżka pliku eksportu zawiera niedozwolone znaki.".into());
+        return Err(lang::pick(
+            "The export file path contains characters that are not allowed.",
+            "Ścieżka pliku eksportu zawiera niedozwolone znaki.",
+        )
+        .into());
     }
     let mut path = PathBuf::from(raw);
     if !path.is_absolute() {
-        return Err("Ścieżka pliku eksportu musi być bezwzględna.".into());
+        return Err(lang::pick(
+            "The export file path must be absolute.",
+            "Ścieżka pliku eksportu musi być bezwzględna.",
+        )
+        .into());
     }
     if path.file_name().is_none() || raw.ends_with(['/', '\\']) {
-        return Err("Podaj nazwę pliku eksportu, nie sam katalog.".into());
+        return Err(lang::pick(
+            "Enter the name of the export file, not just a folder.",
+            "Podaj nazwę pliku eksportu, nie sam katalog.",
+        )
+        .into());
     }
     let has_ext = path
         .extension()
@@ -89,7 +105,11 @@ fn export_path(raw: &str) -> Result<PathBuf, String> {
     }
     match path.parent() {
         Some(dir) if dir.is_dir() => Ok(path),
-        _ => Err("Katalog pliku eksportu nie istnieje.".into()),
+        _ => Err(lang::pick(
+            "The folder of the export file does not exist.",
+            "Katalog pliku eksportu nie istnieje.",
+        )
+        .into()),
     }
 }
 
@@ -101,16 +121,24 @@ fn write_new(path: &Path, data: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let mut file = opts.open(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => {
-            "Plik o tej nazwie już istnieje. Podaj inną nazwę.".to_string()
-        }
-        _ => format!("Nie można utworzyć pliku eksportu: {e}"),
+        std::io::ErrorKind::AlreadyExists => lang::pick(
+            "A file with this name already exists. Enter a different name.",
+            "Plik o tej nazwie już istnieje. Podaj inną nazwę.",
+        )
+        .to_string(),
+        _ => lang::tr!(
+            "Cannot create the export file: {e}",
+            "Nie można utworzyć pliku eksportu: {e}"
+        ),
     })?;
     let res = file.write_all(data).and_then(|()| file.sync_all());
     drop(file);
     res.map_err(|e| {
         let _ = std::fs::remove_file(path);
-        format!("Nie można zapisać pliku eksportu: {e}")
+        lang::tr!(
+            "Cannot write the export file: {e}",
+            "Nie można zapisać pliku eksportu: {e}"
+        )
     })
 }
 
@@ -132,21 +160,29 @@ async fn export_to(
     kdf: KdfParams,
 ) -> Result<ExportDone, String> {
     if password.chars().count() < MIN_PASSWORD {
-        return Err("Hasło pliku eksportu musi mieć co najmniej 8 znaków.".into());
+        return Err(lang::pick(
+            "The export file password must be at least 8 characters long.",
+            "Hasło pliku eksportu musi mieć co najmniej 8 znaków.",
+        )
+        .into());
     }
     let path = export_path(path)?;
     let pkg = state
         .read(|doc| {
             transfer::export(doc, folder, parts)
-                .map_err(|e| format!("Nie można wyeksportować: {e}."))
+                .map_err(|e| lang::tr!("Cannot export: {e}.", "Nie można wyeksportować: {e}."))
         })
         .await?;
     if pkg.folders.is_empty() && pkg.hosts.is_empty() {
-        return Err("Nie ma czego eksportować: lista hostów jest pusta.".into());
+        return Err(lang::pick(
+            "Nothing to export: the host list is empty.",
+            "Nie ma czego eksportować: lista hostów jest pusta.",
+        )
+        .into());
     }
     // Plik, którego import odrzuciłby własne limity, nie powstaje.
     transfer::check(&pkg).map_err(|e| {
-        format!("Nie można wyeksportować: lista przekracza limity importu ({e}). Skróć notatki albo wyeksportuj mniejszy katalog.")
+        lang::tr!("Cannot export: the list exceeds the import limits ({e}). Shorten the notes or export a smaller folder.", "Nie można wyeksportować: lista przekracza limity importu ({e}). Skróć notatki albo wyeksportuj mniejszy katalog.")
     })?;
     let done = ExportDone {
         path: path.to_string_lossy().into_owned(),
@@ -158,14 +194,14 @@ async fn export_to(
     tokio::task::spawn_blocking(move || {
         let data = vault::seal_export(&password, kdf, &pkg).map_err(|e| e.to_string())?;
         if data.len() > MAX_IMPORT_FILE {
-            return Err("Plik eksportu przekroczyłby limit importu (4 MiB). Wyeksportuj mniejszy katalog albo mniej kategorii.".to_string());
+            return Err(lang::pick("The export file would exceed the import limit (4 MiB). Export a smaller folder or fewer categories.", "Plik eksportu przekroczyłby limit importu (4 MiB). Wyeksportuj mniejszy katalog albo mniej kategorii.").to_string());
         }
         write_new(&path, &data)
     })
     .await
     .map_err(blocking_err)??;
     state.log(format!(
-        "eksport: zapisano {} hostów i {} katalogów",
+        "export: saved {} hosts and {} folders",
         done.hosts, done.folders
     ));
     Ok(done)
@@ -217,7 +253,7 @@ fn clean_fields(f: &mut Fields) -> Result<bool, String> {
     if let Some(p) = &mut f.ssh_key_path {
         *p = p.trim().to_owned();
         if !valid_key_path(p) {
-            return Err(PATH_ERROR.into());
+            return Err(path_error().into());
         }
     }
     let network = f.ssh_key_path.as_deref().is_some_and(is_network_path);
@@ -227,24 +263,33 @@ fn clean_fields(f: &mut Fields) -> Result<bool, String> {
     if let Some(t) = &mut f.ssh_term {
         *t = t.trim().to_owned();
         if !ssh::valid_term(t) {
-            return Err(TERM_ERROR.into());
+            return Err(term_error().into());
         }
     }
     if f.terminal_font_size.is_some_and(|n| !(9..=32).contains(&n)) {
-        return Err(FONT_ERROR.into());
+        return Err(font_error().into());
     }
     if let Some(c) = &mut f.ssh_login_command {
         *c = c.trim().to_owned();
         if !ssh::valid_login_command(c) {
-            return Err(COMMAND_ERROR.into());
+            return Err(command_error().into());
         }
     }
     if f.port == Some(0) {
-        return Err("Port musi być liczbą od 1 do 65535.".into());
+        return Err(lang::pick(
+            "The port must be a number from 1 to 65535.",
+            "Port musi być liczbą od 1 do 65535.",
+        )
+        .into());
     }
     if let Some(k) = &f.ssh_key {
-        let (openssh, info) = ssh::import_key(&k.openssh, None)
-            .map_err(|_| "nie można odczytać zapisanego klucza SSH".to_string())?;
+        let (openssh, info) = ssh::import_key(&k.openssh, None).map_err(|_| {
+            lang::pick(
+                "cannot read the saved SSH key",
+                "nie można odczytać zapisanego klucza SSH",
+            )
+            .to_string()
+        })?;
         f.ssh_key = Some(StoredKey {
             openssh: openssh.to_string(),
             algorithm: info.algorithm,
@@ -258,22 +303,28 @@ fn clean_fields(f: &mut Fields) -> Result<bool, String> {
 fn clean(pkg: &mut Package) -> Result<usize, String> {
     let mut network = 0;
     for f in &mut pkg.folders {
-        network +=
-            usize::from(clean_fields(&mut f.fields).map_err(|e| {
-                format!("Plik zawiera nieprawidłowe dane katalogu {}: {e}", f.name)
-            })?);
+        network += usize::from(clean_fields(&mut f.fields).map_err(|e| {
+            lang::tr!(
+                "The file contains invalid data of folder {}: {e}",
+                "Plik zawiera nieprawidłowe dane katalogu {}: {e}",
+                f.name
+            )
+        })?);
     }
     for h in &mut pkg.hosts {
-        network += usize::from(
-            clean_fields(&mut h.fields)
-                .map_err(|e| format!("Plik zawiera nieprawidłowe dane hosta {}: {e}", h.name))?,
-        );
+        network += usize::from(clean_fields(&mut h.fields).map_err(|e| {
+            lang::tr!(
+                "The file contains invalid data of host {}: {e}",
+                "Plik zawiera nieprawidłowe dane hosta {}: {e}",
+                h.name
+            )
+        })?);
     }
     Ok(network)
 }
 
 fn import_err(e: transfer::Error) -> String {
-    format!("Nie można zaimportować: {e}.")
+    lang::tr!("Cannot import: {e}.", "Nie można zaimportować: {e}.")
 }
 
 /// Rodzaj pliku importu.
@@ -290,10 +341,15 @@ pub enum FileFormat {
 /// Lista hostów z pliku CSV jako pakiet importu. Hasło nie jest używane.
 fn csv_package(data: &[u8]) -> Result<Package, String> {
     let text = std::str::from_utf8(data).map_err(|_| {
-        "Plik CSV nie jest zapisany w kodowaniu UTF-8. Zapisz go jako UTF-8 i spróbuj ponownie."
+        lang::pick("The CSV file is not saved in UTF-8 encoding. Save it as UTF-8 and try again.", "Plik CSV nie jest zapisany w kodowaniu UTF-8. Zapisz go jako UTF-8 i spróbuj ponownie.")
             .to_string()
     })?;
-    model::csv::package_from_csv(text).map_err(|e| format!("Nie można odczytać pliku CSV: {e}."))
+    model::csv::package_from_csv(text).map_err(|e| {
+        lang::tr!(
+            "Cannot read the CSV file: {e}.",
+            "Nie można odczytać pliku CSV: {e}."
+        )
+    })
 }
 
 /// Odszyfrowuje (plik eksportu) albo czyta (CSV) i sprawdza plik importu. Komunikaty nie zawierają
@@ -305,7 +361,11 @@ fn open_package(
     format: FileFormat,
 ) -> Result<(Package, usize), String> {
     if data.len() > MAX_IMPORT_FILE {
-        return Err("Plik jest za duży na plik importu hostów (limit 4 MiB).".into());
+        return Err(lang::pick(
+            "The file is too large for a hosts import file (the limit is 4 MiB).",
+            "Plik jest za duży na plik importu hostów (limit 4 MiB).",
+        )
+        .into());
     }
     if format == FileFormat::Csv {
         let mut pkg = csv_package(data)?;
@@ -315,18 +375,18 @@ fn open_package(
     }
     let mut pkg: Package = vault::open_export(data, password).map_err(|e| match e {
         vault::Error::NotExport if vault::looks_like_vault(data) => {
-            "To jest plik z hostami, a nie plik eksportu. Plik z hostami przenosi się przez synchronizację albo kopię zapasową.".to_string()
+            lang::pick("This is a hosts file, not an export file. A hosts file is moved through sync or a backup.", "To jest plik z hostami, a nie plik eksportu. Plik z hostami przenosi się przez synchronizację albo kopię zapasową.").to_string()
         }
-        vault::Error::NotExport => "To nie jest plik eksportu hostów.".to_string(),
+        vault::Error::NotExport => lang::pick("This is not a hosts export file.", "To nie jest plik eksportu hostów.").to_string(),
         vault::Error::Decrypt => {
-            "Nieprawidłowe hasło pliku eksportu albo plik jest uszkodzony.".to_string()
+            lang::pick("Wrong export file password or the file is damaged.", "Nieprawidłowe hasło pliku eksportu albo plik jest uszkodzony.").to_string()
         }
         vault::Error::Serde(_) => {
-            "Plik eksportu ma nieznaną strukturę (być może pochodzi z nowszej wersji programu)."
+            lang::pick("The export file has an unknown structure (it may come from a newer version of the program).", "Plik eksportu ma nieznaną strukturę (być może pochodzi z nowszej wersji programu).")
                 .to_string()
         }
-        vault::Error::Truncated => "Plik eksportu jest uszkodzony albo obcięty.".to_string(),
-        other => format!("Nie można odczytać pliku eksportu: {other}."),
+        vault::Error::Truncated => lang::pick("The export file is damaged or truncated.", "Plik eksportu jest uszkodzony albo obcięty.").to_string(),
+        other => lang::tr!("Cannot read the export file: {other}.", "Nie można odczytać pliku eksportu: {other}."),
     })?;
     transfer::check(&pkg).map_err(import_err)?;
     let network = clean(&mut pkg)?;
@@ -385,12 +445,12 @@ async fn import_as(
             let report = transfer::import(doc, &pkg, parts, existing).map_err(import_err)?;
             // Scalanie nie może zostawić cyklu bastionów ani bastionu, który nie jest hostem SSH.
             crate::commands::check_jumps(&before, &doc.tree)
-                .map_err(|e| format!("Import przerwany. {e}"))?;
+                .map_err(|e| lang::tr!("Import aborted. {e}", "Import przerwany. {e}"))?;
             Ok(report)
         })
         .await?;
     state.log(format!(
-        "import: dodano {} hostów i {} katalogów, zaktualizowano {} hostów i {} katalogów, zaufane klucze: {}",
+        "import: added {} hosts and {} folders, updated {} hosts and {} folders, trusted keys: {}",
         report.hosts_added,
         report.folders_added,
         report.hosts_updated,
@@ -399,19 +459,19 @@ async fn import_as(
     ));
     if report.secrets_cleared > 0 {
         state.log(format!(
-            "import: plik zmienił adres albo protokół {} hostów, ich lokalne hasła i klucze usunięto",
+            "import: the file changed the address or protocol of {} hosts, their local passwords and keys were removed",
             report.secrets_cleared
         ));
     }
     if report.addresses_kept > 0 {
         state.log(format!(
-            "import: {} hostów zostało przy starym adresie i protokole, bo dziedziczą lokalne hasło albo klucz",
+            "import: {} hosts kept the old address and protocol because they inherit a local password or key",
             report.addresses_kept
         ));
     }
     if network_paths > 0 && parts.key_paths && pkg.parts.key_paths {
         state.log(format!(
-            "import: pominięto ścieżki kluczy wskazujące udział sieciowy: {network_paths}"
+            "import: skipped key paths pointing to a network share: {network_paths}"
         ));
     }
     Ok(report)
@@ -570,7 +630,7 @@ mod tests {
         }
         // Drugi eksport pod tą samą nazwą nie nadpisuje pliku.
         let again = export_to(&source, &file, pass("haslo-pliku"), Parts::ALL, None, FAST).await;
-        assert!(again.unwrap_err().contains("już istnieje"));
+        assert!(again.unwrap_err().contains("already exists"));
         assert_eq!(std::fs::read(&done.path).unwrap(), data);
 
         // Podgląd: wszystko nowe, kategorie z pliku.
@@ -672,7 +732,7 @@ mod tests {
         assert_eq!((done.folders, done.hosts, done.trusted_keys), (1, 2, 0));
         // Za krótkie hasło, nieistniejący katalog drzewa, pusta lista.
         let short = export_to(&state, &file, pass("krotkie"), Parts::ALL, None, FAST).await;
-        assert!(short.unwrap_err().contains("co najmniej 8"));
+        assert!(short.unwrap_err().contains("at least 8"));
         let other = d.join("inny.mrmx").to_string_lossy().into_owned();
         let missing = export_to(
             &state,
@@ -688,7 +748,7 @@ mod tests {
         let empty_dir = dir("katalog-pusty");
         let empty = state_with(&empty_dir, Document::default()).await;
         let nothing = export_to(&empty, &other, pass("haslo-pliku"), Parts::ALL, None, FAST).await;
-        assert!(nothing.unwrap_err().contains("Nie ma czego"));
+        assert!(nothing.unwrap_err().contains("Nothing to export"));
         assert!(!Path::new(&other).exists());
         // Lista, której import odrzuciłby własne limity (za długa notatka), nie powstaje.
         let long_dir = dir("katalog-limit");
@@ -705,12 +765,12 @@ mod tests {
             .notes = "x".repeat(transfer::MAX_NOTES + 1);
         let long = state_with(&long_dir, long).await;
         let too_big = export_to(&long, &other, pass("haslo-pliku"), Parts::ALL, None, FAST).await;
-        assert!(too_big.unwrap_err().contains("limity importu"));
+        assert!(too_big.unwrap_err().contains("import limits"));
         assert!(!Path::new(&other).exists());
         // Zablokowany plik z hostami: eksport i import odmawiają.
         *state.inner.lock().await = None;
         let locked = export_to(&state, &other, pass("haslo-pliku"), Parts::ALL, None, FAST).await;
-        assert!(locked.unwrap_err().contains("zablokowany"));
+        assert!(locked.unwrap_err().contains("is locked"));
         let data = std::fs::read(&done.path).unwrap();
         let locked = import_from(
             &state,
@@ -720,7 +780,7 @@ mod tests {
             Existing::Skip,
         )
         .await;
-        assert!(locked.unwrap_err().contains("zablokowany"));
+        assert!(locked.unwrap_err().contains("is locked"));
     }
 
     fn sealed(pkg: &Package) -> Vec<u8> {
@@ -743,19 +803,19 @@ mod tests {
         };
         // Złe hasło, uszkodzenie, nie ten rodzaj pliku, za duży plik.
         let e = try_import(sealed(&good), "inne-haslo").await;
-        assert!(e.contains("Nieprawidłowe hasło pliku eksportu"), "{e}");
+        assert!(e.contains("Wrong export file password"), "{e}");
         let mut broken = sealed(&good);
         *broken.last_mut().unwrap() ^= 1;
         let e = try_import(broken, "haslo-pliku").await;
-        assert!(e.contains("Nieprawidłowe hasło pliku eksportu"), "{e}");
+        assert!(e.contains("Wrong export file password"), "{e}");
         let e = try_import(b"zwykly tekst, nie eksport".to_vec(), "haslo-pliku").await;
-        assert!(e.contains("To nie jest plik eksportu"), "{e}");
+        assert!(e.contains("This is not a hosts export file"), "{e}");
         let e = try_import(std::fs::read(&state.path).unwrap(), "haslo-glowne").await;
-        assert!(e.contains("To jest plik z hostami"), "{e}");
+        assert!(e.contains("This is a hosts file"), "{e}");
         let e = try_import(vec![0; MAX_IMPORT_FILE + 1], "haslo-pliku").await;
-        assert!(e.contains("za duży"), "{e}");
+        assert!(e.contains("too large"), "{e}");
         let e = try_import(sealed(&good)[..40].to_vec(), "haslo-pliku").await;
-        assert!(e.contains("uszkodzony albo obcięty"), "{e}");
+        assert!(e.contains("damaged or truncated"), "{e}");
         // Poprawnie zaszyfrowany plik z błędną zawartością: komunikat bez treści pliku.
         let odd = vault::seal_export(
             "haslo-pliku",
@@ -765,7 +825,7 @@ mod tests {
         .unwrap();
         let e = try_import(odd, "haslo-pliku").await;
         assert!(
-            e.contains("nieznaną strukturę") && !e.contains("sekret"),
+            e.contains("unknown structure") && !e.contains("sekret"),
             "{e}"
         );
         let mut newer = good.clone();
@@ -783,23 +843,26 @@ mod tests {
             "haslo-pliku",
         )
         .await;
-        assert!(e.contains("hosta db") && e.contains("Typ terminala"), "{e}");
+        assert!(
+            e.contains("of host db") && e.contains("The terminal type"),
+            "{e}"
+        );
         let e = try_import(
             with(|f| f.ssh_login_command = Some("a\u{1b}[2J".into())),
             "haslo-pliku",
         )
         .await;
-        assert!(e.contains("Polecenie po zalogowaniu"), "{e}");
+        assert!(e.contains("The command after login"), "{e}");
         let e = try_import(
             with(|f| f.ssh_key_path = Some("wzgledna/sciezka".into())),
             "haslo-pliku",
         )
         .await;
-        assert!(e.contains("Ścieżka klucza"), "{e}");
+        assert!(e.contains("The key path"), "{e}");
         let e = try_import(with(|f| f.terminal_font_size = Some(200)), "haslo-pliku").await;
-        assert!(e.contains("Rozmiar czcionki"), "{e}");
+        assert!(e.contains("The terminal font size"), "{e}");
         let e = try_import(with(|f| f.port = Some(0)), "haslo-pliku").await;
-        assert!(e.contains("Port"), "{e}");
+        assert!(e.contains("The port must be"), "{e}");
         let e = try_import(
             with(|f| {
                 f.ssh_key = Some(StoredKey {
@@ -812,7 +875,7 @@ mod tests {
         )
         .await;
         assert!(
-            e.contains("klucza SSH") && !e.contains("to nie jest klucz"),
+            e.contains("SSH key") && !e.contains("to nie jest klucz"),
             "{e}"
         );
         // Bastion, który nie jest hostem SSH, przerywa import.
@@ -824,10 +887,7 @@ mod tests {
             .unwrap();
         bastion.protocol = Protocol::Rdp;
         let e = try_import(sealed(&rdp_jump), "haslo-pliku").await;
-        assert!(
-            e.contains("Import przerwany") && e.contains("bastion"),
-            "{e}"
-        );
+        assert!(e.contains("Import aborted") && e.contains("bastion"), "{e}");
         // Po wszystkich odmowach dokument jest nietknięty, a plik nie był zapisywany.
         state
             .read(|doc| {
@@ -944,7 +1004,7 @@ mod tests {
             .await
             .unwrap();
         let diag = state.diag.lock().unwrap();
-        assert!(diag.iter().any(|e| e.contains("udział sieciowy: 5")));
+        assert!(diag.iter().any(|e| e.contains("network share: 5")));
         assert!(!diag.iter().any(|e| e.contains("atakujacy")));
     }
 
@@ -1033,12 +1093,12 @@ mod tests {
         let e = bad(b"nazwa,adres,protokol\n\xff\xfe,a.example,ssh\n").await;
         assert!(e.contains("UTF-8"), "{e}");
         let e = bad(b"MRMX\x01\x00\x00binarne").await;
-        assert!(e.contains("Nie można odczytać pliku CSV"), "{e}");
+        assert!(e.contains("Cannot read the CSV file"), "{e}");
         // Lista CSV podana jako plik eksportu też jest odrzucana czytelnie.
         let e = preview(&state, csv.as_bytes().to_vec(), pass("cokolwiek"))
             .await
             .unwrap_err();
-        assert!(e.contains("To nie jest plik eksportu"), "{e}");
+        assert!(e.contains("This is not a hosts export file"), "{e}");
     }
 
     /// Klucz generowany w locie przez `ssh-keygen` (bez kluczy w repozytorium); bez programu test

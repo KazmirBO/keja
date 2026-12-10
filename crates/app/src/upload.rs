@@ -42,7 +42,9 @@ pub(crate) fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
         .expect("sessions")
         .get(&id)
         .cloned()
-        .ok_or_else(|| "Sesja już nie istnieje.".to_string())
+        .ok_or_else(|| {
+            lang::pick("The session no longer exists.", "Sesja już nie istnieje.").to_string()
+        })
 }
 
 /// Kanał SFTP sesji: otwierany przy pierwszym użyciu i zapamiętywany w `Live`.
@@ -53,7 +55,7 @@ pub(crate) async fn sftp(state: &AppState, id: Uuid) -> Result<Arc<ssh::Sftp>, S
         .await
         .cloned()
         .map_err(|e| {
-            state.log(format!("SFTP: {}: nie otwarto kanału: {e}", live.name));
+            state.log(format!("SFTP: {}: channel not opened: {e}", live.name));
             message(&e)
         })
 }
@@ -76,13 +78,13 @@ pub(crate) fn message(e: &ssh::Error) -> String {
 /// Opis błędu do dziennika diagnostycznego, bez nazw plików, ścieżek i tekstów serwera.
 fn log_text(e: &ssh::Error) -> &'static str {
     match e {
-        ssh::Error::FileExists(_) => "plik już istnieje",
-        ssh::Error::InvalidFileName => "niepoprawna nazwa pliku",
-        ssh::Error::NotADirectory(_) => "katalog docelowy nie istnieje",
-        ssh::Error::SftpUnavailable => "serwer nie udostępnia SFTP",
-        ssh::Error::Timeout(_) => "przekroczony czas oczekiwania",
-        ssh::Error::Protocol(_) => "błąd protokołu SSH",
-        _ => "błąd SFTP",
+        ssh::Error::FileExists(_) => "file already exists",
+        ssh::Error::InvalidFileName => "invalid file name",
+        ssh::Error::NotADirectory(_) => "target directory does not exist",
+        ssh::Error::SftpUnavailable => "the server does not offer SFTP",
+        ssh::Error::Timeout(_) => "timed out",
+        ssh::Error::Protocol(_) => "SSH protocol error",
+        _ => "SFTP error",
     }
 }
 
@@ -93,7 +95,9 @@ fn pending(state: &AppState, upload: Uuid) -> Result<Arc<Pending>, String> {
         .expect("uploads")
         .get(&upload)
         .cloned()
-        .ok_or_else(|| "Wysyłka została przerwana.".to_string())
+        .ok_or_else(|| {
+            lang::pick("The upload was interrupted.", "Wysyłka została przerwana.").to_string()
+        })
 }
 
 /// Przerywa wysyłkę i usuwa ją z mapy (plik tymczasowy znika z serwera, jeśli połączenie żyje).
@@ -191,7 +195,7 @@ pub async fn upload_start(
     // Sesja zamknięta w trakcie `begin_upload` (karta, blokada pliku) nie sprzątnęła tej wysyłki.
     if live(&state, id).is_err() {
         abort(&state, key).await;
-        return Err("Sesja już nie istnieje.".into());
+        return Err(lang::pick("The session no longer exists.", "Sesja już nie istnieje.").into());
     }
     Ok(key)
 }
@@ -201,22 +205,28 @@ pub async fn upload_start(
 #[tauri::command]
 pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else {
-        return Err("Oczekiwano surowych danych.".into());
+        return Err(lang::pick("Raw data expected.", "Oczekiwano surowych danych.").into());
     };
     let key = request
         .headers()
         .get("x-upload")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or("Brak identyfikatora wysyłki.")?;
+        .ok_or(lang::pick(
+            "Upload identifier is missing.",
+            "Brak identyfikatora wysyłki.",
+        ))?;
     let p = pending(&state, key)?;
     let res = {
         let mut guard = p.upload.lock().await;
-        let up = guard.as_mut().ok_or("Wysyłka została przerwana.")?;
+        let up = guard.as_mut().ok_or(lang::pick(
+            "The upload was interrupted.",
+            "Wysyłka została przerwana.",
+        ))?;
         if up.written() + data.len() as u64 > p.size {
             Err((
-                "Plik zmienił się w trakcie wysyłania (jest dłuższy niż na początku).".to_string(),
-                "plik dłuższy niż na początku",
+                lang::pick("The file changed while it was being uploaded (it is longer than at the start).", "Plik zmienił się w trakcie wysyłania (jest dłuższy niż na początku).").to_string(),
+                "file longer than at the start",
             ))
         } else {
             up.write(data)
@@ -225,7 +235,7 @@ pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> R
         }
     };
     if let Err((_, log)) = &res {
-        state.log(format!("SFTP: {}: wysyłka przerwana: {log}", p.host));
+        state.log(format!("SFTP: {}: upload interrupted: {log}", p.host));
         abort(&state, key).await;
     }
     res.map_err(|(m, _)| m)
@@ -239,21 +249,26 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
         .lock()
         .expect("uploads")
         .remove(&upload)
-        .ok_or("Wysyłka została przerwana.")?;
-    let up = p
-        .upload
-        .lock()
-        .await
-        .take()
-        .ok_or("Wysyłka została przerwana.")?;
+        .ok_or(lang::pick(
+            "The upload was interrupted.",
+            "Wysyłka została przerwana.",
+        ))?;
+    let up = p.upload.lock().await.take().ok_or(lang::pick(
+        "The upload was interrupted.",
+        "Wysyłka została przerwana.",
+    ))?;
     if up.written() != p.size {
         up.abort().await;
-        return Err("Plik zmienił się w trakcie wysyłania (jest krótszy niż na początku).".into());
+        return Err(lang::pick(
+            "The file changed while it was being uploaded (it is shorter than at the start).",
+            "Plik zmienił się w trakcie wysyłania (jest krótszy niż na początku).",
+        )
+        .into());
     }
     match up.finish().await {
         Ok(()) => {
             state.log(format!(
-                "SFTP: {}: wysłano plik ({} B w {:.1} s)",
+                "SFTP: {}: file uploaded ({} B in {:.1} s)",
                 p.host,
                 p.size,
                 p.started.elapsed().as_secs_f64()
@@ -261,11 +276,7 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
             Ok(())
         }
         Err(e) => {
-            state.log(format!(
-                "SFTP: {}: wysyłka nieudana: {}",
-                p.host,
-                log_text(&e)
-            ));
+            state.log(format!("SFTP: {}: upload failed: {}", p.host, log_text(&e)));
             Err(message(&e))
         }
     }

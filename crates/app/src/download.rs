@@ -36,21 +36,36 @@ pub type Downloads = Mutex<HashMap<Uuid, Arc<Job>>>;
 fn target_path(raw: &str) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err("Podaj ścieżkę zapisu.".into());
+        return Err(lang::pick("Enter the save path.", "Podaj ścieżkę zapisu.").into());
     }
     if raw.len() > 4096 || raw.chars().any(char::is_control) {
-        return Err("Ścieżka zapisu zawiera niedozwolone znaki.".into());
+        return Err(lang::pick(
+            "The save path contains characters that are not allowed.",
+            "Ścieżka zapisu zawiera niedozwolone znaki.",
+        )
+        .into());
     }
     let path = PathBuf::from(raw.trim_end_matches(['/', '\\']));
     if !path.is_absolute() || path.file_name().is_none() {
-        return Err("Ścieżka zapisu musi być pełną ścieżką z nazwą pliku albo katalogu.".into());
+        return Err(lang::pick(
+            "The save path must be a full path with a file or folder name.",
+            "Ścieżka zapisu musi być pełną ścieżką z nazwą pliku albo katalogu.",
+        )
+        .into());
     }
     match path.parent() {
         Some(p) if p.is_dir() => {}
-        _ => return Err("Katalog, w którym ma powstać plik, nie istnieje.".into()),
+        _ => {
+            return Err(lang::pick(
+                "The folder in which the file is to be created does not exist.",
+                "Katalog, w którym ma powstać plik, nie istnieje.",
+            )
+            .into());
+        }
     }
     if ssh::path_taken(&path) {
-        return Err(format!(
+        return Err(lang::tr!(
+            "{} already exists. Enter a different name; the program does not overwrite anything.",
             "{} już istnieje. Podaj inną nazwę; program niczego nie nadpisuje.",
             path.display()
         ));
@@ -105,7 +120,13 @@ fn job(state: &AppState, token: Uuid) -> Result<Arc<Job>, String> {
         .expect("downloads")
         .get(&token)
         .cloned()
-        .ok_or_else(|| "Pobieranie zostało przerwane.".to_string())
+        .ok_or_else(|| {
+            lang::pick(
+                "The download was interrupted.",
+                "Pobieranie zostało przerwane.",
+            )
+            .to_string()
+        })
 }
 
 /// Przerywa pobierania zamykanej sesji (kopiowanie kończy się przy następnej porcji).
@@ -184,7 +205,7 @@ pub async fn download_prepare(
             .lock()
             .expect("downloads")
             .remove(&view.token);
-        return Err("Sesja już nie istnieje.".into());
+        return Err(lang::pick("The session no longer exists.", "Sesja już nie istnieje.").into());
     }
     Ok(view)
 }
@@ -202,12 +223,10 @@ pub async fn download_start(
     let job = job(&state, token)?;
     let target = target_path(&target)?;
     let sftp = sftp(&state, job.session).await?;
-    let tree = job
-        .tree
-        .lock()
-        .expect("tree")
-        .take()
-        .ok_or("Pobieranie już trwa.")?;
+    let tree = job.tree.lock().expect("tree").take().ok_or(lang::pick(
+        "The download is already running.",
+        "Pobieranie już trwa.",
+    ))?;
     tauri::async_runtime::spawn(async move {
         let started = Instant::now();
         let events = on_event.clone();
@@ -221,15 +240,15 @@ pub async fn download_start(
         let event = match res {
             Ok(done) => {
                 state.log(format!(
-                    "SFTP: {}: {} plików ({} B) w {:.1} s{}",
+                    "SFTP: {}: {} files ({} B) in {:.1} s{}",
                     job.host,
                     done.files,
                     done.bytes,
                     started.elapsed().as_secs_f64(),
                     if done.cancelled {
-                        ", pobieranie przerwane"
+                        ", download interrupted"
                     } else {
-                        ", pobrano"
+                        ", downloaded"
                     }
                 ));
                 Event::Done {
@@ -243,7 +262,7 @@ pub async fn download_start(
             Err(e) => {
                 // Do dziennika tylko etap i rodzaj błędu: komunikat zawiera ścieżki i nazwy.
                 state.log(format!(
-                    "SFTP: {}: pobieranie nieudane ({} plików): {}",
+                    "SFTP: {}: download failed ({} files): {}",
                     job.host, e.done.files, e.log
                 ));
                 Event::Error {
@@ -290,7 +309,7 @@ mod tests {
         assert!(
             target_path(&f.display().to_string())
                 .unwrap_err()
-                .contains("już istnieje")
+                .contains("already exists")
         );
         assert!(target_path("wzgledna").is_err());
         assert!(target_path("").is_err());
