@@ -102,7 +102,7 @@ describe('checkForUpdate', () => {
     let asked = '';
     const slow = ((url: string, init: RequestInit) => {
       asked = url;
-      return new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(new Error('przerwano'))));
+      return new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(new Error('aborted'))));
     }) as unknown as typeof fetch;
     expect(await checkForUpdate('0.1.0', slow, 20)).toBeNull();
     expect(asked).toBe('https://api.github.com/repos/KazmirBO/keja/releases?per_page=30');

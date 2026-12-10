@@ -39,17 +39,17 @@ describe('parseRecent', () => {
 });
 
 describe('quickResults', () => {
-  const hosts = [host('1', 'zeta'), host('2', 'alfa'), host('3', 'beta', true), host('4', 'gamma')];
+  const hosts = [host('1', 'zeta'), host('2', 'alpha'), host('3', 'beta', true), host('4', 'gamma')];
 
   it('without a query shows recently used first, then favorites and the rest by name', () => {
-    expect(quickResults(hosts, '', ['4', '1']).map((h) => h.name)).toEqual(['gamma', 'zeta', 'beta', 'alfa']);
-    expect(quickResults(hosts, '  ', []).map((h) => h.name)).toEqual(['beta', 'alfa', 'gamma', 'zeta']);
+    expect(quickResults(hosts, '', ['4', '1']).map((h) => h.name)).toEqual(['gamma', 'zeta', 'beta', 'alpha']);
+    expect(quickResults(hosts, '  ', []).map((h) => h.name)).toEqual(['beta', 'alpha', 'gamma', 'zeta']);
   });
   it('skips identifiers of hosts that no longer exist', () => {
-    expect(quickResults(hosts, '', ['gone', '2']).map((h) => h.name)).toEqual(['alfa', 'beta', 'gamma', 'zeta']);
+    expect(quickResults(hosts, '', ['gone', '2']).map((h) => h.name)).toEqual(['alpha', 'beta', 'gamma', 'zeta']);
   });
   it('with a query the order does not depend on history', () => {
-    expect(quickResults(hosts, 'a', ['1', '4']).map((h) => h.name)).toEqual(['beta', 'alfa', 'gamma', 'zeta']);
+    expect(quickResults(hosts, 'a', ['1', '4']).map((h) => h.name)).toEqual(['beta', 'alpha', 'gamma', 'zeta']);
     expect(quickResults(hosts, 'gam', ['1']).map((h) => h.name)).toEqual(['gamma']);
   });
   it('limits the number of rows', () => {

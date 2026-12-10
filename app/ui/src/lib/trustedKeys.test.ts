@@ -7,7 +7,7 @@ const key = (host: string, port: number, protocol: 'ssh' | 'rdp' = 'ssh', finger
 });
 
 describe('trusted keys list', () => {
-  const keys = [key('bastion.firma.example', 22), key('10.0.5.21', 2222), key('dc01.firma.example', 3389, 'rdp', 'SHA256:XYZ')];
+  const keys = [key('bastion.corp.example', 22), key('10.0.5.21', 2222), key('dc01.corp.example', 3389, 'rdp', 'SHA256:XYZ')];
 
   it('the identifier tells port, protocol and fingerprint apart, but not the case of the host', () => {
     expect(keyId(key('srv', 22))).toBe(keyId(key('SRV', 22)));
@@ -17,10 +17,10 @@ describe('trusted keys list', () => {
   });
   it('searches by address with port, algorithm and fingerprint', () => {
     expect(filterKeys(keys, '')).toEqual(keys);
-    expect(filterKeys(keys, ' FIRMA ').map((k) => k.host)).toEqual(['bastion.firma.example', 'dc01.firma.example']);
+    expect(filterKeys(keys, ' CORP ').map((k) => k.host)).toEqual(['bastion.corp.example', 'dc01.corp.example']);
     expect(filterKeys(keys, ':2222').map((k) => k.host)).toEqual(['10.0.5.21']);
     expect(filterKeys(keys, 'ed25519')).toHaveLength(2);
-    expect(filterKeys(keys, 'xyz').map((k) => k.host)).toEqual(['dc01.firma.example']);
+    expect(filterKeys(keys, 'xyz').map((k) => k.host)).toEqual(['dc01.corp.example']);
     expect(filterKeys(keys, 'nothing')).toEqual([]);
   });
   it('the selection does not keep entries that no longer exist', () => {

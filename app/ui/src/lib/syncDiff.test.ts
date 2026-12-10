@@ -7,17 +7,17 @@ import { changeText, diffCount, diffGroups, diffIntro, diffIsEmpty, extraLines, 
 setLanguage('pl');
 
 const item = (over: Partial<DiffItem>): DiffItem => ({
-  id: 'x', name: 'db', path: 'Firma', address: '10.0.0.5', protocol: 'ssh', side: 'changed', changes: [], ...over,
+  id: 'x', name: 'db', path: 'Company', address: '10.0.0.5', protocol: 'ssh', side: 'changed', changes: [], ...over,
 });
 const empty: DocDiff = { folders: [], hosts: [], defaults: [], trusted_local_only: 0, trusted_remote_only: 0, settings_differ: false, mfa_differ: false };
 
 describe('changeText', () => {
   it('gives both values where they are not a secret', () => {
-    expect(changeText({ kind: 'name', local: 'db', remote: 'baza' })).toBe('nazwa: u Ciebie „db”, w folderze „baza”');
+    expect(changeText({ kind: 'name', local: 'db', remote: 'database' })).toBe('nazwa: u Ciebie „db”, w folderze „database”');
     expect(changeText({ kind: 'address', local: '10.0.0.5', remote: '10.0.0.50' })).toBe('adres: u Ciebie „10.0.0.5”, w folderze „10.0.0.50”');
     expect(changeText({ kind: 'protocol', local: 'ssh', remote: 'rdp' })).toBe('protokół: u Ciebie „SSH”, w folderze „RDP”');
-    expect(changeText({ kind: 'location', local: 'Firma / Produkcja', remote: '' }))
-      .toBe('położenie: u Ciebie „Firma / Produkcja”, w folderze „najwyższy poziom”');
+    expect(changeText({ kind: 'location', local: 'Company / Production', remote: '' }))
+      .toBe('położenie: u Ciebie „Company / Production”, w folderze „najwyższy poziom”');
   });
   it('gives only the name for fields with sensitive values', () => {
     expect(changeText({ kind: 'part', part: 'passwords' })).toBe('hasło');

@@ -15,7 +15,7 @@ describe('scancodeFor', () => {
     const seen = new Set<string>();
     for (const [name, [c, e]] of Object.entries(SCANCODES)) {
       const key = `${c}:${e}`;
-      expect(seen.has(key), `${name} duplikuje ${key}`).toBe(false);
+      expect(seen.has(key), `${name} duplicates ${key}`).toBe(false);
       seen.add(key);
     }
   });

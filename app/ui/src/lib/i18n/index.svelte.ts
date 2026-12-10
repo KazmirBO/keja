@@ -94,7 +94,7 @@ export function t(key: TextKey, params?: Params): string {
 
 /**
  * Text that depends on a number: picks the form right for `count` in the current language (Polish
- * has three: "1 host", "2 hosty", "5 hostow") and substitutes the number for `{n}`.
+ * has three: "1 host", "2 hosty", "5 hostów") and substitutes the number for `{n}`.
  */
 export function tn(key: PluralKey, count: number, params?: Params): string {
   const entry = dicts[current][key];

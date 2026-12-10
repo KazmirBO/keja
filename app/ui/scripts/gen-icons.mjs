@@ -1,4 +1,4 @@
-// Generuje src/lib/icons.generated.ts z design/icons/*.svg (tylko elementy graficzne, bez metadanych).
+// Generates src/lib/icons.generated.ts from design/icons/*.svg (graphic elements only, no metadata).
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

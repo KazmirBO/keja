@@ -6,7 +6,7 @@ const e = (name: string, kind: RemoteEntry['kind'] = 'file', size: number | null
 describe('paths', () => {
   it('ancestors, child and parent', () => {
     expect(ancestors('/')).toEqual(['/']);
-    expect(ancestors('/home/ala/dane')).toEqual(['/', '/home', '/home/ala', '/home/ala/dane']);
+    expect(ancestors('/home/alice/data')).toEqual(['/', '/home', '/home/alice', '/home/alice/data']);
     expect(ancestors('/a//b/')).toEqual(['/', '/a', '/a/b']);
     expect(childPath('/', 'etc')).toBe('/etc');
     expect(childPath('/etc', 'ssh')).toBe('/etc/ssh');
@@ -26,19 +26,19 @@ describe('sortEntries', () => {
 describe('rows', () => {
   const dirs = new Map<string, DirState>([
     ['/', { status: 'ok', entries: [e('home', 'dir'), e('.hidden'), e('etc', 'dir')], more: 0 }],
-    ['/home', { status: 'ok', entries: [e('ala', 'dir'), e('notes', 'file', 10)], more: 2 }],
-    ['/home/ala', { status: 'loading' }],
+    ['/home', { status: 'ok', entries: [e('alice', 'dir'), e('notes', 'file', 10)], more: 2 }],
+    ['/home/alice', { status: 'loading' }],
     ['/etc', { status: 'error', error: 'permission denied' }],
   ]);
 
   it('flattens expanded directories with state rows', () => {
-    const r = rows(dirs, new Set(['/', '/home', '/home/ala', '/etc']), false);
+    const r = rows(dirs, new Set(['/', '/home', '/home/alice', '/etc']), false);
     expect(r.map((x) => `${x.depth} ${x.type} ${x.type === 'entry' ? x.path : x.text ?? x.count ?? ''}`)).toEqual([
       '0 entry /',
       '1 entry /etc',
       '2 error permission denied',
       '1 entry /home',
-      '2 entry /home/ala',
+      '2 entry /home/alice',
       '3 loading ',
       '2 entry /home/notes',
       '2 more 2',
@@ -68,15 +68,15 @@ describe('refreshing', () => {
   it('openDirs gives the visible expanded directories, a parent before its children', () => {
     const dirs = new Map<string, DirState>([
       ['/', { status: 'ok', entries: [e('home', 'dir'), e('etc', 'dir'), e('.cache', 'dir')], more: 0 }],
-      ['/home', { status: 'ok', entries: [e('ala', 'dir')], more: 0 }],
-      ['/home/ala', { status: 'ok', entries: [], more: 0 }],
-      ['/home/ola', { status: 'ok', entries: [], more: 0 }],
+      ['/home', { status: 'ok', entries: [e('alice', 'dir')], more: 0 }],
+      ['/home/alice', { status: 'ok', entries: [], more: 0 }],
+      ['/home/bob', { status: 'ok', entries: [], more: 0 }],
     ]);
-    // `/home/ola` disappeared from the parent's list, `/.cache` is hidden, and `/etc` is not
+    // `/home/bob` disappeared from the parent's list, `/.cache` is hidden, and `/etc` is not
     // expanded.
-    const expanded = new Set(['/', '/home', '/home/ala', '/home/ola', '/.cache']);
-    expect(openDirs(rows(dirs, expanded, false))).toEqual(['/', '/home', '/home/ala']);
-    expect(openDirs(rows(dirs, expanded, true))).toEqual(['/', '/.cache', '/home', '/home/ala']);
+    const expanded = new Set(['/', '/home', '/home/alice', '/home/bob', '/.cache']);
+    expect(openDirs(rows(dirs, expanded, false))).toEqual(['/', '/home', '/home/alice']);
+    expect(openDirs(rows(dirs, expanded, true))).toEqual(['/', '/.cache', '/home', '/home/alice']);
     expect(openDirs(rows(dirs, new Set(), false))).toEqual([]);
   });
 
@@ -93,16 +93,16 @@ describe('refreshing', () => {
   });
 
   it('refreshOrder at the limit starts with the way to the current directory of the terminal', () => {
-    const open = ['/', '/etc', '/home', '/home/ala', '/var'];
-    expect(refreshOrder(open, '/home/ala')).toEqual(open);
-    expect(refreshOrder(open, '/home/ala', 4)).toEqual(['/', '/home', '/home/ala', '/etc']);
+    const open = ['/', '/etc', '/home', '/home/alice', '/var'];
+    expect(refreshOrder(open, '/home/alice')).toEqual(open);
+    expect(refreshOrder(open, '/home/alice', 4)).toEqual(['/', '/home', '/home/alice', '/etc']);
     expect(refreshOrder(open, null, 2)).toEqual(['/', '/etc']);
   });
 });
 
 describe('decodeOsc7', () => {
   it('reads the path from a file:// address', () => {
-    expect(decodeOsc7('file://server/home/ala/my%20files')).toBe('/home/ala/my files');
+    expect(decodeOsc7('file://server/home/alice/my%20files')).toBe('/home/alice/my files');
     expect(decodeOsc7('file:///tmp/')).toBe('/tmp');
     expect(decodeOsc7('file://h/')).toBe('/');
     expect(decodeOsc7('file://h/%C5%BC%C3%B3%C5%82w')).toBe('/żółw');
@@ -127,9 +127,9 @@ describe('decodeOsc7', () => {
 
 describe('displayName', () => {
   it('shows invisible control characters and text direction characters', () => {
-    expect(displayName('raport.pdf')).toBe('raport.pdf');
+    expect(displayName('report.pdf')).toBe('report.pdf');
     expect(displayName('zażółć gęślą')).toBe('zażółć gęślą');
-    expect(displayName('faktura\u202efdp.exe')).toBe('faktura\\u202Efdp.exe');
+    expect(displayName('invoice\u202efdp.exe')).toBe('invoice\\u202Efdp.exe');
     expect(displayName('a\u2066b\u2069\u200f')).toBe('a\\u2066b\\u2069\\u200F');
     expect(displayName('deploy.sh\x1b[201~x\r')).toBe('deploy.sh\\u001B[201~x\\u000D');
     expect(displayName('/srv/a\nb')).toBe('/srv/a\\u000Ab');

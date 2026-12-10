@@ -34,8 +34,8 @@ describe('defaultParts', () => {
 
 describe('folderChoices', () => {
   it('gives full paths sorted in Polish order', () => {
-    const out = folderChoices([folder('b', 'Żuraw', null), folder('a', 'Firma', null), folder('c', 'Produkcja', 'a')]);
-    expect(out.map((o) => o.label)).toEqual(['Firma', 'Firma / Produkcja', 'Żuraw']);
+    const out = folderChoices([folder('b', 'Żuraw', null), folder('a', 'Company', null), folder('c', 'Production', 'a')]);
+    expect(out.map((o) => o.label)).toEqual(['Company', 'Company / Production', 'Żuraw']);
     expect(out[1].id).toBe('c');
   });
   it('does not loop on a folder cycle', () => {

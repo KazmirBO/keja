@@ -22,7 +22,7 @@ export const SCANCODES: Record<string, [number, boolean]> = {
   Numpad6: [0x4d, false], NumpadAdd: [0x4e, false], Numpad1: [0x4f, false], Numpad2: [0x50, false],
   Numpad3: [0x51, false], Numpad0: [0x52, false], NumpadDecimal: [0x53, false], IntlBackslash: [0x56, false],
   F11: [0x57, false], F12: [0x58, false],
-  // Klawisze rozszerzone (prefiks E0).
+  // Extended keys (E0 prefix).
   NumpadEnter: [0x1c, true], ControlRight: [0x1d, true], NumpadDivide: [0x35, true], AltRight: [0x38, true],
   Home: [0x47, true], ArrowUp: [0x48, true], PageUp: [0x49, true], ArrowLeft: [0x4b, true],
   ArrowRight: [0x4d, true], End: [0x4f, true], ArrowDown: [0x50, true], PageDown: [0x51, true],

@@ -12,11 +12,11 @@ const host = (id: string, name: string, folderId: string | null): HostView => ({
 describe('buildTree', () => {
   it('arranges folders and hosts, sorting in Polish order', () => {
     const folders = [folder('b', 'Łódź', null), folder('a', 'Zielona', null), folder('c', 'Sub', 'b')];
-    const hosts = [host('1', 'zeta', 'b'), host('2', 'alfa', 'b'), host('3', 'root', null)];
+    const hosts = [host('1', 'zeta', 'b'), host('2', 'alpha', 'b'), host('3', 'root', null)];
     const { roots, rootHosts } = buildTree(folders, hosts);
     expect(roots.map((r) => r.folder.name)).toEqual(['Łódź', 'Zielona']);
     expect(roots[0].folders.map((f) => f.folder.name)).toEqual(['Sub']);
-    expect(roots[0].hosts.map((h) => h.name)).toEqual(['alfa', 'zeta']);
+    expect(roots[0].hosts.map((h) => h.name)).toEqual(['alpha', 'zeta']);
     expect(rootHosts.map((h) => h.name)).toEqual(['root']);
   });
 
@@ -35,27 +35,27 @@ describe('descendantIds', () => {
 });
 
 describe('inherited', () => {
-  const f = [folder('a', 'Firma', null, { username: 'admin', port: 2222 }), folder('b', 'Sub', 'a', { port: 2200 })];
+  const f = [folder('a', 'Company', null, { username: 'admin', port: 2222 }), folder('b', 'Sub', 'a', { port: 2200 })];
   it('takes the nearest value up the tree', () => {
     expect(inherited(f, 'b', 'port')).toEqual({ value: 2200, from: 'Sub' });
-    expect(inherited(f, 'b', 'username')).toEqual({ value: 'admin', from: 'Firma' });
+    expect(inherited(f, 'b', 'username')).toEqual({ value: 'admin', from: 'Company' });
     expect(inherited(f, 'b', 'domain')).toBeNull();
     expect(inherited(f, null, 'port')).toBeNull();
     // A level with the skipped value is jumped over, inheritance goes higher.
-    expect(inherited(f, 'b', 'port', 2200)).toEqual({ value: 2222, from: 'Firma' });
+    expect(inherited(f, 'b', 'port', 2200)).toEqual({ value: 2222, from: 'Company' });
     expect(inherited(f, 'a', 'port', 2222)).toBeNull();
-    expect(inherited(f, 'b', 'username', 'someone-else')).toEqual({ value: 'admin', from: 'Firma' });
+    expect(inherited(f, 'b', 'username', 'someone-else')).toEqual({ value: 'admin', from: 'Company' });
   });
   it('inherits the font size and the command after login from the parent folder', () => {
-    const p = [folder('a', 'Firma', null, { terminal_font_size: 16, ssh_login_command: 'tmux new -A -s main' }), folder('b', 'Sub', 'a')];
-    expect(inherited(p, 'b', 'terminal_font_size')).toEqual({ value: 16, from: 'Firma' });
-    expect(inherited(p, 'b', 'ssh_login_command')).toEqual({ value: 'tmux new -A -s main', from: 'Firma' });
+    const p = [folder('a', 'Company', null, { terminal_font_size: 16, ssh_login_command: 'tmux new -A -s main' }), folder('b', 'Sub', 'a')];
+    expect(inherited(p, 'b', 'terminal_font_size')).toEqual({ value: 16, from: 'Company' });
+    expect(inherited(p, 'b', 'ssh_login_command')).toEqual({ value: 'tmux new -A -s main', from: 'Company' });
     expect(inherited(p, null, 'terminal_font_size')).toBeNull();
   });
   it('inherits the RDP connection profile from the nearest folder that sets it', () => {
-    const p = [folder('a', 'Firma', null, { rdp_profile: 'slow' }), folder('b', 'Sub', 'a'), folder('c', 'Biuro', 'b', { rdp_profile: 'fast' })];
-    expect(inherited(p, 'b', 'rdp_profile')).toEqual({ value: 'slow', from: 'Firma' });
-    expect(inherited(p, 'c', 'rdp_profile')).toEqual({ value: 'fast', from: 'Biuro' });
+    const p = [folder('a', 'Company', null, { rdp_profile: 'slow' }), folder('b', 'Sub', 'a'), folder('c', 'Office', 'b', { rdp_profile: 'fast' })];
+    expect(inherited(p, 'b', 'rdp_profile')).toEqual({ value: 'slow', from: 'Company' });
+    expect(inherited(p, 'c', 'rdp_profile')).toEqual({ value: 'fast', from: 'Office' });
     // No level sets the profile: the value from Settings picks the view.
     expect(inherited([folder('x', 'X', null)], 'x', 'rdp_profile')).toBeNull();
   });
@@ -75,8 +75,8 @@ describe('inherited', () => {
     expect(inheritsSshKey(cyc, 'a')).toBeNull();
   });
   it('inherits the SSH key path', () => {
-    const p = [folder('a', 'Firma', null, { ssh_key_path: '~/.ssh/id' }), folder('b', 'Sub', 'a')];
-    expect(inherited(p, 'b', 'ssh_key_path')).toEqual({ value: '~/.ssh/id', from: 'Firma' });
+    const p = [folder('a', 'Company', null, { ssh_key_path: '~/.ssh/id' }), folder('b', 'Sub', 'a')];
+    expect(inherited(p, 'b', 'ssh_key_path')).toEqual({ value: '~/.ssh/id', from: 'Company' });
     expect(inherited([folder('x', 'X', null)], 'x', 'ssh_key_path')).toBeNull();
   });
   it('detects an inherited password', () => {

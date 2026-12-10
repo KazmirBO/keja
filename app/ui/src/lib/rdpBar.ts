@@ -45,7 +45,7 @@ export function parseBarPos(raw: string | null): BarPos {
     if (p && (p.h === 'left' || p.h === 'right') && (p.v === 'top' || p.v === 'bottom') && offset(p.x) && offset(p.y)) {
       return { h: p.h, x: Math.round(p.x), v: p.v, y: Math.round(p.y) };
     }
-  } catch { /* zapis nie jest poprawnym JSON-em */ }
+  } catch { /* the stored value is not valid JSON */ }
   return { ...DEFAULT_BAR };
 }
 

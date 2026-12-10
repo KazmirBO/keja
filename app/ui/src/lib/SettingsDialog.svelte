@@ -96,7 +96,7 @@
     import('@tauri-apps/api/app')
       .then(({ getVersion }) => getVersion())
       .then((v) => { if ((parseVersion(v)?.pre.length ?? 0) > 0) runningPre = v; })
-      .catch(() => { /* poza Tauri nie ma numeru wersji */ });
+      .catch(() => { /* outside Tauri there is no version number */ });
   });
 
   function fail(category: SettingsCategory, message: string) {

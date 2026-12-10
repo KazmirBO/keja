@@ -220,7 +220,7 @@
     e.preventDefault();
   }
 
-  // Menu karty pod prawym przyciskiem myszy.
+  // Tab menu under the right mouse button.
   let tabMenu = $state<{ x: number; y: number; tabId: string } | null>(null);
   const menuTab = $derived(tabMenu ? ui.tabs.find((t) => t.id === tabMenu!.tabId) : undefined);
   const menuTabHost = $derived(menuTab ? hostById(menuTab.hostId) : undefined);

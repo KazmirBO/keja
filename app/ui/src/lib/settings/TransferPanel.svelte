@@ -16,7 +16,7 @@
   /** Folder chosen from the hosts tree menu; without it the export covers the whole list. */
   let { folder = null }: { folder?: Id | null } = $props();
 
-  // ---------- eksport ----------
+  // ---------- export ----------
   // svelte-ignore state_referenced_locally
   let scope = $state<string>(folder ?? '');
   let exportParts = $state<Parts>(defaultParts());

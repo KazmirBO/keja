@@ -258,7 +258,7 @@
       webgl.onContextLoss(() => webgl.dispose());
       term.loadAddon(webgl);
     } catch {
-      // zostaje renderer DOM
+      // the DOM renderer stays
     }
 
     // xterm stops key events that produce data (e.g. Ctrl+PageDown), so application shortcuts have
