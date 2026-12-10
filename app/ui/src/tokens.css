@@ -1,4 +1,4 @@
-/* Tokeny z design/DESIGN.md. Motyw ciemny jest domyślny, jasny przez data-theme="light". */
+/* Tokeny wizualne interfejsu. Motyw ciemny jest domyślny, jasny przez data-theme="light". */
 :root {
   /* Natywne kontrolki (np. lista pola wyboru w WebKitGTK) w tym samym motywie co interfejs. */
   color-scheme: dark;

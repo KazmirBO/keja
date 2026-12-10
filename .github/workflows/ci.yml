@@ -53,7 +53,7 @@ jobs:
       - run: cargo test --locked --workspace
   # Porady bezpieczeństwa (RustSec) dla obu plików Cargo.lock. Zgłoszenia "unmaintained" i "unsound"
   # są tylko ostrzeżeniami; błędem jest podatność. Pominięty identyfikator dotyczy `rsa`, którego
-  # wersję wyznaczają `sspi` i `picky` w `tools/rdp`; opis jest w PROJECT.md.
+  # wersję wyznaczają `sspi` i `picky` w `tools/rdp`.
   audit:
     runs-on: ubuntu-latest
     steps:
