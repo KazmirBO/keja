@@ -1,5 +1,6 @@
-# Akcje w workflow są przypięte do pełnych SHA; Dependabot proponuje ich aktualizacje jako pull
-# requesty do przejrzenia (nowe SHA z komentarzem wersji). Zależności Cargo i npm aktualizujemy ręcznie.
+# Actions in the workflows are pinned to full SHAs; Dependabot proposes their updates as pull
+# requests for review (new SHA with a version comment). Cargo and npm dependencies are updated by
+# hand.
 version: 2
 updates:
   - package-ecosystem: github-actions

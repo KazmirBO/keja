@@ -12,7 +12,7 @@
   const load = () => api.getDiagnostics().then((l) => (lines = l)).catch((e) => notify(String(e), true));
   onMount(() => void load());
 
-  /** Wpis ma postać "<sekundy epoki> <treść>". */
+  /** An entry has the form "<epoch seconds> <text>". */
   function format(line: string) {
     const i = line.indexOf(' ');
     const secs = Number(line.slice(0, i));

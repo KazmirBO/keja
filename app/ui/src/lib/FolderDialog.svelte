@@ -11,7 +11,7 @@
 
   let { folder, defaultParent = null, onclose }: { folder: FolderView | null; defaultParent?: Id | null; onclose: () => void } = $props();
 
-  // Dialog jest tworzony od nowa przy każdym otwarciu, więc wartości początkowe są zamierzone.
+  // The dialog is created anew at every opening, so the initial values are intended.
   // svelte-ignore state_referenced_locally
   let name = $state(folder?.name ?? '');
   // svelte-ignore state_referenced_locally
@@ -27,7 +27,7 @@
   let keyPassphraseNeeded = $state(false);
 
   let tab = $state<string>('general');
-  /** Zakładka, w której jest błąd ostatniej próby zapisu. */
+  /** Tab in which the error of the last save attempt is. */
   let badTab = $state<HostTab | null>(null);
   const tabItems = $derived(
     visibleTabs(null).map((id) => ({ id, label: TAB_LABELS[id], invalid: id === badTab })),

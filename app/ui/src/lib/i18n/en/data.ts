@@ -1,4 +1,4 @@
-// Teksty obszaru "data" po angielsku. Klucze i parametry muszą być takie same jak w `pl/data.ts`.
+// Texts of the "data" area, in English (the reference). Keys start with `data.`.
 export const data = {
   'data.count.hosts': { one: '{n} host', other: '{n} hosts' },
   'data.count.folders': { one: '{n} folder', other: '{n} folders' },

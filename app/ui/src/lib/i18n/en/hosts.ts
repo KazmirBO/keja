@@ -1,4 +1,4 @@
-// Teksty obszaru "hosts" po angielsku. Klucze i parametry muszą być takie same jak w `pl/hosts.ts`.
+// Texts of the "hosts" area, in English (the reference). Keys start with `hosts.`.
 export const hosts = {
   'hosts.tab.general': 'General',
   'hosts.tab.login': 'Login',

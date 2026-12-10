@@ -1,9 +1,9 @@
 import { displayName } from './remoteTree';
 
 /**
- * Tekst od serwera (pytanie przy logowaniu) do pokazania w oknie: podzielony na wiersze, ze znakami
- * sterującymi i znakami kierunku tekstu w widocznym zapisie (`displayName`), bez pustych wierszy.
- * Serwer nie może więc ukryć części pytania ani odwrócić jego treści.
+ * Text from the server (a question at login) to show in a window: split into rows, with control
+ * characters and text direction characters in visible notation (`displayName`), without empty rows.
+ * So the server cannot hide part of the question or reverse its text.
  */
 export function serverLines(text: string): string[] {
   return text
@@ -12,7 +12,7 @@ export function serverLines(text: string): string[] {
     .filter((line) => line !== '');
 }
 
-/** Etykieta pola pytania serwera w jednym wierszu; pusta daje `fallback`. */
+/** Label of a field of the server's question in one row; an empty one gives `fallback`. */
 export function fieldLabel(prompt: string, fallback: string): string {
   return serverLines(prompt).join(' ') || fallback;
 }

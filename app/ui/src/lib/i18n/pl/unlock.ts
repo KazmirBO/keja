@@ -1,4 +1,5 @@
-// Ekran odblokowania i pierwszego uruchomienia. Klucze zaczynają się od `unlock.`.
+// Unlock and first run screen, in Polish. Keys and parameters must be the same as in
+// `en/unlock.ts`.
 export const unlock = {
   'unlock.title.create': 'Pierwsze uruchomienie',
   'unlock.title.key': 'Użyj klucza sprzętowego',

@@ -15,7 +15,7 @@ function ev(types: string[], target: unknown = { tagName: 'DIV' }, defaultPreven
 }
 
 describe('guardDrop', () => {
-  it('odrzuca plik i link upuszczone w nieobsługiwanym miejscu', () => {
+  it('rejects a file and a link dropped in an unhandled place', () => {
     const file = ev(['Files']);
     guardDrop(file, 'dragover');
     expect(file.prevented).toBe(true);
@@ -25,14 +25,14 @@ describe('guardDrop', () => {
     expect(link.prevented).toBe(true);
   });
 
-  it('nie rusza zdarzeń obsłużonych przez element', () => {
+  it('does not touch events handled by an element', () => {
     const e = ev(['Files'], { tagName: 'DIV' }, true);
     guardDrop(e, 'dragover');
     expect(e.prevented).toBe(false);
     expect(e.dataTransfer.dropEffect).toBe('copy');
   });
 
-  it('przepuszcza tekst nad polem tekstowym, ale nie nad polem terminala ani plik', () => {
+  it('lets text through over a text field, but not over the terminal field, and not a file', () => {
     const input = ev(['text/plain'], { tagName: 'INPUT' });
     guardDrop(input, 'drop');
     expect(input.prevented).toBe(false);

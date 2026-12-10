@@ -10,10 +10,16 @@ export type Id = string;
 export type RdpProfile = 'fast' | 'slow';
 export type RdpKeys = 'never' | 'fullscreen' | 'always';
 
-/** Przekierowanie czytników kart do sesji RDP: wyłączone, pod prawdziwymi albo neutralnymi nazwami. */
+/**
+ * Redirection of card readers into the RDP session: off, under their real names or under neutral
+ * names.
+ */
 export type RdpSmartcard = 'off' | 'on' | 'neutral';
 
-/** Powłoka konsoli CLI hosta Windows (SSH): stała lista, backend zamienia ją na polecenie. */
+/**
+ * Shell of the CLI console of a Windows host (SSH): a fixed list, the backend turns it into a
+ * command.
+ */
 export type CliShell = 'powershell' | 'pwsh' | 'cmd' | 'server';
 
 export interface FieldsIo {
@@ -25,38 +31,42 @@ export interface FieldsIo {
   rdp_multimon: boolean | null;
   rdp_kerberos: boolean | null;
   rdp_kdc: string | null;
-  /** Profil łącza RDP; `null` dziedziczy z katalogu albo z ustawień. */
+  /** RDP connection profile; `null` inherits from the folder or from the settings. */
   rdp_profile: RdpProfile | null;
-  /** Przekierowanie kluczy bezpieczeństwa (WebAuthn) do sesji RDP; `null` dziedziczy z katalogu. */
+  /** Redirection of security keys (WebAuthn) into the RDP session; `null` inherits from the
+   *  folder. */
   rdp_webauthn: boolean | null;
-  /** Przekierowanie czytników kart inteligentnych do sesji RDP; `null` dziedziczy z katalogu. */
+  /** Redirection of smart card readers into the RDP session; `null` inherits from the folder. */
   rdp_smartcard: RdpSmartcard | null;
   has_password: boolean;
-  /** Tylko wejście. */
+  /** Input only. */
   password?: string | null;
   clear_password?: boolean;
-  /** Ścieżka do pliku klucza prywatnego; `null` dziedziczy z katalogu. */
+  /** Path to the private key file; `null` inherits from the folder. */
   ssh_key_path: string | null;
-  /** Typ terminala zgłaszany serwerowi SSH (TERM); `null` dziedziczy, a bez ustawienia `xterm-256color`. */
+  /** Terminal type reported to the SSH server (TERM); `null` inherits, and with nothing set it is
+   *  `xterm-256color`. */
   ssh_term: string | null;
-  /** Starsze algorytmy SSH dla starych serwerów; `null` dziedziczy z katalogu. */
+  /** Legacy SSH algorithms for old servers; `null` inherits from the folder. */
   ssh_legacy: boolean | null;
-  /** Tylko wyjście: klucz zapisany w pliku hostów na tym poziomie. */
+  /** Output only: a key stored in the hosts file at this level. */
   has_ssh_key: boolean;
   ssh_key_algorithm: string | null;
   ssh_key_fingerprint: string | null;
-  /** Tylko wejście: tekst klucza do importu. */
+  /** Input only: text of the key to import. */
   ssh_key?: string | null;
-  /** Tylko wejście: hasło importowanego klucza. */
+  /** Input only: passphrase of the imported key. */
   ssh_key_passphrase?: string | null;
   clear_ssh_key?: boolean;
-  /** Rozmiar czcionki terminala (px); `null` dziedziczy z katalogu albo z ustawień programu. */
+  /** Terminal font size (px); `null` inherits from the folder or from the program settings. */
   terminal_font_size: number | null;
-  /** Polecenie po zalogowaniu (SSH, tylko cel); `null` dziedziczy z katalogu. */
+  /** Command after login (SSH, target only); `null` inherits from the folder. */
   ssh_login_command: string | null;
-  /** Port konsoli CLI (SSH) hosta RDP; `null` dziedziczy, a bez ustawienia 22. */
+  /** Port of the CLI console (SSH) of an RDP host; `null` inherits, and with nothing set it is
+   *  22. */
   cli_port: number | null;
-  /** Powłoka konsoli CLI hosta RDP; `null` dziedziczy, a bez ustawienia Windows PowerShell. */
+  /** Shell of the CLI console of an RDP host; `null` inherits, and with nothing set it is
+   *  Windows PowerShell. */
   cli_shell: CliShell | null;
 }
 
@@ -73,24 +83,24 @@ export interface Settings {
   terminal_font_size: number;
   terminal_scheme: string;
   shortcuts: Record<string, string>;
-  /** Domyślny profil łącza RDP, gdy żaden poziom drzewa go nie ustawia. */
+  /** Default RDP connection profile when no level of the tree sets one. */
   rdp_profile: RdpProfile;
-  /** Kiedy sesja RDP przechwytuje klawisze (skróty aplikacji i systemu). */
+  /** When an RDP session captures keys (application and system shortcuts). */
   rdp_keys: RdpKeys;
   terminal_font: TerminalFont;
   terminal_cursor: CursorShape;
   terminal_cursor_blink: boolean;
-  /** Długość historii przewijania w wierszach. */
+  /** Length of the scrollback in rows. */
   terminal_scrollback: number;
   terminal_copy_on_select: boolean;
   terminal_paste_right_click: boolean;
-  /** TERM, gdy host ani katalog go nie ustawia. */
+  /** TERM when neither the host nor a folder sets it. */
   ssh_term: string;
   confirm_close_tab: boolean;
   confirm_quit: boolean;
-  /** Odstęp podtrzymywania połączenia SSH w sekundach; 0 wyłącza. */
+  /** SSH keepalive interval in seconds; 0 turns it off. */
   ssh_keepalive_secs: number;
-  /** Automatyczna blokada po tylu minutach bezczynności; 0 wyłącza. */
+  /** Automatic lock after this many minutes of inactivity; 0 turns it off. */
   auto_lock_minutes: number;
 }
 export const defaultSettings = (): Settings => ({
@@ -100,34 +110,39 @@ export const defaultSettings = (): Settings => ({
   terminal_paste_right_click: false, ssh_term: 'xterm-256color', confirm_close_tab: true,
   confirm_quit: true, ssh_keepalive_secs: 30, auto_lock_minutes: 0,
 });
-/** Stan dodatkowego składnika przy otwieraniu pliku; sekret i kody zapasowe zostają w backendzie. */
+/**
+ * State of the second factor for opening the file; the secret and the backup codes stay in the
+ * backend.
+ */
 export interface MfaView { totp: boolean; recovery_left: number }
-/** Zarejestrowany klucz sprzętowy; `id` służy tylko do wskazania klucza przy usuwaniu. */
+/** A registered hardware key; `id` only points at the key when removing it. */
 export interface KeyView { id: string; name: string }
 export interface KeyStatus {
-  /** Czy program obsługuje klucze sprzętowe na tym systemie. */
+  /** Whether the program supports hardware keys on this system. */
   available: boolean;
-  /** Kto pyta o PIN klucza: `app` (pole w programie) albo `system` (okno systemu). */
+  /** Who asks for the key PIN: `app` (a field in the program) or `system` (a system window). */
   pin: 'app' | 'system' | null;
   max: number;
   keys: KeyView[];
-  /** Rozpoczęte usuwanie: nazwy kluczy, które trzeba jeszcze dotknąć. */
+  /** Removal in progress: names of the keys that still have to be touched. */
   removal: { id: string; waiting: string[] } | null;
 }
 export interface DocView { folders: FolderView[]; hosts: HostView[]; settings: Settings; trusted_count: number; mfa: MfaView }
 
 export type VaultState = 'missing' | 'locked' | 'unlocked';
-/** Co wskazuje systemowe okno wyboru (`pick_path`). */
+/** What the system picker (`pick_path`) selects. */
 export type PickKind = 'folder' | 'file';
 
-/** Zaufany klucz hosta SSH albo certyfikat RDP z pliku z hostami. */
+/** A trusted SSH host key or RDP certificate from the hosts file. */
 export interface TrustedKey { protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string }
 
 export interface TrustRequest {
   id: string; protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string; previous: string | null;
 }
 
-/** Pytanie serwera SSH przy logowaniu (keyboard-interactive). Teksty pochodzą z serwera. */
+/**
+ * A question from the SSH server at login (keyboard-interactive). The texts come from the server.
+ */
 export interface ServerPromptRequest {
   id: string; host: string; port: number; username: string; name: string; instructions: string;
   fields: { prompt: string; echo: boolean }[];
@@ -142,7 +157,7 @@ export const emptyFields = (): FieldsIo => ({
   terminal_font_size: null, ssh_login_command: null, cli_port: null, cli_shell: null,
 });
 
-/** Backend zwraca błędy jako tekst; sprowadzamy wszystko do `string`. */
+/** The backend returns errors as text; we reduce everything to `string`. */
 const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
   try {
     return await invoke<T>(cmd, args);
@@ -154,15 +169,15 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export type SyncStatus = 'brak_pliku' | 'aktualny' | 'lokalne_zmiany' | 'zdalne_zmiany' | 'konflikt';
 export interface SyncView { folder: string | null; status: SyncStatus | null; error: string | null }
 export interface BackupInfo { n: number; modified: number; size: number }
-/** Kopia proponowana na ekranie odblokowania, gdy pliku z hostami nie ma (`missing`) albo jest uszkodzony. */
+/** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }
 export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean;
-  /** Zapisany wybór języka (`en` albo `pl`); `null`, gdy użytkownik jeszcze nie wybierał. */
+  /** Saved language choice (`en` or `pl`); `null` when the user has not chosen yet. */
   language: string | null }
 export interface QuitRequest { sessions: number }
 export interface LinkView {
   protocol: Protocol; host: string; port: number | null; username: string | null;
-  /** Port z linku albo domyślny dla protokołu (rozstrzyga backend). */
+  /** Port from the link or the default for the protocol (the backend decides). */
   resolved_port: number;
   domain: string | null; matching_host: Id | null;
 }
@@ -170,8 +185,8 @@ export interface LinkView {
 export const api = {
   vaultState: () => call<VaultState>('vault_state'),
   createVault: (password: string) => call<void>('create_vault', { password }),
-  // Pierwsze uruchomienie z plikiem z innego komputera: zaszyfrowane bajty idą surowym ciałem,
-  // interfejs ich nie interpretuje. Plik zostaje zablokowany i czeka na zwykłe odblokowanie.
+  // First run with a file from another computer: the encrypted bytes go as a raw body, the
+  // interface does not interpret them. The file stays locked and waits for a normal unlock.
   adoptVault: async (data: Uint8Array): Promise<void> => {
     try {
       await invoke<void>('adopt_vault', data);
@@ -179,36 +194,38 @@ export const api = {
       throw typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
     }
   },
-  /** Odkłada świeżo przyjęty plik (zły plik albo nieznane hasło); zwraca jego nową ścieżkę. */
+  /** Sets aside a freshly adopted file (wrong file or unknown password); returns its new path. */
   discardAdopted: () => call<string>('discard_adopted'),
   unlock: (password: string) => call<void>('unlock', { password }),
-  /** Drugi krok odblokowania pliku, który wymaga kodu TOTP albo kodu zapasowego. */
+  /** Second step of unlocking a file that requires a TOTP code or a backup code. */
   unlockTotp: (code: string) => call<void>('unlock_totp', { code }),
   totpBegin: () => call<{ secret: string; uri: string }>('totp_begin'),
-  /** Włącza wymóg kodu; zwraca kody zapasowe do jednorazowego pokazania. */
+  /** Turns on the code requirement; returns backup codes to show once. */
   totpEnable: (code: string) => call<string[]>('totp_enable', { code }),
   totpDisable: (code: string) => call<void>('totp_disable', { code }),
-  /** Drugi krok odblokowania pliku z kluczem sprzętowym; `pin` tylko, gdy pyta o niego program. */
+  /** Second step of unlocking a file with a hardware key; `pin` only when the program asks for
+   *  it. */
   unlockKey: (pin: string | null) => call<void>('unlock_key', { pin }),
   keyStatus: () => call<KeyStatus>('key_status'),
   keyAdd: (pin: string | null, name: string) => call<KeyStatus>('key_add', { pin, name }),
-  /** Usuwa klucz; wynik z `removal` oznacza, że trzeba wywołać ponownie z kolejnym kluczem. */
+  /** Removes a key; a result with `removal` means it has to be called again with the next key. */
   keyRemove: (id: string, pin: string | null) => call<KeyStatus>('key_remove', { id, pin }),
   keyRemoveCancel: () => call<void>('key_remove_cancel'),
-  /** Sprawdza podłączony klucz; zwraca nazwę, pod którą jest zarejestrowany. */
+  /** Checks the connected key; returns the name it is registered under. */
   keyCheck: (pin: string | null) => call<string>('key_check', { pin }),
   lock: () => call<void>('lock'),
   changePassword: (old: string, nw: string) => call<void>('change_password', { old, new: nw }),
   getDoc: () => call<DocView>('get_doc'),
   listTrustedKeys: () => call<TrustedKey[]>('list_trusted_keys'),
-  /** Usuwa wskazane zaufane klucze; zwraca liczbę usuniętych. */
+  /** Removes the given trusted keys; returns the number removed. */
   removeTrustedKeys: (keys: TrustedKey[]) => call<number>('remove_trusted_keys', { keys }),
   saveFolder: (input: { id: Id | null; name: string; parent: Id | null; fields: FieldsIo }) =>
     call<Id>('save_folder', { input }),
   saveHost: (input: {
     id: Id | null; name: string; address: string; protocol: Protocol; folder: Id | null;
     notes: string; fields: FieldsIo;
-    /** Nowy host jako kopia istniejącego: backend przenosi zapisane hasło i klucz źródła. */
+    /** A new host as a copy of an existing one: the backend carries over the stored password and
+     *  key of the source. */
     copy_from?: Id | null;
   }) => call<Id>('save_host', { input }),
   deleteFolder: (id: Id) => call<number>('delete_folder', { id }),
@@ -224,16 +241,16 @@ export const api = {
   listBackups: () => call<BackupInfo[]>('list_backups'),
   restoreBackup: (n: number, password: string) => call<void>('restore_backup', { n, password }),
   backupRescue: () => call<BackupRescue | null>('backup_rescue'),
-  /** Zwraca ścieżkę, pod którą zachowano uszkodzony plik (albo `null`, gdy pliku nie było). */
+  /** Returns the path under which the damaged file was kept (or `null` when there was no file). */
   rescueBackup: (n: number) => call<string | null>('rescue_backup', { n }),
   getDiagnostics: () => call<string[]>('get_diagnostics'),
   clearDiagnostics: () => call<void>('clear_diagnostics'),
   getLocalConfig: () => call<LocalConfig>('get_local_config'),
   setCheckUpdates: (enabled: boolean) => call<void>('set_check_updates', { enabled }),
   setPrereleaseUpdates: (enabled: boolean) => call<void>('set_prerelease_updates', { enabled }),
-  /** Zapisuje język interfejsu dla tego komputera (`pl` albo `en`); działa także przy zablokowanym pliku. */
+  /** Saves the interface language for this computer (`pl` or `en`); also works with the file locked. */
   setLanguage: (language: string) => call<void>('set_language', { language }),
-  /** Zgłasza backendowi język, w którym działa interfejs (bez zapisu wyboru). */
+  /** Tells the backend which language the interface runs in (without saving a choice). */
   uiLanguage: (language: string) => call<void>('ui_language', { language }),
   openReleasesPage: () => call<void>('open_releases_page'),
   setRdpClipboard: (enabled: boolean) => call<void>('set_rdp_clipboard', { enabled }),
@@ -244,47 +261,49 @@ export const api = {
   setLogSessions: (enabled: boolean) => call<void>('set_log_sessions', { enabled }),
   resolveLink: (url: string) => call<LinkView>('resolve_link', { url }),
   takePendingLink: () => call<string | null>('take_pending_link'),
-  // Systemowe okno wyboru folderu albo pliku; `null`, gdy zamknięto je bez wyboru. Zwraca tylko ścieżkę.
+  // System picker for a folder or a file; `null` when it was closed without a choice. Returns only
+  // the path.
   pickPath: (kind: PickKind, title: string, current: string) =>
     call<string | null>('pick_path', { kind, title, current }),
   exportDefaultPath: () => call<string>('export_default_path'),
   exportHosts: (path: string, password: string, parts: Parts, folder: Id | null) =>
     call<ExportDone>('export_hosts', { path, password, parts, folder }),
-  // Plik importu idzie do backendu jako zaszyfrowane bajty; interfejs nie widzi jego treści.
+  // The import file goes to the backend as encrypted bytes; the interface does not see its
+  // contents.
   importPreview: (data: Uint8Array, password: string, format: ImportFormat) =>
     call<ImportSummary>('import_preview', { data: Array.from(data), password, format }),
   importHosts: (data: Uint8Array, password: string, format: ImportFormat, parts: Parts, existing: 'skip' | 'update') =>
     call<ImportReport>('import_hosts', { data: Array.from(data), password, format, parts, existing }),
   answerTrust: (id: string, accept: boolean, remember: boolean) =>
     call<void>('answer_trust', { id, accept, remember }),
-  /** Odpowiedzi na pytanie serwera SSH, po jednej na pole; `null` anuluje logowanie. */
+  /** Answers to the SSH server's question, one per field; `null` cancels the login. */
   answerSshPrompt: (id: string, answers: string[] | null) => call<void>('answer_ssh_prompt', { id, answers }),
   sshResize: (id: string, cols: number, rows: number) => call<void>('ssh_resize', { id, cols, rows }),
   sshClose: (id: string) => {
-    // Zamknięcie karty nie zawsze kończy się komunikatem sterującym, więc nasłuch widoczności
-    // dokumentu tej sesji zdejmujemy także tutaj.
+    // Closing a tab does not always end with a control message, so the document visibility listener
+    // of this session is removed here as well.
     sshStops.get(id)?.();
     sshStops.delete(id);
     return call<void>('ssh_close', { id });
   },
   sshAck: (id: string, bytes: number) => call<void>('ssh_ack', { id, bytes }),
-  /** Katalog domowy na serwerze sesji SSH (otwiera kanał SFTP przy pierwszym użyciu). */
+  /** Home directory on the server of the SSH session (opens the SFTP channel on first use). */
   sftpHome: (id: string) => call<string>('sftp_home', { id }),
-  /** Zaczyna wysyłkę pliku; błąd `EXISTS:<nazwa>`, gdy plik istnieje, a `overwrite` jest fałszywe. */
+  /** Starts a file upload; error `EXISTS:<name>` when the file exists and `overwrite` is false. */
   uploadStart: (id: string, dir: string, name: string, size: number, overwrite: boolean) =>
     call<string>('upload_start', { id, dir, name, size, overwrite }),
   uploadFinish: (upload: string) => call<void>('upload_finish', { upload }),
   uploadCancel: (upload: string) => call<void>('upload_cancel', { upload }),
-  /** Bieżący katalog powłoki sesji SSH; `null`, gdy serwer go nie zdradza. */
+  /** Current directory of the SSH session's shell; `null` when the server does not reveal it. */
   remoteCwd: (id: string) => call<string | null>('remote_cwd', { id }),
-  /** Zawartość katalogu na serwerze sesji SSH (SFTP). */
+  /** Contents of a directory on the server of the SSH session (SFTP). */
   remoteList: (id: string, path: string) => call<RemoteList>('remote_list', { id, path }),
-  /** Przegląda plik albo katalog na serwerze przed pobraniem. */
+  /** Scans a file or directory on the server before a download. */
   downloadPrepare: (id: string, path: string) => call<DownloadPlan>('download_prepare', { id, path }),
   downloadCancel: (token: string) => call<void>('download_cancel', { token }),
 };
 
-/** Wynik przeglądu przed pobraniem (`download_prepare`). */
+/** Result of the scan before a download (`download_prepare`). */
 export interface DownloadPlan {
   token: string;
   name: string;
@@ -303,8 +322,8 @@ export type DownloadEvent =
   | { t: 'done'; path: string; files: number; renamed: number; unreadable: number; cancelled: boolean }
   | { t: 'error'; message: string; files: number; path: string };
 
-/** Zaczyna pobieranie: błąd oznacza, że nic nie powstało (np. zajęta ścieżka); dalszy przebieg
- * przychodzi zdarzeniami. */
+/** Starts a download: an error means nothing was created (e.g. the path is taken); the rest
+ * arrives as events. */
 export async function downloadStart(token: string, target: string, onEvent: (e: DownloadEvent) => void): Promise<void> {
   const channel = new Channel<DownloadEvent>();
   channel.onmessage = onEvent;
@@ -315,7 +334,7 @@ export async function downloadStart(token: string, target: string, onEvent: (e: 
   }
 }
 
-/** Porcja wysyłanego pliku jako surowe bajty; identyfikator wysyłki w nagłówku. */
+/** A chunk of the uploaded file as raw bytes; the upload identifier is in a header. */
 export async function uploadChunk(upload: string, data: Uint8Array): Promise<void> {
   try {
     await invoke<void>('upload_chunk', data, { headers: { 'x-upload': upload } });
@@ -324,17 +343,17 @@ export async function uploadChunk(upload: string, data: Uint8Array): Promise<voi
   }
 }
 
-/** Sprzątanie nasłuchu widoczności dokumentu dla otwartych sesji SSH (patrz `connectSsh`). */
+/** Cleanup of the document visibility listener for open SSH sessions (see `connectSsh`). */
 const sshStops = new Map<string, () => void>();
 
-/** Wywołanie z surowym ciałem i identyfikatorem sesji w nagłówku. */
+/** A call with a raw body and the session identifier in a header. */
 export function sshWrite(id: string, data: Uint8Array): Promise<void> {
   return invoke<void>('ssh_write', data, { headers: { 'x-session': id } }).catch(() => {});
 }
 
 /**
- * Łączy kartę terminala. `cli` otwiera konsolę CLI hosta RDP: SSH na ten sam adres z portem
- * i powłoką z pól `cli_port` i `cli_shell` (serwer OpenSSH na Windows).
+ * Connects a terminal tab. `cli` opens the CLI console of an RDP host: SSH to the same address with
+ * the port and shell from the `cli_port` and `cli_shell` fields (OpenSSH server on Windows).
  */
 export async function connectSsh(
   hostId: Id, cols: number, rows: number, password: string | null, keyPassphrase: string | null,
@@ -342,9 +361,10 @@ export async function connectSsh(
   cli = false,
 ): Promise<string> {
   const channel = new Channel<ArrayBuffer | ShellControl>();
-  // Kontrola przepływu: backend wstrzymuje wyjście po 4 MiB niepotwierdzonych bajtów. `done` wywołuje
-  // widok, gdy terminal przetworzył porcję (`term.write(dane, done)`); w ukrytym dokumencie potwierdzamy
-  // od razu (patrz `sshAck.ts`). Dane mogą przyjść przed identyfikatorem sesji; licznik wtedy czeka.
+  // Flow control: the backend pauses output after 4 MiB of unacknowledged bytes. `done` is called
+  // by the view once the terminal has processed a chunk (`term.write(data, done)`); in a hidden
+  // document we acknowledge right away (see `sshAck.ts`). Data may arrive before the session
+  // identifier; the counter then waits.
   let id: string | null = null;
   const acker = createAcker(
     (bytes) => id !== null && void api.sshAck(id, bytes).catch(() => {}),
@@ -380,7 +400,10 @@ export async function connectSsh(
   acker.ready();
   return id;
 }
-/** Co tyle przetworzonych bajtów wyjścia SSH interfejs wysyła potwierdzenie (okno backendu to 4 MiB). */
+/**
+ * Every this many processed bytes of SSH output the interface sends an acknowledgement (the backend
+ * window is 4 MiB).
+ */
 const SSH_ACK_BYTES = 256 * 1024;
 
 export type RdpControl =
@@ -401,15 +424,16 @@ export type RdpCommand =
   | { t: 'ctrl_alt_del' }
   | { t: 'resize'; width: number; height: number };
 
-/** Obraz RDP: 8 bajtów nagłówka (x, y, szerokość, wysokość jako u16 LE), potem RGBA. */
+/** RDP image: 8 header bytes (x, y, width, height as u16 LE), then RGBA. */
 export async function connectRdp(
   hostId: Id, width: number, height: number, password: string | null,
   onImage: (x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray) => void,
   onControl: (c: RdpControl) => void,
 ): Promise<string> {
   const channel = new Channel<ArrayBuffer | RdpControl>();
-  // Kontrola przepływu: backend wstrzymuje obraz, gdy za dużo bajtów czeka na odebranie, więc
-  // potwierdzamy odebrane porcje. Obraz może przyjść przed identyfikatorem sesji; licznik wtedy czeka.
+  // Flow control: the backend pauses the image when too many bytes wait to be received, so we
+  // acknowledge received chunks. The image may arrive before the session identifier; the counter
+  // then waits.
   let id: string | null = null;
   let unacked = 0;
   const ack = () => {
@@ -421,7 +445,8 @@ export async function connectRdp(
   channel.onmessage = (msg) => {
     if (msg instanceof ArrayBuffer) {
       const v = new DataView(msg);
-      // Bajty liczymy przed rysowaniem: wyjątek w `onImage` nie może pominąć potwierdzenia.
+      // Bytes are counted before drawing: an exception in `onImage` must not skip the
+      // acknowledgement.
       unacked += msg.byteLength;
       try {
         onImage(v.getUint16(0, true), v.getUint16(2, true), v.getUint16(4, true), v.getUint16(6, true),
@@ -437,7 +462,10 @@ export async function connectRdp(
   ack();
   return id;
 }
-/** Co tyle odebranych bajtów obrazu interfejs wysyła potwierdzenie (okno backendu to 64 MiB). */
+/**
+ * Every this many received image bytes the interface sends an acknowledgement (the backend window
+ * is 64 MiB).
+ */
 const RDP_ACK_BYTES = 1024 * 1024;
 
 export const rdpSend = (id: string, cmd: RdpCommand) => call<void>('rdp_send', { id, cmd }).catch(() => {});
@@ -445,9 +473,9 @@ export const rdpClipboardFocus = (id: string, focused: boolean) =>
   call<void>('rdp_clipboard_focus', { id, focused }).catch(() => {});
 export const rdpClose = (id: string) => call<void>('rdp_close', { id });
 
-/** Skrót zwalniający przechwycone klawisze: scancode z `scancodes.ts` i modyfikatory. */
+/** Shortcut that releases captured keys: a scancode from `scancodes.ts` and modifiers. */
 export interface ReleaseCombo { scancode: number; extended: boolean; ctrl: boolean; alt: boolean; shift: boolean; meta: boolean }
-/** Włącza albo wyłącza przechwytywanie klawiszy; `system` mówi, czy przejęto też klawisze systemowe.
- * Błąd wywołania (np. sesja już nie istnieje) daje `null`. */
+/** Turns key capture on or off; `system` says whether system keys were taken over too. A failed
+ * call (e.g. the session no longer exists) gives `null`. */
 export const rdpGrabKeys = (id: string, on: boolean, release: ReleaseCombo | null) =>
   call<{ system: boolean }>('rdp_grab_keys', { id, on, release }).catch(() => null);

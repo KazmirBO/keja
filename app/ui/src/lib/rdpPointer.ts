@@ -1,11 +1,12 @@
-/** Największy bok kursora zdalnego, jaki przyjmuje interfejs. Limity są dwa: proces RDP przyjmuje kształty
- * do 384 px, ale aplikacja przekazuje do interfejsu najwyżej 128 px; większe zamienia na kursor domyślny. */
+/** Largest side of a remote cursor that the interface accepts. There are two limits: the RDP process
+ * accepts shapes up to 384 px, but the application passes at most 128 px to the interface; larger ones it
+ * replaces with the default cursor. */
 export const MAX_POINTER_SIDE = 128;
 
 export interface PointerShape { width: number; height: number; hot_x: number; hot_y: number; rgba: number[] }
 
-/** Sprawdza dane kursora z procesu RDP; `null` oznacza dane niepoprawne (wtedy kursor domyślny).
- * Punkt aktywny poza bitmapą jest przycinany do jej brzegu. */
+/** Checks cursor data from the RDP process; `null` means invalid data (then the default cursor).
+ * A hotspot outside the bitmap is clamped to its edge. */
 export function validPointer(p: PointerShape): PointerShape | null {
   const side = (n: number) => Number.isInteger(n) && n > 0 && n <= MAX_POINTER_SIDE;
   if (!side(p.width) || !side(p.height)) return null;

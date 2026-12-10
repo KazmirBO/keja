@@ -1,7 +1,7 @@
-/** Kolejność kart sesji: czyste funkcje dla przeciągania i przesuwania o jedno miejsce. */
+/** Order of session tabs: pure functions for dragging and for moving by one place. */
 
-/** Lista z elementem przeniesionym z pozycji `from` na pozycję `to` (liczoną po jego wyjęciu).
- * Indeksy spoza listy i `from === to` zwracają kopię bez zmian. */
+/** List with the element moved from position `from` to position `to` (counted after taking it
+ * out). Indexes outside the list and `from === to` return an unchanged copy. */
 export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
   const out = [...list];
   if (from < 0 || from >= out.length || to < 0 || to >= out.length || from === to) return out;
@@ -10,9 +10,12 @@ export function moveItem<T>(list: readonly T[], from: number, to: number): T[] {
   return out;
 }
 
-/** Pozycja docelowa (dla `moveItem`) po upuszczeniu elementu `from` przed albo za elementem `target`. */
+/**
+ * Target position (for `moveItem`) after dropping the element `from` before or after the element
+ * `target`.
+ */
 export function dropIndex(from: number, target: number, after: boolean): number {
-  // Po wyjęciu przeciąganego elementu wszystko za nim przesuwa się o jedno miejsce w lewo.
+  // After the dragged element is taken out everything after it moves one place to the left.
   const shifted = target > from ? target - 1 : target;
   return shifted + (after && target !== from ? 1 : 0);
 }

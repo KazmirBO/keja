@@ -1,7 +1,7 @@
-// Rozpoznanie systemu po stronie interfejsu. Służy tylko do tekstów (przykłady ścieżek), nigdy do
-// decyzji o działaniu: te należą do backendu.
+// Detecting the system on the interface side. Used only for texts (path examples), never for
+// decisions about behavior: those belong to the backend.
 
-/** Czy interfejs działa na Windows (WebView2 podaje system w nazwie przeglądarki). */
+/** Whether the interface runs on Windows (WebView2 gives the system in the browser name). */
 export function isWindows(userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): boolean {
   return /\bWindows\b/i.test(userAgent);
 }

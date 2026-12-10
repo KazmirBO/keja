@@ -7,14 +7,15 @@
   import { fieldLabel, serverLines } from './serverText';
   import { pieces, t } from './i18n/index.svelte';
 
-  // Pytanie serwera SSH przy logowaniu (keyboard-interactive), np. o kod jednorazowy. Okno jest
-  // tworzone od nowa dla każdego pytania (`{#key}` w `App.svelte`), więc odpowiedzi nie przechodzą
-  // z jednego pytania do drugiego.
+  // Question from the SSH server at login (keyboard-interactive), e.g. for a one-time code. The
+  // window is created anew for every question (`{#key}` in `App.svelte`), so answers do not carry
+  // over from one question to the next.
   let { request, ondone }: { request: ServerPromptRequest; ondone: () => void } = $props();
   let answers = $state(untrack(() => request.fields.map(() => '')));
   const notes = $derived([...serverLines(request.name), ...serverLines(request.instructions)]);
 
-  // Odpowiedź idzie raz: drugie kliknięcie albo Escape w trakcie wywołania nie może zdjąć kolejnego pytania.
+  // The answer goes once: a second click or Escape during the call must not take off the next
+  // question.
   let answering = false;
   async function answer(values: string[] | null) {
     if (answering) return;
@@ -37,7 +38,8 @@
       </p>
     </div>
     {#if notes.length}
-      <!-- Tekst od serwera: zwykły tekst w ramce, żeby nie wyglądał na komunikat programu. -->
+      <!-- Text from the server: plain text in a frame, so that it does not look like a program
+           message. -->
       <div class="server" aria-label={t('shell.prompt.from_server')}>
         {#each notes as line}<p>{line}</p>{/each}
       </div>

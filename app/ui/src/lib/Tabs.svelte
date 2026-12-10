@@ -19,7 +19,7 @@
     panel: Snippet<[string]>;
   } = $props();
 
-  // Wybrana zakładka zniknęła (np. zmiana protokołu): wracamy do pierwszej.
+  // The selected tab disappeared (e.g. a protocol change): we go back to the first one.
   $effect(() => {
     if (items.length && !items.some((i) => i.id === selected)) selected = items[0].id;
   });
@@ -79,8 +79,8 @@
   .horizontal .bad { margin-left: 0; }
   .panels { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px; }
   [role='tabpanel'][hidden] { display: none; }
-  /* Niskie okno (minimum 480 px): ciaśniejsza lista pionowa, żeby wszystkie kategorie ustawień były
-     widoczne bez przewijania listy. */
+  /* Low window (minimum 480 px): a tighter vertical list, so that all settings categories are
+     visible without scrolling the list. */
   @media (max-height: 520px) {
     .vertical .list { padding: 6px 8px; gap: 0; }
     .vertical .tab { height: 32px; }

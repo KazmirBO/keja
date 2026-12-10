@@ -1,9 +1,9 @@
-/** Rozmiar w pikselach. */
+/** Size in pixels. */
 export interface Size { width: number; height: number }
 
-/** Rozmiar pulpitu, o który prosimy serwer dla danego miejsca w oknie: wielokrotność 4 w zakresie
- * przyjmowanym przez proces RDP (200-8192). Obraz jest zawsze rysowany 1:1, więc to rozdzielczość
- * pulpitu, a nie skala obrazu, podąża za rozmiarem okna. */
+/** Desktop size we ask the server for given the room in the window: a multiple of 4 in the range
+ * accepted by the RDP process (200-8192). The image is always drawn 1:1, so it is the desktop
+ * resolution, not the image scale, that follows the window size. */
 export function desktopSize(boxWidth: number, boxHeight: number): Size {
   const side = (v: number) => Math.min(8192, Math.max(200, Math.floor(v / 4) * 4));
   return { width: side(boxWidth), height: side(boxHeight) };

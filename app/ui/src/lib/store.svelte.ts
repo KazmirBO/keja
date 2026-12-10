@@ -10,19 +10,19 @@ import { forgetDirs } from './upload';
 export interface Tab {
   id: string;
   hostId: Id;
-  /** Rodzaj widoku: konsola CLI hosta RDP ma `ssh` (terminal) i `cli`. */
+  /** Kind of view: the CLI console of an RDP host has `ssh` (terminal) and `cli`. */
   protocol: Protocol;
-  /** Konsola CLI hosta RDP (SSH do serwera Windows), patrz `connectSsh`. */
+  /** CLI console of an RDP host (SSH to a Windows server), see `connectSsh`. */
   cli?: boolean;
   title: string;
-  /** Zwiększany przy ponownym łączeniu, żeby odtworzyć terminal. */
+  /** Incremented on reconnect to recreate the terminal. */
   generation: number;
-  /** Sesja połączona. */
+  /** Session connected. */
   live: boolean;
-  /** Numer kolejny otwarcia karty. Widoki sesji są ułożone według niego, a nie według kolejności
-   * kart, więc przestawienie karty nie rusza widoku w dokumencie (przeniesienie węzła odbierałoby
-   * fokus terminalowi albo pulpitowi). Z tego samego powodu podział ekranu nie przestawia widoków,
-   * tylko nadaje im położenie i rozmiar. */
+  /** Sequence number of opening the tab. Session views are ordered by it, not by the tab order,
+   * so moving a tab does not touch the view in the document (moving the node would take focus
+   * away from the terminal or the desktop). For the same reason the screen split does not
+   * reorder views, it only gives them a position and a size. */
   seq: number;
 }
 
@@ -30,7 +30,7 @@ export interface PasswordPrompt {
   id: number;
   title: string;
   reason: string;
-  /** Karta, która pyta; jej zamknięcie anuluje monit. */
+  /** The tab that asks; closing it cancels the prompt. */
   owner: string | null;
   resolve: (password: string | null) => void;
 }
@@ -43,45 +43,46 @@ export interface Notice {
 export const ui = $state({
   history: [] as Notice[],
   sync: null as SyncView | null,
-  /** Numer nowszego wydania znalezionego przy starcie albo null. */
+  /** Number of a newer release found at startup, or null. */
   update: null as string | null,
-  /** Kolejka monitów o hasło; pokazywany jest pierwszy. */
+  /** Queue of password prompts; the first one is shown. */
   passwordQueue: [] as PasswordPrompt[],
   phase: 'loading' as 'loading' | VaultState,
   doc: null as DocView | null,
   tabs: [] as Tab[],
-  /** Karta z fokusem. W podziale ekranu to zawsze karta jednego z paneli. */
+  /** The tab with focus. In a screen split it is always the tab of one of the panes. */
   activeTab: null as string | null,
-  /** Podział ekranu (`split.ts`): `null` oznacza jeden widok, jak bez podziału. Nie jest zapisywany. */
+  /** Screen split (`split.ts`): `null` means a single view, as without a split. It is not saved. */
   layout: null as Layout | null,
-  /** Panel z fokusem zajmuje cały obszar sesji (pozostałe są ukryte, układ zostaje). */
+  /** The focused pane takes the whole session area (the others are hidden, the layout stays). */
   zoomed: false,
-  /** Host do pokazania i zaznaczenia w drzewie (np. po otwarciu linku); drzewo zeruje to pole. */
+  /** Host to show and select in the tree (e.g. after opening a link); the tree clears this
+   *  field. */
   reveal: null as Id | null,
-  /** Licznik zmian efektywnego motywu (jasny/ciemny), na który reagują terminale. */
+  /** Counter of changes of the effective theme (light/dark) that terminals react to. */
   themeRev: 0,
   notice: null as string | null,
   noticeError: false,
-  /** Miejsce panelu z przyciskami w widoku RDP, wspólne dla wszystkich kart. */
+  /** Position of the button panel in the RDP view, shared by all tabs. */
   rdpBar: loadBarPos(),
-  /** Pytanie o zamknięcie kart z połączonymi sesjami (`live` = ich liczba). */
+  /** Question about closing tabs with connected sessions (`live` = their number). */
   closeConfirm: null as { ids: string[]; live: number } | null,
-  /** Pytanie o zakończenie programu (z backendu). */
+  /** Question about quitting the program (from the backend). */
   quitConfirm: null as QuitRequest | null,
-  /** Pytanie o blokadę pliku przy połączonych sesjach (wartość to ich liczba). */
+  /** Question about locking the file with connected sessions (the value is their number). */
   lockConfirm: null as number | null,
-  /** Ostatnio używane hosty (identyfikatory, od najnowszego), pamiętane na tej maszynie. */
+  /** Recently used hosts (identifiers, newest first), remembered on this machine. */
   recent: loadRecent(),
 });
 
-/** Ustawia miejsce panelu sesji RDP i zapamiętuje je na tej maszynie. */
+/** Sets the position of the RDP session panel and remembers it on this machine. */
 export function setRdpBar(pos: BarPos) {
   ui.rdpBar = pos;
   saveBarPos(pos);
 }
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-/** Powiadomienie w dymku i w historii; `error` zmienia ikonę na ostrzeżenie. */
+/** Notification in a toast and in the history; `error` changes the icon to a warning. */
 export function notify(message: string, error = false) {
   ui.noticeError = error;
   ui.history.unshift({ time: Date.now(), text: message });
@@ -107,16 +108,17 @@ export async function refresh() {
 }
 
 export async function init() {
-  // Wybór języka jest w konfiguracji komputera, więc znamy go przed odblokowaniem pliku. Bez
-  // wyboru (także przy błędzie odczytu) obowiązuje język systemu, a gdy nie jest nim polski,
-  // angielski.
+  // The language choice is in the computer's configuration, so we know it before the file is
+  // unlocked. Without a choice (also on a read error) the system language applies, and when that is
+  // not Polish, English.
   try {
     setLanguage(resolveLanguage((await api.getLocalConfig()).language));
   } catch {
     setLanguage(systemLanguage());
   }
-  // Backend dowiaduje się, w jakim języku działa interfejs, żeby jego komunikaty były w tym samym
-  // (bez zapisanego wyboru sam go nie zna). Niepowodzenie zostawia komunikaty backendu po angielsku.
+  // The backend learns which language the interface runs in so that its messages are in the same
+  // one (without a saved choice it does not know it by itself). A failure leaves the backend
+  // messages in English.
   void api.uiLanguage(language()).catch(() => {});
   ui.phase = await api.vaultState();
   if (ui.phase === 'unlocked') await refresh();
@@ -124,8 +126,8 @@ export async function init() {
 }
 
 /**
- * Raz po uruchomieniu pyta GitHuba o nowsze wydanie, jeśli ustawienie na to pozwala. Niczego nie
- * pobiera: zapamiętuje numer i pokazuje powiadomienie. Brak sieci i praca poza Tauri są ciche.
+ * Once after startup asks GitHub for a newer release, if the setting allows it. Downloads nothing:
+ * remembers the number and shows a notification. No network and running outside Tauri are silent.
  */
 async function checkUpdates() {
   try {
@@ -138,7 +140,7 @@ async function checkUpdates() {
     ui.update = found;
     notify(t('shell.update.available', { version: found, current }));
   } catch {
-    /* sprawdzanie wersji nie może przeszkadzać w pracy */
+    /* the version check must not get in the way of work */
   }
 }
 
@@ -147,13 +149,16 @@ export async function afterUnlock() {
   ui.phase = 'unlocked';
 }
 
-/** Czy jest otwarte okno modalne. Sesja, która właśnie się połączyła, nie zabiera mu wtedy fokusu
- * (inaczej np. wpisywane hasło trafiłoby do zdalnej powłoki). */
+/** Whether a modal window is open. A session that has just connected does not take focus from it
+ * then (otherwise e.g. a password being typed would go to the remote shell). */
 export function modalOpen(): boolean {
   return document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
 }
 
-/** Stan interfejsu po blokadzie pliku (z przycisku, skrótu, zasobnika albo po pobraniu zdalnej wersji). */
+/**
+ * Interface state after the file is locked (from the button, the shortcut, the tray or after pulling the
+ * remote version).
+ */
 export function onLocked() {
   ui.closeConfirm = null;
   ui.quitConfirm = null;
@@ -172,21 +177,21 @@ export function onLocked() {
   forgetDirs();
 }
 
-// Akcje widoku terminala dostępne z menu karty i ze skrótów. Widok rejestruje swoje funkcje, a menu
-// woła je od razu w obsłudze kliknięcia, bo systemowe okno wyboru pliku otwiera się tylko
-// w odpowiedzi na gest użytkownika.
+// Actions of the terminal view available from the tab menu and from shortcuts. The view registers
+// its functions and the menu calls them directly in the click handler, because the system file
+// picker opens only in response to a user gesture.
 export interface TerminalActions {
-  /** Otwiera wybór plików do wysłania. */
+  /** Opens the picker of files to upload. */
   pickUpload: () => void;
-  /** Otwiera albo zamyka panel plików na serwerze. */
+  /** Opens or closes the panel of files on the server. */
   toggleFiles: () => void;
-  /** Otwiera albo zamyka pasek szukania w terminalu. */
+  /** Opens or closes the search bar in the terminal. */
   find: () => void;
 }
 
 const terminalActions = new Map<string, TerminalActions>();
 
-/** Rejestruje akcje terminala karty; zwraca funkcję wyrejestrowania. */
+/** Registers the terminal actions of a tab; returns the unregister function. */
 export function registerTerminalActions(tabId: string, actions: TerminalActions): () => void {
   terminalActions.set(tabId, actions);
   return () => {
@@ -204,11 +209,11 @@ export async function lockVault() {
 }
 
 /**
- * Blokada na życzenie użytkownika (przycisk, skrót). Blokada rozłącza sesje, więc przy opcji
- * `confirm_close_tab` i połączonych sesjach najpierw pyta (`ui.lockConfirm`). Gdy jest otwarte okno
- * (`modal`), blokuje od razu: skrót blokady działa przy każdym oknie i nie może utknąć za pytaniem,
- * a drugie naciśnięcie przy samym pytaniu je potwierdza. Blokada po bezczynności i z zasobnika idzie
- * przez backend i nie pyta.
+ * Lock at the user's request (button, shortcut). Locking disconnects sessions, so with the
+ * `confirm_close_tab` option and connected sessions it asks first (`ui.lockConfirm`). When a window
+ * is open (`modal`), it locks right away: the lock shortcut works with every window and must not get
+ * stuck behind a question, and a second press at the question itself confirms it. The lock after
+ * inactivity and from the tray goes through the backend and does not ask.
  */
 export function requestLock(modal: boolean = modalOpen()) {
   const live = ui.tabs.filter((t) => t.live).length;
@@ -231,10 +236,10 @@ export function host(id: Id): HostView | undefined {
 let tabSeq = 0;
 
 /**
- * Otwiera nową kartę hosta. W podziale ekranu karta trafia do panelu z fokusem (jak kliknięcie karty
- * spoza układu); z `beside` (duplikat karty widocznej w panelu) próbuje najpierw nowego panelu
- * z prawej strony tamtej karty, a gdy nie ma miejsca, wraca do zwykłej drogi. `cli` otwiera konsolę
- * CLI hosta RDP (karta terminala); dla hostów SSH jest pomijane.
+ * Opens a new tab of a host. In a screen split the tab goes to the focused pane (like clicking a tab
+ * outside the layout); with `beside` (duplicate of a tab visible in a pane) it first tries a new
+ * pane to the right of that tab, and when there is no room, falls back to the usual way. `cli` opens
+ * the CLI console of an RDP host (a terminal tab); it is ignored for SSH hosts.
  */
 export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli = false) {
   const asCli = cli && h.protocol === 'rdp';
@@ -267,8 +272,8 @@ export function closeTab(id: string) {
 }
 
 /**
- * Ustawia układ po oczyszczeniu (karty, których już nie ma, duplikaty). Jeden panel to brak podziału,
- * a bez podziału nie ma powiększenia.
+ * Sets the layout after cleaning it (tabs that no longer exist, duplicates). One pane means no split,
+ * and without a split there is no zoom.
  */
 function setLayout(layout: Layout | null) {
   const clean = normalize(layout, ui.tabs.map((t) => t.id));
@@ -276,7 +281,7 @@ function setLayout(layout: Layout | null) {
   if (!ui.layout) ui.zoomed = false;
 }
 
-/** Nowy układ z fokusem na karcie `focus` (podział, upuszczenie, duplikat); powiększenie się kończy. */
+/** New layout with focus on the tab `focus` (split, drop, duplicate); the zoom ends. */
 function applyLayout(layout: Layout, focus: string) {
   setLayout(layout);
   ui.activeTab = focus;
@@ -284,9 +289,9 @@ function applyLayout(layout: Layout, focus: string) {
 }
 
 /**
- * Usuwa panel karty z podziału (zamknięcie karty, "Usuń z podziału"): miejsce zajmuje sąsiad i on
- * dostaje fokus, jeśli miał go usunięty panel (powiększenie dotyczyło wtedy usuniętego panelu, więc
- * się kończy). Zwraca `false`, gdy karty nie było w układzie.
+ * Removes the pane of a tab from the split (closing the tab, "Remove from split"): the neighbor
+ * takes the space and gets focus if the removed pane had it (the zoom then applied to the removed
+ * pane, so it ends). Returns `false` when the tab was not in the layout.
  */
 function removeFromLayout(id: string): boolean {
   if (!ui.layout || !contains(ui.layout, id)) return false;
@@ -294,16 +299,16 @@ function removeFromLayout(id: string): boolean {
   setLayout(r.layout);
   if (ui.activeTab === id) {
     ui.zoomed = false;
-    // Karta była w układzie, więc `removePane` zawsze wskazuje następcę.
+    // The tab was in the layout, so `removePane` always points at a successor.
     ui.activeTab = r.next;
   }
   return true;
 }
 
 /**
- * Przełącza na kartę (pasek kart, skróty, nowa sesja). Bez podziału to zwykła zmiana aktywnej karty.
- * W podziale karta widoczna w panelu dostaje fokus, a karta spoza układu zastępuje kartę panelu
- * z fokusem (ta wraca do zwykłych, ukrytych kart).
+ * Switches to a tab (tab bar, shortcuts, new session). Without a split it is a plain change of the
+ * active tab. In a split a tab visible in a pane gets focus, and a tab outside the layout replaces
+ * the tab of the focused pane (which goes back to the ordinary, hidden tabs).
  */
 export function selectTab(id: string) {
   if (!ui.tabs.some((t) => t.id === id)) return;
@@ -314,19 +319,19 @@ export function selectTab(id: string) {
   ui.activeTab = id;
 }
 
-/** Fokus na panelu karty (kliknięcie w panel); karta spoza układu nic nie zmienia. */
+/** Focus on the pane of a tab (a click in the pane); a tab outside the layout changes nothing. */
 export function focusPane(id: string) {
   if (ui.activeTab === id || !ui.layout || !contains(ui.layout, id)) return;
   ui.activeTab = id;
 }
 
-/** Fokus na następnym (`1`) albo poprzednim (`-1`) panelu. */
+/** Focus on the next (`1`) or previous (`-1`) pane. */
 export function cyclePane(delta: 1 | -1) {
   const next = neighborPane(ui.layout, ui.activeTab, delta);
   if (next) ui.activeTab = next;
 }
 
-/** Powód odmowy podziału jako tekst dla użytkownika. */
+/** Reason for refusing a split as text for the user. */
 export function splitErrorText(e: SplitError | 'no_tab'): string {
   switch (e) {
     case 'limit': return tn('shell.split.limit', MAX_PANES);
@@ -337,8 +342,9 @@ export function splitErrorText(e: SplitError | 'no_tab'): string {
 }
 
 /**
- * Wspólna część `splitWith` i `canSplitWith`: nowy panel z kartą `tab` (bez niej następna karta,
- * której nie widać) obok panelu z fokusem. Bez podziału jedynym panelem jest karta z fokusem.
+ * Shared part of `splitWith` and `canSplitWith`: a new pane with the tab `tab` (without it the next
+ * tab that is not visible) next to the focused pane. Without a split the only pane is the focused
+ * tab.
  */
 function planSplit(dir: Dir, stage: Size, tab?: string): (SplitResult & { tab?: string }) | { error: 'no_tab' } {
   const active = ui.activeTab;
@@ -352,8 +358,9 @@ function planSplit(dir: Dir, stage: Size, tab?: string): (SplitResult & { tab?: 
 }
 
 /**
- * Pokazuje kartę `tab` w nowym panelu obok panelu z fokusem (z prawej albo u dołu); bez podziału
- * tworzy pierwszy. Bez `tab` bierze następną kartę, której nie widać. Zwraca błąd albo `null`.
+ * Shows the tab `tab` in a new pane next to the focused pane (to the right or below); without a
+ * split it creates the first one. Without `tab` it takes the next tab that is not visible. Returns
+ * an error or `null`.
  */
 export function splitWith(dir: Dir, stage: Size, tab?: string): SplitError | 'no_tab' | null {
   const r = planSplit(dir, stage, tab);
@@ -362,12 +369,12 @@ export function splitWith(dir: Dir, stage: Size, tab?: string): SplitError | 'no
   return null;
 }
 
-/** Czy `splitWith` z tą kartą się uda (do włączenia pozycji menu). */
+/** Whether `splitWith` with this tab will succeed (for enabling the menu item). */
 export function canSplitWith(dir: Dir, stage: Size, tab: string): boolean {
   return 'layout' in planSplit(dir, stage, tab);
 }
 
-/** Upuszczenie przeciąganej karty na strefę panelu (`split.ts`, `dropResult`). Zwraca błąd albo `null`. */
+/** Drop of a dragged tab on a pane zone (`split.ts`, `dropResult`). Returns an error or `null`. */
 export function dropTab(target: string, zone: Zone, tab: string, stage: Size): SplitError | null {
   if (!ui.tabs.some((x) => x.id === tab)) return 'missing';
   const r = dropResult(ui.layout, ui.activeTab, target, zone, tab, stage);
@@ -376,30 +383,33 @@ export function dropTab(target: string, zone: Zone, tab: string, stage: Size): S
   return null;
 }
 
-/** Usuwa kartę z podziału (karta zostaje otwarta, ale ukryta); fokus z jej panelu idzie do sąsiada. */
+/**
+ * Removes a tab from the split (the tab stays open but hidden); focus from its pane goes to the
+ * neighbor.
+ */
 export function unsplitTab(id: string) {
   removeFromLayout(id);
 }
 
-/** Zmienia proporcję granicy paneli (`split.ts`, `setRatio`: przycina do minimalnego rozmiaru panelu). */
+/** Changes the ratio of a pane boundary (`split.ts`, `setRatio`: clamps to the minimum pane size). */
 export function resizeSplit(path: string, ratio: number, stage: Size) {
   if (ui.layout) ui.layout = setRatio(ui.layout, path, ratio, stage);
 }
 
-/** Kończy podział: zostaje jeden widok z kartą z fokusem, wszystkie karty zostają otwarte. */
+/** Ends the split: one view with the focused tab remains, all tabs stay open. */
 export function endSplit() {
   ui.layout = null;
   ui.zoomed = false;
 }
 
-/** Powiększa panel z fokusem albo przywraca układ. */
+/** Zooms the focused pane or restores the layout. */
 export function toggleZoom() {
   ui.zoomed = ui.layout !== null && !ui.zoomed;
 }
 
 /**
- * Pełny ekran sesji RDP w panelu: panel najpierw zajmuje cały obszar. Zwraca `true`, gdy to wywołanie
- * włączyło powiększenie (wyjście z pełnego ekranu ma je wtedy wyłączyć).
+ * Full screen of an RDP session in a pane: the pane first takes the whole area. Returns `true` when
+ * this call turned the zoom on (leaving full screen should then turn it off).
  */
 export function zoomForFullscreen(id: string): boolean {
   if (!ui.layout || !contains(ui.layout, id) || ui.zoomed) return false;
@@ -409,21 +419,21 @@ export function zoomForFullscreen(id: string): boolean {
 }
 
 /**
- * Koniec pełnego ekranu, który włączył powiększenie (`zoomForFullscreen` zwróciło `true`): wyjście
- * z pełnego ekranu albo zamknięcie widoku w nim (np. ponowne łączenie) przywraca układ.
+ * End of a full screen that turned the zoom on (`zoomForFullscreen` returned `true`): leaving full
+ * screen or closing the view in it (e.g. a reconnect) restores the layout.
  */
 export function endFullscreenZoom() {
   ui.zoomed = false;
 }
 
-/** Przesuwa kartę o jedno miejsce w lewo (`-1`) albo w prawo (`1`); na skraju nic nie robi. */
+/** Moves a tab one place to the left (`-1`) or to the right (`1`); does nothing at the edge. */
 export function moveTab(id: string, delta: -1 | 1) {
   const i = ui.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   ui.tabs = moveItem(ui.tabs, i, i + delta);
 }
 
-/** Przenosi kartę `id` przed albo za kartę `targetId` (upuszczenie przy przeciąganiu). */
+/** Moves the tab `id` before or after the tab `targetId` (a drop while dragging). */
 export function moveTabNextTo(id: string, targetId: string, after: boolean) {
   const from = ui.tabs.findIndex((t) => t.id === id);
   const target = ui.tabs.findIndex((t) => t.id === targetId);
@@ -436,7 +446,7 @@ export function setTabLive(id: string, live: boolean) {
   if (t) t.live = live;
 }
 
-/** Zamyka karty; przy `confirm_close_tab` i połączonych sesjach najpierw pyta (ui.closeConfirm). */
+/** Closes tabs; with `confirm_close_tab` and connected sessions it asks first (ui.closeConfirm). */
 export function requestCloseTabs(ids: string[]) {
   const live = ui.tabs.filter((t) => ids.includes(t.id) && t.live).length;
   if (live > 0 && ui.doc?.settings.confirm_close_tab) {
@@ -454,7 +464,7 @@ export function answerCloseTabs(ok: boolean) {
 
 const ACTIVITY_INTERVAL_MS = 15_000;
 let lastActivity = -Infinity;
-/** Zgłasza aktywność użytkownika backendowi najwyżej raz na 15 s, tylko przy odblokowanym pliku. */
+/** Reports user activity to the backend at most once per 15 s, only with the file unlocked. */
 export function reportActivity(now: number = Date.now()) {
   if (ui.phase !== 'unlocked' || now - lastActivity < ACTIVITY_INTERVAL_MS) return;
   lastActivity = now;
@@ -469,8 +479,8 @@ export function reconnect(id: string) {
   }
 }
 
-/** Pyta o hasło do jednej sesji (nie jest zapisywane). Zwraca `null`, gdy użytkownik anuluje
- * albo karta `owner` zostanie zamknięta. Kolejne monity czekają w kolejce, żaden nie ginie. */
+/** Asks for a password for one session (it is not saved). Returns `null` when the user cancels or
+ * the tab `owner` is closed. Further prompts wait in the queue, none is lost. */
 export function requestPassword(title: string, reason: string, owner: string | null = null): Promise<string | null> {
   return new Promise((resolve) => {
     const id = ++promptSeq;
@@ -481,7 +491,7 @@ export function requestPassword(title: string, reason: string, owner: string | n
       owner,
       resolve: (pw) => {
         const i = ui.passwordQueue.findIndex((p) => p.id === id);
-        if (i < 0) return; // już rozwiązany
+        if (i < 0) return; // already resolved
         ui.passwordQueue.splice(i, 1);
         resolve(pw);
       },
@@ -490,26 +500,29 @@ export function requestPassword(title: string, reason: string, owner: string | n
 }
 let promptSeq = 0;
 
-/** Anuluje monity danej karty (albo wszystkie, gdy `owner` nie jest podany). */
+/** Cancels the prompts of the given tab (or all of them when `owner` is not given). */
 export function cancelPasswordPrompts(owner?: string) {
   for (const p of [...ui.passwordQueue]) {
     if (owner === undefined || p.owner === owner) p.resolve(null);
   }
 }
 
-/** Odpowiedź backendu "NEEDS_PASSWORD:<powód>" oznacza, że trzeba zapytać o hasło i ponowić próbę. */
+/** The backend reply "NEEDS_PASSWORD:<reason>" means we have to ask for a password and retry. */
 export function needsPassword(error: unknown): string | null {
   const m = String(error);
   return m.startsWith('NEEDS_PASSWORD:') ? m.slice('NEEDS_PASSWORD:'.length) : null;
 }
 
-/** "NEEDS_KEY_PASSPHRASE:<powód>": klucz ze ścieżki wymaga hasła (także po złym haśle). */
+/**
+ * "NEEDS_KEY_PASSPHRASE:<reason>": the key from the path needs a passphrase (also after a wrong
+ * one).
+ */
 export function needsKeyPassphrase(error: unknown): string | null {
   const m = String(error);
   return m.startsWith('NEEDS_KEY_PASSPHRASE:') ? m.slice('NEEDS_KEY_PASSPHRASE:'.length) : null;
 }
 
-/** Błąd importu klucza przy zapisie: `needsPassphrase` = pokaż pole hasła klucza. */
+/** Key import error on save: `needsPassphrase` = show the key passphrase field. */
 export function keyImportError(error: unknown): { message: string; needsPassphrase: boolean } | null {
   const m = String(error);
   for (const [prefix, needsPassphrase] of [['KEY_NEEDS_PASSPHRASE:', true], ['KEY_BAD_PASSPHRASE:', true], ['KEY_INVALID:', false]] as const) {

@@ -2,7 +2,10 @@ import type { RdpKeys, ReleaseCombo } from './api';
 import { SCANCODES } from './scancodes';
 import { CONTEXTUAL_ACTIONS, keyName } from './shortcuts';
 
-/** Skrót w postaci "Ctrl+Shift+F12" na scancode i modyfikatory; `null`, gdy klawisz nie ma scancode. */
+/**
+ * A shortcut in the form "Ctrl+Shift+F12" into a scancode and modifiers; `null` when the key has no
+ * scancode.
+ */
 export function parseRelease(combo: string): ReleaseCombo | null {
   const parts = combo.split('+');
   const key = parts.pop();
@@ -17,15 +20,15 @@ export function parseRelease(combo: string): ReleaseCombo | null {
 }
 
 /**
- * Czy sesja ma tryb przechwytywania klawiszy, zanim sprawdzimy fokus i stan okna. Ręczny wybór
- * (`manual`: `null` oznacza brak wyboru) ma pierwszeństwo przed ustawieniem.
+ * Whether the session has key capture mode, before we check focus and the window state. A manual
+ * choice (`manual`: `null` means no choice) takes precedence over the setting.
  */
 export function grabWanted(setting: RdpKeys, manual: boolean | null, fullscreen: boolean): boolean {
   if (manual !== null) return manual;
   return setting === 'always' || (setting === 'fullscreen' && fullscreen);
 }
 
-/** Czy klawisze mają być teraz przechwycone: tryb chciany, sesja połączona, karta aktywna, kanwa z fokusem, bez okna modalnego. */
+/** Whether keys should be captured now: mode wanted, session connected, tab active, canvas focused, no modal window. */
 export function grabActive(
   wanted: boolean, s: { connected: boolean; tabActive: boolean; focused: boolean; modal: boolean },
 ): boolean {
@@ -33,17 +36,20 @@ export function grabActive(
 }
 
 /**
- * Co zrobić z klawiszem: `app` (skrót aplikacji zostaje lokalny), `remote` (idzie do zdalnej sesji)
- * albo `release` (zwolnienie trybu, klawisz nie idzie do sesji). W trybie przechwytywania tylko
- * `release_keys` jest odróżniany, a skróty aplikacji idą do zdalnej sesji. Poza trybem `release_keys`
- * nic nie znaczy, więc kombinacja idzie do sesji jak każdy inny klawisz.
+ * What to do with a key: `app` (an application shortcut stays local), `remote` (goes to the remote
+ * session) or `release` (leaving the mode, the key does not go to the session). In capture mode only
+ * `release_keys` is told apart, and application shortcuts go to the remote session. Outside the mode
+ * `release_keys` means nothing, so the combination goes to the session like any other key.
  */
 export function keyRoute(action: string | null, grabbing: boolean): 'app' | 'remote' | 'release' {
   if (grabbing) return action === 'release_keys' ? 'release' : 'remote';
   return action && !CONTEXTUAL_ACTIONS.has(action) ? 'app' : 'remote';
 }
 
-/** Kolejka wykonująca zadania po kolei: następne rusza po zakończeniu poprzedniego (także nieudanego). */
+/**
+ * Queue that runs tasks one after another: the next starts after the previous one ends (also a failed
+ * one).
+ */
 export function createSerialQueue(): <T>(task: () => Promise<T>) => Promise<T> {
   let tail: Promise<unknown> = Promise.resolve();
   return (task) => {

@@ -1,6 +1,7 @@
-/* Tokeny wizualne interfejsu. Motyw ciemny jest domyślny, jasny przez data-theme="light". */
+/* Visual tokens of the interface. The dark theme is the default, the light one through
+   data-theme="light". */
 :root {
-  /* Natywne kontrolki (np. lista pola wyboru w WebKitGTK) w tym samym motywie co interfejs. */
+  /* Native controls (e.g. the list of a select in WebKitGTK) in the same theme as the interface. */
   color-scheme: dark;
   --bg: #0F0F0F;
   --panel: #161616;

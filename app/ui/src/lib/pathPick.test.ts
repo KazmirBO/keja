@@ -2,39 +2,39 @@ import { describe, expect, it } from 'vitest';
 import { inFolder, lastSegment } from './pathPick';
 
 describe('lastSegment', () => {
-  it('zwraca nazwę pliku ze ścieżki Linuksa i Windows', () => {
-    expect(lastSegment('/home/ja/Pobrane/hosty.mrmx')).toBe('hosty.mrmx');
-    expect(lastSegment('  C:\\Users\\ja\\Downloads\\hosty.mrmx ')).toBe('hosty.mrmx');
-    expect(lastSegment('C:/Users/ja/hosty.mrmx')).toBe('hosty.mrmx');
-    expect(lastSegment('\\\\serwer\\udzial\\plik.txt')).toBe('plik.txt');
-    expect(lastSegment('hosty.mrmx')).toBe('hosty.mrmx');
+  it('returns the file name from a Linux and a Windows path', () => {
+    expect(lastSegment('/home/me/Downloads/hosts.mrmx')).toBe('hosts.mrmx');
+    expect(lastSegment('  C:\\Users\\me\\Downloads\\hosts.mrmx ')).toBe('hosts.mrmx');
+    expect(lastSegment('C:/Users/me/hosts.mrmx')).toBe('hosts.mrmx');
+    expect(lastSegment('\\\\server\\share\\file.txt')).toBe('file.txt');
+    expect(lastSegment('hosts.mrmx')).toBe('hosts.mrmx');
   });
 
-  it('nie tnie nazwy z ukośnikiem wstecznym na Linuksie', () => {
-    expect(lastSegment('/home/ja/dziwna\\nazwa')).toBe('dziwna\\nazwa');
+  it('does not cut a name with a backslash on Linux', () => {
+    expect(lastSegment('/home/me/odd\\name')).toBe('odd\\name');
   });
 
-  it('jest pusty dla pustej ścieżki i samego katalogu', () => {
+  it('is empty for an empty path and a bare directory', () => {
     expect(lastSegment('')).toBe('');
-    expect(lastSegment('/home/ja/')).toBe('');
-    expect(lastSegment('C:\\Users\\ja\\')).toBe('');
+    expect(lastSegment('/home/me/')).toBe('');
+    expect(lastSegment('C:\\Users\\me\\')).toBe('');
   });
 });
 
 describe('inFolder', () => {
-  it('przenosi nazwę z pola do wskazanego folderu', () => {
-    expect(inFolder('/mnt/kopie', '/home/ja/Pobrane/hosty.mrmx')).toBe('/mnt/kopie/hosty.mrmx');
-    expect(inFolder('D:\\Kopie', 'C:\\Users\\ja\\Downloads\\hosty.mrmx')).toBe('D:\\Kopie\\hosty.mrmx');
+  it('moves the name from the field to the picked folder', () => {
+    expect(inFolder('/mnt/backups', '/home/me/Downloads/hosts.mrmx')).toBe('/mnt/backups/hosts.mrmx');
+    expect(inFolder('D:\\Backups', 'C:\\Users\\me\\Downloads\\hosts.mrmx')).toBe('D:\\Backups\\hosts.mrmx');
   });
 
-  it('nie podwaja separatora w katalogu głównym', () => {
-    expect(inFolder('/', '/home/ja/plik')).toBe('/plik');
-    expect(inFolder('D:\\', 'C:\\a\\plik')).toBe('D:\\plik');
+  it('does not double the separator in the root directory', () => {
+    expect(inFolder('/', '/home/me/file')).toBe('/file');
+    expect(inFolder('D:\\', 'C:\\a\\file')).toBe('D:\\file');
   });
 
-  it('używa nazwy zastępczej, gdy pole jej nie ma', () => {
-    expect(inFolder('/mnt/kopie', '', 'hosty.mrmx')).toBe('/mnt/kopie/hosty.mrmx');
-    expect(inFolder('/mnt/kopie', '/home/ja/', 'hosty.mrmx')).toBe('/mnt/kopie/hosty.mrmx');
-    expect(inFolder('/mnt/kopie', '')).toBe('/mnt/kopie/');
+  it('uses the fallback name when the field has none', () => {
+    expect(inFolder('/mnt/backups', '', 'hosts.mrmx')).toBe('/mnt/backups/hosts.mrmx');
+    expect(inFolder('/mnt/backups', '/home/me/', 'hosts.mrmx')).toBe('/mnt/backups/hosts.mrmx');
+    expect(inFolder('/mnt/backups', '')).toBe('/mnt/backups/');
   });
 });

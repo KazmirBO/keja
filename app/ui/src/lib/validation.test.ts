@@ -3,16 +3,17 @@ import { defaultSettings } from './api';
 import { setLanguage } from './i18n/index.svelte';
 import { backupCountError, fontSizeError, passwordChangeError, settingsError } from './validation';
 
-// Oczekiwane teksty są tu po polsku (także polskie formy liczby), a językiem domyślnym jest angielski.
+// The expected texts here are in Polish (also the Polish plural forms), and the default language is
+// English.
 setLanguage('pl');
 
 describe('fontSizeError', () => {
-  it('akceptuje liczby całkowite od 9 do 32', () => {
+  it('accepts integers from 9 to 32', () => {
     expect(fontSizeError(9)).toBeNull();
     expect(fontSizeError(13)).toBeNull();
     expect(fontSizeError(32)).toBeNull();
   });
-  it('odrzuca wartości spoza zakresu, ułamki i nie-liczby', () => {
+  it('rejects values out of range, fractions and non-numbers', () => {
     const msg = 'Rozmiar czcionki terminala musi być liczbą od 9 do 32.';
     for (const v of [8, 33, 12.5, NaN, null, undefined, '12', '']) {
       expect(fontSizeError(v)).toBe(msg);
@@ -21,49 +22,49 @@ describe('fontSizeError', () => {
 });
 
 describe('passwordChangeError', () => {
-  it('brak zmiany hasła to brak błędu', () => {
+  it('no password change means no error', () => {
     expect(passwordChangeError('', '', '')).toBeNull();
   });
-  it('wymaga obecnego hasła', () => {
-    expect(passwordChangeError('', 'dlugie-haslo', 'dlugie-haslo')).toBe('Podaj obecne hasło.');
+  it('requires the current password', () => {
+    expect(passwordChangeError('', 'long-phrase-1', 'long-phrase-1')).toBe('Podaj obecne hasło.');
   });
-  it('wymaga co najmniej 8 znaków w nowym haśle', () => {
-    expect(passwordChangeError('stare', 'abcdefg', 'abcdefg')).toBe('Nowe hasło musi mieć co najmniej 8 znaków.');
-    expect(passwordChangeError('stare', 'abcdefgh', 'abcdefgh')).toBeNull();
-    expect(passwordChangeError('stare', 'abcdefghi', 'abcdefghi')).toBeNull();
+  it('requires at least 8 characters in the new password', () => {
+    expect(passwordChangeError('old-one', 'abcdefg', 'abcdefg')).toBe('Nowe hasło musi mieć co najmniej 8 znaków.');
+    expect(passwordChangeError('old-one', 'abcdefgh', 'abcdefgh')).toBeNull();
+    expect(passwordChangeError('old-one', 'abcdefghi', 'abcdefghi')).toBeNull();
   });
-  it('liczy znaki spoza BMP jako jeden znak', () => {
+  it('counts characters outside the BMP as one character', () => {
     const sevenEmoji = '😀'.repeat(7);
     const eightEmoji = '😀'.repeat(8);
-    expect(passwordChangeError('stare', sevenEmoji, sevenEmoji)).toBe('Nowe hasło musi mieć co najmniej 8 znaków.');
-    expect(passwordChangeError('stare', eightEmoji, eightEmoji)).toBeNull();
+    expect(passwordChangeError('old-one', sevenEmoji, sevenEmoji)).toBe('Nowe hasło musi mieć co najmniej 8 znaków.');
+    expect(passwordChangeError('old-one', eightEmoji, eightEmoji)).toBeNull();
   });
-  it('wykrywa różne nowe hasła', () => {
-    expect(passwordChangeError('stare', 'nowe-haslo-1', 'nowe-haslo-2')).toBe('Nowe hasła nie są takie same.');
+  it('detects different new passwords', () => {
+    expect(passwordChangeError('old-one', 'new-phrase-1', 'new-phrase-2')).toBe('Nowe hasła nie są takie same.');
   });
-  it('poprawna zmiana daje null', () => {
-    expect(passwordChangeError('stare', 'nowe-haslo-1', 'nowe-haslo-1')).toBeNull();
+  it('a valid change gives null', () => {
+    expect(passwordChangeError('old-one', 'new-phrase-1', 'new-phrase-1')).toBeNull();
   });
 });
 
 describe('backupCountError', () => {
-  it('akceptuje 1-20', () => {
+  it('accepts 1-20', () => {
     expect(backupCountError(1)).toBeNull();
     expect(backupCountError(20)).toBeNull();
   });
-  it('odrzuca resztę', () => {
+  it('rejects the rest', () => {
     for (const v of [0, 21, 2.5, NaN, null, '5']) expect(backupCountError(v)).toBe('Liczba kopii zapasowych musi być liczbą od 1 do 20.');
   });
 });
 
 describe('settingsError', () => {
   const ok = () => defaultSettings();
-  it('domyślne ustawienia są poprawne, granice przechodzą', () => {
+  it('the default settings are valid, the limits pass', () => {
     expect(settingsError(ok())).toBeNull();
     expect(settingsError({ ...ok(), terminal_scrollback: 0, ssh_keepalive_secs: 3600, auto_lock_minutes: 1440 })).toBeNull();
     expect(settingsError({ ...ok(), terminal_scrollback: 100000 })).toBeNull();
   });
-  it('wskazuje kategorię błędu', () => {
+  it('points at the category of the error', () => {
     expect(settingsError({ ...ok(), terminal_font_size: 8 })?.category).toBe('terminal');
     expect(settingsError({ ...ok(), ssh_term: 'x y' })?.category).toBe('terminal');
     expect(settingsError({ ...ok(), ssh_term: '' })?.category).toBe('terminal');

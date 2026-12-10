@@ -5,9 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-# Bez `workspace = true`: workspace zabrania `unsafe` (`unsafe_code = "forbid"`), a ten crate
-# potrzebuje go w jednym module `win` (systemowe API WebAuthn). Poza Windows `unsafe` jest
-# zabronione atrybutem w `lib.rs`. Pozostałe lint-y jak w workspace.
+# Without `workspace = true`: the workspace forbids `unsafe` (`unsafe_code = "forbid"`), and this
+# crate needs it in one module `win` (the system WebAuthn API). Outside Windows `unsafe` is
+# forbidden by an attribute in `lib.rs`. The other lints are as in the workspace.
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
@@ -17,15 +17,15 @@ all = { level = "warn", priority = -1 }
 [dependencies]
 lang = { path = "../lang" }
 getrandom = "0.4.4"
-# Cecha zeroize: stan HMAC liczony z sekretem klucza sprzętowego jest zerowany przy zwalnianiu.
+# The zeroize feature: the HMAC state computed with the hardware key secret is zeroed on drop.
 hmac = { version = "0.13.0", features = ["zeroize"] }
 sha2 = { version = "0.11.3", features = ["zeroize"] }
 thiserror = "2.0.21"
 zeroize = "1.9.2"
 
-# Linux: klucz przez USB HID (hidraw). Biblioteka wymaga nagłówków libudev przy budowie.
-# Na Windows dostęp do HID kluczy FIDO wymaga uprawnień administratora, dlatego tam używamy
-# systemowego API.
+# Linux: the key over USB HID (hidraw). The library requires the libudev headers at build time. On
+# Windows access to the HID of FIDO keys requires administrator rights, which is why we use the
+# system API there.
 [target.'cfg(target_os = "linux")'.dependencies]
 ctap-hid-fido2 = "3.6.1"
 

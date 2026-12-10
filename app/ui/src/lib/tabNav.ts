@@ -1,6 +1,6 @@
 /**
- * Docelowy indeks zakładki po naciśnięciu klawisza (wzorzec ARIA tabs) albo `null`, gdy klawisz
- * nie służy do nawigacji. Strzałki zawijają się na końcach listy.
+ * Target index of a tab after a key press (ARIA tabs pattern), or `null` when the key is not for
+ * navigation. Arrow keys wrap around at the ends of the list.
  */
 export function tabKeyTarget(
   key: string, index: number, count: number, orientation: 'horizontal' | 'vertical',

@@ -11,7 +11,7 @@
   let name = $state('');
   let error = $state('');
   let busy = $state(false);
-  // Które dotknięcie klucza właśnie trwa (zdarzenie `key-touch` z backendu).
+  // Which touch of the key is in progress right now (the `key-touch` event from the backend).
   let touch = $state<{ step: number; of: number } | null>(null);
 
   const mode = $derived(pinMode(status?.pin));
@@ -71,7 +71,7 @@
     notify(t('settings.keys.check_ok', { name: found }));
   });
 
-  /** Enter w polach tej sekcji nie może wysłać formularza całych ustawień. */
+  /** Enter in the fields of this section must not submit the form of the whole settings. */
   const onEnter = (action: () => void, allowed: () => boolean) => (e: KeyboardEvent) => {
     if (e.key === 'Enter') { e.preventDefault(); if (!busy && allowed()) action(); }
   };

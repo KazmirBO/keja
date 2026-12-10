@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { COLOR_DARK, COLOR_LIGHT } from './terminalThemes';
 
-/** Kontrast WCAG między dwoma kolorami `#rrggbb`. */
+/** WCAG contrast between two `#rrggbb` colors. */
 function contrast(a: string, b: string): number {
   const lum = (hex: string) => {
     const [r, g, bl] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
@@ -12,20 +12,20 @@ function contrast(a: string, b: string): number {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
-// Tła terminala z `tokens.css` (`--terminal` dla motywu ciemnego i jasnego).
+// Terminal backgrounds from `tokens.css` (`--terminal` for the dark and the light theme).
 const DARK_BG = '#0A0A0A';
 const LIGHT_BG = '#FFFFFF';
 
-describe('schemat kolorowy', () => {
-  it('ma po 16 kolorów w zapisie #rrggbb', () => {
+describe('color scheme', () => {
+  it('has 16 colors each in #rrggbb notation', () => {
     for (const p of [COLOR_DARK, COLOR_LIGHT]) {
       expect(p).toHaveLength(16);
       for (const c of p) expect(c).toMatch(/^#[0-9a-f]{6}$/);
     }
   });
 
-  it('kolory tekstu mają kontrast co najmniej 4.5:1 z tłem terminala', () => {
-    // "black" na ciemnym tle jest z założenia ciemny, jak w każdym terminalu.
+  it('text colors have a contrast of at least 4.5:1 with the terminal background', () => {
+    // "black" on the dark background is dark by design, as in every terminal.
     COLOR_DARK.slice(1).forEach((c) => expect(contrast(c, DARK_BG), c).toBeGreaterThanOrEqual(4.5));
     COLOR_LIGHT.forEach((c) => expect(contrast(c, LIGHT_BG), c).toBeGreaterThanOrEqual(4.5));
   });

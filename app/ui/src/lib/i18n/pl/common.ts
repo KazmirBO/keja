@@ -1,4 +1,5 @@
-// Teksty wspólne dla wielu ekranów. Klucze zaczynają się od `common.`.
+// Texts shared by many screens, in Polish. Keys and parameters must be the same as in
+// `en/common.ts`.
 export const common = {
   'common.cancel': 'Anuluj',
   'common.save': 'Zapisz',

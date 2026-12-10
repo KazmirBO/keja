@@ -1,4 +1,5 @@
-// Teksty obszaru "settings" po polsku. Klucze zaczynają się od `settings.`.
+// Texts of the "settings" area, in Polish. Keys and parameters must be the same as in
+// `en/settings.ts`.
 export const settings = {
   'settings.language_hint': 'Zmiana działa od razu i dotyczy tego komputera. Dziennik diagnostyczny jest zawsze po angielsku.',
   'settings.dialog.title': 'Ustawienia',

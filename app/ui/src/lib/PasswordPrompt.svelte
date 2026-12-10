@@ -7,7 +7,8 @@
   let password = $state('');
   let show = $state(false);
   const prompt = $derived(ui.passwordQueue[0]);
-  // Nowy monit (np. dla innego hosta) zaczyna się od pustego pola, żeby hasło nie poszło pod zły adres.
+  // A new prompt (e.g. for another host) starts with an empty field, so that the password does not
+  // go to the wrong address.
   $effect(() => {
     void prompt;
     password = '';

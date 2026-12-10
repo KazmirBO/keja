@@ -15,7 +15,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 .mono { font-family: var(--font-mono); font-size: 12px; }
 .muted { color: var(--text-muted); }
 
-/* Przyciski: promień 6 px, bez kształtu pigułki. */
+/* Buttons: 6 px radius, no pill shape. */
 .btn {
   height: 36px; padding: 0 16px; border-radius: var(--radius-control);
   border: 1px solid var(--border-strong); background: var(--surface); font-weight: 500;
@@ -43,9 +43,9 @@ input[type='text'], input[type='password'], input[type='number'], select, textar
   border: 1px solid var(--border-strong); background: var(--surface); width: 100%;
 }
 textarea { height: auto; padding: 8px 10px; resize: vertical; min-height: 64px; }
-/* WebKitGTK rysuje natywne pole wyboru w motywie GTK (jasne tło) i ignoruje `background`, a tekst
-   dziedziczy jasny kolor ciemnego motywu, więc był prawie niewidoczny. Własny wygląd ze strzałką
-   z dwóch gradientów w kolorze tokenu. */
+/* WebKitGTK draws a native select in the GTK theme (light background) and ignores `background`,
+   and the text inherits the light color of the dark theme, so it was nearly invisible. Own look
+   with an arrow made of two gradients in the token color. */
 select {
   appearance: none; padding-right: 32px;
   background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
@@ -62,17 +62,17 @@ input.invalid { border-color: var(--text); }
 .badge.ssh { background: var(--accent); color: var(--on-accent); }
 .badge.rdp { background: transparent; color: var(--accent); }
 
-/* Menu kontekstowe (drzewo hostów, karty sesji). */
+/* Context menu (hosts tree, session tabs). */
 .menu { position: fixed; z-index: 70; min-width: 200px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 4px; display: flex; flex-direction: column; }
 .menu button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; background: transparent; border: none; border-radius: var(--radius-control); text-align: left; }
 .menu button:hover:not(:disabled) { background: var(--hover); }
 .menu button:disabled { color: var(--text-muted); }
 .menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
 
-/* Formularze z zakładkami i kategoriami (Tabs, Modal z `flush`). */
+/* Forms with tabs and categories (Tabs, Modal with `flush`). */
 .form-fill { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-/* Błąd zapisu w stopce okna: ramka w kolorze tekstu i pogrubienie, jak na ekranie odblokowania
-   (znaczenie niosą obramowanie, ikona i jasność, nie kolor). */
+/* Save error in the window footer: a frame in the text color and bold, as on the unlock screen
+   (the meaning is carried by the border, icon and lightness, not by color). */
 .form-error { flex: 1 1 auto; min-width: 0; margin-right: auto; font-size: 13px; font-weight: 500; display: flex; gap: 8px; align-items: flex-start; overflow-wrap: anywhere; max-height: 5.5em; overflow: auto; border: 1px solid var(--text); border-radius: var(--radius-control); padding: 8px 10px; }
 .form-error svg { flex: none; margin-top: 2px; }
 .check { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 14px; font-size: 13px; }

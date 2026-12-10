@@ -34,29 +34,33 @@
     | { kind: 'link'; host: HostView; target: string };
   let dialog = $state<Dialog | null>(null);
   let trustQueue = $state<TrustRequest[]>([]);
-  /** Pytania serwerów SSH przy logowaniu (np. o kod jednorazowy), po jednym naraz. */
+  /** Questions from SSH servers at login (e.g. for a one-time code), one at a time. */
   let promptQueue = $state<ServerPromptRequest[]>([]);
 
   onMount(() => {
     init().catch((e) => notify(String(e), true));
     const unlisten = listen<TrustRequest>('trust-request', (e) => trustQueue.push(e.payload));
-    // Blokada z zasobnika (albo z innego miejsca w backendzie): chowamy drzewo, karty i okna.
+    // Lock from the tray (or from another place in the backend): we hide the tree, the tabs and the
+    // windows.
     const unlistenLock = listen('vault-locked', () => onLocked());
-    // Pytanie o zaufanie wygasło po stronie backendu (120 s): okno znika, połączenie i tak padło.
+    // The trust question expired on the backend side (120 s): the window disappears, the connection
+    // has failed anyway.
     const unlistenExpired = listen<string>('trust-expired', (e) => {
       trustQueue = trustQueue.filter((r) => r.id !== e.payload);
     });
     const unlistenPrompt = listen<ServerPromptRequest>('ssh-prompt-request', (e) => promptQueue.push(e.payload));
-    // Pytanie serwera wygasło po stronie backendu: okno znika, logowanie i tak zostało przerwane.
+    // The server's question expired on the backend side: the window disappears, the login was
+    // aborted anyway.
     const unlistenPromptExpired = listen<string>('ssh-prompt-expired', (e) => {
       promptQueue = promptQueue.filter((r) => r.id !== e.payload);
     });
-    // Kolejne uruchomienie z linkiem: odbieramy go od razu, a przy zablokowanym pliku czeka do odblokowania.
+    // Another launch with a link: we pick it up right away, and with the file locked it waits for
+    // the unlock.
     const unlistenLink = listen('open-link', () => {
       if (ui.phase === 'unlocked') takeLink();
       else notify(t('shell.app.link_waiting'));
     });
-    // Backend pyta o zakończenie programu, gdy są otwarte sesje i włączono `confirm_quit`.
+    // The backend asks about quitting the program when sessions are open and `confirm_quit` is on.
     const unlistenQuit = listen<QuitRequest>('quit-requested', (e) => (ui.quitConfirm = e.payload));
     const media = matchMedia('(prefers-color-scheme: light)');
     const onScheme = () => applyTheme(ui.doc?.settings);
@@ -73,25 +77,26 @@
     };
   });
 
-  /** Środkowy przycisk myszy na karcie zamyka ją jak w przeglądarce (z pytaniem, jeśli jest włączone). */
+  /** The middle mouse button on a tab closes it like in a browser (with a question, if that is turned
+   *  on). */
   function tabMiddleClick(e: MouseEvent, id: string) {
     if (e.button !== 1) return;
     e.preventDefault();
     requestCloseTabs([id]);
   }
 
-  /** Wciśnięcie środkowego przycisku włącza w części systemów przewijanie albo wklejanie: na karcie tego nie chcemy. */
+  /** Pressing the middle button turns on scrolling or pasting on some systems: we do not want that on a tab. */
   function tabMiddleDown(e: MouseEvent) {
     if (e.button === 1) e.preventDefault();
   }
 
-  /** Link czeka w backendzie, aż użytkownik zamknie otwarte okno. */
+  /** A link waits in the backend until the user closes the open window. */
   let linkWaiting = $state(false);
 
   /**
-   * Odbiera link czekający w backendzie. Link przychodzi z zewnątrz w dowolnej chwili, więc przy
-   * otwartym oknie (formularz z niezapisanymi zmianami, ustawienia z kodami zapasowymi pokazanymi
-   * jeden raz) zostaje w backendzie do jego zamknięcia, zamiast podmienić okno.
+   * Picks up the link waiting in the backend. A link comes from outside at any moment, so with a
+   * window open (a form with unsaved changes, settings with backup codes shown once) it stays in
+   * the backend until the window is closed, instead of replacing it.
    */
   function takeLink() {
     if (modalOpen()) {
@@ -108,8 +113,8 @@
       .catch(() => {});
   }
 
-  // Odłożony link otwiera się po zamknięciu ostatniego okna (okna mają różne źródła, więc sprawdzamy
-  // obecność okna w dokumencie, jak `modalOpen`).
+  // A deferred link opens after the last window is closed (windows have different sources, so we
+  // check for a window in the document, like `modalOpen`).
   $effect(() => {
     if (!linkWaiting || ui.phase !== 'unlocked') return;
     const timer = setInterval(() => {
@@ -122,7 +127,7 @@
     try {
       const l = await api.resolveLink(url);
       const existing = l.matching_host ? hostById(l.matching_host) : undefined;
-      // Link nigdy nie łączy sam: pokazujemy pasujący host w drzewie i pytamy.
+      // A link never connects by itself: we show the matching host in the tree and ask.
       if (existing) {
         ui.reveal = existing.id;
         dialog = { kind: 'link', host: existing, target: `${l.host}:${l.resolved_port}` };
@@ -137,18 +142,18 @@
     }
   }
 
-  // Po blokadzie nie zostają otwarte okna ani prośby o zaufanie, które wróciłyby po odblokowaniu.
+  // After a lock no open windows or trust requests remain that would come back after the unlock.
   $effect(() => {
     if (ui.phase !== 'unlocked') {
       dialog = null;
       trustQueue = [];
       promptQueue = [];
-      // Odłożony link zostaje w backendzie i otworzy się po odblokowaniu.
+      // A deferred link stays in the backend and will open after the unlock.
       linkWaiting = false;
     }
   });
 
-  // Link z wiersza poleceń czeka na odblokowanie pliku.
+  // A link from the command line waits for the file to be unlocked.
   $effect(() => {
     if (ui.phase === 'unlocked') {
       untrack(takeLink);
@@ -161,7 +166,7 @@
     if (ui.phase !== 'unlocked') return;
     const action = matchAppAction(ui.doc?.settings, e);
     if (!action) return;
-    // Przy otwartym oknie modalnym działa tylko blokada pliku.
+    // With a modal window open only the file lock works.
     if (modalOpen() && !allowedWithModal(action)) return;
     e.preventDefault();
     const tabs = ui.tabs;
@@ -205,16 +210,17 @@
     }
   }
 
-  /** Menu przeglądarki (Wstecz, Odśwież, Drukuj) nie ma sensu w aplikacji, więc zostaje tylko tam,
-   * gdzie daje kopiowanie i wklejanie: w polach tekstowych i w terminalu (xterm podstawia pod
-   * wskaźnik własne pole tekstowe). Własne menu aplikacji (drzewo hostów) obsługują swoje elementy. */
+  /** The browser menu (Back, Reload, Print) makes no sense in the application, so it stays only
+   * where it gives copy and paste: in text fields and in the terminal (xterm puts its own text
+   * field under the pointer). The application's own menus (hosts tree) are handled by their
+   * elements. */
   function contextmenu(e: MouseEvent) {
     const target = e.target;
     if (target instanceof Element && target.closest('input, textarea, [contenteditable]')) return;
     e.preventDefault();
   }
 
-  // Menu karty pod prawym przyciskiem myszy.
+  // Tab menu under the right mouse button.
   let tabMenu = $state<{ x: number; y: number; tabId: string } | null>(null);
   const menuTab = $derived(tabMenu ? ui.tabs.find((t) => t.id === tabMenu!.tabId) : undefined);
   const menuTabHost = $derived(menuTab ? hostById(menuTab.hostId) : undefined);
@@ -224,27 +230,28 @@
     tabMenu = { x: Math.min(e.clientX, innerWidth - 220), y: Math.min(e.clientY, innerHeight - 200), tabId };
   }
 
-  /** Zamyka wszystkie karty poza wskazaną (`null` zamyka wszystkie). */
+  /** Closes all tabs except the given one (`null` closes all). */
   function closeTabsExcept(keep: string | null) {
     requestCloseTabs(ui.tabs.filter((t) => t.id !== keep).map((t) => t.id));
   }
 
-  // Pasek kart: karty zwężają się, a gdy i to nie wystarcza, pasek przewija się bez widocznego suwaka.
+  // Tab bar: tabs get narrower, and when even that is not enough, the bar scrolls without a visible
+  // scrollbar.
   let tabsEl = $state<HTMLDivElement>();
 
-  /** Kółko myszy przewija pasek kart w poziomie, gdy karty się nie mieszczą. */
+  /** The mouse wheel scrolls the tab bar horizontally when the tabs do not fit. */
   function tabsWheel(e: WheelEvent) {
     if (!tabsEl || e.deltaY === 0 || tabsEl.scrollWidth <= tabsEl.clientWidth) return;
     e.preventDefault();
     tabsEl.scrollLeft += e.deltaY;
   }
 
-  // Widoki sesji w kolejności otwarcia, niezależnie od kolejności kart: przestawienie karty nie
-  // przenosi wtedy widoku w dokumencie, więc terminal ani pulpit nie tracą fokusu. Podział ekranu też
-  // nie zmienia tej kolejności: panel dostaje tylko położenie i rozmiar w stylu widoku.
+  // Session views in opening order, independent of the tab order: moving a tab then does not move
+  // the view in the document, so neither the terminal nor the desktop loses focus. The screen split
+  // does not change this order either: a pane only gets a position and a size in the view style.
   const stageTabs = $derived([...ui.tabs].sort((a, b) => a.seq - b.seq));
 
-  // Podział ekranu (`split.ts`). Obszar sesji w pikselach służy do sprawdzania minimalnego rozmiaru panelu.
+  // Screen split (`split.ts`). The session area in pixels is used to check the minimum pane size.
   let stageEl = $state<HTMLDivElement>();
   let stageW = $state(0);
   let stageH = $state(0);
@@ -252,18 +259,18 @@
   const paneRects = $derived(rects(ui.layout));
   const paneList = $derived(panes(ui.layout));
 
-  /** Podział z menu karty albo ze skrótu; odmowę zgłasza powiadomienie. */
+  /** Split from the tab menu or from a shortcut; a refusal is reported by a notification. */
   function splitAction(dir: Dir, tab?: string) {
     const e = splitWith(dir, stageSize, tab);
     if (e) notify(splitErrorText(e));
   }
 
-  // Przeciąganie karty na obszar sesji: warstwa stref (`SplitOverlay`) pojawia się tylko w czasie
-  // przeciągania karty i przyjmuje upuszczenie zamiast terminala albo kanwy RDP.
+  // Dragging a tab onto the session area: the zone layer (`SplitOverlay`) appears only while a tab
+  // is dragged and takes the drop instead of the terminal or the RDP canvas.
   let stageDrag = $state(false);
   let stageDragTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // Przeciąganie kart na pasku. Własny typ danych sprawia, że drzewo hostów nie bierze karty za hosta.
+  // Dragging tabs on the bar. A custom data type makes the hosts tree not take a tab for a host.
   const TAB_DRAG = 'application/x-mrm-tab';
   let dragTab = $state<string | null>(null);
   let dropMark = $state<{ id: string; after: boolean } | null>(null);
@@ -275,8 +282,8 @@
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
     dragTab = id;
     tabMenu = null;
-    // Warstwa stref po wyjściu z obsługi `dragstart`: zmiana układu strony w jej trakcie potrafi
-    // przerwać przeciąganie w części przeglądarek.
+    // The zone layer after leaving the `dragstart` handler: changing the page layout during it can
+    // abort the drag in some browsers.
     clearTimeout(stageDragTimer);
     stageDragTimer = setTimeout(() => (stageDrag = dragTab !== null));
   }
@@ -289,7 +296,8 @@
     stageDrag = false;
   }
 
-  /** Karta, nad którą jest wskaźnik: lewa połowa oznacza wstawienie przed nią, prawa za nią. */
+  /** The tab under the pointer: the left half means insertion before it, the right half after
+   *  it. */
   function tabDragOver(e: DragEvent, id: string) {
     if (!dragTab) return;
     e.preventDefault();
@@ -300,7 +308,7 @@
     tabDragScroll(e);
   }
 
-  /** Wolne miejsce paska za ostatnią kartą: wstawienie na koniec. */
+  /** Free room of the bar after the last tab: insertion at the end. */
   function tabsDragOver(e: DragEvent) {
     if (!dragTab) return;
     e.preventDefault();
@@ -317,8 +325,8 @@
     tabDragEnd();
   }
 
-  // Podczas przeciągania przeglądarka nie dostarcza zdarzeń kółka, więc pasek przewija się sam,
-  // gdy wskaźnik jest przy jego lewej albo prawej krawędzi (jak lista hostów w pionie).
+  // While dragging the browser does not deliver wheel events, so the bar scrolls by itself when the
+  // pointer is at its left or right edge (like the hosts list vertically).
   function tabDragScroll(e: DragEvent) {
     if (!tabsEl) return;
     const r = tabsEl.getBoundingClientRect();
@@ -333,8 +341,8 @@
     tabScrollFrame = requestAnimationFrame(tabScrollStep);
   }
 
-  // Aktywna karta ma być widoczna także po przełączeniu skrótem, otwarciu nowej sesji albo
-  // przestawieniu kart.
+  // The active tab should be visible also after switching by shortcut, opening a new session or
+  // moving tabs.
   $effect(() => {
     const id = ui.activeTab;
     void ui.tabs.length;
@@ -347,7 +355,7 @@
   });
 </script>
 
-<!-- Prawy przycisk gdziekolwiek zamyka otwarte menu karty (faza przechwytywania), zanim karta otworzy nowe. -->
+<!-- The right button anywhere closes an open tab menu (capture phase) before a tab opens a new one. -->
 <svelte:window
   onkeydown={(e) => {
     if (e.key === 'Escape') tabMenu = null;
@@ -394,14 +402,15 @@
             onmousedown={tabMiddleDown} onauxclick={(e) => tabMiddleClick(e, tb.id)}>
             <button role="tab" aria-selected={ui.activeTab === tb.id} title={tb.title} onclick={() => selectTab(tb.id)}>
               <span class="badge {tb.protocol}">{tb.cli ? 'CLI' : tb.protocol.toUpperCase()}</span>
-              <!-- Sam numer w nazwie przycisku byłby dla czytnika ekranu niejasny, więc czyta on opis ukryty wizualnie. -->
+              <!-- The number alone in the button name would be unclear to a screen reader, so it reads a
+                   visually hidden description. -->
               {#if paneNo > 0}<span class="pane-mark mono" aria-hidden="true" title={t('shell.split.pane', { n: paneNo })}>{paneNo}</span><span class="sr-only">{t('shell.split.pane', { n: paneNo })}</span>{/if}
               <span class="tab-title">{tb.title}</span>
             </button>
             <button class="icon-btn x" aria-label={t('shell.app.close_tab_named', { title: tb.title })} onclick={() => requestCloseTabs([tb.id])}><Icon name="close" size={14} /></button>
           </div>
         {/each}
-        <!-- Przycisk zostaje przy prawej krawędzi także wtedy, gdy pasek kart jest przewinięty. -->
+        <!-- The button stays at the right edge also when the tab bar is scrolled. -->
         <div class="add">
           <button class="icon-btn" aria-label={t('shell.quick_connect')} title={t('shell.quick_connect')} onclick={() => (dialog = { kind: 'quick' })}>
             <Icon name="plus" />
@@ -424,7 +433,7 @@
           <div class="welcome muted">
             <Icon name="terminal" size={28} />
             {#if (ui.doc?.hosts.length ?? 0) === 0}
-              <!-- Bez hostów podpowiedź o dwukrotnym kliknięciu nie ma do czego się odnosić. -->
+              <!-- Without hosts the hint about double-clicking has nothing to refer to. -->
               {#if binding(ui.doc?.settings, 'new_host')}
                 <p>{#each pieces(t('shell.app.welcome_empty_with_key')) as part}{#if part === '{key}'}<kbd>{binding(ui.doc?.settings, 'new_host')}</kbd>{:else}{part}{/if}{/each}</p>
               {:else}
@@ -488,7 +497,8 @@
   {/if}
   {#if ui.lockConfirm !== null}
     {@const live = ui.lockConfirm}
-    <!-- Przycisk główny dostaje fokus, więc Enter potwierdza blokadę; ponowny skrót blokady też. -->
+    <!-- The primary button gets focus, so Enter confirms the lock; pressing the lock shortcut
+         again does too. -->
     <Modal title={t('shell.app.lock_title')} onclose={() => answerLock(false)} width={460}>
       <p class="link-q">{t('shell.app.lock_text', { n: live })}</p>
       {#snippet footer()}
@@ -513,7 +523,7 @@
       <TrustDialog request={first} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== first.id))} />
     {/key}
   {:else if promptQueue.length}
-    <!-- Pytanie o klucz hosta ma pierwszeństwo: pytanie serwera czeka, aż zniknie. -->
+    <!-- The host key question has priority: the server's question waits until it disappears. -->
     {@const first = promptQueue[0]}
     {#key first.id}
       <ServerPrompt request={first} ondone={() => (promptQueue = promptQueue.filter((r) => r.id !== first.id))} />
@@ -534,7 +544,7 @@
       <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.find()}><Icon name="search" /> {t('shell.term.search')}</button>
     {/if}
     <hr />
-    <!-- Podział: karta trafia do nowego panelu obok panelu z fokusem. -->
+    <!-- Split: the tab goes to a new pane next to the focused pane. -->
     <button role="menuitem" disabled={!canSplitWith('row', stageSize, tab.id)} onclick={() => splitAction('row', tab.id)}><Icon name="split-right" /> {t('shell.split.right')}</button>
     <button role="menuitem" disabled={!canSplitWith('column', stageSize, tab.id)} onclick={() => splitAction('column', tab.id)}><Icon name="split-down" /> {t('shell.split.down')}</button>
     {#if ui.layout}
@@ -552,7 +562,7 @@
 {/if}
 
 {#if ui.notice}
-  <!-- Błąd odróżnia ikona (kształt), nie sam kolor. -->
+  <!-- An error is told apart by the icon (shape), not color alone. -->
   <div class="toast" role={ui.noticeError ? 'alert' : 'status'}><Icon name={ui.noticeError ? 'alert' : 'info'} size={14} /> {ui.notice}</div>
 {/if}
 
@@ -561,13 +571,13 @@
   .link-q { margin: 0; overflow-wrap: anywhere; }
   .shell { display: flex; height: 100%; }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  /* Suwak paska kart jest ukryty: widoczny zabierał wysokość paska i wywoływał drugi, pionowy.
-     Pasek przewija się kółkiem myszy, a aktywna karta sama wchodzi w widok (`scroll-padding-right`
-     zostawia miejsce na przyklejony przycisk szybkiego łączenia). */
+  /* The scrollbar of the tab bar is hidden: a visible one took height from the bar and triggered
+     a second, vertical one. The bar scrolls with the mouse wheel, and the active tab comes into
+     view by itself (`scroll-padding-right` leaves room for the sticky quick connect button). */
   .tabs { height: 38px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; align-items: stretch; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; scroll-padding-right: 44px; flex-shrink: 0; }
   .tabs::-webkit-scrollbar { display: none; }
-  /* Karty zwężają się do stałej szerokości minimalnej (odznaka, kilka znaków nazwy, przycisk zamknięcia);
-     nazwa jest ucinana wielokropkiem, a pełną pokazuje podpowiedź. */
+  /* Tabs narrow down to a fixed minimum width (badge, a few characters of the name, close button); the
+     name is cut with an ellipsis and the tooltip shows it in full. */
   .tab { display: flex; align-items: center; flex: 0 1 auto; min-width: 9.5rem; border-right: 1px solid var(--border); padding-right: 4px; }
   .tab > button[role='tab'] { background: transparent; border: none; height: 100%; padding: 0 8px 0 12px; display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; max-width: 220px; white-space: nowrap; }
   .tab > button[role='tab'] > .badge { flex-shrink: 0; }
@@ -575,17 +585,19 @@
   .tab > .x { flex-shrink: 0; }
   .tab.active { background: var(--terminal); box-shadow: inset 0 -2px 0 var(--accent); }
   .tab:not(.active):hover { background: var(--hover); }
-  /* Przeciąganie: przenoszona karta blednie, a kreska przy krawędzi karty pod wskaźnikiem pokazuje,
-     gdzie trafi upuszczona (znaczenie niesie położenie kreski, nie kolor). */
-  /* Pasek ma tabindex tylko ze względu na obsługę upuszczania; fokus po kliknięciu wolnego miejsca
-     nie ma nic pokazywać. */
+  /* Dragging: the moved tab fades, and a line at the edge of the tab under the pointer shows
+     where the dropped one will land (the meaning is carried by the position of the line, not by
+     color). */
+  /* The bar has a tabindex only because of drop handling; focus after clicking the free room
+     should show nothing. */
   .tabs:focus { outline: none; }
   .tab.dragged { opacity: 0.5; }
   .tab.drop-before { box-shadow: inset 3px 0 0 var(--text); }
   .tab.drop-after { box-shadow: inset -3px 0 0 var(--text); }
   .tab.active.drop-before { box-shadow: inset 3px 0 0 var(--text), inset 0 -2px 0 var(--accent); }
   .tab.active.drop-after { box-shadow: inset -3px 0 0 var(--text), inset 0 -2px 0 var(--accent); }
-  /* Numer panelu, w którym widać kartę: obrys jak odznaka RDP (kształt, nie kolor). */
+  /* Number of the pane in which the tab is visible: an outline like the RDP badge (shape, not
+     color). */
   .pane-mark { flex-shrink: 0; font-size: 11px; line-height: 1; padding: 2px 4px; border: 1px solid var(--border-strong); border-radius: var(--radius-badge); color: var(--text-muted); }
   .tab.active .pane-mark { color: var(--text); border-color: var(--text); }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

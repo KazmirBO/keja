@@ -1,12 +1,14 @@
-// Okno ma `dragDropEnabled: false`, więc upuszczenia obsługuje sam WebView. Upuszczony plik albo link,
-// którego żadne miejsce interfejsu nie przyjęło, WebView otwiera w głównym oknie: obca strona zastępuje
-// interfejs, a przeładowanie zamyka wszystkie sesje. Ochrona na poziomie okna odrzuca takie upuszczenia.
-// Miejsca, które przyjmują upuszczenie (drzewo hostów, karty, terminal, panel plików), wołają
-// `preventDefault` same, więc ich zdarzenia zostają nietknięte.
+// The window has `dragDropEnabled: false`, so drops are handled by the WebView itself. A dropped
+// file or link that no place in the interface accepted is opened by the WebView in the main window:
+// a foreign page replaces the interface, and the reload closes all sessions. The guard at window
+// level rejects such drops. Places that accept a drop (hosts tree, tabs, terminal, files panel)
+// call `preventDefault` themselves, so their events stay untouched.
 
 type Target = { tagName?: string; isContentEditable?: boolean; classList?: { contains(c: string): boolean } } | null;
 
-/** Pole tekstowe, do którego przeciągnięty tekst wstawia się zwykłą drogą (bez pola terminala xterm). */
+/**
+ * A text field into which dragged text is inserted the usual way (excluding the xterm terminal field).
+ */
 function editable(t: Target): boolean {
   if (!t) return false;
   if (t.classList?.contains('xterm-helper-textarea')) return false;
@@ -21,19 +23,19 @@ type DragLike = {
 };
 
 /**
- * Zdarzenie `dragover` albo `drop`, które dotarło do okna: zatrzymuje domyślną akcję WebView (otwarcie
- * pliku albo linku), chyba że zdarzenie obsłużyło już inne miejsce albo to tekst nad polem tekstowym.
+ * A `dragover` or `drop` event that reached the window: stops the default WebView action (opening the
+ * file or link), unless another place already handled the event or it is text over a text field.
  */
 export function guardDrop(e: DragLike, kind: 'dragover' | 'drop'): void {
   if (e.defaultPrevented) return;
   const files = !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
   if (!files && editable(e.target as Target)) return;
   e.preventDefault();
-  // Wskaźnik pokazuje, że tu nie wolno upuścić; `drop` wtedy w ogóle nie przychodzi.
+  // The pointer shows that dropping is not allowed here; `drop` then does not arrive at all.
   if (kind === 'dragover' && e.dataTransfer) e.dataTransfer.dropEffect = 'none';
 }
 
-/** Włącza ochronę w oknie (faza bąbelkowania, więc obsługi elementów działają pierwsze). */
+/** Turns on the guard in the window (bubbling phase, so element handlers run first). */
 export function installDropGuard(w: Window): void {
   w.addEventListener('dragover', (e) => guardDrop(e, 'dragover'));
   w.addEventListener('drop', (e) => guardDrop(e, 'drop'));

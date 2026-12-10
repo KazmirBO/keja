@@ -1,15 +1,15 @@
-// Eksport i import hostów: kategorie danych, teksty podsumowań i kontrole formularza.
+// Export and import of hosts: data categories, summary texts and form checks.
 import type { FolderView, Id } from './api';
 import { t, tn } from './i18n/index.svelte';
 import { compareText } from './tree';
 
 export type PartId =
   | 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'login_command' | 'notes' | 'trusted_keys';
-/** Kategorie danych; to samo co `model::transfer::Parts` w backendzie. */
+/** Data categories; the same as `model::transfer::Parts` in the backend. */
 export type Parts = Record<PartId, boolean>;
 
 export interface ImportSummary {
-  /** Kategorie obecne w pliku. */
+  /** Categories present in the file. */
   parts: Parts;
   folders_new: number; folders_existing: number;
   hosts_new: number; hosts_existing: number;
@@ -21,28 +21,29 @@ export interface ImportReport {
   unchanged: number;
   trusted_added: number; trusted_conflicts: number;
   jumps_dropped: number;
-  /** Hosty, którym plik zmienił adres albo protokół, przez co straciły lokalne hasło i klucz. */
+  /** Hosts whose address or protocol the file changed, so they lost the local password and key. */
   secrets_cleared: number;
-  /** Hosty, którym plik chciał zmienić adres albo protokół, ale dziedziczą lokalne hasło albo klucz. */
+  /** Hosts whose address or protocol the file wanted to change, but they inherit a local password or
+   *  key. */
   addresses_kept: number;
 }
 export interface ExportDone { path: string; folders: number; hosts: number; trusted_keys: number }
 
-/** Rodzaj pliku importu: zaszyfrowany plik eksportu albo jawna lista hostów w CSV. */
+/** Kind of import file: an encrypted export file or a plain list of hosts in CSV. */
 export type ImportFormat = 'mrmx' | 'csv';
 
-/** Rodzaj pliku z jego nazwy: `.csv` to lista hostów, wszystko inne to plik eksportu. */
+/** Kind of file from its name: `.csv` is a list of hosts, everything else is an export file. */
 export function importFormat(fileName: string): ImportFormat {
   return /\.csv$/i.test(fileName.trim()) ? 'csv' : 'mrmx';
 }
 
-/** Największy plik importu (jak `MAX_IMPORT_FILE` w backendzie). */
+/** Largest import file (like `MAX_IMPORT_FILE` in the backend). */
 export const MAX_IMPORT_FILE = 4 * 1024 * 1024;
 
 /**
- * Kategorie w kolejności wyświetlania. `secret` to dane domyślnie odznaczone zawsze. `trust` to dane
- * domyślnie odznaczone przy imporcie: polecenie z pliku wykonałoby się na serwerze po połączeniu,
- * a zaufany klucz z pliku wyłącza pytanie o klucz hosta, więc bierze się je świadomie.
+ * Categories in display order. `secret` is data that is always unchecked by default. `trust` is data
+ * unchecked by default on import: a command from the file would run on the server after connecting,
+ * and a trusted key from the file turns off the host key question, so they are taken deliberately.
  */
 export const PARTS: { id: PartId; label: string; secret?: boolean; trust?: boolean }[] = [
   { id: 'usernames', get label() { return t('data.transfer.part_usernames'); } },
@@ -56,9 +57,9 @@ export const PARTS: { id: PartId; label: string; secret?: boolean; trust?: boole
 ];
 
 /**
- * Domyślny wybór. Eksport (bez argumentu): wszystko poza hasłami, kluczami i ścieżkami kluczy.
- * Import (`available` to kategorie obecne w pliku): to samo, ale bez polecenia po zalogowaniu
- * i zaufanych kluczy, i nigdy kategoria, której plik nie ma.
+ * Default selection. Export (no argument): everything except passwords, keys and key paths. Import
+ * (`available` are the categories present in the file): the same, but without the command after
+ * login and trusted keys, and never a category the file does not have.
  */
 export function defaultParts(available?: Parts): Parts {
   const out = {} as Parts;
@@ -66,7 +67,7 @@ export function defaultParts(available?: Parts): Parts {
   return out;
 }
 
-/** Katalogi do wyboru zakresu eksportu: pełna ścieżka nazw, posortowane. */
+/** Folders for choosing the export scope: full path of names, sorted. */
 export function folderChoices(folders: FolderView[]): { id: Id; label: string }[] {
   const byId = new Map(folders.map((f) => [f.id, f]));
   const path = (f: FolderView): string => {
@@ -81,7 +82,7 @@ export function folderChoices(folders: FolderView[]): { id: Id; label: string }[
   return folders.map((f) => ({ id: f.id, label: path(f) })).sort((a, b) => compareText(a.label, b.label));
 }
 
-/** Hasło pliku eksportu: co najmniej 8 znaków, dwa razy to samo. */
+/** Password of the export file: at least 8 characters, the same twice. */
 export function exportPasswordError(pw: string, pw2: string): string | null {
   if ([...pw].length < 8) return t('data.transfer.password_short');
   if (pw !== pw2) return t('data.transfer.password_mismatch');
@@ -92,13 +93,13 @@ const hosts = (n: number) => tn('data.count.hosts', n);
 const folders = (n: number) => tn('data.count.folders', n);
 const fresh = (n: number) => tn('data.count.fresh', n);
 
-/** Jedno zdanie o tym, co zapisał eksport. */
+/** One sentence about what the export saved. */
 export function exportText(d: ExportDone): string {
   const p = { hosts: hosts(d.hosts), folders: folders(d.folders) };
   return d.trusted_keys ? t('data.transfer.export_saved_keys', { ...p, keys: d.trusted_keys }) : t('data.transfer.export_saved', p);
 }
 
-/** Podgląd importu: co jest w pliku i ile z tego już masz. */
+/** Import preview: what is in the file and how much of it you already have. */
 export function summaryText(s: ImportSummary): string {
   const h = s.hosts_new + s.hosts_existing;
   const f = s.folders_new + s.folders_existing;
@@ -108,7 +109,7 @@ export function summaryText(s: ImportSummary): string {
   return s.parts.trusted_keys ? t('data.transfer.summary_trusted', { ...p, trusted: s.trusted_new }) : t('data.transfer.summary', p);
 }
 
-/** Wynik importu w zdaniach; pomija to, czego nie było. */
+/** Import result in sentences; skips what was not there. */
 export function reportText(r: ImportReport): string {
   const out: string[] = [];
   if (r.hosts_added || r.folders_added) out.push(t('data.transfer.report_added', { hosts: hosts(r.hosts_added), folders: folders(r.folders_added) }));

@@ -7,7 +7,8 @@ const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, cl
   selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
 const { panes } = await import('./split');
 const { setLanguage } = await import('./i18n/index.svelte');
-// Oczekiwane teksty są tu po polsku (także polskie formy liczby), a językiem domyślnym jest angielski.
+// The expected texts here are in Polish (also the Polish plural forms), and the default language is
+// English.
 setLanguage('pl');
 
 function host(id: string) {
@@ -29,8 +30,8 @@ beforeEach(() => {
   userActivity.mockClear();
 });
 
-describe('tytuły kart', () => {
-  it('po zamknięciu środkowej karty nie powtarza tytułu', () => {
+describe('tab titles', () => {
+  it('does not repeat a title after the middle tab is closed', () => {
     for (let i = 0; i < 3; i++) openHost(host('a'));
     expect(ui.tabs.map((t) => t.title)).toEqual(['a', 'a (2)', 'a (3)']);
     closeTab(ui.tabs[1].id);
@@ -39,25 +40,25 @@ describe('tytuły kart', () => {
   });
 });
 
-describe('konsola CLI', () => {
+describe('CLI console', () => {
   const rdp = (id: string) => ({ ...host(id), protocol: 'rdp' as const });
 
-  it('host RDP otwiera kartę terminala oznaczoną jako CLI', () => {
+  it('an RDP host opens a terminal tab marked as CLI', () => {
     openHost(rdp('w'), undefined, true);
     openHost(rdp('w'));
     expect(ui.tabs.map((t) => [t.protocol, t.cli ?? false, t.title])).toEqual([['ssh', true, 'w'], ['rdp', false, 'w (2)']]);
     expect(ui.activeTab).toBe(ui.tabs[1].id);
   });
 
-  it('dla hosta SSH tryb CLI jest pomijany', () => {
+  it('CLI mode is ignored for an SSH host', () => {
     openHost(host('l'), undefined, true);
     expect(ui.tabs[0].protocol).toBe('ssh');
     expect(ui.tabs[0].cli).toBeUndefined();
   });
 });
 
-describe('blokada', () => {
-  it('zamyka wszystkie karty, nie co drugą', async () => {
+describe('lock', () => {
+  it('closes all tabs, not every other one', async () => {
     for (const id of ['a', 'b', 'c', 'd']) openHost(host(id));
     expect(ui.tabs.length).toBe(4);
     await lockVault();
@@ -66,27 +67,27 @@ describe('blokada', () => {
     expect(ui.phase).toBe('locked');
   });
 
-  it('anuluje otwarte monity o hasło', async () => {
-    const p = requestPassword('A', 'powód', 'tab-a');
+  it('cancels open password prompts', async () => {
+    const p = requestPassword('A', 'reason', 'tab-a');
     await lockVault();
     await expect(p).resolves.toBeNull();
     expect(ui.passwordQueue.length).toBe(0);
   });
 });
 
-describe('monity o hasło', () => {
-  it('drugi monit czeka w kolejce i żaden nie ginie', async () => {
+describe('password prompts', () => {
+  it('a second prompt waits in the queue and none is lost', async () => {
     const a = requestPassword('A', 'r', 'tab-a');
     const b = requestPassword('B', 'r', 'tab-b');
     expect(ui.passwordQueue.map((p) => p.title)).toEqual(['A', 'B']);
-    ui.passwordQueue[0].resolve('haslo-a');
-    await expect(a).resolves.toBe('haslo-a');
+    ui.passwordQueue[0].resolve('answer-a');
+    await expect(a).resolves.toBe('answer-a');
     expect(ui.passwordQueue.map((p) => p.title)).toEqual(['B']);
-    ui.passwordQueue[0].resolve('haslo-b');
-    await expect(b).resolves.toBe('haslo-b');
+    ui.passwordQueue[0].resolve('answer-b');
+    await expect(b).resolves.toBe('answer-b');
   });
 
-  it('zamknięcie karty anuluje tylko jej monit', async () => {
+  it('closing a tab cancels only its prompt', async () => {
     const a = requestPassword('A', 'r', 'tab-a');
     const b = requestPassword('B', 'r', 'tab-b');
     cancelPasswordPrompts('tab-a');
@@ -97,17 +98,17 @@ describe('monity o hasło', () => {
   });
 });
 
-describe('błędy kluczy SSH', () => {
-  it('needsKeyPassphrase wycina powód', () => {
-    expect(needsKeyPassphrase('NEEDS_KEY_PASSPHRASE:Podaj hasło')).toBe('Podaj hasło');
+describe('SSH key errors', () => {
+  it('needsKeyPassphrase cuts out the reason', () => {
+    expect(needsKeyPassphrase('NEEDS_KEY_PASSPHRASE:Enter the passphrase')).toBe('Enter the passphrase');
     expect(needsKeyPassphrase('NEEDS_PASSWORD:x')).toBeNull();
-    expect(needsKeyPassphrase('coś innego')).toBeNull();
+    expect(needsKeyPassphrase('something else')).toBeNull();
   });
-  it('keyImportError rozróżnia trzy prefiksy i ignoruje obce błędy', () => {
-    expect(keyImportError('KEY_NEEDS_PASSPHRASE:Klucz jest zaszyfrowany.')).toEqual({ message: 'Klucz jest zaszyfrowany.', needsPassphrase: true });
-    expect(keyImportError('KEY_BAD_PASSPHRASE:Zle.')).toEqual({ message: 'Zle.', needsPassphrase: true });
-    expect(keyImportError('KEY_INVALID:Śmieci')).toEqual({ message: 'Śmieci', needsPassphrase: false });
-    expect(keyImportError('Nazwa jest wymagana.')).toBeNull();
+  it('keyImportError tells three prefixes apart and ignores foreign errors', () => {
+    expect(keyImportError('KEY_NEEDS_PASSPHRASE:The key is encrypted.')).toEqual({ message: 'The key is encrypted.', needsPassphrase: true });
+    expect(keyImportError('KEY_BAD_PASSPHRASE:Wrong.')).toEqual({ message: 'Wrong.', needsPassphrase: true });
+    expect(keyImportError('KEY_INVALID:Garbage')).toEqual({ message: 'Garbage', needsPassphrase: false });
+    expect(keyImportError('The name is required.')).toBeNull();
   });
 });
 
@@ -115,8 +116,8 @@ function docWith(confirm: boolean) {
   return { settings: { confirm_close_tab: confirm } } as never;
 }
 
-describe('zamykanie kart z pytaniem', () => {
-  it('bez opcji zamyka od razu', () => {
+describe('closing tabs with a question', () => {
+  it('without the option closes right away', () => {
     openHost(host('a'));
     setTabLive(ui.tabs[0].id, true);
     ui.doc = docWith(false);
@@ -125,7 +126,7 @@ describe('zamykanie kart z pytaniem', () => {
     expect(ui.closeConfirm).toBeNull();
   });
 
-  it('z opcją pyta tylko o połączone sesje', () => {
+  it('with the option asks only about connected sessions', () => {
     ui.doc = docWith(true);
     openHost(host('a'));
     requestCloseTabs([ui.tabs[0].id]);
@@ -140,7 +141,7 @@ describe('zamykanie kart z pytaniem', () => {
     expect(ui.tabs.length).toBe(2);
   });
 
-  it('anulowanie nic nie zamyka, potwierdzenie zamyka', () => {
+  it('cancelling closes nothing, confirming closes', () => {
     ui.doc = docWith(true);
     openHost(host('a'));
     setTabLive(ui.tabs[0].id, true);
@@ -153,7 +154,7 @@ describe('zamykanie kart z pytaniem', () => {
     expect(ui.tabs.length).toBe(0);
   });
 
-  it('blokada zeruje pytania', () => {
+  it('a lock clears the questions', () => {
     ui.closeConfirm = { ids: ['x'], live: 1 };
     ui.quitConfirm = { sessions: 2 };
     onLocked();
@@ -162,8 +163,8 @@ describe('zamykanie kart z pytaniem', () => {
   });
 });
 
-describe('blokada z pytaniem', () => {
-  it('bez opcji albo bez połączonych sesji blokuje od razu', () => {
+describe('lock with a question', () => {
+  it('without the option or without connected sessions locks right away', () => {
     ui.doc = docWith(false);
     openHost(host('a'));
     setTabLive(ui.tabs[0].id, true);
@@ -179,7 +180,7 @@ describe('blokada z pytaniem', () => {
     expect(ui.phase).toBe('locked');
   });
 
-  it('z opcją i połączoną sesją pyta; anulowanie zostawia sesje, potwierdzenie blokuje', () => {
+  it('with the option and a connected session asks; cancelling keeps the sessions, confirming locks', () => {
     ui.doc = docWith(true);
     openHost(host('a'));
     openHost(host('b'));
@@ -198,7 +199,7 @@ describe('blokada z pytaniem', () => {
     expect(ui.phase).toBe('locked');
   });
 
-  it('przy otwartym oknie blokuje od razu, także przy samym pytaniu', () => {
+  it('with a window open locks right away, also at the question itself', () => {
     ui.doc = docWith(true);
     openHost(host('a'));
     setTabLive(ui.tabs[0].id, true);
@@ -210,8 +211,8 @@ describe('blokada z pytaniem', () => {
   });
 });
 
-describe('ostatnio używane hosty', () => {
-  it('otwarcie hosta stawia go na początku listy bez powtórzeń', () => {
+describe('recently used hosts', () => {
+  it('opening a host puts it first on the list without repeats', () => {
     openHost(host('a'));
     openHost(host('b'));
     openHost(host('a'));
@@ -219,8 +220,8 @@ describe('ostatnio używane hosty', () => {
   });
 });
 
-describe('aktywność użytkownika', () => {
-  it('zgłasza najwyżej raz na 15 s i tylko przy odblokowanym pliku', () => {
+describe('user activity', () => {
+  it('reports at most once per 15 s and only with the file unlocked', () => {
     ui.phase = 'locked';
     reportActivity(1_000_000);
     expect(userActivity).not.toHaveBeenCalled();
@@ -233,15 +234,15 @@ describe('aktywność użytkownika', () => {
   });
 });
 
-describe('podział ekranu', () => {
+describe('screen split', () => {
   const STAGE = { width: 1600, height: 900 };
-  /** Otwiera karty o podanych nazwach i zwraca ich identyfikatory (ostatnia ma fokus). */
+  /** Opens tabs with the given names and returns their identifiers (the last one has focus). */
   function tabs(...names: string[]): string[] {
     for (const n of names) openHost(host(n));
     return ui.tabs.map((t) => t.id);
   }
 
-  it('bez podziału przełączanie i zamykanie kart działa jak dotąd', () => {
+  it('without a split switching and closing tabs works as before', () => {
     const [a, b, c] = tabs('a', 'b', 'c');
     selectTab(a);
     expect(ui.activeTab).toBe(a);
@@ -253,7 +254,7 @@ describe('podział ekranu', () => {
     expect(ui.layout).toBeNull();
   });
 
-  it('podział w prawo pokazuje następną ukrytą kartę i daje jej fokus', () => {
+  it('a split to the right shows the next hidden tab and gives it focus', () => {
     const [a, b] = tabs('a', 'b', 'c');
     selectTab(a);
     expect(splitWith('row', STAGE)).toBeNull();
@@ -261,7 +262,7 @@ describe('podział ekranu', () => {
     expect(ui.activeTab).toBe(b);
   });
 
-  it('podział bez innej karty i bez miejsca jest odrzucany', () => {
+  it('a split without another tab and without room is rejected', () => {
     tabs('a');
     expect(splitWith('row', STAGE)).toBe('no_tab');
     expect(ui.layout).toBeNull();
@@ -271,7 +272,7 @@ describe('podział ekranu', () => {
     expect(ui.layout).toBeNull();
   });
 
-  it('karta spoza układu zastępuje panel z fokusem, karta w panelu dostaje fokus', () => {
+  it('a tab outside the layout replaces the focused pane, a tab in a pane gets focus', () => {
     const [a, b, c] = tabs('a', 'b', 'c');
     selectTab(a);
     splitWith('row', STAGE, b);
@@ -287,7 +288,7 @@ describe('podział ekranu', () => {
     expect(ui.activeTab).toBe(c);
   });
 
-  it('nowa sesja trafia do panelu z fokusem, duplikat obok swojej karty', () => {
+  it('a new session goes to the focused pane, a duplicate next to its tab', () => {
     const [a, b] = tabs('a', 'b');
     selectTab(a);
     splitWith('row', STAGE, b);
@@ -300,7 +301,7 @@ describe('podział ekranu', () => {
     expect(ui.activeTab).toBe(copy);
   });
 
-  it('zamknięcie karty w panelu oddaje miejsce sąsiadowi, jeden panel kończy podział', () => {
+  it('closing a tab in a pane gives the place to the neighbor, a single pane ends the split', () => {
     const [a, b, c] = tabs('a', 'b', 'c');
     selectTab(a);
     splitWith('row', STAGE, b);
@@ -317,7 +318,7 @@ describe('podział ekranu', () => {
     expect(ui.activeTab).toBe(a);
   });
 
-  it('zamknięcie karty spoza układu nie rusza podziału ani fokusu', () => {
+  it('closing a tab outside the layout touches neither the split nor focus', () => {
     const [a, b, c] = tabs('a', 'b', 'c');
     selectTab(a);
     splitWith('row', STAGE, b);
@@ -326,7 +327,7 @@ describe('podział ekranu', () => {
     expect(ui.activeTab).toBe(b);
   });
 
-  it('usunięcie z podziału zostawia kartę otwartą, zakończenie zostawia fokus', () => {
+  it('removing from the split keeps the tab open, ending it keeps focus', () => {
     const [a, b, c] = tabs('a', 'b', 'c');
     selectTab(a);
     splitWith('row', STAGE, b);
@@ -341,7 +342,7 @@ describe('podział ekranu', () => {
     expect(ui.tabs.length).toBe(3);
   });
 
-  it('następny i poprzedni panel, powiększenie tylko w podziale', () => {
+  it('next and previous pane, zoom only in a split', () => {
     const [a, b] = tabs('a', 'b');
     toggleZoom();
     expect(ui.zoomed).toBe(false);
@@ -357,7 +358,7 @@ describe('podział ekranu', () => {
     expect(ui.zoomed).toBe(false);
   });
 
-  it('pełny ekran RDP powiększa panel tylko raz', () => {
+  it('RDP full screen zooms the pane only once', () => {
     const [a, b] = tabs('a', 'b');
     expect(zoomForFullscreen(a)).toBe(false);
     selectTab(a);
@@ -367,7 +368,7 @@ describe('podział ekranu', () => {
     expect(zoomForFullscreen(a)).toBe(false);
   });
 
-  it('koniec pełnego ekranu przywraca układ', () => {
+  it('the end of full screen restores the layout', () => {
     const [a, b] = tabs('a', 'b');
     selectTab(a);
     splitWith('row', STAGE, b);
@@ -378,7 +379,7 @@ describe('podział ekranu', () => {
     expect(ui.activeTab).toBe(a);
   });
 
-  it('przy powiększeniu wybór karty i następny panel zmieniają powiększony panel', () => {
+  it('when zoomed choosing a tab and the next pane change the zoomed pane', () => {
     const [a, b, c] = tabs('a', 'b', 'c');
     selectTab(a);
     splitWith('row', STAGE, b);
@@ -389,13 +390,13 @@ describe('podział ekranu', () => {
     selectTab(b);
     expect(ui.activeTab).toBe(b);
     expect(ui.zoomed).toBe(true);
-    // Karta spoza układu zajmuje panel z fokusem, powiększenie zostaje.
+    // A tab outside the layout takes the focused pane, the zoom stays.
     selectTab(c);
     expect(panes(ui.layout)).toEqual([a, c]);
     expect(ui.zoomed).toBe(true);
   });
 
-  it('duplikat bez miejsca na nowy panel trafia do panelu z fokusem', () => {
+  it('a duplicate without room for a new pane goes to the focused pane', () => {
     const [a, b] = tabs('a', 'b');
     selectTab(a);
     splitWith('row', { width: 600, height: 900 }, b);
@@ -405,14 +406,14 @@ describe('podział ekranu', () => {
     expect(ui.activeTab).toBe(copy);
   });
 
-  it('podział bez otwartych kart: brak karty, a nie błąd karty', () => {
+  it('a split without open tabs: no tab, not a tab error', () => {
     expect(splitWith('row', STAGE)).toBe('no_tab');
     expect(canSplitWith('row', STAGE, 'x')).toBe(false);
     expect(splitErrorText('no_tab')).toBe('Brak innej karty do pokazania w nowym panelu.');
     expect(splitErrorText('limit')).toBe('Najwięcej 4 panele naraz.');
   });
 
-  it('upuszczenie karty: krawędź dzieli, środek podmienia, własny panel nic nie robi', () => {
+  it('dropping a tab: an edge splits, the center replaces, its own pane does nothing', () => {
     const [a, b, c] = tabs('a', 'b', 'c');
     selectTab(a);
     expect(dropTab(a, 'right', b, STAGE)).toBeNull();
@@ -420,11 +421,11 @@ describe('podział ekranu', () => {
     expect(dropTab(a, 'center', c, STAGE)).toBeNull();
     expect(panes(ui.layout)).toEqual([c, b]);
     expect(dropTab(b, 'left', b, STAGE)).toBe('same');
-    expect(dropTab(b, 'left', 'nieznana', STAGE)).toBe('missing');
+    expect(dropTab(b, 'left', 'unknown', STAGE)).toBe('missing');
     expect(panes(ui.layout)).toEqual([c, b]);
   });
 
-  it('blokada pliku czyści podział', () => {
+  it('a file lock clears the split', () => {
     const [a, b] = tabs('a', 'b');
     selectTab(a);
     splitWith('row', STAGE, b);

@@ -25,7 +25,7 @@
   let { onclose, initial = 'appearance', exportFolder = null }: {
     onclose: () => void;
     initial?: SettingsCategory;
-    /** Katalog podpowiedziany jako zakres eksportu (z menu drzewa hostów). */
+    /** Folder suggested as the export scope (from the hosts tree menu). */
     exportFolder?: Id | null;
   } = $props();
   // svelte-ignore state_referenced_locally
@@ -40,13 +40,14 @@
   let invalid = $state<SettingsCategory | null>(null);
   let busy = $state(false);
   let tool = $state<'backups' | 'diagnostics' | 'about' | 'trusted' | null>(null);
-  // Liczba zaufanych kluczy rośnie przy łączeniu, bez odświeżania dokumentu w interfejsie.
+  // The number of trusted keys grows when connecting, without refreshing the document in the
+  // interface.
   onMount(() => void refresh().catch(() => {}));
-  // Wartości konfiguracji lokalnej z chwili wczytania, żeby zapisywać tylko zmienione przełączniki.
+  // Values of the local configuration from the moment of loading, to save only changed switches.
   let localLoaded: LocalConfig | null = null;
 
-  // Ręczne sprawdzenie nowej wersji (przycisk w Narzędziach). Działa także przy wyłączonym
-  // sprawdzaniu po uruchomieniu i bierze bieżący stan pola wydań wstępnych, jeszcze przed zapisem.
+  // Manual check for a new version (button in Tools). It also works with the check after startup
+  // turned off and takes the current state of the pre-releases field, even before saving.
   let updateState = $state<{ busy: boolean; text: string; newer: boolean; error: boolean } | null>(null);
   let releasesError = $state('');
 
@@ -58,7 +59,7 @@
       const { getVersion } = await import('@tauri-apps/api/app');
       current = await getVersion();
     } catch {
-      /* poza Tauri zostaje numer zastępczy */
+      /* outside Tauri the placeholder number stays */
     }
     const r = await fetchUpdate(current, local?.prerelease_updates ?? false);
     if (r.status === 'newer') {
@@ -82,8 +83,9 @@
 
   const items = $derived<TabItem[]>(CATEGORIES.map((c) => ({ ...c, invalid: c.id === invalid })));
 
-  // Numer używanej wersji, gdy jest wydaniem wstępnym (rc): takie wydanie informuje o kolejnych
-  // wydaniach wstępnych niezależnie od opcji, co ustawienia mówią wprost. Poza Tauri zostaje null.
+  // Number of the version in use when it is a pre-release (rc): such a release informs about
+  // further pre-releases regardless of the option, which the settings say outright. Outside Tauri
+  // it stays null.
   let runningPre = $state<string | null>(null);
 
   onMount(() => {
@@ -94,7 +96,7 @@
     import('@tauri-apps/api/app')
       .then(({ getVersion }) => getVersion())
       .then((v) => { if ((parseVersion(v)?.pre.length ?? 0) > 0) runningPre = v; })
-      .catch(() => { /* poza Tauri nie ma numeru wersji */ });
+      .catch(() => { /* outside Tauri there is no version number */ });
   });
 
   function fail(category: SettingsCategory, message: string) {
@@ -117,8 +119,9 @@
     if (pw) return fail('security', pw);
     busy = true;
     try {
-      // Zmiana hasła idzie pierwsza: złe obecne hasło wykrywa dopiero backend, a wtedy nic innego
-      // nie może być już zapisane. Pola są czyszczone, żeby ponowny zapis nie zmieniał hasła drugi raz.
+      // The password change goes first: a wrong current password is only detected by the backend,
+      // and then nothing else may have been saved yet. The fields are cleared so that saving again
+      // does not change the password a second time.
       if (oldPw || newPw || newPw2) {
         await api.changePassword(oldPw, newPw);
         oldPw = newPw = newPw2 = '';

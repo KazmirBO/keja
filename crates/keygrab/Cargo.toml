@@ -5,8 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-# Bez `workspace = true`: workspace zabrania `unsafe` (`unsafe_code = "forbid"`), a ten crate
-# potrzebuje go w jednym, cienkim module `win`. Pozostałe lint-y jak w workspace.
+# Without `workspace = true`: the workspace forbids `unsafe` (`unsafe_code = "forbid"`), and this
+# crate needs it in one thin module `win`. The other lints are as in the workspace.
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

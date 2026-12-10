@@ -11,9 +11,10 @@ workspace = true
 [dependencies]
 lang = { path = "../lang" }
 serde = { version = "1.0.230", features = ["derive"] }
-# Stałe identyfikatory hostów z listy CSV; ta sama wersja co w `sync`, więc bez nowych pakietów.
+# Stable identifiers of hosts from a CSV list; the same version as in `sync`, so no new packages.
 sha2 = "0.11.3"
-# Kody TOTP (HMAC-SHA1); obie biblioteki są już w drzewie zależności (russh), bez nowych pakietów.
+# TOTP codes (HMAC-SHA1); both libraries are already in the dependency tree (russh), no new
+# packages.
 hmac = "0.13.0"
 sha1 = "0.11.0"
 thiserror = "2.0.21"
