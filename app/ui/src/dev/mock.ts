@@ -97,8 +97,10 @@ async function useKey(pin: unknown, touches: number) {
     await sleep(500);
   }
 }
-// `?lang=en` zaczyna z angielskim interfejsem (jak zapisany wybór w konfiguracji komputera).
-let uiLanguage = params.get('lang') === 'en' ? 'en' : 'pl';
+// `?lang=en` albo `?lang=pl` udaje zapisany wybór w konfiguracji komputera; bez parametru wyboru
+// nie ma i interfejs bierze język systemu (przeglądarki).
+const langParam = params.get('lang');
+let uiLanguage: string | null = langParam === 'en' || langParam === 'pl' ? langParam : null;
 const trusted = new Set<string>();
 /** Wpis listy zaufanych kluczy dla elementu `trusted` (adres z portem albo znacznik z importu). */
 function trustedKey(entry: string) {

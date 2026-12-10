@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { emptyFields, type FolderView } from './api';
+import { setLanguage } from './i18n/index.svelte';
 import { PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat, reportText, summaryText, type ImportReport, type Parts } from './transfer';
+
+// Oczekiwane teksty są tu po polsku (także polskie formy liczby), a językiem domyślnym jest angielski.
+setLanguage('pl');
 
 const all = (v: boolean): Parts => Object.fromEntries(PARTS.map((p) => [p.id, v])) as Parts;
 const folder = (id: string, name: string, parent: string | null): FolderView => ({ id, name, parent, fields: emptyFields() });

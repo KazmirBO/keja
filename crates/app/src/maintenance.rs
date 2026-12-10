@@ -651,7 +651,8 @@ pub struct LocalConfig {
     backup_count: usize,
     check_updates: bool,
     prerelease_updates: bool,
-    language: String,
+    /// Wybrany język interfejsu albo `null`, gdy wyboru nie było (interfejs bierze język systemu).
+    language: Option<String>,
 }
 
 #[tauri::command]
@@ -670,12 +671,11 @@ fn local_config(state: &AppState) -> LocalConfig {
             c.backup_count,
             c.check_updates,
             c.prerelease_updates,
-            // Wartość spoza listy (np. wpisana ręcznie w pliku) daje język domyślny.
-            crate::config::LANGUAGES
-                .iter()
-                .find(|l| **l == c.language)
-                .unwrap_or(&crate::config::LANGUAGES[0])
-                .to_string(),
+            // Wartość spoza listy (np. wpisana ręcznie w pliku) liczy się jak brak wyboru.
+            c.language
+                .as_deref()
+                .filter(|l| crate::config::LANGUAGES.contains(l))
+                .map(str::to_owned),
         )
     };
     LocalConfig {
@@ -747,7 +747,7 @@ pub async fn set_language(state: State<'_, AppState>, language: String) -> Resul
     if !crate::config::LANGUAGES.contains(&language.as_str()) {
         return Err("Nieznany język interfejsu.".into());
     }
-    state.config.lock().expect("config").language = language;
+    state.config.lock().expect("config").language = Some(language);
     state.save_config()
 }
 
