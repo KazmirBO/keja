@@ -683,7 +683,7 @@ mod tests {
             FAST,
         )
         .await;
-        assert!(missing.unwrap_err().contains("nie ma takiego katalogu"));
+        assert!(missing.unwrap_err().contains("no such folder"));
         assert!(!Path::new(&other).exists());
         let empty_dir = dir("katalog-pusty");
         let empty = state_with(&empty_dir, Document::default()).await;
@@ -771,7 +771,7 @@ mod tests {
         let mut newer = good.clone();
         newer.format = transfer::FORMAT + 1;
         let e = try_import(sealed(&newer), "haslo-pliku").await;
-        assert!(e.contains("nowszej wersji"), "{e}");
+        assert!(e.contains("newer version"), "{e}");
         // Wartości, których formularz by nie przyjął.
         let with = |change: fn(&mut Fields)| {
             let mut p = good.clone();
@@ -1027,9 +1027,9 @@ mod tests {
             }
         };
         let e = bad(b"nazwa,adres,protokol\na,a.example,telnet\n").await;
-        assert!(e.contains("wiersz 2") && e.contains("ssh albo rdp"), "{e}");
+        assert!(e.contains("row 2") && e.contains("ssh or rdp"), "{e}");
         let e = bad(b"nazwa,adres\na,a.example\n").await;
-        assert!(e.contains("brak kolumny protokol"), "{e}");
+        assert!(e.contains("column protokol is missing"), "{e}");
         let e = bad(b"nazwa,adres,protokol\n\xff\xfe,a.example,ssh\n").await;
         assert!(e.contains("UTF-8"), "{e}");
         let e = bad(b"MRMX\x01\x00\x00binarne").await;

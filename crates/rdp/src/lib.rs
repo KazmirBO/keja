@@ -85,7 +85,8 @@ fn greeting_ok(first: &FromWorker) -> bool {
 }
 
 fn mismatch_message(worker: &Path) -> String {
-    format!(
+    lang::tr!(
+        "The RDP process ({}) is a different version than the application. Build it again: cargo build --manifest-path tools/rdp/Cargo.toml (package: scripts/build-release.sh).",
         "Proces RDP ({}) jest w innej wersji niż aplikacja. Zbuduj go ponownie: cargo build --manifest-path tools/rdp/Cargo.toml (pakiet: scripts/build-release.sh).",
         worker.display()
     )
@@ -119,14 +120,15 @@ impl RdpClient {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = cmd.spawn()?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("brak stdout procesu"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("brak stdin procesu"))?;
+        let mut stdout = child.stdout.take().ok_or_else(|| {
+            io::Error::other(lang::pick(
+                "the process has no stdout",
+                "brak stdout procesu",
+            ))
+        })?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            io::Error::other(lang::pick("the process has no stdin", "brak stdin procesu"))
+        })?;
         let inner = Arc::new(Inner {
             stdin: Mutex::new(Some(stdin)),
             child: Mutex::new(child),
@@ -169,7 +171,7 @@ impl RdpClient {
                         }
                         // Nieznany albo uszkodzony komunikat: ślad w dzienniku, bez treści ramki.
                         Err(_) => {
-                            let message = "nieznany komunikat procesu RDP".to_string();
+                            let message = "unknown message from the RDP process".to_string();
                             if events
                                 .blocking_send(Event::Worker(FromWorker::Log { message }))
                                 .is_err()
@@ -199,8 +201,15 @@ impl RdpClient {
             if !finished {
                 let code = inner.upgrade().and_then(|i| reap(&i));
                 let message = match code {
-                    Some(c) => format!("proces RDP zakończył się nieoczekiwanie (kod {c})"),
-                    None => "proces RDP zakończył się nieoczekiwanie".to_owned(),
+                    Some(c) => lang::tr!(
+                        "the RDP process ended unexpectedly (code {c})",
+                        "proces RDP zakończył się nieoczekiwanie (kod {c})"
+                    ),
+                    None => lang::pick(
+                        "the RDP process ended unexpectedly",
+                        "proces RDP zakończył się nieoczekiwanie",
+                    )
+                    .to_owned(),
                 };
                 let _ = events.blocking_send(Event::Worker(FromWorker::Error { message }));
             }
@@ -213,7 +222,7 @@ impl RdpClient {
             .inner
             .stdin
             .lock()
-            .map_err(|_| io::Error::other("zatruta blokada"))?;
+            .map_err(|_| io::Error::other(lang::pick("poisoned lock", "zatruta blokada")))?;
         match guard.as_mut() {
             Some(stdin) => match cmd {
                 ToWorker::ClipData { kind, data } => rdp_proto::write_clip(stdin, *kind, data),
@@ -221,7 +230,7 @@ impl RdpClient {
             },
             None => Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "sesja jest zamknięta",
+                lang::pick("the session is closed", "sesja jest zamknięta"),
             )),
         }
     }

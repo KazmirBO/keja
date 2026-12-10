@@ -35,19 +35,19 @@ pub const MAX_DEPTH: usize = 32;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
-    #[error("nie ma takiego katalogu")]
+    #[error("{}", lang::tr!("there is no such folder", "nie ma takiego katalogu"))]
     NoFolder,
-    #[error("plik pochodzi z nowszej wersji programu (format {0})")]
+    #[error("{}", lang::tr!("the file comes from a newer version of the program (format {0})", "plik pochodzi z nowszej wersji programu (format {0})", .0))]
     UnsupportedFormat(u32),
-    #[error("plik zawiera za dużo elementów")]
+    #[error("{}", lang::tr!("the file contains too many items", "plik zawiera za dużo elementów"))]
     TooLarge,
-    #[error("plik zawiera powtórzony identyfikator")]
+    #[error("{}", lang::tr!("the file contains a repeated identifier", "plik zawiera powtórzony identyfikator"))]
     DuplicateId,
-    #[error("plik zawiera element bez nazwy albo adresu, albo z niedozwolonymi znakami")]
+    #[error("{}", lang::tr!("the file contains an item without a name or address, or with characters that are not allowed", "plik zawiera element bez nazwy albo adresu, albo z niedozwolonymi znakami"))]
     BadName,
-    #[error("import utworzyłby cykl katalogów")]
+    #[error("{}", lang::tr!("the import would create a folder cycle", "import utworzyłby cykl katalogów"))]
     FolderCycle,
-    #[error("katalogi byłyby zagnieżdżone głębiej niż {MAX_DEPTH} poziomy")]
+    #[error("{}", lang::tr!("folders would be nested deeper than {MAX_DEPTH} levels", "katalogi byłyby zagnieżdżone głębiej niż {MAX_DEPTH} poziomy"))]
     TooDeep,
 }
 

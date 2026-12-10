@@ -9,6 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+lang = { path = "../lang" }
 russh = "0.66.1"
 russh-sftp = "4.0.0"
 thiserror = "2.0.21"

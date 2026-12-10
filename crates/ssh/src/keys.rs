@@ -55,7 +55,7 @@ impl KeyInfo {
     pub(crate) fn of_certificate(cert: &russh::keys::Certificate) -> Self {
         let key = cert.public_key();
         KeyInfo {
-            algorithm: format!("{} (certyfikat)", key.algorithm()),
+            algorithm: lang::tr!("{} (certificate)", "{} (certyfikat)", key.algorithm()),
             fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
         }
     }
@@ -63,15 +63,15 @@ impl KeyInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyError {
-    #[error("klucz jest zaszyfrowany i wymaga hasła")]
+    #[error("{}", lang::tr!("the key is encrypted and needs a passphrase", "klucz jest zaszyfrowany i wymaga hasła"))]
     NeedsPassphrase,
-    #[error("nieprawidłowe hasło klucza")]
+    #[error("{}", lang::tr!("wrong key passphrase", "nieprawidłowe hasło klucza"))]
     WrongPassphrase,
-    #[error("nieobsługiwany albo uszkodzony klucz: {0}")]
+    #[error("{}", lang::tr!("unsupported or damaged key: {0}", "nieobsługiwany albo uszkodzony klucz: {0}", .0))]
     Invalid(String),
-    #[error("klucz jest za duży (limit 64 KiB)")]
+    #[error("{}", lang::tr!("the key is too large (the limit is 64 KiB)", "klucz jest za duży (limit 64 KiB)"))]
     TooLarge,
-    #[error("nie można odczytać pliku klucza: {0}")]
+    #[error("{}", lang::tr!("cannot read the key file: {0}", "nie można odczytać pliku klucza: {0}", .0))]
     Unreadable(String),
 }
 
@@ -129,11 +129,19 @@ impl Markers {
 fn describe(e: &russh::keys::Error) -> String {
     use russh::keys::Error as E;
     let text = match e {
-        E::SshKey(ssh_key::Error::Ppk(_)) => {
-            "nieprawidłowy albo nieobsługiwany plik PuTTY (.ppk)".to_owned()
+        E::SshKey(ssh_key::Error::Ppk(_)) => lang::pick(
+            "invalid or unsupported PuTTY file (.ppk)",
+            "nieprawidłowy albo nieobsługiwany plik PuTTY (.ppk)",
+        )
+        .to_owned(),
+        E::CouldNotReadKey => lang::pick(
+            "the key format was not recognised",
+            "nie rozpoznano formatu klucza",
+        )
+        .to_owned(),
+        E::Decode(_) => {
+            lang::pick("invalid base64 encoding", "nieprawidłowe kodowanie base64").to_owned()
         }
-        E::CouldNotReadKey => "nie rozpoznano formatu klucza".to_owned(),
-        E::Decode(_) => "nieprawidłowe kodowanie base64".to_owned(),
         other => other.to_string(),
     };
     text.chars().filter(|c| !c.is_control()).take(200).collect()
@@ -186,14 +194,22 @@ pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyE
         && !dek.starts_with(DEK_AES_128)
     {
         return Err(KeyError::Invalid(
-            "nieobsługiwane szyfrowanie klucza PEM (obsługiwane jest tylko AES-128-CBC)".into(),
+            lang::pick(
+                "unsupported PEM key encryption (only AES-128-CBC is supported)",
+                "nieobsługiwane szyfrowanie klucza PEM (obsługiwane jest tylko AES-128-CBC)",
+            )
+            .into(),
         ));
     }
     // Biblioteka nie odszyfrowuje klucza ECDSA w starym formacie PEM, także z dobrym hasłem,
     // więc pytanie o hasło wracałoby w kółko. Mówimy od razu, co z takim kluczem zrobić.
     if m.ec_pem && m.dek.is_some() {
         return Err(KeyError::Invalid(
-            "zaszyfrowany klucz ECDSA w starym formacie PEM nie jest obsługiwany; zapisz go w formacie OpenSSH poleceniem ssh-keygen -p -f <plik>".into(),
+            lang::pick(
+                "an encrypted ECDSA key in the old PEM format is not supported; save it in the OpenSSH format with ssh-keygen -p -f <file>",
+                "zaszyfrowany klucz ECDSA w starym formacie PEM nie jest obsługiwany; zapisz go w formacie OpenSSH poleceniem ssh-keygen -p -f <plik>",
+            )
+            .into(),
         ));
     }
     // Hasło podane do niezaszyfrowanego PKCS#8 kończyłoby się błędem dekodowania.
@@ -210,7 +226,8 @@ pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyE
     match key.algorithm() {
         Algorithm::Ed25519 | Algorithm::Ecdsa { .. } | Algorithm::Rsa { .. } => {}
         other => {
-            return Err(KeyError::Invalid(format!(
+            return Err(KeyError::Invalid(lang::tr!(
+                "unsupported key algorithm {other}",
                 "nieobsługiwany algorytm klucza {other}"
             )));
         }
@@ -236,7 +253,11 @@ pub fn import_key(
 /// błąd odczytu albo treść spoza UTF-8 -> `Unreadable`.
 pub fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<String>, KeyError> {
     let unreadable = |e: std::io::Error| KeyError::Unreadable(e.to_string());
-    let not_regular = || KeyError::Unreadable("to nie jest zwykły plik".into());
+    let not_regular = || {
+        KeyError::Unreadable(
+            lang::pick("this is not a regular file", "to nie jest zwykły plik").into(),
+        )
+    };
     // Nazwany potok zablokowałby otwarcie bez limitu czasu, więc typ sprawdzamy przed `open`.
     if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
         return Err(not_regular());
@@ -257,8 +278,11 @@ pub fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<String>, KeyErr
     if buf.len() > MAX_KEY_TEXT {
         return Err(KeyError::TooLarge);
     }
-    let text = std::str::from_utf8(&buf)
-        .map_err(|_| KeyError::Unreadable("plik nie jest tekstem UTF-8".into()))?;
+    let text = std::str::from_utf8(&buf).map_err(|_| {
+        KeyError::Unreadable(
+            lang::pick("the file is not UTF-8 text", "plik nie jest tekstem UTF-8").into(),
+        )
+    })?;
     Ok(Zeroizing::new(text.to_owned()))
 }
 

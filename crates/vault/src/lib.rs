@@ -74,35 +74,35 @@ pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("błąd wejścia/wyjścia: {0}")]
+    #[error("{}", lang::tr!("I/O error: {}", "błąd wejścia/wyjścia: {}", .0))]
     Io(#[from] io::Error),
-    #[error("to nie jest plik z hostami (zły nagłówek)")]
+    #[error("{}", lang::tr!("this is not a hosts file (bad header)", "to nie jest plik z hostami (zły nagłówek)"))]
     BadMagic,
-    #[error("to nie jest plik eksportu hostów")]
+    #[error("{}", lang::tr!("this is not a hosts export file", "to nie jest plik eksportu hostów"))]
     NotExport,
-    #[error("plik jest uszkodzony lub obcięty")]
+    #[error("{}", lang::tr!("the file is damaged or truncated", "plik jest uszkodzony lub obcięty"))]
     Truncated,
-    #[error("nieobsługiwana wersja formatu: {0}")]
+    #[error("{}", lang::tr!("unsupported format version: {}", "nieobsługiwana wersja formatu: {}", .0))]
     UnsupportedVersion(u8),
-    #[error("plik używa zabezpieczeń, których ta wersja programu nie obsługuje")]
+    #[error("{}", lang::tr!("the file uses protection that this version of the program does not support", "plik używa zabezpieczeń, których ta wersja programu nie obsługuje"))]
     UnsupportedFeatures,
-    #[error("plik jest zabezpieczony kluczem sprzętowym")]
+    #[error("{}", lang::tr!("the file is protected with a hardware key", "plik jest zabezpieczony kluczem sprzętowym"))]
     NeedsKey,
-    #[error("ten klucz sprzętowy nie pasuje do pliku")]
+    #[error("{}", lang::tr!("this hardware key does not match the file", "ten klucz sprzętowy nie pasuje do pliku"))]
     KeyRejected,
-    #[error("lista kluczy sprzętowych w pliku jest uszkodzona")]
+    #[error("{}", lang::tr!("the list of hardware keys in the file is damaged", "lista kluczy sprzętowych w pliku jest uszkodzona"))]
     BadKeys,
-    #[error("nie można zmienić kluczy sprzętowych: {0}")]
+    #[error("{}", lang::tr!("cannot change hardware keys: {}", "nie można zmienić kluczy sprzętowych: {}", .0))]
     KeyRequest(&'static str),
-    #[error("nieprawidłowe hasło główne albo uszkodzony plik")]
+    #[error("{}", lang::tr!("wrong master password or damaged file", "nieprawidłowe hasło główne albo uszkodzony plik"))]
     Decrypt,
-    #[error("nieprawidłowe parametry KDF")]
+    #[error("{}", lang::tr!("invalid KDF parameters", "nieprawidłowe parametry KDF"))]
     BadKdfParams,
-    #[error("błąd szyfrowania")]
+    #[error("{}", lang::tr!("encryption error", "błąd szyfrowania"))]
     Encrypt,
-    #[error("błąd serializacji: {0}")]
+    #[error("{}", lang::tr!("serialization error: {}", "błąd serializacji: {}", .0))]
     Serde(#[from] serde_json::Error),
-    #[error("błąd losowania: {0}")]
+    #[error("{}", lang::tr!("random generator error: {}", "błąd losowania: {}", .0))]
     Random(String),
 }
 
@@ -512,7 +512,10 @@ fn read_limited(path: &Path) -> Result<Vec<u8>> {
     let too_large = || {
         Error::Io(io::Error::new(
             io::ErrorKind::InvalidData,
-            "plik jest za duży na plik z hostami (ponad 64 MiB)",
+            lang::pick(
+                "the file is too large for a hosts file (over 64 MiB)",
+                "plik jest za duży na plik z hostami (ponad 64 MiB)",
+            ),
         ))
     };
     let file = fs::File::open(path)?;
@@ -555,7 +558,12 @@ fn write_tmp(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
-    Err(last.unwrap_or_else(|| io::Error::other("nie udało się utworzyć pliku tymczasowego")))
+    Err(last.unwrap_or_else(|| {
+        io::Error::other(lang::pick(
+            "could not create a temporary file",
+            "nie udało się utworzyć pliku tymczasowego",
+        ))
+    }))
 }
 
 /// Utrwala wpis katalogu po `rename` (Unix; błąd ignorowany, to tylko dodatkowa trwałość).
@@ -590,7 +598,7 @@ impl Vault {
         if path.exists() {
             return Err(Error::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "plik już istnieje",
+                lang::pick("the file already exists", "plik już istnieje"),
             )));
         }
         let salt = random::<SALT_LEN>()?;
@@ -706,25 +714,36 @@ impl Vault {
     ) -> Result<()> {
         let name = name.trim();
         if name.is_empty() || name.len() > MAX_KEY_NAME || name.chars().any(char::is_control) {
-            return Err(Error::KeyRequest(
+            return Err(Error::KeyRequest(lang::pick(
+                "the key name must be 1 to 64 bytes long",
                 "nazwa klucza musi mieć od 1 do 64 bajtów",
-            ));
+            )));
         }
         if credential.is_empty() || credential.len() > MAX_CREDENTIAL {
-            return Err(Error::KeyRequest(
+            return Err(Error::KeyRequest(lang::pick(
+                "invalid credential identifier",
                 "nieprawidłowy identyfikator poświadczenia",
-            ));
+            )));
         }
         let (mut section, data_key) = match (&self.keys, &self.data_key) {
             (Some(section), Some(data_key)) => {
                 if section.salt != *salt {
-                    return Err(Error::KeyRequest("sekret policzono dla innej soli"));
+                    return Err(Error::KeyRequest(lang::pick(
+                        "the secret was computed for a different salt",
+                        "sekret policzono dla innej soli",
+                    )));
                 }
                 if section.slots.len() >= MAX_KEYS {
-                    return Err(Error::KeyRequest("osiągnięto limit kluczy"));
+                    return Err(Error::KeyRequest(lang::pick(
+                        "the key limit has been reached",
+                        "osiągnięto limit kluczy",
+                    )));
                 }
                 if section.slots.iter().any(|s| s.credential == credential) {
-                    return Err(Error::KeyRequest("ten klucz jest już zarejestrowany"));
+                    return Err(Error::KeyRequest(lang::pick(
+                        "this key is already registered",
+                        "ten klucz jest już zarejestrowany",
+                    )));
                 }
                 (section.clone(), data_key.clone())
             }
@@ -762,10 +781,12 @@ impl Vault {
         new_salt: &[u8; KEY_SECRET_LEN],
         remaining: &[(Vec<u8>, [u8; KEY_SECRET_LEN])],
     ) -> Result<()> {
-        let section = self
-            .keys
-            .as_ref()
-            .ok_or(Error::KeyRequest("plik nie ma kluczy sprzętowych"))?;
+        let section = self.keys.as_ref().ok_or_else(|| {
+            Error::KeyRequest(lang::pick(
+                "the file has no hardware keys",
+                "plik nie ma kluczy sprzętowych",
+            ))
+        })?;
         let kept: Vec<&KeySlot> = section
             .slots
             .iter()
@@ -783,7 +804,10 @@ impl Vault {
             return Ok(());
         }
         if *new_salt == section.salt {
-            return Err(Error::KeyRequest("sól musi być nowa"));
+            return Err(Error::KeyRequest(lang::pick(
+                "the salt must be new",
+                "sól musi być nowa",
+            )));
         }
         let data_key = Zeroizing::new(random::<32>()?);
         let mut slots = Vec::with_capacity(kept.len());
@@ -791,7 +815,12 @@ impl Vault {
             let (_, secret) = remaining
                 .iter()
                 .find(|(c, _)| *c == slot.credential)
-                .ok_or(Error::KeyRequest("brak sekretu klucza, który zostaje"))?;
+                .ok_or_else(|| {
+                    Error::KeyRequest(lang::pick(
+                        "the secret of a key that stays is missing",
+                        "brak sekretu klucza, który zostaje",
+                    ))
+                })?;
             let (nonce, wrapped) = wrap_data_key(secret, new_salt, &slot.credential, &data_key)?;
             slots.push(KeySlot {
                 credential: slot.credential.clone(),
@@ -1286,14 +1315,17 @@ pub fn adopt_bytes(path: &Path, data: &[u8]) -> Result<()> {
     if data.len() as u64 > MAX_FILE {
         return Err(Error::Io(io::Error::new(
             io::ErrorKind::InvalidData,
-            "plik jest za duży na plik z hostami (ponad 64 MiB)",
+            lang::pick(
+                "the file is too large for a hosts file (over 64 MiB)",
+                "plik jest za duży na plik z hostami (ponad 64 MiB)",
+            ),
         )));
     }
     validate_bytes(data)?;
     let exists = || {
         Error::Io(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "plik już istnieje",
+            lang::pick("the file already exists", "plik już istnieje"),
         ))
     };
     if path.exists() {
@@ -2288,7 +2320,7 @@ mod tests {
             v.read_file::<Doc>(&big).unwrap_err(),
             open_backup::<Doc>(&big, "x").unwrap_err(),
         ] {
-            assert!(e.to_string().contains("za duży"), "{e}");
+            assert!(e.to_string().contains("too large"), "{e}");
         }
     }
 

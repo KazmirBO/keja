@@ -1,6 +1,6 @@
 # Keja - menedżer sesji SSH i RDP
 
-Desktopowa aplikacja do sesji SSH i RDP z drzewem hostów w stylu mRemoteNG: katalogi, dziedziczenie ustawień z katalogu na host, hasła w pliku zaszyfrowanym hasłem głównym. Rust + Tauri 2, interfejs w Svelte 5 z terminalem xterm.js, po angielsku albo po polsku (komunikaty błędów są po polsku). Dopóki nie wybierzesz języka, program bierze język systemu, a gdy nie jest nim polski, angielski.
+Desktopowa aplikacja do sesji SSH i RDP z drzewem hostów w stylu mRemoteNG: katalogi, dziedziczenie ustawień z katalogu na host, hasła w pliku zaszyfrowanym hasłem głównym. Rust + Tauri 2, interfejs w Svelte 5 z terminalem xterm.js, po angielsku albo po polsku (część komunikatów błędów jest jeszcze tylko po polsku). Dopóki nie wybierzesz języka, program bierze język systemu, a gdy nie jest nim polski, angielski.
 
 Program nazywa się Keja (w mowie żeglarzy: nabrzeże, przy którym się cumuje), a polecenie to `keja`. Do wersji 0.1.1-rc3 nosił roboczą nazwę "Menedżer sesji" i polecenie `multiremotemanager`; katalog danych zachował dawny identyfikator `dev.multiremotemanager.client`, więc plik z hostami i ustawienia zostają na miejscu.
 

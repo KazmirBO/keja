@@ -15,15 +15,15 @@ pub struct Link {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum LinkError {
-    #[error("nieobsługiwany schemat (oczekiwano ssh:// albo rdp://)")]
+    #[error("{}", lang::tr!("unsupported scheme (expected ssh:// or rdp://)", "nieobsługiwany schemat (oczekiwano ssh:// albo rdp://)"))]
     Scheme,
-    #[error("brak nazwy hosta")]
+    #[error("{}", lang::tr!("the host name is missing", "brak nazwy hosta"))]
     NoHost,
-    #[error("nieprawidłowy port")]
+    #[error("{}", lang::tr!("invalid port", "nieprawidłowy port"))]
     Port,
-    #[error("nieprawidłowy adres IPv6")]
+    #[error("{}", lang::tr!("invalid IPv6 address", "nieprawidłowy adres IPv6"))]
     Ipv6,
-    #[error("link zawiera niedozwolone znaki")]
+    #[error("{}", lang::tr!("the link contains characters that are not allowed", "link zawiera niedozwolone znaki"))]
     Chars,
 }
 

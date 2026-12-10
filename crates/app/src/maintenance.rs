@@ -739,16 +739,37 @@ pub async fn set_prerelease_updates(
     state.save_config()
 }
 
-/// Zapisuje język interfejsu dla tej maszyny. Dotyczy tylko stałych tekstów interfejsu:
-/// komunikaty backendu i dziennik diagnostyczny zostają po polsku. Działa także przy
-/// zablokowanym pliku, bo język wybiera się już na ekranie odblokowania.
+/// Zapisuje język interfejsu dla tej maszyny i przełącza na niego komunikaty backendu, które
+/// przechodzą przez `lang` (na razie błędy bibliotek; komunikaty samej aplikacji i dziennik
+/// diagnostyczny zostają po polsku). Działa także przy zablokowanym pliku, bo język wybiera się
+/// już na ekranie odblokowania.
 #[tauri::command]
 pub async fn set_language(state: State<'_, AppState>, language: String) -> Result<(), String> {
-    if !crate::config::LANGUAGES.contains(&language.as_str()) {
+    let Some(chosen) = known_language(&language) else {
         return Err("Nieznany język interfejsu.".into());
-    }
+    };
+    lang::set(chosen);
     state.config.lock().expect("config").language = Some(language);
     state.save_config()
+}
+
+/// Interfejs zgłasza język, w którym działa, gdy użytkownik go nie wybierał (język systemu).
+/// Niczego nie zapisuje: przełącza tylko komunikaty backendu, żeby zgadzały się z interfejsem.
+#[tauri::command]
+pub fn ui_language(language: String) -> Result<(), String> {
+    let Some(shown) = known_language(&language) else {
+        return Err("Nieznany język interfejsu.".into());
+    };
+    lang::set(shown);
+    Ok(())
+}
+
+/// Język o podanym kodzie, o ile jest na liście języków interfejsu.
+fn known_language(code: &str) -> Option<lang::Lang> {
+    crate::config::LANGUAGES
+        .contains(&code)
+        .then(|| lang::Lang::from_code(code))
+        .flatten()
 }
 
 /// Strona wydań programu. Stała: komenda otwierająca przeglądarkę nie przyjmuje adresu z interfejsu.
@@ -1374,10 +1395,10 @@ mod tests {
             .await
             .err()
             .expect("odmowa");
-        assert!(err.contains("za duży"), "{err}");
+        assert!(err.contains("too large"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(state.inner.lock().await.is_some());
         let e = sync_diff_for(&state, &remote).await.err().unwrap();
-        assert!(e.contains("za duży"), "{e}");
+        assert!(e.contains("too large"), "{e}");
     }
 }
