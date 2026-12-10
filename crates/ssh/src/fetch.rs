@@ -1,9 +1,10 @@
-//! Pobieranie z serwera przez SFTP: przegląd drzewa katalogu (z limitami), odczyt pliku i kopiowanie
-//! drzewa na dysk lokalny (`fetch_to`).
+//! Downloading from the server over SFTP: scanning a directory tree (with limits), reading a file
+//! and copying the tree to the local disk (`fetch_to`).
 //!
-//! Nic lokalnie nie jest nadpisywane: cel musi być wolny, a nazwa, która po oczyszczeniu koliduje
-//! z inną, dostaje dopisek " (n)". Każdy plik powstaje najpierw jako ukryty plik tymczasowy obok
-//! i dostaje właściwą nazwę po odebraniu całości. Nazwy z serwera są niezaufane (`local_name`).
+//! Nothing local is overwritten: the target must be free, and a name that collides with another one
+//! after cleaning gets a " (n)" suffix. Every file is first created as a hidden temporary file next
+//! to it and gets its real name once everything has arrived. Names from the server are untrusted
+//! (`local_name`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,15 +18,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::sftp::{Sftp, describe, is_no_such_file, temp_name};
 use crate::{Error, Result};
 
-/// Najwięcej elementów (plików i katalogów) w jednym pobraniu.
+/// The most items (files and directories) in one download.
 pub const MAX_FETCH_ITEMS: usize = 20_000;
-/// Najgłębsze zagnieżdżenie katalogów w jednym pobraniu.
+/// The deepest directory nesting in one download.
 pub const MAX_FETCH_DEPTH: usize = 64;
-/// Najwięcej pozycji katalogów czytanych przy jednym przeglądzie, razem z pomijanymi (dowiązania,
-/// pliki specjalne, nazwy niemożliwe do odtworzenia).
+/// The most directory entries read in one scan, including the skipped ones (links, special files,
+/// names that cannot be reproduced).
 const MAX_SCAN_ENTRIES: usize = 4 * MAX_FETCH_ITEMS;
-/// Najwięcej bajtów w ścieżkach względnych wszystkich elementów przeglądu (głęboko zagnieżdżone
-/// długie nazwy od wrogiego serwera zajęłyby inaczej dużo pamięci).
+/// The most bytes in the relative paths of all items of a scan (deeply nested long names from a
+/// hostile server would otherwise take a lot of memory).
 const MAX_SCAN_PATH_BYTES: usize = 64 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +35,8 @@ pub enum TreeKind {
     Dir,
 }
 
-/// Element drzewa: ścieżka względem pobieranego katalogu (nazwy kolejnych poziomów, tak jak podał
-/// je serwer), rodzaj i rozmiar.
+/// A tree item: the path relative to the downloaded directory (names of the consecutive levels, as
+/// the server gave them), the kind and the size.
 #[derive(Debug, Clone)]
 pub struct TreeItem {
     pub rel: Vec<String>,
@@ -43,30 +44,30 @@ pub struct TreeItem {
     pub size: u64,
 }
 
-/// Wynik przeglądu: co dokładnie zostanie pobrane. Katalog nadrzędny jest zawsze przed swoją
-/// zawartością (`items` w kolejności przeglądu w głąb).
+/// The result of a scan: what exactly will be downloaded. A parent directory always comes before
+/// its contents (`items` in depth-first order).
 #[derive(Debug, Clone)]
 pub struct Tree {
-    /// Pełna ścieżka na serwerze (po rozwiązaniu dowiązania wskazanego przez użytkownika).
+    /// Full path on the server (after resolving the link the user pointed at).
     pub root: String,
-    /// Nazwa ostatniego członu ścieżki wskazanej przez użytkownika.
+    /// Name of the last component of the path the user pointed at.
     pub name: String,
     pub kind: TreeKind,
     pub items: Vec<TreeItem>,
-    /// Łączny rozmiar plików.
+    /// Total size of the files.
     pub size: u64,
     pub files: usize,
     pub dirs: usize,
-    /// Pominięte dowiązania symboliczne wewnątrz katalogu.
+    /// Symbolic links skipped inside the directory.
     pub skipped_links: usize,
-    /// Pominięte pliki specjalne (potoki, gniazda, urządzenia) i nazwy niemożliwe do odtworzenia.
+    /// Skipped special files (pipes, sockets, devices) and names that cannot be reproduced.
     pub skipped_other: usize,
-    /// Podkatalogi, których nie dało się odczytać (zostaną utworzone puste).
+    /// Subdirectories that could not be read (they will be created empty).
     pub unreadable: usize,
 }
 
 impl Tree {
-    /// Pełna ścieżka elementu na serwerze.
+    /// Full path of the item on the server.
     pub fn remote_path(&self, item: &TreeItem) -> String {
         let mut p = self.root.trim_end_matches('/').to_string();
         for part in &item.rel {
@@ -77,19 +78,18 @@ impl Tree {
     }
 }
 
-/// Ostatni człon ścieżki (dla `/` pusty).
+/// The last component of the path (empty for `/`).
 fn last_part(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or("")
 }
 
-/// Plik otwarty do czytania.
+/// A file opened for reading.
 pub struct RemoteFile {
     file: File,
 }
 
 impl RemoteFile {
-    /// Czyta kolejną porcję; 0 oznacza koniec pliku. Odczyty idą potokowo (biblioteka czyta
-    /// z wyprzedzeniem).
+    /// Reads the next chunk; 0 means end of file. Reads are pipelined (the library reads ahead).
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         self.file
             .read(buf)
@@ -99,9 +99,9 @@ impl RemoteFile {
 }
 
 impl Sftp {
-    /// Przegląda plik albo katalog `path` przed pobraniem. Dowiązanie wskazane wprost jest
-    /// rozwiązywane, a dowiązania wewnątrz katalogu są pomijane (bez pętli i bez wychodzenia poza
-    /// katalog). Za duże drzewo (`MAX_FETCH_ITEMS`, `MAX_FETCH_DEPTH`) daje błąd.
+    /// Scans the file or directory `path` before a download. A link pointed at directly is
+    /// resolved, and links inside the directory are skipped (no loops and no leaving the
+    /// directory). A tree that is too big (`MAX_FETCH_ITEMS`, `MAX_FETCH_DEPTH`) gives an error.
     pub async fn scan(&self, path: &str) -> Result<Tree> {
         let path = path.trim();
         if !path.starts_with('/') || path.chars().any(char::is_control) {
@@ -172,9 +172,10 @@ impl Sftp {
                 ));
             }
         }
-        // Przegląd w głąb ze stosem; katalog trafia do listy, zanim zostanie przeczytany. Katalogi
-        // są czytane z limitem (`read_dir_limited`), więc serwer, który nie kończy listy, nie zajmie
-        // całej pamięci; każda przeczytana pozycja, także pominięta, zużywa `MAX_SCAN_ENTRIES`.
+        // Depth-first scan with a stack; a directory goes onto the list before it is read.
+        // Directories are read with a limit (`read_dir_limited`), so a server that never ends the
+        // listing will not take all the memory; every entry read, also a skipped one, uses up
+        // `MAX_SCAN_ENTRIES`.
         let too_many = || {
             Error::Sftp(lang::tr!(
                 "the directory has more than {MAX_FETCH_ITEMS} items",
@@ -263,13 +264,13 @@ impl Sftp {
                     return Err(too_many());
                 }
             }
-            // Odwrotnie na stos, żeby podkatalogi czytać w kolejności z serwera.
+            // Onto the stack in reverse, so that subdirectories are read in the server's order.
             stack.extend(children.into_iter().rev());
         }
         Ok(tree)
     }
 
-    /// Otwiera plik do czytania.
+    /// Opens a file for reading.
     pub async fn open_read(&self, path: &str) -> Result<RemoteFile> {
         let file = self.inner.open(path).await.map_err(|e| {
             Error::Sftp(lang::tr!(
@@ -282,13 +283,13 @@ impl Sftp {
     }
 }
 
-/// Porcja odczytu z serwera przy kopiowaniu.
+/// Size of one read from the server while copying.
 const CHUNK: usize = 256 * 1024;
-/// Najczęściej co tyle zgłaszany jest postęp.
+/// Progress is reported at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
-/// Nazwy zastrzeżone w Windows (bez względu na rozszerzenie i wielkość liter).
-/// Cyfry w indeksie górnym (`COM¹`) Windows traktuje jak zwykłe (`COM1`).
+/// Names reserved in Windows (regardless of extension and letter case). Windows treats superscript
+/// digits (`COM¹`) like ordinary ones (`COM1`).
 const RESERVED: &[&str] = &[
     "CON",
     "PRN",
@@ -322,8 +323,8 @@ const RESERVED: &[&str] = &[
     "LPT\u{b3}",
 ];
 
-/// Znak sterujący kierunkiem tekstu (bidi). Niewidoczny, a przestawia kolejność wyświetlania:
-/// `faktura` + U+202E + `fdp.exe` menedżer plików pokazuje jako `fakturaexe.pdf`.
+/// A character that controls text direction (bidi). It is invisible and it reorders what is
+/// displayed: a file manager shows `invoice` + U+202E + `fdp.exe` as `invoiceexe.pdf`.
 fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
@@ -331,10 +332,10 @@ fn is_bidi_control(c: char) -> bool {
     )
 }
 
-/// Nazwa z serwera zamieniona na bezpieczną nazwę lokalną. `None` dla nazw, których nie da się
-/// odtworzyć (pusta, `.`, `..`, z `/`). Znaki sterujące (także kierunku tekstu) zawsze, a na
-/// Windows także `<>:"\|?*`, stają się `_`; na Windows obcinane są kropki i spacje z końca,
-/// a nazwy zastrzeżone dostają `_` na początku. Długość jest ograniczona do 255 bajtów.
+/// A name from the server turned into a safe local name. `None` for names that cannot be reproduced
+/// (empty, `.`, `..`, with `/`). Control characters (also text direction ones) always, and on
+/// Windows also `<>:"\|?*`, become `_`; on Windows trailing dots and spaces are cut off, and
+/// reserved names get a leading `_`. The length is limited to 255 bytes.
 pub fn local_name(raw: &str, windows: bool) -> Option<String> {
     if raw.is_empty() || raw == "." || raw == ".." || raw.contains('/') {
         return None;
@@ -366,18 +367,18 @@ pub fn local_name(raw: &str, windows: bool) -> Option<String> {
     (name != "." && name != "..").then_some(name)
 }
 
-/// Czy coś zajmuje ścieżkę (także wiszące dowiązanie).
+/// Whether anything occupies the path (also a dangling link).
 pub fn path_taken(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// Najdłuższa nazwa lokalna w bajtach (`NAME_MAX` w ext4; w NTFS 255 jednostek UTF-16, czyli nie
-/// mniej niż 255 bajtów UTF-8).
+/// The longest local name in bytes (`NAME_MAX` in ext4; in NTFS 255 UTF-16 units, which is no less
+/// than 255 bytes of UTF-8).
 const MAX_LOCAL_NAME: usize = 255;
-/// Najdłuższe rozszerzenie zachowywane przy dopisku " (n)"; dłuższe jest traktowane jak część nazwy.
+/// The longest extension kept with the " (n)" suffix; a longer one is treated as part of the name.
 const MAX_EXT: usize = 32;
 
-/// Najdłuższy początek `s` mieszczący się w `max` bajtach (na granicy znaku).
+/// The longest prefix of `s` that fits in `max` bytes (on a character boundary).
 fn truncate_at_char(s: &str, max: usize) -> &str {
     let mut end = max.min(s.len());
     while !s.is_char_boundary(end) {
@@ -386,9 +387,9 @@ fn truncate_at_char(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Pierwsza wolna ścieżka: `path`, a gdy zajęta, `nazwa (n).rozszerzenie` (dla katalogu bez
-/// rozszerzenia). Nazwa jest skracana tak, żeby z dopiskiem zmieściła się w `MAX_LOCAL_NAME`
-/// bajtach. `None`, gdy zajęte są wszystkie do 999.
+/// The first free path: `path`, and when it is taken, `name (n).extension` (without an extension
+/// for a directory). The name is shortened so that it fits in `MAX_LOCAL_NAME` bytes together with
+/// the suffix. `None` when all of them up to 999 are taken.
 pub fn unique_path(path: &Path, dir: bool) -> Option<PathBuf> {
     if !path_taken(path) {
         return Some(path.to_path_buf());
@@ -410,15 +411,15 @@ pub fn unique_path(path: &Path, dir: bool) -> Option<PathBuf> {
         .find(|p| !path_taken(p))
 }
 
-/// Pliki tymczasowe trwających pobrań (`remove_partial_downloads`).
+/// Temporary files of the downloads in progress (`remove_partial_downloads`).
 static PARTIAL: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 fn partial() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
     PARTIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Plik tymczasowy pobierania: znika z dysku przy upuszczeniu (także po panice albo porzuceniu
-/// zadania), a do tego czasu jest na liście `PARTIAL`.
+/// Temporary file of a download: it disappears from the disk on drop (also after a panic or when
+/// the task is abandoned), and until then it is on the `PARTIAL` list.
 struct TempFile(PathBuf);
 
 impl TempFile {
@@ -431,57 +432,58 @@ impl TempFile {
 impl Drop for TempFile {
     fn drop(&mut self) {
         partial().retain(|p| p != &self.0);
-        // Po nadaniu nazwy przez `rename` pliku już nie ma; po dowiązaniu twardym zostaje druga nazwa.
+        // After naming with `rename` the file is no longer there; after a hard link the second name
+        // stays.
         let _ = std::fs::remove_file(&self.0);
     }
 }
 
-/// Usuwa pliki tymczasowe trwających pobrań. Wywoływane tuż przed zakończeniem programu, które
-/// nie czeka na zadania pobierania i nie uruchamia destruktorów.
+/// Removes the temporary files of the downloads in progress. Called just before the program exits,
+/// which does not wait for download tasks and does not run destructors.
 pub fn remove_partial_downloads() {
     for p in std::mem::take(&mut *partial()) {
         let _ = std::fs::remove_file(p);
     }
 }
 
-/// Czeka, aż `cancel` zostanie ustawione (sprawdza co 100 ms).
+/// Waits until `cancel` is set (checks every 100 ms).
 async fn wait_cancel(cancel: &AtomicBool) {
     while !cancel.load(Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-/// Zapas ponad rozmiar z przeglądu, o który plik może urosnąć w trakcie pobierania (np. dziennik).
-/// Serwer, który przysyła więcej, niż podał, nie zapełni dysku.
+/// Margin above the size from the scan by which a file may grow during the download (e.g. a log). A
+/// server that sends more than it declared will not fill the disk.
 fn read_limit(expected: u64) -> u64 {
     expected
         .saturating_add(expected / 4)
         .saturating_add(64 << 20)
 }
 
-/// Wynik kopiowania (także częściowy, przy błędzie albo przerwaniu).
+/// Result of copying (also a partial one, on error or cancellation).
 #[derive(Debug, Clone, Default)]
 pub struct FetchOutcome {
     pub files: usize,
     pub bytes: u64,
-    /// Nazwy zmienione przez `local_name` albo dla uniknięcia kolizji.
+    /// Names changed by `local_name` or to avoid a collision.
     pub renamed: usize,
-    /// Pliki pominięte, bo nie dało się ich otworzyć na serwerze (np. brak uprawnień).
+    /// Files skipped because they could not be opened on the server (e.g. no permissions).
     pub unreadable: usize,
     pub cancelled: bool,
 }
 
-/// Błąd kopiowania z tym, co zdążyło się skopiować.
+/// A copying error together with what was copied before it.
 #[derive(Debug)]
 pub struct FetchError {
-    /// Komunikat dla użytkownika (może zawierać ścieżki i nazwy).
+    /// Message for the user (may contain paths and names).
     pub message: String,
-    /// Etap i rodzaj błędu bez nazw, ścieżek i tekstów serwera, do dziennika diagnostycznego.
+    /// Stage and kind of the error without names, paths and server texts, for the diagnostic log.
     pub log: String,
     pub done: FetchOutcome,
 }
 
-/// Błąd wewnętrzny kopiowania: komunikat i opis do dziennika (patrz `FetchError`).
+/// Internal copying error: the message and the description for the log (see `FetchError`).
 struct Fail {
     message: String,
     log: String,
@@ -494,10 +496,10 @@ fn fail(log: impl Into<String>, message: String) -> Fail {
     }
 }
 
-/// Kopiuje przejrzane drzewo `tree` do wolnej ścieżki `target` (plik albo nowy katalog). `cancel`
-/// przerywa kopiowanie najpóźniej po 100 ms, także w trakcie czekania na serwer (pliki już
-/// skopiowane zostają, niedokończony znika).
-/// `progress` dostaje liczbę bajtów i plików najwyżej co 100 ms. `windows` wybiera reguły nazw.
+/// Copies the scanned tree `tree` to the free path `target` (a file or a new directory). `cancel`
+/// stops the copying after 100 ms at the latest, also while waiting for the server (files already
+/// copied stay, the unfinished one disappears). `progress` gets the number of bytes and files at
+/// most every 100 ms. `windows` selects the naming rules.
 pub async fn fetch_to(
     sftp: &Sftp,
     tree: &Tree,
@@ -569,7 +571,8 @@ impl Copy<'_> {
                 ),
             )
         })?;
-        // Ścieżka lokalna każdego katalogu z drzewa (po oczyszczeniu nazw i uniknięciu kolizji).
+        // Local path of every directory of the tree (after cleaning the names and avoiding
+        // collisions).
         let mut dirs: HashMap<Vec<String>, PathBuf> = HashMap::new();
         dirs.insert(Vec::new(), target.to_path_buf());
         for item in &tree.items {
@@ -577,7 +580,8 @@ impl Copy<'_> {
                 return Ok(());
             }
             let (parent_rel, raw) = item.rel.split_at(item.rel.len() - 1);
-            // Katalog nadrzędny pominięty (nazwa niemożliwa do odtworzenia): pomijamy też zawartość.
+            // Parent directory skipped (a name that cannot be reproduced): we skip the contents
+            // too.
             let Some(parent) = dirs.get(parent_rel).cloned() else {
                 continue;
             };
@@ -619,23 +623,25 @@ impl Copy<'_> {
         Ok(())
     }
 
-    /// Kopiuje jeden plik do `path` przez plik tymczasowy obok; `expected` to rozmiar z przeglądu.
-    /// Plik, którego nie da się otworzyć na serwerze, jest pomijany i liczony; każdy inny błąd
-    /// przerywa kopiowanie.
+    /// Copies one file to `path` through a temporary file next to it; `expected` is the size from
+    /// the scan. A file that cannot be opened on the server is skipped and counted; any other error
+    /// stops the copying.
     async fn file(
         &mut self,
         remote: &str,
         path: &Path,
         expected: u64,
     ) -> std::result::Result<(), Fail> {
-        // Otwarcie i odczyt czekają na serwer do 60 s; przerwanie nie czeka na ich koniec.
+        // Opening and reading wait for the server up to 60 s; cancellation does not wait for them
+        // to end.
         let opened = tokio::select! {
             r = self.sftp.open_read(remote) => r,
             () = wait_cancel(self.cancel) => return Ok(()),
         };
         let mut src = match opened {
             Ok(f) => f,
-            // Po przerwaniu (np. zamknięciu sesji) błąd otwarcia nie jest osobnym problemem.
+            // After a cancellation (e.g. a closed session) the open error is not a separate
+            // problem.
             Err(_) if self.cancelled() => return Ok(()),
             Err(_) => {
                 self.done.unreadable += 1;
@@ -659,8 +665,8 @@ impl Copy<'_> {
                     ),
                 )
             })?;
-        // Strażnik usuwa plik tymczasowy w każdym przypadku: po błędzie, przerwaniu, panice
-        // i porzuceniu zadania, a po nadaniu nazwy dowiązaniem twardym zbędną drugą nazwę.
+        // The guard removes the temporary file in every case: after an error, cancellation, panic
+        // and an abandoned task, and after naming with a hard link the redundant second name.
         let temp = TempFile::new(temp_path);
         let res = match self.copy(&mut src, out, path, read_limit(expected)).await {
             Ok(true) => place(&temp.0, path).await.map(|()| true),
@@ -675,7 +681,7 @@ impl Copy<'_> {
         res.map(|_| ())
     }
 
-    /// Kopiuje dane do pliku tymczasowego `out` (najwyżej `limit` bajtów); `false`, gdy przerwano.
+    /// Copies data to the temporary file `out` (at most `limit` bytes); `false` when cancelled.
     async fn copy(
         &mut self,
         src: &mut RemoteFile,
@@ -705,7 +711,8 @@ impl Copy<'_> {
             };
             let n = match read {
                 Ok(n) => n,
-                // Błąd odczytu po przerwaniu (np. zamknięte połączenie) to tylko skutek przerwania.
+                // A read error after a cancellation (e.g. a closed connection) is only its
+                // consequence.
                 Err(_) if self.cancelled() => return Ok(false),
                 Err(e) => return Err(fail("reading from the server", e.to_string())),
             };
@@ -732,10 +739,10 @@ impl Copy<'_> {
     }
 }
 
-/// Nadaje plikowi tymczasowemu nazwę `path`, nie zastępując pliku, który mógł tam powstać w trakcie
-/// pobierania. Dowiązanie twarde nie zastępuje celu atomowo (sam `rename` po sprawdzeniu zostawiałby
-/// okno wyścigu); na systemach plików bez dowiązań (FAT, exFAT, część udziałów sieciowych)
-/// zostaje sprawdzenie i `rename`.
+/// Gives the temporary file the name `path` without replacing a file that may have appeared there
+/// during the download. A hard link does not replace the target, atomically (a bare `rename` after
+/// a check would leave a race window); on file systems without links (FAT, exFAT, some network
+/// shares) a check and `rename` remain.
 async fn place(temp: &Path, path: &Path) -> std::result::Result<(), Fail> {
     let taken = || {
         fail(
@@ -774,22 +781,22 @@ mod tests {
     #[test]
     fn local_names() {
         assert_eq!(
-            local_name("raport.pdf", false).as_deref(),
-            Some("raport.pdf")
+            local_name("report.pdf", false).as_deref(),
+            Some("report.pdf")
         );
         assert_eq!(local_name("a:b*c", false).as_deref(), Some("a:b*c"));
         assert_eq!(local_name("a:b*c", true).as_deref(), Some("a_b_c"));
-        assert_eq!(local_name("z\nnowej", false).as_deref(), Some("z_nowej"));
+        assert_eq!(local_name("new\nline", false).as_deref(), Some("new_line"));
         assert_eq!(
-            local_name("faktura\u{202E}fdp.exe", true).as_deref(),
-            Some("faktura_fdp.exe")
+            local_name("invoice\u{202E}fdp.exe", true).as_deref(),
+            Some("invoice_fdp.exe")
         );
         assert_eq!(
             local_name("a\u{2066}b\u{2069}\u{200F}\u{061C}", false).as_deref(),
             Some("a_b___")
         );
-        assert_eq!(local_name("kropka. ", true).as_deref(), Some("kropka"));
-        assert_eq!(local_name("kropka. ", false).as_deref(), Some("kropka. "));
+        assert_eq!(local_name("dot. ", true).as_deref(), Some("dot"));
+        assert_eq!(local_name("dot. ", false).as_deref(), Some("dot. "));
         assert_eq!(local_name("con", true).as_deref(), Some("_con"));
         assert_eq!(local_name("NUL.txt", true).as_deref(), Some("_NUL.txt"));
         assert_eq!(local_name("console", true).as_deref(), Some("console"));
@@ -813,20 +820,21 @@ mod tests {
     fn unique_paths() {
         let dir = std::env::temp_dir().join(format!("keja-up-{}", temp_name()));
         std::fs::create_dir(&dir).unwrap();
-        let f = dir.join("plik.tar.gz");
+        let f = dir.join("file.tar.gz");
         assert_eq!(unique_path(&f, false).unwrap(), f);
         std::fs::write(&f, b"").unwrap();
-        assert_eq!(unique_path(&f, false).unwrap(), dir.join("plik.tar (1).gz"));
-        std::fs::write(dir.join("plik.tar (1).gz"), b"").unwrap();
-        assert_eq!(unique_path(&f, false).unwrap(), dir.join("plik.tar (2).gz"));
-        let d = dir.join("logi.d");
+        assert_eq!(unique_path(&f, false).unwrap(), dir.join("file.tar (1).gz"));
+        std::fs::write(dir.join("file.tar (1).gz"), b"").unwrap();
+        assert_eq!(unique_path(&f, false).unwrap(), dir.join("file.tar (2).gz"));
+        let d = dir.join("logs.d");
         std::fs::create_dir(&d).unwrap();
-        assert_eq!(unique_path(&d, true).unwrap(), dir.join("logi.d (1)"));
+        assert_eq!(unique_path(&d, true).unwrap(), dir.join("logs.d (1)"));
         assert_eq!(
-            unique_path(&dir.join(".ukryty"), false).unwrap(),
-            dir.join(".ukryty")
+            unique_path(&dir.join(".hidden"), false).unwrap(),
+            dir.join(".hidden")
         );
-        // Nazwa bliska limitowi: dopisek " (n)" skraca nazwę, a nie przekracza 255 bajtów.
+        // A name close to the limit: the " (n)" suffix shortens the name and does not go over 255
+        // bytes.
         let long = dir.join(format!("{}.csv", "ż".repeat(125)));
         std::fs::write(&long, b"").unwrap();
         let next = unique_path(&long, false).unwrap();
@@ -836,7 +844,7 @@ mod tests {
             "{name}"
         );
         std::fs::write(&next, b"").unwrap();
-        // Bardzo długie "rozszerzenie" jest częścią nazwy.
+        // A very long "extension" is part of the name.
         let odd = dir.join(format!("a.{}", "x".repeat(250)));
         std::fs::write(&odd, b"").unwrap();
         let name = unique_path(&odd, false).unwrap();
@@ -852,12 +860,12 @@ mod tests {
     fn temp_files_are_removed() {
         let dir = std::env::temp_dir().join(format!("keja-tmp-{}", temp_name()));
         std::fs::create_dir(&dir).unwrap();
-        // Upuszczenie strażnika usuwa plik.
+        // Dropping the guard removes the file.
         let a = dir.join(temp_name());
         std::fs::write(&a, b"x").unwrap();
         drop(TempFile::new(a.clone()));
         assert!(!a.exists());
-        // Zakończenie programu usuwa pliki trwających pobrań.
+        // Program exit removes the files of the downloads in progress.
         let b = dir.join(temp_name());
         std::fs::write(&b, b"x").unwrap();
         let guard = TempFile::new(b.clone());

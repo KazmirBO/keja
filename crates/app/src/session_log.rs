@@ -1,10 +1,10 @@
-//! Dziennik sesji: wyjście terminala zapisywane do pliku (tylko dane z serwera, nie to, co wpisujesz).
+//! Session log: terminal output written to a file (only data from the server, not what you type).
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
 
-/// Zamienia nazwę hosta na bezpieczną nazwę pliku.
+/// Turns a host name into a safe file name.
 pub fn sanitize(name: &str) -> String {
     let s: String = name
         .chars()
@@ -18,19 +18,20 @@ pub fn sanitize(name: &str) -> String {
         .collect();
     let s = s.trim_matches('.').to_owned();
     if s.is_empty() {
-        "sesja".into()
+        "session".into()
     } else {
         s.chars().take(64).collect()
     }
 }
 
-/// Otwiera nowy plik `logs/<host>-<czas>-<znacznik>.log` w katalogu danych. Znacznik (np. początek
-/// identyfikatora sesji) rozróżnia dwie sesje z tym samym hostem otwarte w tej samej sekundzie.
-/// Na Unix katalog dostaje tryb 0700, a plik 0600, bo wyjście terminala może zawierać sekrety.
+/// Opens a new file `logs/<host>-<time>-<tag>.log` in the data directory. The tag (e.g. the
+/// beginning of the session identifier) tells apart two sessions with the same host opened in the
+/// same second. On Unix the directory gets mode 0700 and the file 0600, because terminal output may
+/// contain secrets.
 pub fn open(data_dir: &Path, host: &str, tag: &str) -> io::Result<File> {
     let dir = data_dir.join("logs");
     fs::create_dir_all(&dir)?;
-    // Katalog mógł już istnieć z szerszymi uprawnieniami, więc tryb ustawiamy zawsze.
+    // The directory may already exist with wider permissions, so we always set the mode.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -56,8 +57,8 @@ mod tests {
     fn sanitize_blocks_path_tricks() {
         assert_eq!(sanitize("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(sanitize("db-01.firma"), "db-01.firma");
-        assert_eq!(sanitize("..."), "sesja");
-        assert_eq!(sanitize(""), "sesja");
+        assert_eq!(sanitize("..."), "session");
+        assert_eq!(sanitize(""), "session");
         assert_eq!(sanitize("żółć host"), "żółć_host");
         assert!(sanitize(&"a".repeat(500)).len() <= 64);
     }
@@ -68,7 +69,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let mut f = open(&dir, "../zły/host", "a1").unwrap();
         f.write_all(b"dane").unwrap();
-        // Druga sesja z tym samym hostem w tej samej sekundzie dostaje osobny plik.
+        // A second session with the same host in the same second gets a separate file.
         open(&dir, "../zły/host", "b2").unwrap();
         let entries: Vec<_> = fs::read_dir(dir.join("logs"))
             .unwrap()
@@ -96,7 +97,7 @@ mod tests {
             fs::metadata(dir.join("logs")).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        // Katalog utworzony wcześniej z szerokimi uprawnieniami też ma zostać zawężony.
+        // A directory created earlier with wide permissions should be narrowed too.
         fs::set_permissions(dir.join("logs"), fs::Permissions::from_mode(0o755)).unwrap();
         open(&dir, "host", "p2").unwrap();
         assert_eq!(

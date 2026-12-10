@@ -10,7 +10,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Mapuje błędy vaulta na komunikaty dla użytkownika.
+/// Maps vault errors to messages for the user.
 fn vault_err(e: vault::Error) -> String {
     match e {
         vault::Error::Decrypt => lang::pick(
@@ -22,10 +22,10 @@ fn vault_err(e: vault::Error) -> String {
     }
 }
 
-/// Błąd odblokowania. Przy błędzie odszyfrowania albo uszkodzonej strukturze pliku komunikat
-/// wskazuje pełne ścieżki kopii, z których da się wrócić: sprzed ostatniego pobrania przy
-/// synchronizacji i najnowszej kopii zapasowej `.bakN` (uszkodzonego pliku nie da się odblokować,
-/// więc przywracanie z Ustawień nie wchodzi w grę).
+/// Unlock error. On a decryption error or a damaged file structure the message gives the full paths
+/// of the copies one can go back to: from before the last download during sync and the newest
+/// `.bakN` backup (a damaged file cannot be unlocked, so restoring from Settings is out of the
+/// question).
 pub(crate) fn unlock_err(e: vault::Error, path: &std::path::Path) -> String {
     let decrypt = matches!(e, vault::Error::Decrypt);
     let damaged = decrypt
@@ -53,7 +53,7 @@ pub(crate) fn unlock_err(e: vault::Error, path: &std::path::Path) -> String {
         .map(|n| vault::backup_file(path, n))
         .find(|b| b.exists())
     {
-        // Błąd odszyfrowania to najczęściej pomyłka w haśle, więc kopia jest tylko podpowiedzią.
+        // A decryption error is most often a mistake in the password, so the backup is only a hint.
         let lead = if decrypt {
             lang::pick(
                 " If the password is correct, the file may be damaged. ",
@@ -81,7 +81,7 @@ pub async fn vault_state(state: State<'_, AppState>) -> Result<&'static str, Str
     }
 }
 
-/// Komunikat dla odblokowania (albo utworzenia pliku) przerwanego blokadą pliku.
+/// Message for an unlock (or file creation) interrupted by a file lock.
 pub(crate) fn unlock_interrupted() -> &'static str {
     lang::pick(
         "Unlocking was interrupted because the file was locked meanwhile. Enter the master password again.",
@@ -89,11 +89,11 @@ pub(crate) fn unlock_interrupted() -> &'static str {
     )
 }
 
-/// Blokada dokumentu na koniec odblokowania rozpoczętego przy liczniku blokad `locks`. `None`,
-/// gdy w trakcie (np. podczas liczenia Argon2 albo czekania na klucz) przyszła blokada pliku:
-/// wynik odblokowania przepada, a plik zostaje zablokowany. Licznik zmienia się pod tą samą
-/// blokadą (`lock_all`), więc odblokowanie, które ją dostanie wcześniej, zostanie przez blokadę
-/// zamknięte, a późniejsze zobaczy nowy licznik.
+/// The document lock for the end of an unlock started at the lock counter `locks`. `None` when a
+/// file lock came in the meantime (e.g. while computing Argon2 or waiting for the key): the unlock
+/// result is dropped, and the file stays locked. The counter changes under the same lock
+/// (`lock_all`), so an unlock that gets it earlier will be closed by the file lock, and a later one
+/// will see the new counter.
 pub(crate) async fn unlock_guard(
     state: &AppState,
     locks: u64,
@@ -131,10 +131,10 @@ pub async fn create_vault(state: State<'_, AppState>, password: String) -> Resul
     Ok(())
 }
 
-/// Pierwsze uruchomienie z plikiem z hostami przeniesionym z innego komputera: treść pliku
-/// wybranego w oknie (surowe bajty; pliki czyta okno, nie backend) zostaje plikiem z hostami tej
-/// instalacji. Działa tylko wtedy, gdy pliku jeszcze nie ma. Plik zostaje zablokowany: hasło
-/// główne, klucz sprzętowy i kod sprawdza dopiero zwykłe odblokowanie.
+/// The first run with a hosts file moved from another computer: the content of the file chosen in
+/// the window (raw bytes; the window reads files, not the backend) becomes the hosts file of this
+/// installation. Works only when there is no file yet. The file stays locked: the master password,
+/// the hardware key and the code are checked only by the ordinary unlock.
 #[tauri::command]
 pub async fn adopt_vault(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else {
@@ -143,7 +143,7 @@ pub async fn adopt_vault(state: State<'_, AppState>, request: Request<'_>) -> Re
     adopt_in(&state, data.clone()).await
 }
 
-/// Komunikat dla treści, której nie da się przyjąć jako pliku z hostami.
+/// Message for content that cannot be adopted as a hosts file.
 fn adopt_err(e: vault::Error, data: &[u8]) -> String {
     match e {
         vault::Error::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -166,9 +166,9 @@ fn adopt_err(e: vault::Error, data: &[u8]) -> String {
     }
 }
 
-/// Wspólna część `adopt_vault` i testów.
+/// Common part of `adopt_vault` and the tests.
 pub(crate) async fn adopt_in(state: &AppState, data: Vec<u8>) -> Result<(), String> {
-    // Blokada dokumentu wyklucza równoczesne odblokowanie i przywrócenie kopii.
+    // The document lock rules out a concurrent unlock and backup restore.
     let guard = state.inner.lock().await;
     if guard.is_some() {
         return Err(lang::pick(
@@ -186,30 +186,31 @@ pub(crate) async fn adopt_in(state: &AppState, data: Vec<u8>) -> Result<(), Stri
     })
     .await
     .map_err(err)??;
-    // Odłożone kroki odblokowania dotyczyłyby innej treści pliku.
+    // Unlock steps set aside would concern different file content.
     crate::hwkey::clear(state);
     crate::mfa::clear(state);
-    // Licznik blokad czytany pod blokadą dokumentu, jak w `lock_document`.
+    // The lock counter read under the document lock, as in `lock_document`.
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
     *state.adopted.lock().expect("adopted") = Some((hash, locks));
     drop(guard);
-    // Bez nazwy i ścieżki wybranego pliku: okno ich nie przekazuje, a dziennik ich nie potrzebuje.
+    // Without the name and path of the chosen file: the window does not pass them, and the log does
+    // not need them.
     state.log(format!(
         "adopted an existing hosts file ({size} B); it waits to be unlocked"
     ));
     Ok(())
 }
 
-/// Wycofuje `adopt_vault`, gdy przyjętego pliku nie da się odblokować (zły plik albo nieznane
-/// hasło): plik dostaje nazwę `<plik>.odrzucony-<czas>` (zwracaną przez komendę) i program wraca
-/// do pierwszego uruchomienia. Działa tylko dla pliku przyjętego w tym uruchomieniu programu,
-/// który od tamtej chwili nie był odblokowany ani zmieniony; żadnego innego pliku nie rusza.
+/// Undoes `adopt_vault` when the adopted file cannot be unlocked (wrong file or unknown password):
+/// the file gets the name `<file>.odrzucony-<time>` (returned by the command) and the program goes
+/// back to the first run. Works only for a file adopted in this run of the program that has not
+/// been unlocked or changed since then; it touches no other file.
 #[tauri::command]
 pub async fn discard_adopted(state: State<'_, AppState>) -> Result<String, String> {
     discard_in(&state).await
 }
 
-/// Wspólna część `discard_adopted` i testów.
+/// Common part of `discard_adopted` and the tests.
 pub(crate) async fn discard_in(state: &AppState) -> Result<String, String> {
     fn gone() -> &'static str {
         lang::pick(
@@ -225,7 +226,7 @@ pub(crate) async fn discard_in(state: &AppState) -> Result<String, String> {
     let Some((hash, at)) = adopted else {
         return Err(gone().into());
     };
-    // Blokada pliku po przyjęciu oznacza, że plik mógł już być odblokowany i używany.
+    // A file lock after the adoption means that the file may have been unlocked and used already.
     if at != state.locks.load(std::sync::atomic::Ordering::SeqCst) {
         *state.adopted.lock().expect("adopted") = None;
         return Err(gone().into());
@@ -248,8 +249,8 @@ pub(crate) async fn discard_in(state: &AppState) -> Result<String, String> {
     Ok(aside.display().to_string())
 }
 
-/// Pierwszy krok odblokowania: hasło główne. Plik z kluczem sprzętowym zostaje zaszyfrowany
-/// i czeka na klucz (`NEEDS_KEY:`), plik z kodami czeka odszyfrowany na kod (`NEEDS_TOTP:`).
+/// The first unlock step: the master password. A file with a hardware key stays encrypted and waits
+/// for the key (`NEEDS_KEY:`), a file with codes waits decrypted for the code (`NEEDS_TOTP:`).
 pub(crate) async fn unlock_with(
     state: &AppState,
     password: String,
@@ -259,7 +260,7 @@ pub(crate) async fn unlock_with(
     unlock_from(state, password, key, locks).await
 }
 
-/// `unlock_with` od zapamiętanego licznika blokad `locks` (osobno dla testów).
+/// `unlock_with` from the remembered lock counter `locks` (separate for the tests).
 async fn unlock_from(
     state: &AppState,
     password: String,
@@ -271,8 +272,8 @@ async fn unlock_from(
         .await
         .map_err(err)?
         .map_err(|e| unlock_err(e, &state.path))?;
-    // Wynik (także krok klucza albo kodu) zapisujemy pod blokadą dokumentu i tylko wtedy, gdy
-    // w trakcie liczenia Argon2 nie przyszła blokada pliku.
+    // We store the result (also the key or code step) under the document lock and only when no file
+    // lock came while Argon2 was being computed.
     let Some(mut inner) = unlock_guard(state, locks).await else {
         return Err(unlock_interrupted().into());
     };
@@ -286,14 +287,15 @@ async fn unlock_from(
                         .into(),
                 );
             };
-            // Hasła nie da się jeszcze sprawdzić: bez sekretu klucza nie ma czym odszyfrować.
+            // The password cannot be checked yet: without the key's secret there is nothing to
+            // decrypt with.
             crate::hwkey::begin(state, challenge);
             return Err(crate::hwkey::needs_key(key.as_ref()));
         }
     };
     vault.set_backup_count(state.config.lock().expect("config").backup_count);
-    // Plik z dodatkowym składnikiem: odszyfrowana zawartość czeka na kod i nie jest jeszcze
-    // dostępna dla żadnej komendy.
+    // A file with an additional factor: the decrypted content waits for the code and is not yet
+    // available to any command.
     if doc.mfa.totp.is_some() {
         crate::mfa::begin_second_step(state, Unlocked { vault, doc });
         return Err(crate::mfa::needs_totp().into());
@@ -321,9 +323,9 @@ pub async fn lock(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(
     Ok(())
 }
 
-/// Blokada pliku z dowolnego miejsca (komenda, zasobnik): usuwa klucz z pamięci, zamyka sesje SSH
-/// i RDP wraz z pytaniami o zaufanie, a na końcu emituje `vault-locked`, żeby interfejs schował
-/// drzewo i karty.
+/// File lock from any place (command, tray): removes the key from memory, closes the SSH and RDP
+/// sessions together with the trust questions, and at the end emits `vault-locked`, so that the
+/// interface hides the tree and the tabs.
 pub async fn lock_all(app: &tauri::AppHandle, state: &AppState, log: &str) {
     use tauri::Emitter;
     lock_document(state).await;
@@ -332,12 +334,14 @@ pub async fn lock_all(app: &tauri::AppHandle, state: &AppState, log: &str) {
     let _ = app.emit("vault-locked", ());
 }
 
-/// Pierwsza część `lock_all`: usuwa klucz i odszyfrowany dokument z pamięci, bez zamykania sesji.
+/// The first part of `lock_all`: removes the key and the decrypted document from memory, without
+/// closing the sessions.
 async fn lock_document(state: &AppState) {
-    // Kolejność jest celowa: najpierw znika klucz w pamięci, potem anulowane są pytania o zaufanie
-    // i zamykane sesje. Połączenie, które skończy się po opróżnieniu map, zobaczy już zablokowany plik.
-    // Licznik blokad zmienia się pod blokadą dokumentu: odblokowanie w toku porzuci wtedy swój
-    // wynik (`unlock_guard`), zamiast otworzyć plik po tej blokadzie.
+    // The order is deliberate: first the key in memory disappears, then the trust questions are
+    // cancelled and the sessions closed. A connection that finishes after the maps are emptied will
+    // already see a locked file. The lock counter changes under the document lock: an unlock in
+    // progress will then drop its result (`unlock_guard`) instead of opening the file after this
+    // lock.
     {
         let mut inner = state.inner.lock().await;
         state
@@ -345,26 +349,29 @@ async fn lock_document(state: &AppState) {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *inner = None;
     }
-    // Plik czekający na kod albo na klucz sprzętowy i niedokończone zmiany składników też znikają.
+    // A file waiting for the code or for the hardware key and unfinished factor changes disappear
+    // too.
     crate::mfa::clear(state);
     crate::hwkey::clear(state);
-    // Pytanie o zakończenie programu przepada razem z interfejsem (`onLocked`), więc kolejna
-    // prośba o zamknięcie musi znów zapytać, a nie kończyć program jako "druga prośba".
+    // The question about quitting the program is dropped together with the interface (`onLocked`),
+    // so the next close request must ask again, not quit the program as a "second request".
     state
         .quit_pending
         .store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Anuluje pytania o zaufanie i zamyka wszystkie sesje SSH i RDP, nie ruszając blokady pliku.
-/// Sesje są najpierw wyjmowane z map, a dopiero potem zamykane: pętle sesji kończą się przez brak
-/// wpisu w mapie. Sesje SSH zamykają się równolegle i z limitem czasu (`sessions::close_live`), więc
-/// serwer, który przestał odbierać dane, nie zatrzymuje blokady pliku. Zwraca liczbę zamkniętych sesji.
+/// Cancels the trust questions and closes all SSH and RDP sessions without touching the file lock.
+/// Sessions are first taken out of the maps and only then closed: session loops end because their
+/// map entry is gone. SSH sessions close in parallel and with a time limit
+/// (`sessions::close_live`), so a server that stopped receiving data does not hold up the file
+/// lock. Returns the number of sessions closed.
 pub async fn close_all_sessions(state: &AppState) -> usize {
     state.cancel_trust();
-    // Przechwytywanie klawiszy należy do sesji RDP: musi zniknąć razem z nimi (na Windows
-    // zapomniany hak zatrzymywałby całą klawiaturę, dopóki okno jest na pierwszym planie).
+    // The key capture belongs to RDP sessions: it must disappear together with them (on Windows a
+    // forgotten hook would stop the whole keyboard as long as the window is in the foreground).
     state.keys.release_all();
-    // Rozpoczęte wysyłki plików giną razem z sesjami: każda sesja przerywa swoje przed rozłączeniem.
+    // Started file uploads die together with the sessions: every session aborts its own before
+    // disconnecting.
     let mut uploads = crate::upload::take_session_uploads(state, None);
     crate::download::cancel_all(state);
     let ssh: Vec<_> = state.sessions.lock().expect("sessions").drain().collect();
@@ -397,10 +404,12 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
     count
 }
 
-/// Prośba o zakończenie programu (zamknięcie okna albo "Zakończ" w zasobniku). Bez sesji albo bez
-/// `confirm_quit` kończy od razu. Przed `app.exit` sesje są zamykane (`close_all_sessions`), bo
-/// `app.exit` kończy proces bez destruktorów: wysyłki zostawiłyby na serwerze pliki tymczasowe. Inaczej pokazuje okno i emituje `quit-requested`; druga prośba,
-/// gdy pytanie czeka na odpowiedź, kończy program bez pytania (interfejs mógł nie odpowiadać).
+/// A request to quit the program (closing the window or "Quit" in the tray). Without sessions or
+/// without `confirm_quit` it quits right away. Before `app.exit` the sessions are closed
+/// (`close_all_sessions`), because `app.exit` ends the process without destructors: uploads would
+/// leave temporary files on the server. Otherwise it shows the window and emits `quit-requested`; a
+/// second request while the question waits for an answer quits the program without asking (the
+/// interface may not be responding).
 pub async fn request_quit(app: tauri::AppHandle) {
     use std::sync::atomic::Ordering;
     use tauri::{Emitter, Manager};
@@ -415,7 +424,7 @@ pub async fn request_quit(app: tauri::AppHandle) {
             .is_some_and(|u| u.doc.settings.confirm_quit);
     if !confirm || state.quit_pending.swap(true, Ordering::SeqCst) {
         close_all_sessions(&state).await;
-        // `app.exit` nie czeka na zadania pobierania: ich pliki tymczasowe usuwamy sami.
+        // `app.exit` does not wait for download tasks: we remove their temporary files ourselves.
         ssh::remove_partial_downloads();
         app.exit(0);
         return;
@@ -431,7 +440,7 @@ pub async fn request_quit(app: tauri::AppHandle) {
     );
 }
 
-/// Odpowiedź interfejsu na pytanie o zakończenie programu.
+/// The interface's answer to the question about quitting the program.
 #[tauri::command]
 pub async fn answer_quit(
     app: tauri::AppHandle,
@@ -440,7 +449,7 @@ pub async fn answer_quit(
 ) -> Result<(), String> {
     if quit {
         close_all_sessions(&state).await;
-        // `app.exit` nie czeka na zadania pobierania: ich pliki tymczasowe usuwamy sami.
+        // `app.exit` does not wait for download tasks: we remove their temporary files ourselves.
         ssh::remove_partial_downloads();
         app.exit(0);
     } else {
@@ -451,15 +460,17 @@ pub async fn answer_quit(
     Ok(())
 }
 
-/// Początek ładowania strony w głównym oknie. Po przeładowaniu (F5, Ctrl+R, menu WebView) nowy
-/// interfejs nie ma uchwytów do działających sesji, więc zostałyby osierocone. Plik zostaje
-/// odblokowany. Pierwsze ładowanie przy starcie nie ma sesji i nie ma skutków ubocznych.
+/// The start of a page load in the main window. After a reload (F5, Ctrl+R, the WebView menu) the
+/// new interface has no handles to the running sessions, so they would be orphaned. The file stays
+/// unlocked. The first load at startup has no sessions and no side effects.
 pub async fn reset_after_reload(state: &AppState) {
     use std::sync::atomic::Ordering;
-    // Najpierw licznik, potem mapy: połączenie w toku widzi zmianę po wstawieniu sesji do mapy.
+    // First the counter, then the maps: a connection in progress sees the change after inserting
+    // the session into the map.
     state.reloads.fetch_add(1, Ordering::SeqCst);
     state.quit_pending.store(false, Ordering::SeqCst);
-    // Nowy interfejs nie pamięta, że czekał na kod albo klucz: odblokowanie zaczyna się od hasła.
+    // The new interface does not remember that it was waiting for a code or a key: unlocking starts
+    // from the password.
     crate::mfa::clear(state);
     crate::hwkey::clear(state);
     let closed = close_all_sessions(state).await;
@@ -481,9 +492,9 @@ pub async fn change_password(
         )
         .into());
     }
-    // Sprawdzenie starego hasła osobnym otwarciem pliku, żeby nie zaufać samemu stanowi sesji.
-    // Pliku z kluczem sprzętowym samo hasło nie otwiera: wtedy stare hasło porównujemy niżej
-    // z kluczem z pamięci, bez pytania o klucz.
+    // Checking the old password with a separate opening of the file, so as not to trust the session
+    // state alone. The password alone does not open a file with a hardware key: then we compare the
+    // old password below with the key from memory, without asking for the hardware key.
     let path = state.path.clone();
     let old = zeroize::Zeroizing::new(old);
     let probe = old.clone();
@@ -506,7 +517,8 @@ pub async fn change_password(
         return Err(vault_err(vault::Error::Decrypt));
     }
     let pre = state.sync_pre().await;
-    // Argon2 (ok. 64 MiB) liczy się długo: `block_in_place` nie zatrzymuje innych zadań tokio.
+    // Argon2 (about 64 MiB) takes long to compute: `block_in_place` does not stop other tokio
+    // tasks.
     tokio::task::block_in_place(|| u.vault.change_password(&new, &u.doc)).map_err(vault_err)?;
     drop(guard);
     state.sync_post(pre).await;
@@ -514,8 +526,8 @@ pub async fn change_password(
     Ok(())
 }
 
-/// Zmiana nie może zepsuć łańcucha bastionów hosta, który przed nią działał (cykl, bastion RDP,
-/// bastion poza drzewem). Hosty zepsute wcześniej nie blokują niezwiązanych zmian.
+/// A change must not break the bastion chain of a host that worked before it (a cycle, an RDP
+/// bastion, a bastion outside the tree). Hosts broken earlier do not block unrelated changes.
 pub(crate) fn check_jumps(before: &model::Tree, after: &model::Tree) -> Result<(), String> {
     for h in &after.hosts {
         if before.host(h.id).is_some() && before.jump_chain(h.id).is_err() {
@@ -547,7 +559,7 @@ pub async fn get_doc(state: State<'_, AppState>) -> Result<DocView, String> {
     state.read(|d| Ok(view(d))).await
 }
 
-/// Zaufane klucze hostów SSH i certyfikaty RDP do listy w Ustawieniach, w kolejności hostów.
+/// Trusted SSH host keys and RDP certificates for the list in Settings, in host order.
 #[tauri::command]
 pub async fn list_trusted_keys(state: State<'_, AppState>) -> Result<Vec<TrustedKey>, String> {
     state
@@ -566,9 +578,9 @@ pub async fn list_trusted_keys(state: State<'_, AppState>) -> Result<Vec<Trusted
         .await
 }
 
-/// Usuwa wskazane zaufane klucze jednym zapisem pliku i zwraca liczbę usuniętych. Klucz, którego
-/// już nie ma (albo ma inny odcisk niż na liście), jest pomijany. Otwarte sesje działają dalej;
-/// następne połączenie z takim hostem znów pyta o klucz.
+/// Removes the given trusted keys with one file save and returns the number removed. A key that is
+/// no longer there (or has a different fingerprint than on the list) is skipped. Open sessions keep
+/// working; the next connection to such a host asks about the key again.
 #[tauri::command]
 pub async fn remove_trusted_keys(
     state: State<'_, AppState>,
@@ -581,7 +593,7 @@ pub async fn remove_trusted_keys(
     Ok(removed)
 }
 
-/// Importuje klucz z wejścia poza blokadą dokumentu (KDF klucza bywa wolny).
+/// Imports a key from the input outside the document lock (the key's KDF can be slow).
 async fn prepare_input<T: Send + 'static>(
     mut input: T,
     fields: fn(&mut T) -> &mut FieldsIo,
@@ -595,7 +607,7 @@ async fn prepare_input<T: Send + 'static>(
     Ok((input, imported?))
 }
 
-/// Do dziennika trafiają tylko algorytm i odcisk, nigdy tekst klucza.
+/// Only the algorithm and the fingerprint go to the log, never the key text.
 fn import_summary(key: Option<&StoredKey>) -> Option<(String, String)> {
     key.map(|k| (k.algorithm.clone(), k.fingerprint.clone()))
 }
@@ -669,16 +681,16 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
         )
         .into());
     }
-    // Formularz RDP nie pokazuje sekcji klucza, więc wklejony wcześniej tekst (przed zmianą
-    // protokołu) nie może trafić do pliku jako ukryty sekret.
+    // The RDP form does not show the key section, so text pasted earlier (before the protocol
+    // change) must not end up in the file as a hidden secret.
     if input.protocol == Protocol::Rdp {
         input.fields.ssh_key = None;
         input.fields.ssh_key_passphrase = None;
-        // Ukryta ścieżka klucza nie może blokować zapisu błędem o niewidocznym polu.
+        // A hidden key path must not block the save with an error about an invisible field.
         input.fields.ssh_key_path = None;
-        // To samo dotyczy ukrytego typu terminala.
+        // The same goes for a hidden terminal type.
         input.fields.ssh_term = None;
-        // I ukrytemu rozmiarowi czcionki terminala oraz poleceniu po zalogowaniu.
+        // And for a hidden terminal font size and the command after login.
         input.fields.terminal_font_size = None;
         input.fields.ssh_login_command = None;
     }
@@ -688,8 +700,9 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
     let id = state
         .mutate(|doc| {
             let before = doc.tree.clone();
-            // Kopia istniejącego hosta zaczyna od jego pól, więc zapisane hasło i klucz przechodzą,
-            // jeśli formularz ich nie zmienia (`FieldsIo::apply` zachowuje je z pól bazowych).
+            // A copy of an existing host starts from its fields, so the saved password and key
+            // carry over if the form does not change them (`FieldsIo::apply` keeps them from the
+            // base fields).
             let copied = match (input.id, input.copy_from) {
                 (None, Some(src)) => Some(
                     doc.tree
@@ -733,8 +746,8 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
             h.notes = input.notes;
             let base = copied.unwrap_or_else(|| h.fields.clone());
             h.fields = input.fields.apply(&base, imported);
-            // Bastion nie może prowadzić do cyklu ani zepsuć łańcuchów innych hostów (np. zmiana
-            // protokołu bastionu na RDP).
+            // A bastion must not lead to a cycle or break the chains of other hosts (e.g. changing
+            // the bastion's protocol to RDP).
             doc.tree.jump_chain(id).map_err(err)?;
             check_jumps(&before, &doc.tree)?;
             Ok(id)
@@ -818,7 +831,7 @@ pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Re
         .await
 }
 
-/// Sprawdza ustawienia przed zapisem: motyw, schemat terminala, skróty i rozmiar czcionki.
+/// Checks the settings before saving: theme, terminal scheme, shortcuts and font size.
 fn validate_settings(settings: &Settings) -> Result<(), String> {
     if !matches!(settings.theme.as_str(), "dark" | "light" | "system") {
         return Err(lang::pick("Unknown theme.", "Nieznany motyw.").into());
@@ -898,7 +911,7 @@ mod tests {
             .fields
             .jump_host = Some(b);
         let before = t.clone();
-        // Katalog z bastionem B dostaje bastion A: A -> B -> A.
+        // A folder with bastion B gets bastion A: A -> B -> A.
         t.folders
             .iter_mut()
             .find(|f| f.id == fb)
@@ -945,7 +958,7 @@ mod tests {
         assert!(validate_settings(&unknown_theme).is_err());
 
         let unknown_scheme = Settings {
-            terminal_scheme: "nieznany".into(),
+            terminal_scheme: "unknown".into(),
             ..Settings::default()
         };
         assert!(validate_settings(&unknown_scheme).is_err());
@@ -961,26 +974,24 @@ mod tests {
         let path = dir.join("hosts.mrm");
         Vault::create(
             &path,
-            "haslo-glowne",
+            "main-pass",
             KdfParams::FAST_FOR_TESTS,
             &Document::default(),
         )
         .unwrap();
         let state = AppState::new(path);
-        // Odblokowanie zaczęło się przed blokadą pliku, a skończyło po niej.
+        // The unlock started before the file lock and finished after it.
         let started = state.locks.load(std::sync::atomic::Ordering::SeqCst);
         lock_document(&state).await;
-        let e = unlock_from(&state, "haslo-glowne".into(), None, started)
+        let e = unlock_from(&state, "main-pass".into(), None, started)
             .await
             .unwrap_err();
         assert_eq!(e, unlock_interrupted());
         assert!(state.inner.lock().await.is_none());
         assert!(state.pending_unlock.lock().unwrap().is_none());
         assert!(state.pending_key.lock().unwrap().is_none());
-        // Odblokowanie zaczęte po blokadzie działa jak zwykle.
-        unlock_with(&state, "haslo-glowne".into(), None)
-            .await
-            .unwrap();
+        // An unlock started after the lock works as usual.
+        unlock_with(&state, "main-pass".into(), None).await.unwrap();
         assert!(state.inner.lock().await.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -991,7 +1002,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mrm-adopt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // Plik z "innego komputera"; hasło powstaje w trakcie testu, nie jest stałą w kodzie.
+        // A file from "another computer"; the password is created during the test, it is not a
+        // constant in the code.
         let source = dir.join("zrodlo.mrm");
         let secret = format!("{}-z-innego-komputera", std::process::id());
         drop(
@@ -1006,33 +1018,37 @@ mod tests {
         let data = std::fs::read(&source).unwrap();
         let path = dir.join("hosts.mrm");
         let state = AppState::new(path.clone());
-        // Treść, która nie jest plikiem z hostami, nie trafia na dysk.
-        let e = adopt_in(&state, b"cos innego".to_vec()).await.unwrap_err();
+        // Content that is not a hosts file does not reach the disk.
+        let e = adopt_in(&state, b"something else".to_vec())
+            .await
+            .unwrap_err();
         assert!(e.contains("is not a hosts file"), "{e}");
         let e = adopt_in(&state, b"MRMX".to_vec()).await.unwrap_err();
         assert!(e.contains("hosts export file"), "{e}");
-        // Obcięcie widać bez hasła tylko w nagłówku; resztę wykryje dopiero odblokowanie.
+        // Without the password a truncation shows only in the header; the rest will be detected by
+        // the unlock.
         let e = adopt_in(&state, data[..20].to_vec()).await.unwrap_err();
         assert!(e.contains("damaged"), "{e}");
         assert!(!path.exists());
-        // Poprawny plik zostaje przyjęty bajt w bajt i czeka zablokowany.
+        // A valid file is adopted byte for byte and waits locked.
         adopt_in(&state, data.clone()).await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), data);
         assert!(state.inner.lock().await.is_none());
-        // Istniejącego pliku nie zastępuje ani przed odblokowaniem, ani po nim.
+        // It does not replace an existing file, neither before the unlock nor after it.
         let e = adopt_in(&state, data.clone()).await.unwrap_err();
         assert!(e.contains("already exists"), "{e}");
-        // Świeżo przyjęty plik da się odłożyć (zły plik albo nieznane hasło) i wskazać ponownie.
+        // A freshly adopted file can be set aside (wrong file or unknown password) and chosen
+        // again.
         let aside = discard_in(&state).await.unwrap();
         assert!(aside.contains(".odrzucony-"), "{aside}");
         assert!(!path.exists());
         assert_eq!(std::fs::read(&aside).unwrap(), data);
         assert!(
             discard_in(&state).await.is_err(),
-            "nie ma już czego odkładać"
+            "there is nothing left to set aside"
         );
         adopt_in(&state, data.clone()).await.unwrap();
-        // Po odblokowaniu i blokadzie plik jest zwykłym plikiem z hostami: zostaje na miejscu.
+        // After an unlock and a lock the file is an ordinary hosts file: it stays in place.
         unlock_with(&state, secret, None).await.unwrap();
         assert!(state.inner.lock().await.is_some());
         let e = adopt_in(&state, data).await.unwrap_err();
@@ -1042,7 +1058,7 @@ mod tests {
         assert!(discard_in(&state).await.is_err());
         assert!(path.exists());
         assert!(state.adopted.lock().unwrap().is_none());
-        // Dziennik nie zawiera ścieżki pliku.
+        // The log does not contain the file path.
         let diag = state.diag.lock().expect("diag");
         assert!(
             diag.iter()
@@ -1063,12 +1079,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("hosts.mrm");
         let doc = Document::default();
-        let vault = Vault::create(&path, "haslo-glowne", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let vault = Vault::create(&path, "main-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let state = AppState::new(path);
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         let input = |copy_from: Option<Id>, fields: FieldsIo| HostInput {
             id: None,
-            name: "kopia".into(),
+            name: "copy".into(),
             address: "10.0.0.2".into(),
             protocol: Protocol::Ssh,
             folder: None,
@@ -1091,7 +1107,7 @@ mod tests {
                     None,
                     FieldsIo {
                         username: Some("admin".into()),
-                        password: Some("tajne".into()),
+                        password: Some("hidden".into()),
                         ..FieldsIo::default()
                     },
                 )
@@ -1099,13 +1115,13 @@ mod tests {
         )
         .await
         .unwrap();
-        // Formularz kopii nie zna hasła: przychodzi bez niego, a kopia je dostaje.
+        // The copy form does not know the password: it arrives without it, and the copy gets it.
         let copy = save_host_in(
             &state,
             input(
                 Some(src),
                 FieldsIo {
-                    username: Some("inny".into()),
+                    username: Some("other".into()),
                     ..FieldsIo::default()
                 },
             ),
@@ -1113,17 +1129,17 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(copy, src);
-        assert_eq!(password(&state, copy).await.as_deref(), Some("tajne"));
+        assert_eq!(password(&state, copy).await.as_deref(), Some("hidden"));
         state
             .read(|d| {
                 let c = d.tree.host(copy).unwrap();
-                assert_eq!(c.fields.username.as_deref(), Some("inny"));
+                assert_eq!(c.fields.username.as_deref(), Some("other"));
                 assert!(!c.favorite);
                 Ok(())
             })
             .await
             .unwrap();
-        // Usunięcie i podmiana hasła w formularzu kopii działają jak przy zwykłym zapisie.
+        // Removing and replacing the password in the copy form work as with an ordinary save.
         let cleared = save_host_in(
             &state,
             input(
@@ -1142,16 +1158,20 @@ mod tests {
             input(
                 Some(src),
                 FieldsIo {
-                    password: Some("nowe".into()),
+                    password: Some("new-pass".into()),
                     ..FieldsIo::default()
                 },
             ),
         )
         .await
         .unwrap();
-        assert_eq!(password(&state, replaced).await.as_deref(), Some("nowe"));
-        // Źródło bez zmian, nowy host bez kopii nie dostaje cudzego hasła, nieznane źródło to błąd.
-        assert_eq!(password(&state, src).await.as_deref(), Some("tajne"));
+        assert_eq!(
+            password(&state, replaced).await.as_deref(),
+            Some("new-pass")
+        );
+        // The source unchanged, a new host without a copy gets no one else's password, an unknown
+        // source is an error.
+        assert_eq!(password(&state, src).await.as_deref(), Some("hidden"));
         let plain = save_host_in(&state, input(None, FieldsIo::default()))
             .await
             .unwrap();

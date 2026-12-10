@@ -4,7 +4,7 @@ version = "0.1.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.94"
-description = "Proces pomocniczy z klientem RDP (IronRDP) komunikujący się z aplikacją przez stdio"
+description = "Helper process with an RDP client (IronRDP) that talks to the application over stdio"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -21,7 +21,7 @@ ironrdp-rdpdr = "0.9"
 ironrdp-rdpsnd = "0.11"
 ironrdp-session = "0.13"
 ironrdp-svc = "0.10"
-# Kanał WebAuthn ([MS-RDPEWA], przekierowanie kluczy bezpieczeństwa), moduł `webauthn`.
+# WebAuthn channel ([MS-RDPEWA], security key redirection), the `webauthn` module.
 ironrdp-rdpewa = "0.2"
 lang = { path = "../../../crates/lang" }
 rdp-proto = { path = "../../../crates/rdp-proto" }
@@ -31,15 +31,16 @@ sspi = { version = "0.23", features = ["network_client"] }
 tokio-rustls = "0.26"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 
-# Operacje WebAuthn wykonuje systemowe API Windows (okno "Zabezpieczenia Windows", klucz albo Windows Hello).
-# Czytniki kart inteligentnych obsługuje usługa kart Windows (WinSCard) przez bibliotekę `pcsc`.
+# WebAuthn operations are performed by the Windows system API (the "Windows Security" window, a key
+# or Windows Hello). Smart card readers are handled by the Windows card service (WinSCard) through
+# the `pcsc` library.
 [target.'cfg(windows)'.dependencies]
 ironrdp-rdpewa-native = "0.2"
 pcsc = "2.9"
 schannel = "0.1"
 
-# Zapasowy TLS biblioteką systemową dla serwerów bez szyfrów znanych rustls (moduł `tls`):
-# OpenSSL poza Windows, Schannel na Windows.
+# Fallback TLS with the system library for servers without ciphers known to rustls (the `tls`
+# module): OpenSSL outside Windows, Schannel on Windows.
 [target.'cfg(not(windows))'.dependencies]
 openssl = "0.10"
 

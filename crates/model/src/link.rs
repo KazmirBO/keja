@@ -1,6 +1,7 @@
-//! Parser linków `ssh://[użytkownik@]host[:port]` i `rdp://[użytkownik@]host[:port][?user=..&domain=..]`.
+//! Parser of the links `ssh://[user@]host[:port]` and
+//! `rdp://[user@]host[:port][?user=..&domain=..]`.
 //!
-//! Link nigdy nie łączy sam: aplikacja pokazuje go użytkownikowi do potwierdzenia.
+//! A link never connects by itself: the application shows it to the user for confirmation.
 
 use crate::Protocol;
 
@@ -34,7 +35,8 @@ fn percent_decode(s: &str) -> Result<String, LinkError> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = s.get(i + 1..i + 3).ok_or(LinkError::Chars)?;
-            // `from_str_radix` przyjmuje też wiodący '+', a RFC 3986 dopuszcza tylko cyfry szesnastkowe.
+            // `from_str_radix` also accepts a leading '+', and RFC 3986 allows only hexadecimal
+            // digits.
             if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(LinkError::Chars);
             }
@@ -48,8 +50,8 @@ fn percent_decode(s: &str) -> Result<String, LinkError> {
     String::from_utf8(out).map_err(|_| LinkError::Chars)
 }
 
-/// Znaki formatujące Unicode (kategoria Cf): kierunek tekstu, znaki zerowej szerokości, BOM.
-/// Pozwalałyby sfałszować adres pokazany w oknie potwierdzenia.
+/// Unicode format characters (category Cf): text direction, zero-width characters, BOM. They would
+/// allow forging the address shown in the confirmation window.
 fn is_format_char(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
@@ -71,7 +73,7 @@ pub fn parse_link(input: &str) -> Result<Link, LinkError> {
     if input.chars().any(|c| c.is_control()) {
         return Err(LinkError::Chars);
     }
-    // Fragment (`#...`) nie należy do adresu.
+    // The fragment (`#...`) is not part of the address.
     let rest = rest.split('#').next().unwrap_or("");
     let (authority_path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let authority = authority_path.split('/').next().unwrap_or("");
@@ -79,7 +81,7 @@ pub fn parse_link(input: &str) -> Result<Link, LinkError> {
         Some((u, h)) => (Some(u), h),
         None => (None, authority),
     };
-    // Hasła w linku są ignorowane celowo: bierzemy tylko nazwę użytkownika.
+    // Passwords in a link are ignored on purpose: we take only the user name.
     let mut username = userinfo
         .map(|u| u.split(':').next().unwrap_or(""))
         .filter(|u| !u.is_empty())
@@ -96,7 +98,7 @@ pub fn parse_link(input: &str) -> Result<Link, LinkError> {
         {
             return Err(LinkError::Ipv6);
         }
-        // Po nawiasie może być tylko `:port` albo nic.
+        // After the bracket there may be only `:port` or nothing.
         let port = match after {
             "" => None,
             a => Some(a.strip_prefix(':').ok_or(LinkError::Ipv6)?),
@@ -104,8 +106,8 @@ pub fn parse_link(input: &str) -> Result<Link, LinkError> {
         (h.to_owned(), port)
     } else {
         match hostport.rsplit_once(':') {
-            // Drugi dwukropek oznacza adres IPv6 bez nawiasów (np. `fe80::1`), którego nie da się
-            // jednoznacznie odróżnić od portu.
+            // A second colon means an IPv6 address without brackets (e.g. `fe80::1`), which cannot
+            // be told apart from a port unambiguously.
             Some((h, _)) if h.contains(':') => return Err(LinkError::Ipv6),
             Some((h, p)) => (h.to_owned(), Some(p)),
             None => (hostport.to_owned(), None),
@@ -115,9 +117,9 @@ pub fn parse_link(input: &str) -> Result<Link, LinkError> {
     if host.is_empty() {
         return Err(LinkError::NoHost);
     }
-    // Host zaczynający się od '-' wyglądałby jak opcja dla narzędzi wiersza poleceń.
-    // Po dekodowaniu zostają zabronione też znaki struktury adresu (`%3A`, `%3F` itd.); dwukropek
-    // jest dozwolony tylko w adresie IPv6 w nawiasach.
+    // A host starting with '-' would look like an option to command line tools. After decoding, the
+    // characters of the address structure (`%3A`, `%3F` etc.) stay forbidden too; a colon is
+    // allowed only in an IPv6 address in brackets.
     if !valid_text(&host)
         || host.starts_with('-')
         || host.contains(['/', '\\', '@', '?', '#', '[', ']'])
@@ -128,7 +130,7 @@ pub fn parse_link(input: &str) -> Result<Link, LinkError> {
     let port = match port {
         None | Some("") => None,
         Some(p) => {
-            // `parse` przyjmuje też wiodący '+', więc wymagamy samych cyfr ASCII.
+            // `parse` also accepts a leading '+', so we require ASCII digits only.
             if !p.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(LinkError::Port);
             }
@@ -150,7 +152,7 @@ pub fn parse_link(input: &str) -> Result<Link, LinkError> {
             _ => {}
         }
     }
-    // Ta sama reguła co dla hosta: wartość zaczynająca się od '-' wyglądałaby jak opcja.
+    // The same rule as for the host: a value starting with '-' would look like an option.
     let bad = |v: &str| !valid_text(v) || v.starts_with('-');
     if username.as_deref().is_some_and(bad) || domain.as_deref().is_some_and(bad) {
         return Err(LinkError::Chars);
@@ -250,7 +252,7 @@ mod tests {
             parse_link("rdp://host?domain=a%E2%80%AEb"),
             Err(LinkError::Chars)
         );
-        // IPv6 w nawiasach nadal działa, podobnie jak nazwy z polskimi znakami (IDN).
+        // IPv6 in brackets still works, and so do names with Polish letters (IDN).
         assert_eq!(ok("ssh://[fe80::1]").host, "fe80::1");
         assert_eq!(ok("ssh://zażółć.example").host, "zażółć.example");
     }
@@ -265,7 +267,7 @@ mod tests {
 
     #[test]
     fn rejects_ambiguous_ipv6_garbage_and_option_like_users() {
-        // IPv6 bez nawiasów dawało host "fe80:" i port 1.
+        // IPv6 without brackets used to give the host "fe80:" and the port 1.
         assert_eq!(parse_link("ssh://fe80::1"), Err(LinkError::Ipv6));
         assert_eq!(parse_link("ssh://::1"), Err(LinkError::Ipv6));
         assert_eq!(parse_link("ssh://[::1]smieci"), Err(LinkError::Ipv6));
@@ -275,7 +277,7 @@ mod tests {
             Err(LinkError::Chars)
         );
         assert_eq!(parse_link("rdp://host?domain=-x"), Err(LinkError::Chars));
-        // Fragment jest odcinany.
+        // The fragment is cut off.
         let l = ok("ssh://host:2200#kotwica");
         assert_eq!((l.host.as_str(), l.port), ("host", Some(2200)));
         assert_eq!(ok("ssh://[::1]:2222").port, Some(2222));

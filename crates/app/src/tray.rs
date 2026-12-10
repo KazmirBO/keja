@@ -1,4 +1,4 @@
-//! Zasobnik systemowy: trzy stany ikony (bezczynny, aktywne sesje, zablokowany) i krótkie menu.
+//! System tray: three icon states (idle, active sessions, locked) and a short menu.
 
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-/// Teksty pozycji menu w bieżącym języku: pokaż okno, zablokuj plik, zakończ.
+/// Texts of the menu items in the current language: show the window, lock the file, quit.
 fn labels() -> [&'static str; 3] {
     [
         lang::pick("Show window", "Pokaż okno"),
@@ -92,8 +92,9 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    // Stan ikony wynika z blokady i liczby sesji; sprawdzany co sekundę, ikona zmienia się tylko przy zmianie.
-    // Ta sama pętla przepisuje teksty menu i podpowiedzi, gdy zmieni się język interfejsu.
+    // The icon state follows from the lock and the number of sessions; checked every second, the
+    // icon changes only on a change. The same loop rewrites the menu texts and the tooltip when the
+    // interface language changes.
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut last: Option<Kind> = None;

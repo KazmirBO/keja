@@ -1,16 +1,17 @@
-//! Klucz sprzętowy FIDO2 jako źródło sekretu (rozszerzenie hmac-secret).
+//! FIDO2 security key as the source of a secret (the hmac-secret extension).
 //!
-//! Klucz przechowuje poświadczenie i dla danej soli zwraca zawsze ten sam 32-bajtowy sekret,
-//! którego nie da się z niego wyjąć inaczej. Crate `vault` opakowuje tym sekretem klucz danych
-//! pliku z hostami. Dwie implementacje dają ten sam sekret dla tego samego klucza:
+//! The key stores a credential and for a given salt always returns the same 32-byte secret, which
+//! cannot be taken out of it any other way. The `vault` crate wraps the data key of the hosts file
+//! with this secret. Two implementations give the same secret for the same key:
 //!
-//! - Linux: protokół CTAP2 po USB HID (`ctap-hid-fido2`), PIN podaje program,
-//! - Windows: systemowe API WebAuthn (`webauthn.dll`), o PIN pyta okno systemu.
+//! - Linux: the CTAP2 protocol over USB HID (`ctap-hid-fido2`), the program supplies the PIN,
+//! - Windows: the system WebAuthn API (`webauthn.dll`), a system window asks for the PIN.
 //!
-//! Zgodność między systemami zapewniają dwie rzeczy. Sól przechodzi przez przekształcenie
-//! rozszerzenia PRF z WebAuthn (`prf_salt`), które Windows stosuje sam, a część linuksowa
-//! liczy jawnie. Klucz zawsze sprawdza użytkownika (PIN): hmac-secret ma osobny sekret dla
-//! operacji z weryfikacją i bez niej, więc mieszanie obu trybów dawałoby różne wyniki.
+//! Two things ensure compatibility between the systems. The salt goes through the transformation of
+//! the PRF extension from WebAuthn (`prf_salt`), which Windows applies itself and the Linux part
+//! computes explicitly. The key always verifies the user (PIN): hmac-secret has a separate secret
+//! for operations with and without verification, so mixing the two modes would give different
+//! results.
 
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 #![cfg_attr(windows, deny(unsafe_code))]
@@ -25,13 +26,15 @@ pub mod soft;
 #[allow(unsafe_code)]
 mod win;
 
-/// Identyfikator strony ufającej (ang. _relying party_), do którego przypięte są poświadczenia.
-/// Dwukropek na końcu (wzorem `ssh:` z OpenSSH) wyklucza zbieżność z adresem strony WWW.
-/// Zmiana tej wartości unieważnia wszystkie zarejestrowane klucze.
+/// Identifier of the relying party to which the credentials are bound. The colon at the end (after
+/// the `ssh:` of OpenSSH) rules out a coincidence with the address of a website. Changing this
+/// value invalidates all registered keys.
 pub const RP_ID: &str = "mrmv:";
-/// Nazwa pokazywana przez system przy pytaniu o klucz.
-pub const RP_NAME: &str = "Plik z hostami";
-/// Długość soli i sekretu.
+/// Name shown by the system when it asks for the key.
+pub fn rp_name() -> &'static str {
+    lang::pick("Hosts file", "Plik z hostami")
+}
+/// Length of the salt and of the secret.
 pub const SECRET_LEN: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -44,7 +47,7 @@ pub enum Error {
     PinRequired,
     #[error("{}", lang::tr!("wrong key PIN", "nieprawidłowy PIN klucza"))]
     PinInvalid {
-        /// Ile prób zostało, jeśli klucz to podał.
+        /// How many attempts are left, if the key reported it.
         retries: Option<u32>,
     },
     #[error("{}", lang::tr!("the key PIN is blocked", "PIN klucza jest zablokowany"))]
@@ -67,31 +70,32 @@ pub enum Error {
     Other(String),
 }
 
-/// Kto pyta o PIN klucza.
+/// Who asks for the PIN of the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEntry {
-    /// Program: PIN trzeba przekazać w wywołaniu.
+    /// The program: the PIN has to be passed in the call.
     App,
-    /// System operacyjny we własnym oknie: PIN w wywołaniu jest ignorowany.
+    /// The operating system in its own window: the PIN in the call is ignored.
     System,
 }
 
-/// Odpowiedź klucza: które poświadczenie odpowiedziało i jaki sekret zwróciło.
+/// Answer of the key: which credential answered and what secret it returned.
 pub struct Secret {
     pub credential: Vec<u8>,
     pub secret: Zeroizing<[u8; SECRET_LEN]>,
 }
 
-/// Klucz sprzętowy. Wywołania blokują do czasu dotknięcia klucza, więc nie wolno ich robić
-/// z wątku pętli zdarzeń.
+/// Security key. The calls block until the key is touched, so they must not be made from the event
+/// loop thread.
 pub trait Authenticator: Send + Sync {
     fn pin_entry(&self) -> PinEntry;
 
-    /// Tworzy na kluczu poświadczenie z obsługą hmac-secret i zwraca jego identyfikator.
-    /// Klucz, który ma już poświadczenie z listy `exclude`, odmawia (`AlreadyRegistered`).
+    /// Creates a credential with hmac-secret support on the key and returns its identifier. A key
+    /// that already has a credential from the `exclude` list refuses (`AlreadyRegistered`).
     fn register(&self, pin: Option<&str>, exclude: &[Vec<u8>]) -> Result<Vec<u8>, Error>;
 
-    /// Pyta klucz o sekret dla soli. Odpowiada klucz, który ma jedno z poświadczeń z listy.
+    /// Asks the key for the secret for a salt. The key that has one of the credentials from the
+    /// list answers.
     fn secret(
         &self,
         credentials: &[Vec<u8>],
@@ -100,8 +104,8 @@ pub trait Authenticator: Send + Sync {
     ) -> Result<Secret, Error>;
 }
 
-/// Klucz sprzętowy obsługiwany na tym systemie albo `None`, gdy takiej obsługi nie ma.
-/// `window` to uchwyt głównego okna (Windows: `HWND`), nad którym system pokaże swoje okno.
+/// Security key supported on this system, or `None` when there is no such support. `window` is the
+/// handle of the main window (Windows: `HWND`) above which the system will show its window.
 pub fn platform(window: Option<isize>) -> Option<Box<dyn Authenticator>> {
     #[cfg(target_os = "linux")]
     {
@@ -119,9 +123,9 @@ pub fn platform(window: Option<isize>) -> Option<Box<dyn Authenticator>> {
     }
 }
 
-/// Sól w postaci, którą dostaje klucz: przekształcenie rozszerzenia PRF z WebAuthn,
-/// `SHA-256("WebAuthn PRF" || 0x00 || sól)`. Windows liczy je sam, pozostałe implementacje
-/// wołają tę funkcję, dzięki czemu ten sam klucz daje ten sam sekret na każdym systemie.
+/// Salt in the form the key gets: the transformation of the PRF extension from WebAuthn,
+/// `SHA-256("WebAuthn PRF" || 0x00 || salt)`. Windows computes it itself, the other implementations
+/// call this function, thanks to which the same key gives the same secret on every system.
 pub fn prf_salt(salt: &[u8; SECRET_LEN]) -> [u8; SECRET_LEN] {
     let mut h = Sha256::new();
     h.update(b"WebAuthn PRF");
@@ -130,8 +134,8 @@ pub fn prf_salt(salt: &[u8; SECRET_LEN]) -> [u8; SECRET_LEN] {
     h.finalize().into()
 }
 
-/// Losowe wyzwanie dla klucza. Podpisu pod nim nie sprawdzamy: dowodem jest sekret, który
-/// odpakowuje klucz danych.
+/// Random challenge for the key. We do not check the signature under it: the proof is the secret
+/// that unwraps the data key.
 #[cfg(any(target_os = "linux", windows))]
 fn challenge() -> Result<[u8; 32], Error> {
     let mut buf = [0u8; 32];
@@ -145,7 +149,7 @@ mod tests {
 
     #[test]
     fn prf_salt_matches_webauthn_definition() {
-        // Wartość policzona niezależnie: sha256(b"WebAuthn PRF\x00" + bytes(range(32))).
+        // Value computed independently: sha256(b"WebAuthn PRF\x00" + bytes(range(32))).
         let salt: [u8; 32] = core::array::from_fn(|i| i as u8);
         let hex: String = prf_salt(&salt).iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, EXPECTED);

@@ -1,7 +1,8 @@
-//! Serwery SSH zachowujące się nietypowo albo wrogo: otwierają kanały do klienta, nie potwierdzają
-//! powłoki, powtarzają kod wyjścia, nie otwierają okna kanału, przyjmują hasło tylko przez
-//! keyboard-interactive albo rozłączają po dwóch odrzuconych kluczach. Serwer to `russh::server`
-//! w tym samym procesie; klucze tworzy `ssh-keygen` (bez niego testy się pomijają).
+//! SSH servers that behave unusually or with hostility: they open channels to the client, do not
+//! confirm the shell, repeat the exit code, do not open the channel window, accept the password
+//! only through keyboard-interactive or disconnect after two rejected keys. The server is
+//! `russh::server` in the same process; keys are made by `ssh-keygen` (without it the tests are
+//! skipped).
 #![cfg(unix)]
 
 use std::borrow::Cow;
@@ -18,7 +19,7 @@ use zeroize::Zeroizing;
 
 const USER: &str = "admin";
 
-/// Hasło serwera testowego, losowe przy każdym uruchomieniu (patrz `password_server.rs`).
+/// Password of the test server, random on every run (see `password_server.rs`).
 fn test_password() -> &'static str {
     static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     P.get_or_init(|| {
@@ -32,24 +33,25 @@ fn test_password() -> &'static str {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    /// Po otwarciu powłoki serwer próbuje otworzyć kanały do klienta i zgłasza, czy się udało.
+    /// After the shell is opened the server tries to open channels to the client and reports
+    /// whether it worked.
     OpenChannels,
-    /// Serwer nigdy nie odpowiada na otwarcie kanału sesji.
+    /// The server never answers the opening of the session channel.
     SilentSession,
-    /// Serwer wysyła kod wyjścia wiele razy, potem dane i zamyka kanał.
+    /// The server sends the exit code many times, then data, and closes the channel.
     RepeatedExit,
-    /// Serwer daje zerowe okno dla danych od klienta i go nie powiększa.
+    /// The server gives a zero window for data from the client and never grows it.
     ZeroWindow,
-    /// Hasło tylko przez keyboard-interactive (jedno ukryte pole, przed nim pusta runda).
+    /// Password only through keyboard-interactive (one hidden field, an empty round before it).
     KeyboardInteractive,
-    /// Same klucze (żaden nie pasuje), rozłączenie po dwóch próbach.
+    /// Keys only (none matches), disconnect after two attempts.
     KeysOnly,
 }
 
 struct Srv {
     mode: Mode,
     report: mpsc::UnboundedSender<bool>,
-    /// Niepotwierdzone otwarcia kanałów (`SilentSession`): upuszczenie odrzuciłoby kanał.
+    /// Unconfirmed channel openings (`SilentSession`): dropping would reject the channel.
     held: Vec<russh::server::ChannelOpenHandle>,
     /// Liczba rund keyboard-interactive.
     kbd_rounds: usize,
@@ -73,7 +75,7 @@ impl Handler for Srv {
     ) -> Result<ServerAuth, Self::Error> {
         self.kbd_rounds += 1;
         match self.kbd_rounds {
-            // Pusta runda (bez pól), jak w części serwerów z PAM.
+            // An empty round (no fields), as on some servers with PAM.
             1 => Ok(ServerAuth::Partial {
                 name: Cow::Borrowed(""),
                 instructions: Cow::Borrowed(""),
@@ -136,7 +138,7 @@ impl Handler for Srv {
                     for code in 0..50 {
                         let _ = handle.exit_status_request(channel, 7 + code).await;
                     }
-                    let _ = handle.data(channel, &b"koniec"[..]).await;
+                    let _ = handle.data(channel, &b"finish"[..]).await;
                     let _ = handle.close(channel).await;
                 });
             }
@@ -146,7 +148,7 @@ impl Handler for Srv {
     }
 }
 
-/// Katalog z kluczami usuwany po teście.
+/// Directory with keys, removed after the test.
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -161,7 +163,7 @@ fn temp_dir(tag: &str) -> Dir {
     Dir(d)
 }
 
-/// Klucz Ed25519 bez hasła (tekst OpenSSH); `None` bez `ssh-keygen`.
+/// An Ed25519 key without a passphrase (OpenSSH text); `None` without `ssh-keygen`.
 fn keygen(dir: &Dir, name: &str) -> Option<String> {
     let path = dir.0.join(name);
     let ok = Command::new("ssh-keygen")
@@ -174,7 +176,7 @@ fn keygen(dir: &Dir, name: &str) -> Option<String> {
     ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
 }
 
-/// Uruchamia serwer w danym trybie; zwraca port i odbiornik zgłoszeń serwera.
+/// Starts the server in the given mode; returns the port and the receiver of the server's reports.
 async fn server(dir: &Dir, mode: Mode) -> Option<(u16, mpsc::UnboundedReceiver<bool>)> {
     let host = russh::keys::decode_secret_key(&keygen(dir, "host")?, None).ok()?;
     let methods: &[MethodKind] = match mode {
@@ -246,7 +248,7 @@ async fn connect(port: u16, limit: Duration) -> Session {
 async fn channels_opened_by_the_server_are_refused() {
     let dir = temp_dir("open");
     let Some((port, mut reports)) = server(&dir, Mode::OpenChannels).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let session = connect(port, Duration::from_secs(10)).await;
     assert!(matches!(session.auth_used(), [AuthUsed::None]));
@@ -254,11 +256,11 @@ async fn channels_opened_by_the_server_are_refused() {
     for kind in ["session", "x11", "forwarded-tcpip"] {
         let opened = tokio::time::timeout(Duration::from_secs(10), reports.recv())
             .await
-            .expect("serwer zgłasza wynik")
+            .expect("the server reports the result")
             .unwrap();
         assert!(
             !opened,
-            "kanał {kind} otwarty przez serwer musi być odrzucony"
+            "a {kind} channel opened by the server must be rejected"
         );
     }
     session.disconnect().await;
@@ -268,24 +270,24 @@ async fn channels_opened_by_the_server_are_refused() {
 async fn shell_that_is_never_confirmed_times_out() {
     let dir = temp_dir("silent");
     let Some((port, _reports)) = server(&dir, Mode::SilentSession).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let session = connect(port, Duration::from_millis(500)).await;
     let started = std::time::Instant::now();
     let err = session.open_shell("xterm", 80, 24).await.err().unwrap();
     assert!(matches!(err, Error::Timeout(_)), "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(5));
-    // Rozłączenie nie może zawisnąć na serwerze, który nie odpowiada.
+    // Disconnecting must not hang on a server that does not answer.
     tokio::time::timeout(Duration::from_secs(15), session.disconnect())
         .await
-        .expect("rozłączenie kończy się w limicie");
+        .expect("disconnecting ends within the limit");
 }
 
 #[tokio::test]
 async fn repeated_exit_status_is_reported_once() {
     let dir = temp_dir("exit");
     let Some((port, _reports)) = server(&dir, Mode::RepeatedExit).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let session = connect(port, Duration::from_secs(10)).await;
     let (_shell, mut rx) = session.open_shell("xterm", 80, 24).await.unwrap();
@@ -294,15 +296,15 @@ async fn repeated_exit_status_is_reported_once() {
     loop {
         match tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
-            .expect("zdarzenia z powłoki")
+            .expect("events from the shell")
         {
             Some(ShellEvent::Exit(code)) => exits.push(code),
             Some(ShellEvent::Data(d)) => data.extend(d),
             Some(ShellEvent::Closed) | None => break,
         }
     }
-    assert_eq!(exits, [7], "tylko pierwszy kod wyjścia");
-    assert_eq!(data, b"koniec");
+    assert_eq!(exits, [7], "only the first exit code");
+    assert_eq!(data, b"finish");
     session.disconnect().await;
 }
 
@@ -310,11 +312,11 @@ async fn repeated_exit_status_is_reported_once() {
 async fn writes_stop_when_the_server_never_opens_the_window() {
     let dir = temp_dir("window");
     let Some((port, _reports)) = server(&dir, Mode::ZeroWindow).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let session = connect(port, Duration::from_secs(10)).await;
     let (shell, _rx) = session.open_shell("xterm", 80, 24).await.unwrap();
-    // Odpowiedzi terminala na zapytania serwera (np. `ESC[24;80R`): drobne zapisy bez końca.
+    // Terminal replies to the server's queries (e.g. `ESC[24;80R`): small writes without end.
     let reply = b"\x1b[24;80R".to_vec();
     let mut accepted = 0usize;
     let err = loop {
@@ -322,16 +324,16 @@ async fn writes_stop_when_the_server_never_opens_the_window() {
             Ok(()) => accepted += 1,
             Err(e) => break e,
         }
-        assert!(accepted < 1_000_000, "kolejka zapisu nie ma limitu");
+        assert!(accepted < 1_000_000, "the write queue has no limit");
     };
     assert!(matches!(err, Error::WriteBacklog), "{err:?}");
     assert!(
         accepted > 1000,
-        "zwykłe pisanie mieści się w limicie: {accepted}"
+        "ordinary typing fits in the limit: {accepted}"
     );
     assert!(shell.first_backlog_report());
-    assert!(!shell.first_backlog_report(), "zgłoszenie tylko raz");
-    // Zmiana rozmiaru przechodzi mimo pełnej kolejki.
+    assert!(!shell.first_backlog_report(), "reported only once");
+    // A resize gets through despite the full queue.
     shell.resize(100, 30).unwrap();
     let _ = shell.close().await;
     session.disconnect().await;
@@ -341,7 +343,7 @@ async fn writes_stop_when_the_server_never_opens_the_window() {
 async fn password_goes_through_keyboard_interactive() {
     let dir = temp_dir("kbd");
     let Some((port, _reports)) = server(&dir, Mode::KeyboardInteractive).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let session = Session::connect(
         &[hop(port, vec![Auth::Agent, password(test_password())])],
@@ -352,8 +354,8 @@ async fn password_goes_through_keyboard_interactive() {
     assert!(matches!(session.auth_used(), [AuthUsed::Password]));
     session.disconnect().await;
 
-    // Złe hasło: nieudane uwierzytelnianie, a pytanie o hasło nadal ma sens.
-    let wrong = format!("{}-inne", test_password());
+    // Wrong password: failed authentication, and asking for the password still makes sense.
+    let wrong = format!("{}-other", test_password());
     let err = Session::connect(&[hop(port, vec![password(&wrong)])], accept_all())
         .await
         .err()
@@ -367,7 +369,7 @@ async fn password_goes_through_keyboard_interactive() {
 async fn server_dropping_after_rejected_keys_gives_auth_failure() {
     let dir = temp_dir("keys");
     let Some((port, _reports)) = server(&dir, Mode::KeysOnly).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let keys: Vec<Auth> = (0..4)
         .map(|i| Auth::Key {
@@ -388,6 +390,6 @@ async fn server_dropping_after_rejected_keys_gives_auth_failure() {
         "{}",
         err.to_string()
     );
-    // Serwer nie przyjmuje hasła: pytanie o nie byłoby bezużyteczne.
+    // The server does not accept a password: asking for it would be useless.
     assert!(!err.password_may_help());
 }

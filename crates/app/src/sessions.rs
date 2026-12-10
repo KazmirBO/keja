@@ -1,4 +1,5 @@
-//! Sesje SSH: łączenie, strumień danych do frontendu i decyzje o zaufaniu do kluczy hostów.
+//! SSH sessions: connecting, the data stream to the frontend and decisions about trusting host
+//! keys.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -29,14 +30,15 @@ struct TrustRequest {
     port: u16,
     algorithm: String,
     fingerprint: String,
-    /// Zapamiętany wcześniej odcisk, jeśli serwer przedstawił inny: dla tego samego algorytmu sam
-    /// odcisk, a dla innego algorytmu z jego nazwą (zmiana algorytmu też jest ostrzeżeniem).
+    /// The fingerprint remembered earlier, if the server presented a different one: for the same
+    /// algorithm the fingerprint alone, and for another algorithm with its name (a change of
+    /// algorithm is a warning too).
     previous: Option<String>,
 }
 
-/// Pytanie o klucz hosta z połączenia, które zaczęło się przed przeładowaniem interfejsu, nie
-/// może trafić do nowego interfejsu (nie ma tam karty tej sesji): sprawdzamy licznik przeładowań
-/// przed pytaniem i co 200 ms w jego trakcie.
+/// A host key question from a connection that started before an interface reload must not reach the
+/// new interface (it has no tab for this session): we check the reload counter before the question
+/// and every 200 ms while it lasts.
 async fn ask_ssh_trust(app: AppHandle, info: HostKeyInfo, reloads: u64) -> bool {
     let state = app.state::<AppState>();
     if state.reloads.load(Ordering::SeqCst) != reloads {
@@ -65,8 +67,9 @@ async fn ask_ssh_trust(app: AppHandle, info: HostKeyInfo, reloads: u64) -> bool 
     .await
 }
 
-/// Sprawdza zapamiętane zaufanie i w razie potrzeby pyta użytkownika (SSH: klucz hosta, RDP: certyfikat).
-/// Zakończenie `cancel` (np. zamknięcie sesji w trakcie pytania) zamyka okno w interfejsie i odrzuca klucz.
+/// Checks the remembered trust and asks the user if needed (SSH: host key, RDP: certificate).
+/// Completion of `cancel` (e.g. the session closed during the question) closes the dialog in the
+/// interface and rejects the key.
 pub async fn ask_trust(
     app: AppHandle,
     protocol: Protocol,
@@ -94,11 +97,12 @@ pub async fn ask_trust(
             Some(previous) => previous,
         }
     };
-    // Zapamiętany klucz się nie zgadza (zmiana klucza albo algorytmu): po akceptacji nowy klucz
-    // zastępuje wszystkie stare tego hosta, także innych algorytmów.
+    // The remembered key does not match (a change of the key or of the algorithm): after acceptance
+    // the new key replaces all the old ones of this host, also those of other algorithms.
     let changed = previous.is_some();
-    // Wynik pytania trafia do dziennika: bez tego "klucz hosta został odrzucony" nie mówi, czy
-    // odmówił użytkownik, czy pytanie wygasło albo zostało przerwane. Odcisk klucza zostaje w oknie.
+    // The result of the question goes to the log: without it "the host key was rejected" does not
+    // say whether the user refused or the question expired or was interrupted. The key fingerprint
+    // stays in the dialog.
     let subject = match protocol {
         Protocol::Ssh => format!("SSH: {}:{}: host key", info.host, info.port),
         Protocol::Rdp => format!("RDP {}:{}: certificate", info.host, info.port),
@@ -115,8 +119,9 @@ pub async fn ask_trust(
     let id = Uuid::new_v4();
     let (tx, rx) = tokio::sync::oneshot::channel();
     state.trust.lock().expect("trust").insert(id, tx);
-    // Blokada pliku mogła przejść między sprawdzeniem a wstawieniem pytania do mapy (`cancel_trust`
-    // jej wtedy nie widział): bez ponownej kontroli pytanie trafiłoby do zablokowanego interfejsu.
+    // A file lock may have passed between the check and inserting the question into the map
+    // (`cancel_trust` did not see it then): without checking again the question would reach a
+    // locked interface.
     if state.inner.lock().await.is_none() {
         state.trust.lock().expect("trust").remove(&id);
         state.log(format!(
@@ -143,14 +148,15 @@ pub async fn ask_trust(
     let asked = tokio::select! {
         a = tokio::time::timeout(Duration::from_secs(120), rx) => match a {
             Ok(Ok(answer)) => Asked::Answer(answer),
-            // Nadawca zniknął bez odpowiedzi: pytanie anulowała blokada pliku albo zamknięcie sesji.
+            // The sender disappeared without an answer: the question was cancelled by a file lock
+            // or by closing the session.
             Ok(Err(_)) => Asked::Interrupted,
             Err(_) => Asked::Timeout,
         },
         () = cancel => Asked::Interrupted,
     };
     if state.trust.lock().expect("trust").remove(&id).is_some() {
-        // Nikt nie odpowiedział w czasie: interfejs zamyka okno, a połączenie się kończy.
+        // Nobody answered in time: the interface closes the dialog, and the connection ends.
         let _ = app.emit("trust-expired", id);
     }
     state.log(format!(
@@ -195,15 +201,16 @@ pub async fn ask_trust(
     }
 }
 
-/// Jak skończyło się pytanie o zaufanie.
+/// How the trust question ended.
 enum Asked {
     Answer(TrustAnswer),
     Timeout,
     Interrupted,
 }
 
-/// `None`: klucz jest zaufany. `Some(previous)`: trzeba zapytać; `previous` to zapamiętany odcisk,
-/// który się nie zgadza (dla innego algorytmu z jego nazwą), albo `None` przy pierwszym połączeniu.
+/// `None`: the key is trusted. `Some(previous)`: we have to ask; `previous` is the remembered
+/// fingerprint that does not match (for another algorithm with its name), or `None` on the first
+/// connection.
 fn previous_key(
     known: &[&TrustedKey],
     algorithm: &str,
@@ -261,7 +268,8 @@ struct PromptField {
     echo: bool,
 }
 
-/// Pytanie serwera SSH dla interfejsu. Teksty pochodzą z serwera (niezaufane, przycięte w `ssh`).
+/// A question from the SSH server for the interface. The texts come from the server (untrusted,
+/// trimmed in `ssh`).
 #[derive(Serialize, Clone)]
 struct PromptRequest {
     id: Uuid,
@@ -273,8 +281,8 @@ struct PromptRequest {
     fields: Vec<PromptField>,
 }
 
-/// Sprząta pytanie serwera, które skończyło się bez odpowiedzi z interfejsu: `ssh` porzuca
-/// oczekiwanie po `ssh::KBD_USER_TIMEOUT`, a wtedy okno w interfejsie musi zniknąć.
+/// Cleans up a server question that ended without an answer from the interface: `ssh` gives up
+/// waiting after `ssh::KBD_USER_TIMEOUT`, and then the dialog in the interface must disappear.
 struct PromptGuard {
     app: AppHandle,
     id: Uuid,
@@ -297,10 +305,10 @@ impl Drop for PromptGuard {
     }
 }
 
-/// Pyta użytkownika o odpowiedzi na pytanie serwera z keyboard-interactive (np. kod jednorazowy).
-/// Do dziennika trafia tylko liczba pól i wynik: treść pytania pochodzi z serwera, a odpowiedzi
-/// to hasła i kody. Jak przy kluczu hosta, pytanie z połączenia sprzed przeładowania interfejsu
-/// nie trafia do nowego interfejsu.
+/// Asks the user for answers to the server's keyboard-interactive question (e.g. a one-time code).
+/// Only the number of fields and the result go to the log: the question text comes from the server,
+/// and the answers are passwords and codes. As with the host key, a question from a connection from
+/// before an interface reload does not reach the new interface.
 async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> PromptAnswer {
     let state = app.state::<AppState>();
     if state.reloads.load(Ordering::SeqCst) != reloads {
@@ -319,7 +327,7 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> 
         id,
         subject,
     };
-    // Blokada pliku mogła przejść przed wstawieniem pytania do mapy (patrz `ask_trust`).
+    // A file lock may have passed before the question was inserted into the map (see `ask_trust`).
     if state.inner.lock().await.is_none() {
         state.prompts.lock().expect("prompts").remove(&id);
         state.log(format!(
@@ -358,12 +366,13 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> 
         }
     };
     let answer = tokio::select! {
-        // Błąd odbioru: pytanie anulowała blokada pliku albo zamknięcie sesji.
+        // Receive error: the question was cancelled by a file lock or by closing the session.
         a = rx => a.ok(),
         () = reloaded => None,
     };
     if answer.is_none() {
-        // Przerwane pytanie nie jest już "bez odpowiedzi w czasie": wpis znika tutaj, nie w `PromptGuard`.
+        // An interrupted question is no longer "unanswered in time": the entry disappears here, not
+        // in `PromptGuard`.
         state.prompts.lock().expect("prompts").remove(&id);
     }
     state.log(format!(
@@ -398,8 +407,8 @@ pub async fn answer_ssh_prompt(
     Ok(())
 }
 
-/// Dane przystanku zebrane pod blokadą dokumentu; plik klucza i jego odszyfrowanie dzieją się
-/// dopiero w `build_hop`, poza blokadą.
+/// Hop data collected under the document lock; the key file and its decryption happen only in
+/// `build_hop`, outside the lock.
 struct HopPlan {
     name: String,
     host: String,
@@ -408,14 +417,14 @@ struct HopPlan {
     stored_key: Option<Zeroizing<String>>,
     key_path: Option<String>,
     password: Option<Zeroizing<String>>,
-    /// Starsze algorytmy SSH dla tego przystanku.
+    /// Legacy SSH algorithms for this hop.
     legacy: bool,
-    /// Typ terminala (używany tylko dla celu).
+    /// Terminal type (used only for the target).
     term: Option<String>,
-    /// Polecenie po zalogowaniu (używane tylko dla celu). Nie trafia do dziennika.
+    /// Command after login (used only for the target). It does not go to the log.
     login_command: Option<String>,
-    /// Program uruchamiany w PTY zamiast powłoki konta (konsola CLI hosta Windows, tylko cel).
-    /// Zawsze ze stałej listy `CliShell::command`.
+    /// A program started in a PTY instead of the account's shell (CLI console of a Windows host,
+    /// target only). Always from the fixed list `CliShell::command`.
     command: Option<&'static str>,
 }
 
@@ -425,7 +434,8 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
         .host(id)
         .ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
     let r = doc.tree.resolve(id).map_err(|e| e.to_string())?;
-    // Sekrety przenosimy z rozwiązanych pól zamiast klonować, żeby nie zostawiać kopii bez zerowania.
+    // We move the secrets out of the resolved fields instead of cloning, so as not to leave copies
+    // that are not zeroed.
     let model::Fields {
         username,
         ssh_key,
@@ -458,10 +468,11 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
     })
 }
 
-/// Plan celu konsoli CLI hosta RDP (SSH do OpenSSH Server na Windows): adres i dane logowania hosta,
-/// port z `cli_port` (bez ustawienia 22, bo `port` hosta RDP to port RDP), użytkownik z domeną
-/// i powłoka z `cli_shell`. Polecenie po zalogowaniu jest pomijane: formularz hosta RDP go nie ma,
-/// a odziedziczone z katalogu jest pisane dla powłok hostów SSH, nie dla PowerShell.
+/// Plan of the target of an RDP host's CLI console (SSH to OpenSSH Server on Windows): the host's
+/// address and login data, the port from `cli_port` (22 when not set, because the `port` of an RDP
+/// host is the RDP port), the user with the domain and the shell from `cli_shell`. The command
+/// after login is skipped: the RDP host form does not have it, and one inherited from a folder is
+/// written for the shells of SSH hosts, not for PowerShell.
 fn cli_plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
     let host = doc
         .tree
@@ -483,8 +494,8 @@ fn cli_plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
     Ok(plan)
 }
 
-/// Nazwa konta dla OpenSSH na Windows: `domena\użytkownik`, gdy host ma domenę, a nazwa nie ma już
-/// domeny w żadnej postaci (`DOMENA\u` albo `u@domena`).
+/// Account name for OpenSSH on Windows: `domain\user` when the host has a domain and the name does
+/// not already have a domain in any form (`DOMAIN\u` or `u@domain`).
 fn cli_username(user: String, domain: Option<&str>) -> String {
     match domain.map(str::trim) {
         Some(d) if !d.is_empty() && !user.contains(['\\', '@']) => format!("{d}\\{user}"),
@@ -492,14 +503,14 @@ fn cli_username(user: String, domain: Option<&str>) -> String {
     }
 }
 
-/// Odstęp podtrzymywania połączenia z ustawień (sekundy); 0 wyłącza.
+/// Keepalive interval from the settings (seconds); 0 turns it off.
 fn keepalive(secs: u16) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs.into()))
 }
 
-/// "~/" i "~\\" (Windows) rozwija przez HOME albo USERPROFILE. Separatory na początku reszty są
-/// pomijane: `join` ze ścieżką bezwzględną zastąpiłby katalog domowy, a na Windows ze ścieżką UNC
-/// (`~/\\serwer\udział`) otworzyłby udział sieciowy.
+/// Expands "~/" and "~\\" (Windows) through HOME or USERPROFILE. Separators at the start of the
+/// remainder are skipped: `join` with an absolute path would replace the home directory, and on
+/// Windows with a UNC path (`~/\\server\share`) it would open a network share.
 fn expand_key_path(path: &str) -> Result<std::path::PathBuf, String> {
     let rest = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"));
     match rest.map(|r| r.trim_start_matches(['/', '\\'])) {
@@ -517,8 +528,8 @@ fn expand_key_path(path: &str) -> Result<std::path::PathBuf, String> {
     }
 }
 
-/// Buduje listę metod w kolejności: klucz z pliku hostów, plik klucza, agent, zapisane hasło.
-/// `one_time_password` dotyczy tylko celu i zastępuje wszystkie jego metody.
+/// Builds the list of methods in this order: key from the hosts file, key file, agent, saved
+/// password. `one_time_password` concerns only the target and replaces all its methods.
 fn build_hop(
     plan: HopPlan,
     target: bool,
@@ -569,10 +580,10 @@ fn build_hop(
             origin: KeyOrigin::Stored,
         });
     }
-    // Ścieżka klucza jest zapisana w pliku hostów, a ten bywa zsynchronizowany między maszynami,
-    // z których tylko część ma dany plik. Pliku, którego nie ma albo nie da się otworzyć, nie
-    // traktujemy więc jak błędu: metoda jest pomijana, a notatka trafia do dziennika i do
-    // komunikatu, gdy nie zadziała także żadna inna metoda.
+    // The key path is saved in the hosts file, and that file is often synchronized between machines
+    // of which only some have the given file. So we do not treat a file that is missing or cannot
+    // be opened as an error: the method is skipped, and a note goes to the log and to the message
+    // when no other method works either.
     let key_text = match key_path {
         None => None,
         Some(p) => match ssh::read_key_file(&expand_key_path(&p)?) {
@@ -634,7 +645,7 @@ fn build_hop(
     Ok((hop(methods), skipped))
 }
 
-/// Komunikat dla połączenia przerwanego blokadą pliku albo przeładowaniem interfejsu.
+/// Message for a connection interrupted by a file lock or an interface reload.
 pub fn interrupted_message(locked: bool) -> &'static str {
     if locked {
         lang::pick(
@@ -653,17 +664,19 @@ fn control(json: &str) -> InvokeResponseBody {
     InvokeResponseBody::Json(json.to_owned())
 }
 
-/// Porcja wyjścia, po której zebraniu komunikat idzie od razu (może ją przekroczyć o jeden pakiet).
+/// The amount of output after which the message goes out right away (it may exceed it by one
+/// packet).
 const BATCH_MAX: usize = 64 * 1024;
-/// Porcje mniejsze od tej idą do interfejsu najwyżej raz na `SMALL_GAP`. Każdy komunikat to osobne
-/// wywołanie w widoku (małe ciała Tauri dostarcza przez `eval` z nieograniczoną kolejką), a `Flow`
-/// liczy tylko bajty: bez tego serwer wysyłający pakiety po jednym bajcie zalewałby widok milionami
-/// komunikatów w granicach okna. Duże porcje ogranicza okno `Flow`.
+/// Chunks smaller than this go to the interface at most once per `SMALL_GAP`. Every message is a
+/// separate call in the view (Tauri delivers small bodies through `eval` with an unbounded queue),
+/// and `Flow` counts only bytes: without this a server sending packets of one byte each would flood
+/// the view with millions of messages within the window. Big chunks are limited by the `Flow`
+/// window.
 const SMALL_BATCH: usize = 16 * 1024;
 const SMALL_GAP: Duration = Duration::from_millis(2);
 
-/// Łączy zdarzenia z powłoki w porcje dla interfejsu. Kolejność zdarzeń zostaje zachowana:
-/// zdarzenie sterujące odebrane w trakcie zbierania czeka na następne wywołanie `next`.
+/// Joins the events from the shell into chunks for the interface. The order of events is kept: a
+/// control event received while collecting waits for the next call of `next`.
 struct Batcher {
     rx: tokio::sync::mpsc::Receiver<ShellEvent>,
     held: Option<ShellEvent>,
@@ -689,7 +702,7 @@ impl Batcher {
         };
         self.fill(&mut buf);
         if buf.len() < SMALL_BATCH {
-            // Pierwsza mała porcja po przerwie (np. echo klawisza) idzie bez czekania.
+            // The first small chunk after a pause (e.g. a key echo) goes without waiting.
             if let Some(due) = self.last_small.map(|t| t + SMALL_GAP)
                 && tokio::time::Instant::now() < due
             {
@@ -701,8 +714,8 @@ impl Batcher {
         Some(ShellEvent::Data(buf))
     }
 
-    /// Dokłada do `buf` dane czekające już w kolejce, do `BATCH_MAX` albo pierwszego zdarzenia,
-    /// które nie jest danymi.
+    /// Adds to `buf` the data already waiting in the queue, up to `BATCH_MAX` or the first event
+    /// that is not data.
     fn fill(&mut self, buf: &mut Vec<u8>) {
         while self.held.is_none() && buf.len() < BATCH_MAX {
             match self.rx.try_recv() {
@@ -727,10 +740,11 @@ pub async fn connect_ssh(
     cli: Option<bool>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
-    // Konsola CLI hosta RDP: to samo połączenie SSH, ale na host Windows (patrz `cli_plan_for`).
+    // CLI console of an RDP host: the same SSH connection, but to a Windows host (see
+    // `cli_plan_for`).
     let cli = cli.unwrap_or(false);
-    // Licznik przeładowań musi być odczytany przed pierwszym `await`, inaczej przeładowanie
-    // w czasie czekania na blokadę dokumentu uszłoby uwadze kontroli po wstawieniu sesji.
+    // The reload counter must be read before the first `await`, otherwise a reload while waiting
+    // for the document lock would escape the check done after the session is inserted.
     let reloads = state.reloads.load(Ordering::SeqCst);
     let (plans, host_name, keepalive_secs, settings_term) = state
         .read(|doc| {
@@ -765,7 +779,8 @@ pub async fn connect_ssh(
             ))
         })
         .await?;
-    // Hasło podane przy łączeniu i hasło klucza dotyczą tylko celu i nie są nigdzie zapisywane.
+    // The password given when connecting and the key passphrase concern only the target and are not
+    // saved anywhere.
     let asked_password = password.is_some();
     let target_has_saved_password = plans.last().is_some_and(|p| p.password.is_some());
     let target_key_path = plans.last().and_then(|p| p.key_path.clone());
@@ -778,7 +793,7 @@ pub async fn connect_ssh(
     let keepalive = keepalive(keepalive_secs);
     let legacy_hops = plans.iter().filter(|p| p.legacy).count();
     let last = plans.len().saturating_sub(1);
-    // Odczyt pliku klucza i jego odszyfrowanie (KDF) poza blokadą dokumentu.
+    // Reading the key file and decrypting it (KDF) outside the document lock.
     let built = tokio::task::spawn_blocking(move || {
         let key_passphrase = key_passphrase.map(Zeroizing::new);
         let password = password.map(Zeroizing::new);
@@ -803,7 +818,8 @@ pub async fn connect_ssh(
             state.log(format!("SSH: {host_name}: {e}"));
         } else if let Some(reason) = e.strip_prefix("NEEDS_KEY_PASSPHRASE:") {
             let path = target_key_path.as_deref().unwrap_or("");
-            // Rozróżnienie po początku tekstu w obu językach: kod błędu jest ten sam dla obu powodów.
+            // Told apart by the beginning of the text in both languages: the error code is the same
+            // for both reasons.
             if reason.starts_with("Wrong") || reason.starts_with("Nieprawidłowe") {
                 state.log(format!("SSH: {host_name}: wrong passphrase for key {path}"));
             } else {
@@ -847,18 +863,21 @@ pub async fn connect_ssh(
         Ok(s) => s,
         Err(e) => {
             state.log(format!("SSH: {host_name}: {e}"));
-            // Brak agenta, kluczy albo odrzucenie kluczy: frontend zapyta o hasło i spróbuje ponownie.
-            // Serwer, który hasła nie przyjmuje (ani wprost, ani przez keyboard-interactive), nie
-            // dostaje pytania, bo hasło i tak nie zostałoby wysłane.
+            // No agent, no keys or the keys rejected: the frontend will ask for the password and
+            // try again. A server that does not accept a password (neither directly nor through
+            // keyboard-interactive) gets no question, because the password would not be sent
+            // anyway.
             let needs_password =
                 !asked_password && !target_has_saved_password && e.password_may_help();
             if needs_password {
-                // Poprzedni wpis wygląda jak awaria, a to zwykła kolej rzeczy przy logowaniu hasłem.
+                // The previous entry looks like a failure, and it is the ordinary course of things
+                // when logging in with a password.
                 state.log(format!(
                     "SSH: {host_name}: no login method without a password, the program asks for the password and will connect again"
                 ));
             }
-            // Pominięty plik klucza bywa właściwą przyczyną niepowodzenia, więc komunikat go wymienia.
+            // A skipped key file is sometimes the real cause of the failure, so the message names
+            // it.
             let reason = if skipped.is_empty() {
                 e.to_string()
             } else {
@@ -933,11 +952,11 @@ pub async fn connect_ssh(
         .lock()
         .expect("flow")
         .insert(id, flow.clone());
-    // Blokada pliku najpierw ustawia `inner` na `None`, a potem opróżnia mapę sesji. Sesja wstawiona
-    // przed blokadą zostanie zamknięta przez nią, a ta wstawiona po blokadzie widzi `None` i zamyka
-    // się tutaj, zanim zostanie zwrócona do interfejsu.
-    // Przeładowanie interfejsu w trakcie łączenia (`reset_after_reload`) działa tak samo: nowy
-    // interfejs nie ma karty tej sesji.
+    // A file lock first sets `inner` to `None`, and then empties the session map. A session
+    // inserted before the lock will be closed by it, and one inserted after the lock sees `None`
+    // and closes here, before it is returned to the interface. An interface reload during
+    // connecting (`reset_after_reload`) works the same way: the new interface has no tab for this
+    // session.
     let locked = state.inner.lock().await.is_none();
     if locked || state.reloads.load(Ordering::SeqCst) != reloads {
         state.ssh_flow.lock().expect("flow").remove(&id);
@@ -949,7 +968,7 @@ pub async fn connect_ssh(
         }
         return Err(interrupted_message(locked).into());
     }
-    // Polecenie po zalogowaniu (tylko cel). Treść nigdy nie trafia do dziennika.
+    // Command after login (target only). Its content never goes to the log.
     if let Some(cmd) = login_command {
         match live.shell.send_line(&cmd) {
             Ok(()) => state.log(format!("SSH: {host_name}: command after login sent")),
@@ -985,8 +1004,8 @@ pub async fn connect_ssh(
         };
         let mut events = Batcher::new(rx);
         while let Some(ev) = events.next().await {
-            // Sesja wyjęta z mapy (zamknięcie karty, blokada pliku) nie wysyła już niczego do
-            // interfejsu, także gdy jej zamykanie czeka jeszcze na sieć.
+            // A session taken out of the map (closing the tab, a file lock) no longer sends
+            // anything to the interface, also when its closing still waits for the network.
             if !alive() {
                 break;
             }
@@ -996,14 +1015,14 @@ pub async fn connect_ssh(
                     if let Some(f) = session_log.as_mut()
                         && let Err(e) = f.write_all(&d)
                     {
-                        // Pierwszy błąd zapisu (np. pełny dysk) trafia do dziennika, dalszy zapis
-                        // jest wyłączony, żeby nie zalewać dziennika.
+                        // The first write error (e.g. a full disk) goes to the log, further writing
+                        // is turned off so as not to flood the log.
                         app3.state::<AppState>()
                             .log(format!("session log: writing for {host_name} stopped: {e}"));
                         session_log = None;
                     }
-                    // Liczymy przed wysłaniem: potwierdzenie z interfejsu może przyjść, zanim ta
-                    // pętla wróci do pracy (jak przy obrazie RDP).
+                    // We count before sending: an acknowledgment from the interface may arrive
+                    // before this loop gets back to work (as with the RDP image).
                     flow.sent(d.len() as u64);
                     counted = true;
                     InvokeResponseBody::Raw(d)
@@ -1014,9 +1033,9 @@ pub async fn connect_ssh(
             if on_event.send(body).is_err() {
                 break;
             }
-            // Po przekroczeniu okna przestajemy odbierać zdarzenia z crate'a `ssh`: jego kolejka
-            // się zapełnia i czytnik kanału staje, a z nim odbiór z sieci. Koniec sesji (zamknięcie
-            // karty, blokada pliku) przerywa czekanie.
+            // After the window is exceeded we stop taking events from the `ssh` crate: its queue
+            // fills up and the channel reader stops, and with it the receiving from the network.
+            // The end of the session (closing the tab, a file lock) interrupts the wait.
             if counted && !flow.wait(alive).await {
                 break;
             }
@@ -1034,7 +1053,8 @@ pub async fn connect_ssh(
             .lock()
             .expect("sessions")
             .remove(&id);
-        // Wysyłki przerywamy przed rozłączeniem, żeby pliki tymczasowe zniknęły z serwera.
+        // We abort the uploads before disconnecting, so that the temporary files disappear from the
+        // server.
         crate::upload::abort_pending(uploads).await;
         if let Some(live) = live {
             live.session.disconnect().await;
@@ -1057,10 +1077,10 @@ fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
         })
 }
 
-/// Dane z klawiatury jako surowe bajty; identyfikator sesji w nagłówku `x-session`.
-/// Komenda jest synchroniczna celowo (jak `rdp_send`): Tauri wykonuje takie wywołania po kolei,
-/// a `write` tylko wstawia bajty do kolejki sesji, z której jedno zadanie pisarza wysyła je do
-/// kanału SSH. Komenda `async` byłaby uruchamiana jako osobne zadania i zamieniała porcje miejscami.
+/// Keyboard data as raw bytes; the session identifier in the `x-session` header. The command is
+/// synchronous on purpose (like `rdp_send`): Tauri runs such calls one after another, and `write`
+/// only puts the bytes into the session's queue, from which one writer task sends them to the SSH
+/// channel. An `async` command would be run as separate tasks and would swap chunks.
 #[tauri::command]
 pub fn ssh_write(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else {
@@ -1077,7 +1097,7 @@ pub fn ssh_write(state: State<'_, AppState>, request: Request<'_>) -> Result<(),
         ))?;
     let live = live(&state, id)?;
     live.shell.write(data.clone()).map_err(|e| {
-        // Serwer nie odbiera danych (kolejka zapisu pełna): wpis w dzienniku raz na sesję.
+        // The server is not receiving data (the write queue is full): a log entry once per session.
         if matches!(e, ssh::Error::WriteBacklog) && live.shell.first_backlog_report() {
             state.log(format!("SSH: {}: {e}", live.name));
         }
@@ -1085,8 +1105,8 @@ pub fn ssh_write(state: State<'_, AppState>, request: Request<'_>) -> Result<(),
     })
 }
 
-/// Potwierdzenie z interfejsu: tyle bajtów wyjścia terminala zostało przetworzonych (patrz `Flow`).
-/// Synchroniczna jak `ssh_write`: tylko odejmuje od licznika.
+/// Acknowledgment from the interface: this many bytes of terminal output were processed (see
+/// `Flow`). Synchronous like `ssh_write`: it only subtracts from the counter.
 #[tauri::command]
 pub fn ssh_ack(state: State<'_, AppState>, id: Uuid, bytes: u64) {
     let flow = state.ssh_flow.lock().expect("flow").get(&id).cloned();
@@ -1095,7 +1115,8 @@ pub fn ssh_ack(state: State<'_, AppState>, id: Uuid, bytes: u64) {
     }
 }
 
-/// Zmiana rozmiaru idzie tą samą kolejką co dane, więc nie wyprzedza bajtów wysłanych przed nią.
+/// A resize goes through the same queue as the data, so it does not overtake the bytes sent before
+/// it.
 #[tauri::command]
 pub fn ssh_resize(
     state: State<'_, AppState>,
@@ -1109,15 +1130,16 @@ pub fn ssh_resize(
         .map_err(|e| e.to_string())
 }
 
-/// Najdłuższe zamykanie powłoki i rozłączanie sesji SSH. Oba tylko wstawiają komunikat do kolejki
-/// połączenia, ale gdy serwer przestał odbierać dane, kolejka stoi pełna i czekanie nie miałoby końca.
+/// The longest closing of the shell and disconnecting of an SSH session. Both only put a message
+/// into the connection's queue, but when the server has stopped receiving data, the queue stays
+/// full and the wait would have no end.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Zamyka sesję SSH wyjętą już z mapy: najpierw przerywa jej wysyłki (`uploads`), żeby pliki
-/// tymczasowe zniknęły z serwera, potem zamyka powłokę i rozłącza. Każdy krok ma limit czasu, więc
-/// zawieszone połączenie nie zatrzymuje blokady pliku ani zamknięcia karty; po jego upływie uchwyt
-/// jest porzucany, a połączenie kończy się, gdy zwolni go pętla russh. Zwraca wpis do dziennika
-/// diagnostycznego, gdy limit czasu minął.
+/// Closes an SSH session already taken out of the map: first aborts its uploads (`uploads`), so
+/// that the temporary files disappear from the server, then closes the shell and disconnects. Every
+/// step has a time limit, so a hung connection does not hold up the file lock or the closing of a
+/// tab; after it is up the handle is abandoned, and the connection ends when the russh loop
+/// releases it. Returns an entry for the diagnostic log when the time limit has passed.
 pub(crate) async fn close_live(
     live: Arc<Live>,
     uploads: Vec<Arc<crate::upload::Pending>>,
@@ -1193,9 +1215,9 @@ mod tests {
         assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"y"));
         assert!(
             first.elapsed() >= SMALL_GAP,
-            "druga mała porcja czeka co najmniej SMALL_GAP"
+            "the second small chunk waits at least SMALL_GAP"
         );
-        // Kolejka większa od BATCH_MAX daje kilka komunikatów, każdy najwyżej o pakiet dłuższy.
+        // A queue bigger than BATCH_MAX gives several messages, each longer by a packet at most.
         let chunk = vec![7u8; 16 * 1024];
         for _ in 0..6 {
             tx.send(ShellEvent::Data(chunk.clone())).await.unwrap();
@@ -1227,7 +1249,7 @@ mod tests {
             previous_key(&known, "ssh-ed25519", "BBB"),
             Some(Some("AAA".into()))
         );
-        // Inny algorytm przy zapamiętanym kluczu to też zmiana, a nie pierwsze połączenie.
+        // Another algorithm with a remembered key is also a change, not a first connection.
         assert_eq!(
             previous_key(&known, "ecdsa-sha2-nistp256", "CCC"),
             Some(Some("ssh-ed25519 AAA".into()))
@@ -1280,20 +1302,20 @@ mod tests {
         }
         doc.tree.folders[0].fields.domain = Some("FIRMA".into());
         doc.tree.hosts[0].fields.port = Some(3390);
-        doc.tree.hosts[0].fields.password = Some("tajne".into());
+        doc.tree.hosts[0].fields.password = Some("hidden".into());
         doc.tree.folders[0].fields.ssh_login_command = Some("sudo -i".into());
         let p = cli_plan_for(&doc, rdp).unwrap();
         assert_eq!(p.login_command, None);
         assert_eq!((p.host.as_str(), p.port), ("srv.example", 22));
         assert_eq!(p.username, "FIRMA\\jan");
-        assert_eq!(p.password.as_deref().map(String::as_str), Some("tajne"));
+        assert_eq!(p.password.as_deref().map(String::as_str), Some("hidden"));
         assert_eq!(p.command, Some("powershell.exe -NoLogo"));
         doc.tree.folders[0].fields.cli_port = Some(2222);
         doc.tree.hosts[0].fields.cli_shell = Some(model::CliShell::Server);
         let p = cli_plan_for(&doc, rdp).unwrap();
         assert_eq!((p.port, p.command), (2222, None));
         assert!(cli_plan_for(&doc, ssh).is_err());
-        // Zwykły plan hosta SSH nie dostaje polecenia.
+        // The ordinary plan of an SSH host gets no command.
         assert_eq!(plan_for(&doc, ssh).unwrap().command, None);
     }
 
@@ -1320,7 +1342,7 @@ mod tests {
             legacy: true,
             ..plan()
         };
-        // Także przy haśle jednorazowym, które zastępuje metody celu.
+        // Also with a one-time password, which replaces the target's methods.
         let (hop, _) = hop4(old, true, Some("jednorazowe"), None).unwrap();
         assert!(hop.legacy);
     }
@@ -1331,7 +1353,7 @@ mod tests {
         d
     }
 
-    /// Klucz ed25519 z `ssh-keygen`; `None`, gdy programu nie ma.
+    /// An ed25519 key from `ssh-keygen`; `None` when the program is missing.
     fn keygen(d: &std::path::Path, name: &str, pass: &str) -> Option<std::path::PathBuf> {
         let path = d.join(name);
         std::process::Command::new("ssh-keygen")
@@ -1389,14 +1411,14 @@ mod tests {
     #[test]
     fn one_time_password_replaces_target_methods() {
         let p = HopPlan {
-            key_path: Some("/nie/ma/takiego/pliku".into()),
+            key_path: Some("/no/such/file".into()),
             password: Some(Zeroizing::new("zapisane".into())),
             ..plan()
         };
-        // Plik klucza nie jest czytany, więc brak pliku nie przeszkadza.
+        // The key file is not read, so a missing file does not get in the way.
         let (hop, _) = hop4(p, true, Some("jednorazowe"), None).unwrap();
         assert!(matches!(hop.methods.as_slice(), [Auth::Password(_)]));
-        // Bastion nie dostaje hasła jednorazowego.
+        // The bastion does not get the one-time password.
         let (b, _) = hop4(plan(), false, Some("x"), None).unwrap();
         assert!(matches!(b.methods.as_slice(), [Auth::Agent]));
     }
@@ -1404,7 +1426,7 @@ mod tests {
     #[test]
     fn encrypted_path_key_asks_on_target_only() {
         let d = dir("enc");
-        let Some(k) = keygen(&d, "k", "haslo-klucza") else {
+        let Some(k) = keygen(&d, "k", "key-phrase") else {
             return;
         };
         let p = || HopPlan {
@@ -1413,10 +1435,10 @@ mod tests {
         };
         let e = hop4(p(), true, None, None).unwrap_err();
         assert!(e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
-        let e = hop4(p(), false, None, Some("haslo-klucza")).unwrap_err();
+        let e = hop4(p(), false, None, Some("key-phrase")).unwrap_err();
         assert!(!e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
         assert!(e.contains("of bastion") && e.contains("SSH agent"), "{e}");
-        let (ok, _) = hop4(p(), true, None, Some("haslo-klucza")).unwrap();
+        let (ok, _) = hop4(p(), true, None, Some("key-phrase")).unwrap();
         assert_eq!(ok.methods.len(), 2);
         std::fs::remove_dir_all(&d).ok();
     }
@@ -1424,14 +1446,14 @@ mod tests {
     #[test]
     fn wrong_key_passphrase_asks_again() {
         let d = dir("wrong");
-        let Some(k) = keygen(&d, "k", "haslo-klucza") else {
+        let Some(k) = keygen(&d, "k", "key-phrase") else {
             return;
         };
         let p = HopPlan {
             key_path: Some(k.to_string_lossy().into_owned()),
             ..plan()
         };
-        let e = hop4(p, true, None, Some("zle")).unwrap_err();
+        let e = hop4(p, true, None, Some("wrong-pass")).unwrap_err();
         assert!(
             e.starts_with("NEEDS_KEY_PASSPHRASE:Wrong passphrase"),
             "{e}"
@@ -1442,7 +1464,7 @@ mod tests {
     #[test]
     fn key_file_over_limit_is_rejected() {
         let d = dir("big");
-        let f = d.join("duzy");
+        let f = d.join("big");
         std::fs::write(&f, vec![b'a'; ssh::MAX_KEY_TEXT + 1]).unwrap();
         let p = HopPlan {
             key_path: Some(f.to_string_lossy().into_owned()),
@@ -1451,15 +1473,15 @@ mod tests {
         let e = hop4(p, true, None, None).unwrap_err();
         assert!(e.contains("too large"), "{e}");
         let p = HopPlan {
-            key_path: Some(d.join("brak").to_string_lossy().into_owned()),
+            key_path: Some(d.join("missing").to_string_lossy().into_owned()),
             ..plan()
         };
-        // Pliku, którego nie ma, nie traktujemy jak błędu: metoda wypada, pozostałe zostają.
+        // We do not treat a missing file as an error: the method drops out, the others stay.
         let (hop, skipped) = hop4(p, true, None, None).unwrap();
         assert!(matches!(hop.methods.as_slice(), [Auth::Agent]));
-        let note = skipped.expect("notatka o pominiętym pliku");
+        let note = skipped.expect("a note about the skipped file");
         assert!(note.starts_with("skipped key file"), "{note}");
-        assert!(note.contains("brak"), "{note}");
+        assert!(note.contains("missing"), "{note}");
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -1472,13 +1494,13 @@ mod tests {
                 expand_key_path("~/.ssh/k").unwrap(),
                 std::path::PathBuf::from(&h).join(".ssh/k")
             );
-            // Reszta zaczynająca się od separatora zostaje w katalogu domowym.
+            // A remainder that starts with a separator stays in the home directory.
             assert_eq!(
                 expand_key_path("~//etc/k").unwrap(),
                 std::path::PathBuf::from(&h).join("etc/k")
             );
             assert!(
-                expand_key_path("~/\\\\serwer\\k\\id")
+                expand_key_path("~/\\\\server\\k\\id")
                     .unwrap()
                     .starts_with(&h)
             );

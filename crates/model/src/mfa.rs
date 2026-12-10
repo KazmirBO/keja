@@ -1,29 +1,30 @@
-//! Dodatkowy składnik przy otwieraniu pliku z hostami: kody jednorazowe TOTP (RFC 6238).
+//! Additional factor when the hosts file is opened: TOTP one-time codes (RFC 6238).
 //!
-//! Sekret TOTP leży w zaszyfrowanym dokumencie, więc kod da się sprawdzić dopiero po odszyfrowaniu
-//! pliku hasłem głównym. To bramka w programie, a nie składnik szyfrowania: chroni przed otwarciem
-//! pliku w programie przez kogoś, kto zna samo hasło, ale nie przed odszyfrowaniem pliku innym
-//! narzędziem. Składnikiem szyfrowania może być dopiero klucz sprzętowy.
+//! The TOTP secret lies in the encrypted document, so a code can be checked only after the file is
+//! decrypted with the master password. This is a gate in the program, not an encryption factor: it
+//! protects against the file being opened in the program by someone who knows only the password,
+//! but not against the file being decrypted with another tool. Only a security key can be an
+//! encryption factor.
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-/// Długość okna czasu kodu w sekundach.
+/// Length of the time window of a code in seconds.
 pub const PERIOD: u64 = 30;
-/// Liczba cyfr kodu.
+/// Number of digits of a code.
 const DIGITS: usize = 6;
-/// Długość sekretu w bajtach (zalecana dla HMAC-SHA1).
+/// Length of the secret in bytes (recommended for HMAC-SHA1).
 pub const SECRET_LEN: usize = 20;
-/// Liczba kodów zapasowych wydawanych przy włączeniu.
+/// Number of backup codes issued when the factor is turned on.
 pub const RECOVERY_CODES: usize = 8;
-/// Długość kodu zapasowego w znakach (bez łącznika): 10 znaków base32 to 50 bitów.
+/// Length of a backup code in characters (without the hyphen): 10 base32 characters are 50 bits.
 pub const RECOVERY_LEN: usize = 10;
 
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-/// Kodowanie base32 (RFC 4648) bez dopełnienia, tak jak oczekują aplikacje uwierzytelniające.
+/// Base32 encoding (RFC 4648) without padding, as authenticator applications expect.
 pub fn base32(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
     let mut buffer = 0u32;
@@ -42,10 +43,9 @@ pub fn base32(bytes: &[u8]) -> String {
     out
 }
 
-/// Kod dla danego numeru okna (HOTP z RFC 4226 z licznikiem równym numerowi okna).
+/// Code for a given window number (HOTP from RFC 4226 with the counter equal to the window number).
 pub fn code_at(secret: &[u8], step: u64) -> u32 {
-    let mut mac =
-        Hmac::<Sha1>::new_from_slice(secret).expect("HMAC przyjmuje klucz każdej długości");
+    let mut mac = Hmac::<Sha1>::new_from_slice(secret).expect("HMAC accepts a key of any length");
     mac.update(&step.to_be_bytes());
     let digest = mac.finalize().into_bytes();
     let offset = usize::from(digest[digest.len() - 1] & 0x0f);
@@ -58,7 +58,7 @@ pub fn code_at(secret: &[u8], step: u64) -> u32 {
     value % 10u32.pow(DIGITS as u32)
 }
 
-/// Czy tekst jest kodem TOTP: dokładnie sześć cyfr po usunięciu spacji.
+/// Whether the text is a TOTP code: exactly six digits after spaces are removed.
 fn parse_code(text: &str) -> Option<u32> {
     let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if digits.len() != DIGITS || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -67,14 +67,14 @@ fn parse_code(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// Sprawdza kod w chwili `now` (sekundy od początku epoki). Przyjmuje bieżące okno oraz jedno
-/// wcześniej i jedno później, żeby drobna różnica zegarów nie odrzucała dobrego kodu.
+/// Checks a code at the moment `now` (seconds since the epoch). Accepts the current window and one
+/// earlier and one later, so that a small clock difference does not reject a good code.
 pub fn verify(secret: &[u8], text: &str, now: u64) -> bool {
     let Some(code) = parse_code(text) else {
         return false;
     };
     let step = now / PERIOD;
-    // Wszystkie trzy okna są liczone zawsze, bez wcześniejszego wyjścia.
+    // All three windows are always computed, without an early exit.
     let mut ok = false;
     for s in [step.saturating_sub(1), step, step + 1] {
         ok |= code_at(secret, s) == code;
@@ -82,7 +82,7 @@ pub fn verify(secret: &[u8], text: &str, now: u64) -> bool {
     ok
 }
 
-/// Dopuszcza w etykiecie adresu tylko znaki bezpieczne, resztę koduje procentowo.
+/// Allows only safe characters in the label of the address and percent-encodes the rest.
 fn percent(text: &str) -> String {
     let mut out = String::new();
     for b in text.bytes() {
@@ -95,7 +95,7 @@ fn percent(text: &str) -> String {
     out
 }
 
-/// Adres `otpauth://` do wklejenia w aplikacji uwierzytelniającej.
+/// `otpauth://` address to paste into an authenticator application.
 pub fn otpauth_uri(secret: &[u8], issuer: &str, account: &str) -> String {
     format!(
         "otpauth://totp/{}:{}?secret={}&issuer={}&algorithm=SHA1&digits={DIGITS}&period={PERIOD}",
@@ -106,7 +106,7 @@ pub fn otpauth_uri(secret: &[u8], issuer: &str, account: &str) -> String {
     )
 }
 
-/// Kod zapasowy z losowych bajtów: dziesięć znaków base32 w dwóch grupach, np. `ABCDE-FGH23`.
+/// Backup code from random bytes: ten base32 characters in two groups, e.g. `ABCDE-FGH23`.
 pub fn recovery_code(random: &[u8]) -> String {
     let text = base32(random);
     let text = &text[..RECOVERY_LEN.min(text.len())];
@@ -114,7 +114,7 @@ pub fn recovery_code(random: &[u8]) -> String {
     format!("{a}-{b}")
 }
 
-/// Kod zapasowy bez łącznika i spacji, wielkimi literami (tak wpisany kod też pasuje).
+/// Backup code without the hyphen and spaces, in upper case (a code typed that way matches too).
 fn normalize_recovery(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
@@ -122,7 +122,7 @@ fn normalize_recovery(text: &str) -> String {
         .collect()
 }
 
-/// Skrót kodu zapasowego przechowywany w dokumencie zamiast samego kodu.
+/// Hash of a backup code stored in the document instead of the code itself.
 fn recovery_hash(code: &str) -> String {
     Sha256::digest(normalize_recovery(code).as_bytes())
         .iter()
@@ -130,12 +130,12 @@ fn recovery_hash(code: &str) -> String {
         .collect()
 }
 
-/// Ustawienia TOTP zapisane w dokumencie.
+/// TOTP settings stored in the document.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Totp {
-    /// Sekret. Nie wolno go logować ani wysyłać do interfejsu po włączeniu.
+    /// Secret. It must not be logged or sent to the interface once the factor is on.
     pub secret: Vec<u8>,
-    /// Skróty niewykorzystanych kodów zapasowych.
+    /// Hashes of the unused backup codes.
     #[serde(default)]
     pub recovery: Vec<String>,
 }
@@ -150,7 +150,7 @@ impl std::fmt::Debug for Totp {
 }
 
 impl Totp {
-    /// Nowe ustawienia z sekretu i jawnych kodów zapasowych (zapisywane są ich skróty).
+    /// New settings from a secret and plain backup codes (their hashes are stored).
     pub fn new(secret: Vec<u8>, recovery_codes: &[String]) -> Self {
         Self {
             secret,
@@ -158,18 +158,18 @@ impl Totp {
         }
     }
 
-    /// Sprawdza kod TOTP w chwili `now`.
+    /// Checks a TOTP code at the moment `now`.
     pub fn verify(&self, code: &str, now: u64) -> bool {
         verify(&self.secret, code, now)
     }
 
-    /// Czy tekst jest niewykorzystanym kodem zapasowym.
+    /// Whether the text is an unused backup code.
     pub fn has_recovery(&self, code: &str) -> bool {
         let normalized = normalize_recovery(code);
         normalized.len() == RECOVERY_LEN && self.recovery.contains(&recovery_hash(code))
     }
 
-    /// Zużywa kod zapasowy: zwraca `true` i usuwa go, jeśli był ważny.
+    /// Uses up a backup code: returns `true` and removes it if it was valid.
     pub fn use_recovery(&mut self, code: &str) -> bool {
         if !self.has_recovery(code) {
             return false;
@@ -180,7 +180,7 @@ impl Totp {
     }
 }
 
-/// Dodatkowe składniki wymagane przy otwieraniu pliku.
+/// Additional factors required when the file is opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mfa {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,7 +188,7 @@ pub struct Mfa {
 }
 
 impl Mfa {
-    /// Żaden składnik nie jest włączony: plik zostaje w podstawowej wersji formatu.
+    /// No factor is turned on: the file stays in the basic version of the format.
     pub fn is_empty(&self) -> bool {
         self.totp.is_none()
     }
@@ -199,12 +199,12 @@ mod tests {
     use super::*;
     use crate::Document;
 
-    /// Sekret z przykładów RFC 6238 dla SHA-1.
+    /// Secret from the RFC 6238 examples for SHA-1.
     const RFC_SECRET: &[u8] = b"12345678901234567890";
 
     #[test]
     fn codes_match_rfc_6238_vectors() {
-        // Wektory z dodatku B (8 cyfr); sześć cyfr to ich końcówka.
+        // Vectors from appendix B (8 digits); six digits are their tail.
         for (time, expected) in [
             (59u64, 287_082u32),
             (1_111_111_109, 81_804),
@@ -213,7 +213,7 @@ mod tests {
             (2_000_000_000, 279_037),
             (20_000_000_000, 353_130),
         ] {
-            assert_eq!(code_at(RFC_SECRET, time / PERIOD), expected, "czas {time}");
+            assert_eq!(code_at(RFC_SECRET, time / PERIOD), expected, "time {time}");
         }
     }
 
@@ -225,19 +225,19 @@ mod tests {
         assert!(verify(RFC_SECRET, &current, now));
         assert!(verify(RFC_SECRET, "081 804", now));
         assert!(verify(RFC_SECRET, " 081804 ", now));
-        // Jedno okno wcześniej i później przechodzi, dwa już nie.
+        // One window earlier and later passes, two do not.
         assert!(verify(RFC_SECRET, &current, now + PERIOD));
         assert!(verify(RFC_SECRET, &current, now - PERIOD));
         assert!(!verify(RFC_SECRET, &current, now + 2 * PERIOD));
         assert!(!verify(RFC_SECRET, &current, now - 2 * PERIOD));
-        // Zły kod, zła długość, litery, pusty tekst, inny sekret.
+        // A wrong code, a wrong length, letters, empty text, a different secret.
         assert!(!verify(RFC_SECRET, "081805", now));
         assert!(!verify(RFC_SECRET, "81804", now));
         assert!(!verify(RFC_SECRET, "0818040", now));
         assert!(!verify(RFC_SECRET, "08180a", now));
         assert!(!verify(RFC_SECRET, "", now));
-        assert!(!verify(b"inny sekret, inny sek", &current, now));
-        // Początek epoki: okno "przed zerem" nie powoduje błędu.
+        assert!(!verify(b"other secret, other s", &current, now));
+        // Start of the epoch: the window "before zero" causes no error.
         let first = format!("{:06}", code_at(RFC_SECRET, 0));
         assert!(verify(RFC_SECRET, &first, 5));
     }
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(codes[0], "AAAQE-AYEAU");
         assert_eq!(codes[0].len(), RECOVERY_LEN + 1);
         let mut totp = Totp::new(RFC_SECRET.to_vec(), &codes);
-        // W dokumencie są skróty, nie kody.
+        // The document holds hashes, not codes.
         assert!(
             totp.recovery
                 .iter()
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(totp.recovery.len(), 1);
         assert!(totp.use_recovery(&codes[1]));
         assert!(totp.recovery.is_empty());
-        // Kod TOTP nie jest kodem zapasowym i odwrotnie.
+        // A TOTP code is not a backup code and the other way round.
         assert!(!totp.has_recovery("081804"));
         assert!(!totp.verify("AAAQE-AYEAU", 59));
     }
@@ -302,14 +302,15 @@ mod tests {
         let shown = format!("{totp:?}");
         assert!(!shown.contains("49") && !shown.contains("12345"), "{shown}");
         assert!(shown.contains("***"));
-        // Dokument bez dodatkowego składnika serializuje się bez pola `mfa` (jak starsze pliki).
+        // A document without an additional factor serializes without the `mfa` field (like older
+        // files).
         let plain = Document::default();
         let json = serde_json::to_string(&plain).unwrap();
         assert!(!json.contains("mfa"), "{json}");
-        // Starszy plik bez pola czyta się jako brak składnika.
+        // An older file without the field reads as no factor.
         let old: Document = serde_json::from_str("{}").unwrap();
         assert!(old.mfa.is_empty());
-        // Z włączonym TOTP pole jest zapisywane i wraca bez zmian.
+        // With TOTP turned on the field is saved and comes back unchanged.
         let mut doc = Document::default();
         doc.mfa.totp = Some(totp);
         let json = serde_json::to_string(&doc).unwrap();

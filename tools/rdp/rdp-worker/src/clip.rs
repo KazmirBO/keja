@@ -1,8 +1,8 @@
-//! Schowek RDP w procesie: tekst, HTML, obrazy i pliki w obu kierunkach.
+//! RDP clipboard in the process: text, HTML, images and files in both directions.
 //!
-//! Dane z serwera są niezaufane: nazwy plików przechodzą przez `safe_relative_path`, liczba
-//! elementów i łączny rozmiar są ograniczone, a odczyt lokalnych plików dotyczy wyłącznie
-//! ogłoszonych wcześniej elementów (po indeksie, bez dowolnych ścieżek, bez dowiązań symbolicznych).
+//! Data from the server is untrusted: file names go through `safe_relative_path`, the number of
+//! items and the total size are limited, and reading local files concerns only items announced
+//! earlier (by index, no arbitrary paths, no symbolic links).
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -28,41 +28,45 @@ use ironrdp_svc::{
 use rdp_proto::clipfmt;
 use rdp_proto::{ClipKind, FromWorker, RemoteFile, ToWorker};
 
-/// Największa porcja danych (tekst, HTML, obraz) przenoszona jednym transferem.
+/// The biggest piece of data (text, HTML, image) carried in one transfer.
 const DATA_LIMIT: usize = 32 * 1024 * 1024;
-/// Rozmiar jednej porcji przy pobieraniu plików.
+/// Size of one chunk when downloading files.
 const FILE_CHUNK: u32 = 256 * 1024;
-/// Największa porcja pliku oddawana serwerowi w jednej odpowiedzi.
+/// The biggest file chunk given to the server in one response.
 const SERVE_CHUNK: usize = 4 * 1024 * 1024;
-/// Łączny limit pobieranych plików.
+/// Total limit of downloaded files.
 const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5000;
 const MAX_DEPTH: usize = 32;
-/// Maksymalna długość nazwy z katalogiem w opisie pliku (pole 260 znaków z zerem końcowym).
+/// Maximum length of a name with its directory in a file descriptor (a field of 260 characters with
+/// the terminating zero).
 const MAX_WIRE_NAME: usize = 259;
 const FILE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Najdłuższe czekanie na dane zdalnego schowka, o które poprosiliśmy. Odpowiedź przychodzi w całości
-/// dopiero po złożeniu wszystkich fragmentów, więc limit jest hojny (32 MiB obrazu przy ok. 2 Mb/s);
-/// spóźniona odpowiedź jest pomijana, żeby serwer nie mógł podmienić schowka dowolnie później.
+/// The longest wait for remote clipboard data we asked for. The response arrives whole only after
+/// all fragments are assembled, so the limit is generous (32 MiB of image at about 2 Mb/s); a late
+/// response is ignored, so that the server cannot replace the clipboard arbitrarily later.
 const DATA_TIMEOUT: Duration = Duration::from_secs(120);
-/// Najdłuższe czekanie na odpowiedź aplikacji na prośbę serwera o dane. Do tego czasu kolejne prośby
-/// serwera dostają od razu odmowę (MS-RDPECLIP zakłada jedną prośbę naraz), więc wrogi serwer nie
-/// zaleje aplikacji prośbami, z których każda przelicza cały obraz.
+/// The longest wait for the application's answer to the server's request for data. Until then
+/// further requests from the server are refused right away (MS-RDPECLIP assumes one request at a
+/// time), so a hostile server will not flood the application with requests each of which converts a
+/// whole image.
 const APP_TIMEOUT: Duration = Duration::from_secs(30);
-/// Numer formatu "HTML Format" w naszych ogłoszeniach (formaty zarejestrowane zaczynają się od 0xC000).
+/// Number of the "HTML Format" format in our announcements (registered formats start at 0xC000).
 const HTML_FORMAT_ID: u32 = 0xC0A0;
 
 pub type Out<'a> = dyn FnMut(&[u8]) -> io::Result<()> + 'a;
 
-/// Zdarzenia z kanału schowka do pętli głównej (backend nie ma dostępu do połączenia).
+/// Events from the clipboard channel to the main loop (the backend has no access to the
+/// connection).
 pub enum ClipEvent {
-    /// Serwer zgłosił gotowość (Monitor Ready) i czeka na możliwości oraz listę formatów klienta.
+    /// The server reported readiness (Monitor Ready) and waits for the client's capabilities and
+    /// format list.
     InitRequested,
-    /// Serwer przyjął pierwszą listę formatów: kanał jest zainicjowany.
+    /// The server accepted the first format list: the channel is initialized.
     Ready,
     RemoteFormats(Vec<ClipboardFormat>),
     DataRequest(ClipboardFormatId),
-    /// `None` oznacza odmowę serwera.
+    /// `None` means the server refused.
     DataResponse(Option<Vec<u8>>),
     RemoteFiles(Vec<FileDescriptor>),
     FileRequest(FileContentsRequest),
@@ -71,25 +75,27 @@ pub enum ClipEvent {
         data: Vec<u8>,
         error: bool,
     },
-    /// Wynik wyliczenia lokalnych plików do ogłoszenia (z wątku pomocniczego, patrz `begin_listing`).
+    /// Result of enumerating the local files to announce (from a helper thread, see
+    /// `begin_listing`).
     LocalFiles {
         listing: u64,
         files: LocalFiles,
     },
 }
 
-/// Lokalne pliki do ogłoszenia: opisy dla serwera, wpisy do serwowania po indeksie i liczba
-/// pominiętych elementów.
+/// Local files to announce: descriptors for the server, entries to serve by index and the number of
+/// skipped items.
 pub struct LocalFiles {
     descs: Vec<FileDescriptor>,
     entries: Vec<LocalEntry>,
     skipped: usize,
 }
 
-/// Katalog tymczasowy zgłaszany serwerowi przy inicjalizacji kanału (biblioteka zawsze wysyła
-/// `CLIPRDR_TEMP_DIRECTORY`). Przy `FILECLIP_NO_FILE_PATHS` serwer go nie używa, więc podajemy stałą
-/// ścieżkę zamiast prawdziwej: ta na Windows zawiera nazwę lokalnego konta, a dłuższa niż 259
-/// znaków blokowałaby wysłanie pierwszej listy formatów, czyli cały schowek.
+/// Temporary directory reported to the server when the channel is initialized (the library always
+/// sends `CLIPRDR_TEMP_DIRECTORY`). With `FILECLIP_NO_FILE_PATHS` the server does not use it, so we
+/// give a fixed path instead of the real one: on Windows the real one contains the name of the
+/// local account, and one longer than 259 characters would block sending the first format list,
+/// which means the whole clipboard.
 const NEUTRAL_TEMP_DIR: &str = "C:\\Windows\\Temp";
 
 #[derive(Debug)]
@@ -142,9 +148,9 @@ impl CliprdrBackend for ClipBackend {
     fn on_unlock(&mut self, _: LockDataId) {}
 }
 
-/// Kanał schowka biblioteki, w którym komunikat serwera, którego biblioteka nie umie zdekodować,
-/// jest pomijany z wpisem w dzienniku zamiast kończyć całą sesję (jak `rdpdr` i `rdpsnd` w `scard`).
-/// Kanał jest rejestrowany zawsze, także przy schowku wyłączonym w ustawieniach.
+/// The library's clipboard channel in which a server message the library cannot decode is skipped
+/// with a log entry instead of ending the whole session (like `rdpdr` and `rdpsnd` in `scard`). The
+/// channel is always registered, also with the clipboard turned off in the settings.
 #[derive(Debug)]
 pub struct ClipChannel(Cliprdr<Client>);
 
@@ -176,7 +182,7 @@ impl SvcProcessor for ClipChannel {
 
 impl SvcClientProcessor for ClipChannel {}
 
-/// Wynik przetworzenia komunikatu serwera: błąd trafia do dziennika i daje pustą odpowiedź.
+/// Result of processing a server message: an error goes to the log and gives an empty response.
 fn tolerant(result: PduResult<Vec<SvcMessage>>) -> Vec<SvcMessage> {
     result.unwrap_or_else(|e| {
         crate::log(format!("clipboard: skipped a server message: {e}"));
@@ -184,13 +190,13 @@ fn tolerant(result: PduResult<Vec<SvcMessage>>) -> Vec<SvcMessage> {
     })
 }
 
-/// Komunikaty biblioteki do wysłania kanałem zarejestrowanym jako `ClipChannel`.
+/// The library's messages to send through the channel registered as `ClipChannel`.
 fn wrap(msgs: CliprdrSvcMessages<Client>) -> SvcProcessorMessages<ClipChannel> {
     SvcProcessorMessages::new(msgs.into())
 }
 
-/// Wynik budowy komunikatów przez bibliotekę: `None`, gdy kanału nie ma albo budowa się nie udała
-/// (błąd trafia wtedy do dziennika z nazwą operacji).
+/// Result of the library building messages: `None` when there is no channel or the build failed
+/// (the error then goes to the log with the name of the operation).
 fn built(
     what: &str,
     result: Option<PduResult<CliprdrSvcMessages<Client>>>,
@@ -227,7 +233,7 @@ impl RemoteFormats {
                 f.id(),
                 ClipboardFormatId::CF_DIB | ClipboardFormatId::CF_DIBV5
             ) {
-                // CF_DIB ma pierwszeństwo przed CF_DIBV5 niezależnie od kolejności na liście.
+                // CF_DIB takes priority over CF_DIBV5 regardless of the order on the list.
                 if f.id() == ClipboardFormatId::CF_DIB || r.dib.is_none() {
                     r.dib = Some(f.id());
                 }
@@ -251,26 +257,27 @@ impl RemoteFormats {
     }
 }
 
-/// Etap inicjalizacji kanału schowka (MS-RDPECLIP 3.2.5.1).
+/// Stage of the clipboard channel initialization (MS-RDPECLIP 3.2.5.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
-    /// Serwer nie zgłosił jeszcze gotowości: wszystko, co byśmy wysłali, przepadnie.
+    /// The server has not reported readiness yet: everything we would send would be lost.
     #[default]
     Waiting,
-    /// Wysłaliśmy możliwości i pierwszą listę formatów, czekamy na potwierdzenie.
+    /// We sent the capabilities and the first format list, we wait for the confirmation.
     Initializing,
     Ready,
 }
 
-/// Ostatnie ogłoszenie lokalnego schowka od aplikacji.
+/// The last announcement of the local clipboard from the application.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Announced {
     Formats(Vec<ClipKind>),
     Files(Vec<String>),
 }
 
-/// Czy ogłoszenie można już wysłać serwerowi. Przed zgłoszeniem gotowości serwer niczego nie
-/// odbiera, a lista plików wymaga zainicjowanego kanału (biblioteka ją wcześniej odrzuca).
+/// Whether the announcement can already be sent to the server. Before reporting readiness the
+/// server receives nothing, and a file list requires an initialized channel (the library rejects it
+/// earlier).
 fn can_send(phase: Phase, files: bool) -> bool {
     match phase {
         Phase::Waiting => false,
@@ -307,8 +314,9 @@ enum Pending {
 pub struct LocalEntry {
     path: PathBuf,
     is_dir: bool,
-    /// Tożsamość pliku z chwili ogłoszenia (urządzenie, i-węzeł). Przy odczycie porównujemy ją
-    /// z otwartym plikiem, więc podmiana ścieżki na dowiązanie po ogłoszeniu nic nie da.
+    /// Identity of the file from the moment of the announcement (device, inode). On read we compare
+    /// it with the opened file, so replacing the path with a link after the announcement achieves
+    /// nothing.
     id: Option<(u64, u64)>,
 }
 
@@ -323,8 +331,9 @@ fn file_id(_meta: &fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 
-/// Ten sam warunek, którym ironrdp-cliprdr 0.7 (`is_absolute_path`) odrzuca opisy plików przed
-/// wysłaniem. Takie opisy musimy pominąć sami, bo inaczej indeksy serwera rozjadą się z `local_files`.
+/// The same condition with which ironrdp-cliprdr 0.7 (`is_absolute_path`) rejects file descriptors
+/// before sending. We have to skip such descriptors ourselves, because otherwise the server's
+/// indexes would drift apart from `local_files`.
 fn wire_looks_absolute(first: &str) -> bool {
     let mut c = first.chars();
     first.starts_with('/')
@@ -334,7 +343,7 @@ fn wire_looks_absolute(first: &str) -> bool {
 }
 
 struct Planned {
-    /// Indeks na liście serwera (lindex).
+    /// Index on the server's list (lindex).
     index: i32,
     dest: PathBuf,
     size: Option<u64>,
@@ -357,25 +366,26 @@ struct Download {
 #[derive(Default)]
 pub struct ClipState {
     phase: Phase,
-    /// Ostatnie ogłoszenie od aplikacji. Trzymane, bo zwykle przychodzi, zanim serwer jest gotowy,
-    /// a aplikacja nie powtarza ogłoszenia tej samej zawartości.
+    /// The last announcement from the application. Kept because it usually arrives before the
+    /// server is ready, and the application does not repeat an announcement of the same contents.
     announced: Option<Announced>,
-    /// Czy serwer dostał bieżące ogłoszenie.
+    /// Whether the server got the current announcement.
     in_sync: bool,
     remote: RemoteFormats,
-    /// Oczekiwana odpowiedź serwera i chwila prośby (patrz `DATA_TIMEOUT`).
+    /// The expected response of the server and the moment of the request (see `DATA_TIMEOUT`).
     pending: Option<(Pending, Instant)>,
-    /// Prośba serwera o dane przekazana aplikacji, jeszcze bez odpowiedzi: rodzaj i chwila.
+    /// A server request for data passed to the application, not answered yet: the kind and the
+    /// moment.
     awaiting_app: Option<(ClipKind, Instant)>,
-    /// Czy odmowę kolejnej prośby w czasie `awaiting_app` zapisano już w dzienniku.
+    /// Whether the refusal of another request during `awaiting_app` has already been logged.
     refusal_logged: bool,
     local_files: Vec<LocalEntry>,
     remote_files: Vec<FileDescriptor>,
     download: Option<Download>,
     next_stream: u32,
-    /// Kolejka zdarzeń pętli głównej: tędy wraca wynik wyliczania lokalnych plików.
+    /// Event queue of the main loop: the result of enumerating local files comes back this way.
     events: Option<Sender<ClipEvent>>,
-    /// Numer bieżącego wyliczania lokalnych plików; wynik ze starszym numerem jest pomijany.
+    /// Number of the current enumeration of local files; a result with an older number is ignored.
     listing: u64,
 }
 
@@ -405,7 +415,7 @@ fn kind_of_format(id: ClipboardFormatId) -> Option<ClipKind> {
     }
 }
 
-/// Tekst UTF-16LE zakończony zerem albo bez zera.
+/// UTF-16LE text terminated with a zero or without one.
 fn utf16le_to_string(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
         .as_chunks::<2>()
@@ -438,7 +448,7 @@ impl ClipState {
         Self::default()
     }
 
-    /// Stan z kolejką zdarzeń pętli głównej (wyniki pracy wątków pomocniczych).
+    /// State with the main loop's event queue (results of the helper threads' work).
     pub fn with_events(events: Sender<ClipEvent>) -> Self {
         Self {
             events: Some(events),
@@ -446,7 +456,7 @@ impl ClipState {
         }
     }
 
-    /// Zdarzenie z kanału schowka od serwera.
+    /// An event from the clipboard channel from the server.
     pub fn on_event(
         &mut self,
         ev: ClipEvent,
@@ -455,8 +465,9 @@ impl ClipState {
     ) -> anyhow::Result<()> {
         match ev {
             ClipEvent::InitRequested => {
-                // Odpowiedź na gotowość serwera kończy inicjalizację: biblioteka dokłada do pierwszej
-                // listy formatów możliwości klienta. Bez niej schowek nie działa w żadną stronę.
+                // The response to the server's readiness finishes the initialization: the library
+                // adds the client's capabilities to the first format list. Without it the clipboard
+                // does not work in either direction.
                 let kinds = self.begin_init();
                 if self.send_formats(&kinds, stage, out)? {
                     crate::log(format!(
@@ -472,8 +483,9 @@ impl ClipState {
             }
             ClipEvent::RemoteFormats(formats) => {
                 self.remote = RemoteFormats::from_list(&formats);
-                // Nowa zawartość zdalnego schowka unieważnia poprzednią listę plików, trwające
-                // pobieranie i oczekiwaną odpowiedź (inaczej np. obraz zdekodowalibyśmy jako tekst).
+                // New contents of the remote clipboard invalidate the previous file list, the
+                // download in progress and the expected response (otherwise we would decode e.g. an
+                // image as text).
                 self.remote_files.clear();
                 self.pending = None;
                 if self.download.is_some() {
@@ -525,9 +537,9 @@ impl ClipState {
         Ok(())
     }
 
-    /// Odpowiedź na gotowość serwera: przechodzi do `Initializing` i zwraca formaty do pierwszej
-    /// listy (puste, gdy aplikacja jeszcze niczego nie ogłosiła albo ogłosiła pliki, które idą
-    /// dopiero po `Ready`).
+    /// Response to the server's readiness: moves to `Initializing` and returns the formats for the
+    /// first list (empty when the application has not announced anything yet or announced files,
+    /// which go only after `Ready`).
     fn begin_init(&mut self) -> Vec<ClipKind> {
         self.phase = Phase::Initializing;
         let kinds = match &self.announced {
@@ -538,7 +550,7 @@ impl ClipState {
         kinds
     }
 
-    /// Polecenie od aplikacji. Zwraca `true`, jeśli dotyczyło schowka.
+    /// A command from the application. Returns `true` if it concerned the clipboard.
     pub fn on_command(
         &mut self,
         cmd: &ToWorker,
@@ -594,8 +606,8 @@ impl ClipState {
                 self.start_download(PathBuf::from(dir), stage, out)?
             }
             ToWorker::ClipData { kind, data } => {
-                // Odpowiedź bez prośby (albo na inny rodzaj) nie idzie do serwera: biblioteka
-                // wysłałaby ją jako odpowiedź na prośbę, której nie było.
+                // A response without a request (or for another kind) does not go to the server: the
+                // library would send it as a response to a request that never happened.
                 if !self.answered(*kind) {
                     crate::log("clipboard: skipped application data without a server request");
                     return Ok(true);
@@ -609,8 +621,9 @@ impl ClipState {
         Ok(true)
     }
 
-    /// Wysyła serwerowi bieżące ogłoszenie, jeśli jeszcze go nie dostał i kanał jest na to gotowy.
-    /// Wołane po każdym ogłoszeniu od aplikacji i po zakończeniu inicjalizacji kanału.
+    /// Sends the current announcement to the server if it has not got it yet and the channel is
+    /// ready for it. Called after every announcement from the application and after the channel
+    /// initialization ends.
     fn flush_announcement(
         &mut self,
         stage: &mut ActiveStage,
@@ -636,8 +649,8 @@ impl ClipState {
         }
     }
 
-    /// Zwraca ogłoszenie, które serwer jeszcze nie dostał, jeśli kanał jest już na nie gotowy, i
-    /// oznacza je jako wysłane.
+    /// Returns the announcement the server has not got yet, if the channel is already ready for it,
+    /// and marks it as sent.
     fn take_unsent_announcement(&mut self) -> Option<Announced> {
         if self.in_sync {
             return None;
@@ -650,7 +663,8 @@ impl ClipState {
         Some(announced)
     }
 
-    /// Wysyła serwerowi listę formatów; `false`, gdy biblioteka jej nie zbudowała (wpis w dzienniku).
+    /// Sends the format list to the server; `false` when the library did not build it (a log
+    /// entry).
     fn send_formats(
         &mut self,
         kinds: &[ClipKind],
@@ -667,7 +681,7 @@ impl ClipState {
             })
             .collect();
         self.local_files.clear();
-        // Wyliczanie plików z poprzedniego ogłoszenia jest już nieaktualne.
+        // The file enumeration from the previous announcement is already stale.
         self.listing = self.listing.wrapping_add(1);
         match built(
             "could not build the format list",
@@ -680,9 +694,10 @@ impl ClipState {
         }
     }
 
-    /// Zaczyna wyliczanie lokalnych plików w wątku pomocniczym: do 5000 wywołań systemowych na
-    /// wolnym udziale sieciowym wstrzymywałoby w pętli głównej obraz i wejście sesji. Wynik wraca
-    /// jako `ClipEvent::LocalFiles`. Do tego czasu serwer nie dostaje plików poprzedniego ogłoszenia.
+    /// Starts enumerating local files in a helper thread: up to 5000 system calls on a slow network
+    /// share would hold up the image and input of the session in the main loop. The result comes
+    /// back as `ClipEvent::LocalFiles`. Until then the server does not get the files of the
+    /// previous announcement.
     fn begin_listing(&mut self, paths: Vec<String>) {
         self.local_files.clear();
         self.listing = self.listing.wrapping_add(1);
@@ -702,8 +717,8 @@ impl ClipState {
         }
     }
 
-    /// Wynik wyliczania lokalnych plików: opisy do wysłania serwerowi, albo `None`, gdy wynik jest
-    /// nieaktualny (w międzyczasie przyszło nowsze ogłoszenie).
+    /// Result of enumerating local files: descriptors to send to the server, or `None` when the
+    /// result is stale (a newer announcement arrived in the meantime).
     fn listing_ready(&mut self, listing: u64, files: LocalFiles) -> Option<Vec<FileDescriptor>> {
         if listing != self.listing {
             return None;
@@ -730,7 +745,8 @@ impl ClipState {
         out: &mut Out<'_>,
     ) -> anyhow::Result<()> {
         if descs.is_empty() {
-            // Nic do pokazania serwerowi: ogłaszamy pusty schowek zamiast zostawiać poprzednią listę.
+            // Nothing to show the server: we announce an empty clipboard instead of leaving the
+            // previous list.
             return self.send_formats(&[], stage, out).map(|_| ());
         }
         crate::log(format!(
@@ -753,8 +769,8 @@ impl ClipState {
         Ok(())
     }
 
-    /// Czy przekazać aplikacji prośbę serwera o dane. Kolejna prośba przed odpowiedzią na
-    /// poprzednią (i przed `APP_TIMEOUT`) dostaje odmowę.
+    /// Whether to pass the server's request for data to the application. Another request before the
+    /// answer to the previous one (and before `APP_TIMEOUT`) is refused.
     fn accept_request(&mut self, kind: ClipKind, now: Instant) -> bool {
         if self
             .awaiting_app
@@ -772,7 +788,7 @@ impl ClipState {
         true
     }
 
-    /// Czy dane od aplikacji odpowiadają na przekazaną prośbę serwera; zamyka ją.
+    /// Whether the data from the application answers the passed server request; closes it.
     fn answered(&mut self, kind: ClipKind) -> bool {
         if self.awaiting_app.is_some_and(|(k, _)| k == kind) {
             self.awaiting_app = None;
@@ -782,7 +798,8 @@ impl ClipState {
         }
     }
 
-    /// Wywoływane w każdym obiegu pętli: pilnuje limitów czasu pobierania plików i danych schowka.
+    /// Called on every pass of the loop: watches the time limits of the file download and of
+    /// clipboard data.
     pub fn tick(&mut self) {
         if self
             .pending
@@ -847,7 +864,7 @@ impl ClipState {
         crate::emit_clip(kind, &payload);
     }
 
-    // ---- lokalne pliki serwowane serwerowi ----
+    // ---- local files served to the server ----
 
     fn serve_file(
         &self,
@@ -867,7 +884,7 @@ impl ClipState {
         Ok(())
     }
 
-    /// Odczyt wyłącznie ogłoszonego elementu po indeksie; dowiązania i katalogi są odrzucane.
+    /// Reads only an announced item by index; links and directories are rejected.
     fn read_local(&self, req: &FileContentsRequest) -> Option<FileContentsResponse<'static>> {
         let entry = self.local_files.get(usize::try_from(req.index).ok()?)?;
         if entry.is_dir {
@@ -898,7 +915,7 @@ impl ClipState {
         Some(FileContentsResponse::new_data_response(req.stream_id, data))
     }
 
-    // ---- pobieranie zdalnych plików ----
+    // ---- downloading remote files ----
 
     fn start_download(
         &mut self,
@@ -910,9 +927,10 @@ impl ClipState {
         self.send_request(first, stage, out)
     }
 
-    /// Planuje pobieranie i zwraca pierwsze żądanie do serwera (`None`, gdy nic nie ma być pobrane).
+    /// Plans the download and returns the first request to the server (`None` when nothing is to be
+    /// downloaded).
     fn begin_download(&mut self, dir: PathBuf) -> Option<FileContentsRequest> {
-        // Nowsza kopia wygrywa: poprzednie pobieranie jest przerywane, a nie blokuje nowego.
+        // The newer copy wins: the previous download is aborted, it does not block the new one.
         if self.download.take().is_some() {
             notice(lang::pick(
                 "The previous file download was interrupted.",
@@ -941,7 +959,7 @@ impl ClipState {
                 "Pominięto {skipped} elementów o niebezpiecznych nazwach."
             ));
         }
-        // Błąd systemu plików (np. pełny dysk) kończy tylko pobieranie, a nie całą sesję RDP.
+        // A file system error (e.g. a full disk) ends only the download, not the whole RDP session.
         if let Err(e) = create_private_dir_all(&dir) {
             notice(lang::tr!(
                 "Cannot create the download folder: {e}",
@@ -987,7 +1005,8 @@ impl ClipState {
         crate::emit(&FromWorker::ClipFilesDone { paths: tops });
     }
 
-    /// Buduje żądanie zawartości pliku dla bieżącego elementu planu i zapisuje numer strumienia.
+    /// Builds a file contents request for the current item of the plan and records the stream
+    /// number.
     fn prepare_request(
         &mut self,
         flags: FileContentsFlags,
@@ -1009,7 +1028,7 @@ impl ClipState {
         })
     }
 
-    /// Wysyła żądanie, jeśli maszyna pobierania jakieś zwróciła.
+    /// Sends a request if the download machine returned one.
     fn send_request(
         &mut self,
         req: Option<FileContentsRequest>,
@@ -1034,7 +1053,8 @@ impl ClipState {
         }
     }
 
-    /// Przechodzi do następnego elementu planu i zwraca pierwsze żądanie; kończy, gdy plan się skończył.
+    /// Moves to the next item of the plan and returns the first request; ends when the plan is
+    /// over.
     fn advance_step(&mut self) -> Option<FileContentsRequest> {
         loop {
             let d = self.download.as_mut()?;
@@ -1104,8 +1124,8 @@ impl ClipState {
         self.send_request(next, stage, out)
     }
 
-    /// Przetwarza odpowiedź serwera na żądanie pliku i zwraca kolejne żądanie (albo `None`, gdy
-    /// pobieranie się skończyło lub zostało przerwane).
+    /// Processes the server's response to a file request and returns the next request (or `None`
+    /// when the download ended or was aborted).
     fn file_response_step(
         &mut self,
         stream_id: u32,
@@ -1159,7 +1179,7 @@ impl ClipState {
             ));
             return None;
         }
-        // Limit sprawdzamy przed zapisem, żeby na dysk nie trafiło nic ponad niego.
+        // We check the limit before writing, so that nothing above it reaches the disk.
         if d.written.saturating_add(take as u64) > MAX_TOTAL_BYTES {
             self.abort_download(lang::pick(
                 "The clipboard size limit was exceeded.",
@@ -1191,8 +1211,9 @@ impl ClipState {
     }
 }
 
-/// Katalog na pliki ze zdalnego schowka (z brakującymi nadrzędnymi). Na Unix tylko dla właściciela
-/// (0700), jak katalog dziennika sesji: pliki leżą tam do następnego uruchomienia aplikacji.
+/// Directory for files from the remote clipboard (with the missing parents). On Unix for the owner
+/// only (0700), like the session log directory: the files stay there until the next start of the
+/// application.
 fn create_private_dir_all(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -1204,8 +1225,8 @@ fn create_private_dir_all(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// Plik ze zdalnego schowka; na Unix tylko dla właściciela (0600). Istniejący plik o tej samej
-/// nazwie (powtórzona nazwa na liście serwera) jest nadpisywany, jak przez `File::create`.
+/// A file from the remote clipboard; on Unix for the owner only (0600). An existing file with the
+/// same name (a repeated name on the server's list) is overwritten, as by `File::create`.
 fn create_private_file(path: &Path) -> io::Result<File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -1238,7 +1259,8 @@ fn describe_remote(files: &[FileDescriptor]) -> Vec<RemoteFile> {
         .collect()
 }
 
-/// Plan pobierania: bezpieczne ścieżki docelowe pod `dir`. Zwraca też łączny znany rozmiar i liczbę pominiętych.
+/// Download plan: safe target paths under `dir`. Also returns the total known size and the number
+/// skipped.
 fn plan_download(dir: &Path, files: &[FileDescriptor]) -> (Vec<Planned>, u64, usize) {
     let mut plan = Vec::new();
     let (mut total, mut skipped) = (0u64, 0usize);
@@ -1265,8 +1287,9 @@ fn plan_download(dir: &Path, files: &[FileDescriptor]) -> (Vec<Planned>, u64, us
     (plan, total, skipped)
 }
 
-/// Opisy lokalnych plików i katalogów (rekurencyjnie) wraz z wpisami do serwowania po indeksie.
-/// Indeks opisu musi odpowiadać indeksowi wpisu, dlatego pomijamy wszystko, co biblioteka mogłaby odrzucić.
+/// Descriptors of local files and directories (recursively) together with the entries to serve by
+/// index. The descriptor index must match the entry index, which is why we skip everything the
+/// library could reject.
 fn build_local_files(paths: &[String]) -> LocalFiles {
     let (mut descs, mut entries, mut skipped) = (Vec::new(), Vec::new(), 0usize);
     for p in paths {
@@ -1287,8 +1310,8 @@ fn walk(
     entries: &mut Vec<LocalEntry>,
     skipped: &mut usize,
 ) {
-    // Limit sprawdzamy przed wywołaniem systemowym: po jego osiągnięciu reszta drzewa
-    // jest tylko liczona jako pominięta, bez dotykania dysku ani udziału sieciowego.
+    // We check the limit before the system call: once it is reached the rest of the tree is only
+    // counted as skipped, without touching the disk or the network share.
     if entries.len() >= MAX_ENTRIES {
         *skipped += 1;
         return;
@@ -1299,7 +1322,7 @@ fn walk(
     };
     let ft = meta.file_type();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    // Pole nazwy na łączu ma 260 jednostek UTF-16; znaki spoza BMP zajmują po dwie.
+    // The name field on the wire has 260 UTF-16 units; characters outside the BMP take two each.
     let wire_len = if rel.is_empty() {
         name.encode_utf16().count()
     } else {
@@ -1331,7 +1354,7 @@ fn walk(
         id: file_id(&meta),
     });
     if ft.is_dir() && depth >= MAX_DEPTH {
-        // Dzieci tak głębokiego katalogu nie trafią do listy: liczymy je jako pominięte.
+        // The children of a directory this deep will not get on the list: we count them as skipped.
         if fs::read_dir(path).is_ok_and(|mut r| r.next().is_some()) {
             *skipped += 1;
         }
@@ -1377,10 +1400,10 @@ mod tests {
 
     #[test]
     fn announcements_wait_for_the_server_and_files_for_a_ready_channel() {
-        // Przed zgłoszeniem gotowości serwera nic nie jest wysyłane (wcześniej przepadało).
+        // Before the server reports readiness nothing is sent (earlier it was lost).
         assert!(!can_send(Phase::Waiting, false));
         assert!(!can_send(Phase::Waiting, true));
-        // W trakcie inicjalizacji można ogłosić formaty, ale nie listę plików.
+        // During initialization formats can be announced, but not a file list.
         assert!(can_send(Phase::Initializing, false));
         assert!(!can_send(Phase::Initializing, true));
         assert!(can_send(Phase::Ready, false));
@@ -1448,7 +1471,7 @@ mod tests {
         assert_eq!(
             descs.len(),
             entries.len(),
-            "indeksy opisów i wpisów muszą się zgadzać"
+            "descriptor and entry indexes must match"
         );
         let names: Vec<(String, Option<String>)> = descs
             .iter()
@@ -1457,7 +1480,7 @@ mod tests {
         assert!(names.contains(&("zestaw".into(), None)));
         assert!(names.contains(&("a.txt".into(), Some("zestaw".into()))));
         assert!(names.contains(&("b.txt".into(), Some("zestaw\\pod".into()))));
-        // Dowiązanie powstaje tylko na Unix; na innych systemach nic nie jest pomijane.
+        // The link is created only on Unix; on other systems nothing is skipped.
         assert_eq!(skipped, usize::from(cfg!(unix)));
         assert!(!names.iter().any(|(n, _)| n == "link"));
         let _ = fs::remove_dir_all(root);
@@ -1481,24 +1504,26 @@ mod tests {
     #[test]
     fn wire_names_that_look_absolute_are_recognised() {
         assert!(wire_looks_absolute("C:"));
-        assert!(wire_looks_absolute("\\\\serwer"));
+        assert!(wire_looks_absolute("\\\\server"));
         assert!(wire_looks_absolute("/etc"));
-        assert!(!wire_looks_absolute("dane"));
+        assert!(!wire_looks_absolute("data"));
     }
 
-    // Tylko Unix: Windows nie pozwala utworzyć katalogu z dwukropkiem w nazwie ani tak długiej ścieżki.
+    // Unix only: Windows does not allow creating a directory with a colon in its name or a path
+    // this long.
     #[cfg(unix)]
     #[test]
     fn names_the_library_would_drop_are_skipped_so_indexes_stay_aligned() {
         let root = tmp("wire");
-        // Nazwa na łączu to "d1\\d2\\plik": 191 znaków, ale 380 jednostek UTF-16 (znaki spoza BMP
-        // zajmują po dwie), czyli ponad limit pola. Pojedyncza nazwa w Linuksie ma najwyżej 255 bajtów.
+        // The name on the wire is "d1\\d2\\file": 191 characters, but 380 UTF-16 units (characters
+        // outside the BMP take two each), which is over the field limit. A single name in Linux has
+        // at most 255 bytes.
         let part: String = std::iter::repeat_n('\u{1F600}', 63).collect();
         let deep = root.join(&part).join(&part);
         fs::create_dir_all(&deep).unwrap();
         fs::write(deep.join(&part), b"x").unwrap();
-        fs::create_dir_all(root.join("a:dane")).unwrap();
-        fs::write(root.join("a:dane").join("w.txt"), b"w").unwrap();
+        fs::create_dir_all(root.join("a:data")).unwrap();
+        fs::write(root.join("a:data").join("w.txt"), b"w").unwrap();
         fs::write(root.join("ok.txt"), b"ok").unwrap();
         let LocalFiles {
             descs,
@@ -1506,10 +1531,11 @@ mod tests {
             skipped,
         } = build_local_files(&[
             root.join(&part).to_string_lossy().into_owned(),
-            root.join("a:dane").to_string_lossy().into_owned(),
+            root.join("a:data").to_string_lossy().into_owned(),
             root.join("ok.txt").to_string_lossy().into_owned(),
         ]);
-        // Pominięte: plik z za długą nazwą na łączu i katalog "a:dane" (razem z zawartością).
+        // Skipped: the file with a name too long for the wire and the "a:data" directory (together
+        // with its contents).
         assert_eq!(skipped, 2);
         assert_eq!(descs.len(), entries.len());
         let names: Vec<_> = entries
@@ -1523,21 +1549,21 @@ mod tests {
     #[test]
     fn file_swapped_after_announcement_is_not_served() {
         let root = tmp("swap");
-        fs::write(root.join("jawny.txt"), b"jawne dane").unwrap();
-        fs::write(root.join("tajny.txt"), b"tajne dane").unwrap();
+        fs::write(root.join("public.txt"), b"public data").unwrap();
+        fs::write(root.join("hidden.txt"), b"hidden data").unwrap();
         let LocalFiles { entries, .. } =
-            build_local_files(&[root.join("jawny.txt").to_string_lossy().into_owned()]);
+            build_local_files(&[root.join("public.txt").to_string_lossy().into_owned()]);
         let st = ClipState {
             local_files: entries,
             ..Default::default()
         };
         assert!(st.read_local(&range(0, 0, 5)).is_some());
-        fs::remove_file(root.join("jawny.txt")).unwrap();
-        std::os::unix::fs::symlink(root.join("tajny.txt"), root.join("jawny.txt")).unwrap();
+        fs::remove_file(root.join("public.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("hidden.txt"), root.join("public.txt")).unwrap();
         assert!(st.read_local(&range(0, 0, 5)).is_none());
-        // Podmiana przez `rename` innego istniejącego pliku też jest odrzucana.
-        fs::remove_file(root.join("jawny.txt")).unwrap();
-        fs::rename(root.join("tajny.txt"), root.join("jawny.txt")).unwrap();
+        // Replacing by a `rename` of another existing file is rejected too.
+        fs::remove_file(root.join("public.txt")).unwrap();
+        fs::rename(root.join("hidden.txt"), root.join("public.txt")).unwrap();
         assert!(st.read_local(&range(0, 0, 5)).is_none());
     }
 
@@ -1557,18 +1583,18 @@ mod tests {
 
         let r = st.read_local(&range(0, 10, 5)).unwrap();
         assert_eq!(r.data(), &[10, 11, 12, 13, 14]);
-        // Zakres wykraczający poza plik zwraca tyle, ile jest.
+        // A range that reaches beyond the file returns as much as there is.
         assert_eq!(st.read_local(&range(0, 98, 50)).unwrap().data(), &[98, 99]);
         let size = FileContentsRequest {
             flags: FileContentsFlags::SIZE,
             ..range(0, 0, 8)
         };
         assert_eq!(st.read_local(&size).unwrap().data_as_size().unwrap(), 100);
-        // Indeks spoza listy, ujemny, katalog.
+        // An index outside the list, a negative one, a directory.
         assert!(st.read_local(&range(2, 0, 1)).is_none());
         assert!(st.read_local(&range(-1, 0, 1)).is_none());
         assert!(st.read_local(&range(1, 0, 1)).is_none());
-        // Plik zamieniony na dowiązanie po ogłoszeniu nie jest serwowany.
+        // A file replaced with a link after the announcement is not served.
         #[cfg(unix)]
         {
             fs::remove_file(root.join("a.bin")).unwrap();
@@ -1583,19 +1609,19 @@ mod tests {
         let files = vec![
             FileDescriptor::new("ok.txt").with_file_size(5),
             FileDescriptor::new("..").with_attributes(ClipboardFileAttributes::DIRECTORY),
-            FileDescriptor::new("zly.txt").with_relative_path("..\\poza"),
+            FileDescriptor::new("bad.txt").with_relative_path("..\\outside"),
             FileDescriptor::new("c.txt")
-                .with_relative_path("dobry\\kat")
+                .with_relative_path("good\\dir")
                 .with_file_size(7),
             FileDescriptor::new("nul"),
         ];
-        let dir = Path::new("/tmp/pobrane");
+        let dir = Path::new("/tmp/downloaded");
         let (plan, total, skipped) = plan_download(dir, &files);
         assert_eq!(skipped, 3);
         assert_eq!(total, 12);
         assert_eq!(plan.len(), 2);
         assert_eq!((plan[0].index, plan[1].index), (0, 3));
-        assert_eq!(plan[1].dest, dir.join("dobry/kat/c.txt"));
+        assert_eq!(plan[1].dest, dir.join("good/dir/c.txt"));
         assert!(plan.iter().all(|p| p.dest.starts_with(dir)));
     }
 
@@ -1626,7 +1652,7 @@ mod tests {
         );
     }
 
-    // ---- maszyna faz kanału (Phase) ----
+    // ---- channel phase machine (Phase) ----
 
     fn announced_state(announced: Option<Announced>) -> ClipState {
         ClipState {
@@ -1642,7 +1668,7 @@ mod tests {
         assert_eq!(st.phase, Phase::Initializing);
         assert!(
             st.in_sync,
-            "pusta lista formatów jest już wysłanym ogłoszeniem"
+            "an empty format list already is a sent announcement"
         );
         assert!(st.take_unsent_announcement().is_none());
     }
@@ -1651,10 +1677,11 @@ mod tests {
     fn formats_announced_before_server_ready_wait_and_go_with_init_response() {
         let mut st = announced_state(Some(Announced::Formats(vec![ClipKind::Text])));
         st.in_sync = false;
-        // Serwer nie jest gotowy: ogłoszenie czeka.
+        // The server is not ready: the announcement waits.
         assert!(st.take_unsent_announcement().is_none());
         assert!(!st.in_sync);
-        // Odpowiedź na inicjalizację niesie zapamiętane formaty i uznaje ogłoszenie za wysłane.
+        // The response to the initialization carries the remembered formats and counts the
+        // announcement as sent.
         assert_eq!(st.begin_init(), vec![ClipKind::Text]);
         assert!(st.in_sync);
         st.phase = Phase::Ready;
@@ -1667,11 +1694,11 @@ mod tests {
         let mut st = announced_state(Some(files.clone()));
         st.in_sync = false;
         assert!(st.take_unsent_announcement().is_none());
-        // Inicjalizacja idzie pustą listą formatów, a pliki zostają w kolejce.
+        // The initialization goes with an empty format list, and the files stay in the queue.
         assert!(st.begin_init().is_empty());
         assert!(!st.in_sync);
         assert!(st.take_unsent_announcement().is_none());
-        // Po `Ready` lista plików wychodzi raz.
+        // After `Ready` the file list goes out once.
         st.phase = Phase::Ready;
         assert_eq!(st.take_unsent_announcement(), Some(files));
         assert!(st.in_sync);
@@ -1693,7 +1720,7 @@ mod tests {
         );
     }
 
-    // ---- pobieranie plików z serwera ----
+    // ---- downloading files from the server ----
 
     fn emitted() -> Vec<FromWorker> {
         crate::EMITTED.with(|e| std::mem::take(&mut *e.borrow_mut()))
@@ -1727,7 +1754,8 @@ mod tests {
         }
     }
 
-    /// Żądanie pobrania ma wskazywać element planu o danym indeksie, rodzaj i zakres.
+    /// The download request should point at the plan item with the given index, the kind and the
+    /// range.
     fn expect(
         req: &Option<FileContentsRequest>,
         index: i32,
@@ -1735,7 +1763,7 @@ mod tests {
         pos: u64,
         n: u32,
     ) -> u32 {
-        let r = req.as_ref().expect("oczekiwano żądania do serwera");
+        let r = req.as_ref().expect("expected a request to the server");
         assert_eq!(
             (r.index, r.flags, r.position, r.requested_size),
             (index, flags, pos, n)
@@ -1751,20 +1779,20 @@ mod tests {
             FileDescriptor::new("k").with_attributes(ClipboardFileAttributes::DIRECTORY),
             remote_file(Some("k"), "a.txt", Some(3)),
             remote_file(None, "b.txt", None),
-            remote_file(None, "pusty.txt", Some(0)),
-            remote_file(None, "duzy.bin", Some(big)),
+            remote_file(None, "empty.txt", Some(0)),
+            remote_file(None, "big.bin", Some(big)),
         ]);
         let _ = emitted();
-        // Katalog jest tworzony od razu, pierwsze żądanie dotyczy a.txt.
+        // The directory is created right away, the first request concerns a.txt.
         let req = st.begin_download(dir.clone());
         assert!(dir.join("k").is_dir());
         let id = expect(&req, 1, FileContentsFlags::RANGE, 0, 3);
-        // a.txt: jedna porcja, potem b.txt o nieznanym rozmiarze: najpierw pytanie o rozmiar.
+        // a.txt: one chunk, then b.txt of unknown size: first a question about the size.
         let req = st.file_response_step(id, b"abc", false);
         let id = expect(&req, 2, FileContentsFlags::SIZE, 0, 8);
         let req = st.file_response_step(id, &5u64.to_le_bytes(), false);
         let id = expect(&req, 2, FileContentsFlags::RANGE, 0, 5);
-        // b.txt skończony, pusty.txt pomijany bez żądania, duzy.bin idzie w dwóch porcjach.
+        // b.txt finished, empty.txt skipped without a request, big.bin goes in two chunks.
         let req = st.file_response_step(id, b"hello", false);
         let id = expect(&req, 4, FileContentsFlags::RANGE, 0, FILE_CHUNK);
         let req = st.file_response_step(id, &vec![7u8; FILE_CHUNK as usize], false);
@@ -1772,13 +1800,13 @@ mod tests {
         assert!(st.file_response_step(id, &[8u8; 10], false).is_none());
         assert!(
             st.download.is_none(),
-            "po ostatnim pliku pobieranie się kończy"
+            "after the last file the download ends"
         );
 
         assert_eq!(fs::read(dir.join("k/a.txt")).unwrap(), b"abc");
         assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"hello");
-        assert_eq!(fs::read(dir.join("pusty.txt")).unwrap().len(), 0);
-        assert_eq!(fs::read(dir.join("duzy.bin")).unwrap().len() as u64, big);
+        assert_eq!(fs::read(dir.join("empty.txt")).unwrap().len(), 0);
+        assert_eq!(fs::read(dir.join("big.bin")).unwrap().len() as u64, big);
         let done: Vec<_> = emitted()
             .into_iter()
             .filter_map(|e| match e {
@@ -1792,7 +1820,7 @@ mod tests {
                 .map(|n| dir.join(n).to_string_lossy().into_owned())
                 .collect()
         };
-        assert_eq!(done, vec![tops(&["k", "b.txt", "pusty.txt", "duzy.bin"])]);
+        assert_eq!(done, vec![tops(&["k", "b.txt", "empty.txt", "big.bin"])]);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1809,7 +1837,7 @@ mod tests {
         assert!(st.download.is_none());
         assert!(
             !dir.join("cel").exists(),
-            "katalog nie powstaje przy odrzuconym planie"
+            "the directory is not created for a rejected plan"
         );
         assert!(notices().iter().any(|n| n.starts_with("Too much data")));
         let _ = fs::remove_dir_all(dir);
@@ -1832,7 +1860,8 @@ mod tests {
     #[test]
     fn download_with_exactly_max_entries_is_accepted() {
         let dir = tmp("dl-count-ok");
-        // Katalogi nie wymagają żądań do serwera, więc cały plan przechodzi bez odpowiedzi.
+        // Directories need no requests to the server, so the whole plan goes through without
+        // responses.
         let files = (0..MAX_ENTRIES)
             .map(|i| {
                 FileDescriptor::new(format!("d{i}"))
@@ -1852,17 +1881,17 @@ mod tests {
     fn names_rejected_by_safe_relative_path_are_skipped_with_notice() {
         let dir = tmp("dl-names");
         let mut st = state_with(vec![
-            remote_file(Some("..\\poza"), "zly.txt", Some(1)),
-            remote_file(None, "dobry.txt", Some(2)),
+            remote_file(Some("..\\outside"), "bad.txt", Some(1)),
+            remote_file(None, "good.txt", Some(2)),
         ]);
         let _ = emitted();
         let req = st.begin_download(dir.clone());
-        // Indeks na liście serwera zostaje 1, mimo że element 0 wypadł z planu.
+        // The index on the server's list stays 1, even though item 0 dropped out of the plan.
         expect(&req, 1, FileContentsFlags::RANGE, 0, 2);
         assert!(notices().iter().any(|n| n.contains("unsafe names")));
-        assert!(!dir.parent().unwrap().join("poza").exists());
+        assert!(!dir.parent().unwrap().join("outside").exists());
 
-        // Gdy wszystkie nazwy są odrzucone, nie ma czego pobierać.
+        // When all names are rejected, there is nothing to download.
         let mut st = state_with(vec![remote_file(None, "..", None)]);
         let _ = emitted();
         assert!(st.begin_download(dir.clone()).is_none());
@@ -1875,7 +1904,7 @@ mod tests {
         let dir = tmp(name);
         let mut st = state_with(files);
         let req = st.begin_download(dir.clone());
-        let id = req.as_ref().expect("pierwsze żądanie").stream_id;
+        let id = req.as_ref().expect("the first request").stream_id;
         let _ = emitted();
         (st, dir, id)
     }
@@ -1907,12 +1936,12 @@ mod tests {
         let mut st = state_with(vec![remote_file(None, "b.txt", None)]);
         let id = st.begin_download(dir.clone()).unwrap().stream_id;
         let _ = emitted();
-        // Odpowiedź o rozmiarze innym niż 8 bajtów.
+        // A response with a size other than 8 bytes.
         assert!(st.file_response_step(id, &[1, 2, 3], false).is_none());
         assert!(st.download.is_none());
         assert!(notices().iter().any(|n| n.contains("invalid file size")));
 
-        // Rozmiar ponad pozostały budżet łączny (bez zapisywania gigabajtów: ustawiamy licznik).
+        // A size over the remaining total budget (without writing gigabytes: we set the counter).
         let mut st = state_with(vec![remote_file(None, "c.txt", None)]);
         let id = st.begin_download(dir.clone()).unwrap().stream_id;
         st.download.as_mut().unwrap().written = MAX_TOTAL_BYTES - 10;
@@ -1940,7 +1969,7 @@ mod tests {
         assert_eq!(
             fs::read(dir.join("a.txt")).unwrap().len(),
             0,
-            "nic ponad limit nie trafia na dysk"
+            "nothing above the limit reaches the disk"
         );
         let _ = fs::remove_dir_all(dir);
     }
@@ -1954,7 +1983,7 @@ mod tests {
         );
         assert!(
             st.download.is_some(),
-            "odpowiedź z cudzego strumienia nic nie zmienia"
+            "a response from a foreign stream changes nothing"
         );
         assert_eq!(st.download.as_ref().unwrap().written, 0);
         assert!(st.file_response_step(id, b"", true).is_none());
@@ -1968,7 +1997,8 @@ mod tests {
         let (mut st, dir, _) = started("dl-timeout", vec![remote_file(None, "a.txt", Some(3))]);
         st.tick();
         assert!(st.download.is_some());
-        // Na maszynie uruchomionej krócej niż limit czasu zegar monotoniczny nie sięga tak daleko wstecz.
+        // On a machine running for less than the time limit the monotonic clock does not reach that
+        // far back.
         let Some(past) = Instant::now().checked_sub(FILE_TIMEOUT + Duration::from_secs(1)) else {
             let _ = fs::remove_dir_all(dir);
             return;
@@ -1985,17 +2015,19 @@ mod tests {
         let mut st = ClipState::new();
         let t = Instant::now();
         assert!(st.accept_request(ClipKind::Image, t));
-        // Kolejne prośby przed odpowiedzią aplikacji dostają odmowę, bez nowych zadań w aplikacji.
+        // Further requests before the application's answer are refused, without new tasks in the
+        // application.
         for i in 1..100 {
             assert!(!st.accept_request(ClipKind::Image, t + Duration::from_millis(i)));
         }
-        // Dane na inny rodzaj albo bez prośby nie idą do serwera.
+        // Data for another kind or without a request does not go to the server.
         assert!(!st.answered(ClipKind::Text));
         assert!(st.answered(ClipKind::Image));
         assert!(!st.answered(ClipKind::Image));
-        // Po odpowiedzi kolejna prośba przechodzi.
+        // After the answer the next request goes through.
         assert!(st.accept_request(ClipKind::Text, t + Duration::from_secs(1)));
-        // Aplikacja, która nie odpowiedziała w `APP_TIMEOUT`, nie blokuje schowka na zawsze.
+        // An application that did not answer within `APP_TIMEOUT` does not block the clipboard
+        // forever.
         assert!(st.accept_request(ClipKind::Html, t + Duration::from_secs(1) + APP_TIMEOUT));
         assert!(st.answered(ClipKind::Html));
     }
@@ -2012,7 +2044,7 @@ mod tests {
         st.pending = Some((Pending::Data(ClipKind::Text), past));
         st.tick();
         assert!(st.pending.is_none());
-        // Spóźniona odpowiedź jest pomijana i nie trafia do aplikacji.
+        // A late response is ignored and does not reach the application.
         let _ = emitted();
         st.on_data_response(Some(vec![b'a', 0]));
         assert!(emitted().is_empty());
@@ -2040,7 +2072,7 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let backend = ClipBackend { tx };
         assert_eq!(backend.temporary_directory(), "C:\\Windows\\Temp");
-        // Mieści się w polu PDU, więc pierwsza lista formatów zawsze wychodzi.
+        // It fits in the PDU field, so the first format list always goes out.
         assert!(
             ironrdp_cliprdr::pdu::ClientTemporaryDirectory::new(backend.temporary_directory())
                 .is_ok()
@@ -2073,22 +2105,26 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut st = ClipState::with_events(tx);
         st.local_files = build_local_files(std::slice::from_ref(&path)).entries;
-        // Nowe ogłoszenie od razu zabiera serwerowi pliki poprzedniego; wynik wraca kolejką.
+        // A new announcement right away takes the files of the previous one from the server; the
+        // result comes back through the queue.
         st.begin_listing(vec![path.clone()]);
         assert!(st.local_files.is_empty());
         let Ok(ClipEvent::LocalFiles { listing, files }) = rx.recv_timeout(Duration::from_secs(5))
         else {
-            panic!("brak wyniku wyliczania");
+            panic!("no enumeration result");
         };
-        // Wynik starszego wyliczania (w międzyczasie przyszło nowsze ogłoszenie) jest pomijany.
+        // The result of an older enumeration (a newer announcement arrived in the meantime) is
+        // ignored.
         st.begin_listing(vec![path]);
         assert!(st.listing_ready(listing, files).is_none());
         assert!(st.local_files.is_empty());
         let Ok(ClipEvent::LocalFiles { listing, files }) = rx.recv_timeout(Duration::from_secs(5))
         else {
-            panic!("brak wyniku wyliczania");
+            panic!("no enumeration result");
         };
-        let descs = st.listing_ready(listing, files).expect("bieżący wynik");
+        let descs = st
+            .listing_ready(listing, files)
+            .expect("the current result");
         assert_eq!(descs.len(), 1);
         assert_eq!(st.local_files.len(), 1);
         let _ = fs::remove_dir_all(root);

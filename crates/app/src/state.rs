@@ -18,9 +18,9 @@ pub struct Unlocked {
 pub struct Live {
     pub session: ssh::Session,
     pub shell: ssh::ShellHandle,
-    /// Nazwa hosta do dziennika diagnostycznego.
+    /// Host name for the diagnostic log.
     pub name: String,
-    /// Kanał SFTP do wysyłania plików, otwierany przy pierwszej wysyłce (`upload.rs`).
+    /// SFTP channel for uploading files, opened with the first upload (`upload.rs`).
     pub sftp: tokio::sync::OnceCell<Arc<ssh::Sftp>>,
 }
 
@@ -29,32 +29,33 @@ pub struct TrustAnswer {
     pub remember: bool,
 }
 
-/// Odpowiedzi użytkownika na pytanie serwera SSH (keyboard-interactive), po jednej na pole;
-/// `None`, gdy użytkownik anulował okno.
+/// The user's answers to a question from the SSH server (keyboard-interactive), one per field;
+/// `None` when the user cancelled the dialog.
 pub type PromptAnswer = Option<Vec<zeroize::Zeroizing<String>>>;
 
 const DIAG_LIMIT: usize = 500;
 
-/// Limit czasu operacji na folderze synchronizacji. Folder bywa udziałem sieciowym (NFS, sshfs,
-/// SMB), który po utracie sieci potrafi zawiesić odczyt na zawsze; operacja biegnie wtedy dalej
-/// w wątku blokującym, ale komenda wraca z błędem i nie trzyma niczego, na co czeka blokada pliku.
-/// W testach limity są krótsze, żeby test zawieszonego folderu nie trwał kilkunastu sekund.
+/// Time limit of an operation on the sync folder. The folder is often a network share (NFS, sshfs,
+/// SMB), which after the network is lost can hang a read forever; the operation then keeps running
+/// in a blocking thread, but the command returns with an error and holds nothing the file lock
+/// waits for. In tests the limits are shorter, so that the test of a hung folder does not take over
+/// ten seconds.
 #[cfg(not(test))]
 pub const FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(test)]
 pub const FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Krótszy limit dla sprawdzenia przed zapisem (`sync_pre`): to jedyna operacja na folderze
-/// wykonywana pod blokadą dokumentu, więc tyle najdłużej czeka na nią blokada pliku.
+/// A shorter limit for the check before saving (`sync_pre`): it is the only folder operation done
+/// under the document lock, so this is the longest the file lock waits for it.
 #[cfg(not(test))]
 const PRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(test)]
 const PRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Folder i wspólny skrót obu stron sprzed zapisu (wynik `sync_pre`).
+/// The folder and the common hash of both sides from before the save (the result of `sync_pre`).
 pub type SyncPre = Option<(PathBuf, String)>;
 
-/// Bieżący czas w sekundach epoki UNIX (0, gdy zegar jest przed epoką).
+/// Current time in seconds of the UNIX epoch (0 when the clock is before the epoch).
 pub(crate) fn unix_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -66,60 +67,63 @@ pub struct AppState {
     pub path: PathBuf,
     pub data_dir: PathBuf,
     pub config: Mutex<Config>,
-    /// Serializuje zapis `config.json` (wspólny plik tymczasowy): ostatni zapis niesie najnowszy stan.
+    /// Serializes the saving of `config.json` (a shared temporary file): the last save carries the
+    /// newest state.
     pub config_save: Mutex<()>,
-    /// Dziennik diagnostyczny w pamięci. Nigdy nie trafiają tu hasła ani klucze.
+    /// Diagnostic log in memory. Passwords and keys never go here.
     pub diag: Mutex<VecDeque<String>>,
     pub pending_link: Mutex<Option<String>>,
-    /// Plik przyjęty przy pierwszym uruchomieniu (`commands::adopt_vault`): skrót jego treści
-    /// i licznik blokad z tej chwili. Dopóki oba się zgadzają, plik nie był jeszcze odblokowany
-    /// i można go odłożyć (`commands::discard_adopted`).
+    /// The file adopted on the first run (`commands::adopt_vault`): the hash of its content and the
+    /// lock counter from that moment. As long as both match, the file has not been unlocked yet and
+    /// can be set aside (`commands::discard_adopted`).
     pub adopted: Mutex<Option<(String, u64)>>,
     pub inner: tokio::sync::Mutex<Option<Unlocked>>,
-    /// Plik odszyfrowany hasłem, który czeka na kod dodatkowego składnika. Żadna komenda poza
-    /// `unlock_totp` nie ma do niego dostępu.
+    /// A file decrypted with the password that waits for the code of the additional factor. No
+    /// command other than `unlock_totp` has access to it.
     pub pending_unlock: Mutex<Option<crate::mfa::PendingUnlock>>,
-    /// Sekret TOTP z rozpoczętego włączania, jeszcze niezapisany w dokumencie.
+    /// TOTP secret from a started enabling, not yet saved in the document.
     pub totp_enroll: Mutex<Option<crate::mfa::Enrollment>>,
-    /// Plik z kluczem sprzętowym po podaniu hasła: jeszcze zaszyfrowany, czeka na klucz.
+    /// A file with a hardware key after the password was given: still encrypted, waiting for the
+    /// key.
     pub pending_key: Mutex<Option<crate::hwkey::PendingKey>>,
-    /// Rozpoczęte usuwanie klucza sprzętowego (sekrety kluczy, które zostają).
+    /// A started removal of a hardware key (secrets of the keys that stay).
     pub key_removal: Mutex<Option<crate::hwkey::Removal>>,
-    /// Klucz sprzętowy tego systemu; `None`, gdy jeszcze nieutworzony albo nieobsługiwany.
+    /// The hardware key of this system; `None` when not created yet or not supported.
     pub authenticator: Mutex<Option<crate::hwkey::Key>>,
-    /// Jedna operacja na kluczu sprzętowym naraz (urządzenie jest jedno).
+    /// One hardware key operation at a time (there is one device).
     pub key_op: tokio::sync::Mutex<()>,
     pub sessions: Mutex<HashMap<Uuid, Arc<Live>>>,
     pub trust: Mutex<HashMap<Uuid, oneshot::Sender<TrustAnswer>>>,
-    /// Otwarte pytania serwerów SSH do użytkownika (keyboard-interactive, np. kod jednorazowy).
+    /// Open questions from SSH servers to the user (keyboard-interactive, e.g. a one-time code).
     pub prompts: Mutex<HashMap<Uuid, oneshot::Sender<PromptAnswer>>>,
     pub rdp: Mutex<HashMap<Uuid, rdp::RdpClient>>,
     pub rdp_clip: Mutex<HashMap<Uuid, crate::rdp_sessions::SessionClip>>,
-    /// Kontrola przepływu obrazu sesji RDP (potwierdzenia z interfejsu).
+    /// Flow control of the RDP session image (acknowledgments from the interface).
     pub rdp_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
-    /// Kontrola przepływu wyjścia terminala sesji SSH (potwierdzenia z interfejsu).
+    /// Flow control of the SSH session terminal output (acknowledgments from the interface).
     pub ssh_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
-    /// Rozpoczęte wysyłki plików przez SFTP (`upload.rs`).
+    /// Started file uploads over SFTP (`upload.rs`).
     pub uploads: crate::upload::Uploads,
-    /// Przygotowane i trwające pobierania przez SFTP (`download.rs`).
+    /// Prepared and running downloads over SFTP (`download.rs`).
     pub downloads: crate::download::Downloads,
-    /// Przechwytywanie klawiszy systemowych przez sesję RDP (najwyżej jedno naraz).
+    /// Capture of system keys by an RDP session (at most one at a time).
     pub keys: crate::keys::Grabs,
-    /// Licznik przeładowań interfejsu. Połączenie, które zaczęło się przed przeładowaniem, a skończyło
-    /// po nim, nie ma karty w nowym interfejsie i zamyka się samo (jak przy blokadzie pliku).
+    /// Interface reload counter. A connection that started before a reload and finished after it
+    /// has no tab in the new interface and closes itself (as with a file lock).
     pub reloads: AtomicU64,
-    /// Licznik blokad pliku (`lock_all`), zmieniany pod blokadą `inner`. Odblokowanie zapamiętuje go
-    /// na początku i porzuca wynik, gdy plik zablokowano w trakcie (`commands::unlock_guard`).
+    /// File lock counter (`lock_all`), changed under the `inner` lock. Unlocking remembers it at
+    /// the start and drops the result when the file was locked in the meantime
+    /// (`commands::unlock_guard`).
     pub locks: AtomicU64,
-    /// Pytanie o zakończenie programu zostało wysłane i czeka na odpowiedź.
+    /// The question about quitting the program has been sent and waits for an answer.
     pub quit_pending: AtomicBool,
-    /// Chwila ostatniej aktywności użytkownika (automatyczna blokada).
+    /// Moment of the user's last activity (automatic lock).
     pub activity: Mutex<crate::idle::Activity>,
-    /// Jedna operacja na folderze synchronizacji naraz (`folder_io`). Trzymana w wątku blokującym,
-    /// nigdy w zadaniu async, więc zawieszony folder nie blokuje środowiska tokio.
+    /// One operation on the sync folder at a time (`folder_io`). Held in a blocking thread, never
+    /// in an async task, so a hung folder does not block the tokio runtime.
     pub sync_io: Arc<Mutex<()>>,
-    /// Sprawdzanie stanu folderu (`sync_status`) jeszcze trwa: kolejne wywołanie co 30 s nie dokłada
-    /// następnego wątku czekającego na zawieszony folder.
+    /// The folder state check (`sync_status`) is still running: another call every 30 s does not
+    /// add another thread waiting for a hung folder.
     pub sync_checking: Arc<AtomicBool>,
 }
 
@@ -165,17 +169,17 @@ impl AppState {
         state
     }
 
-    /// Liczba sesji SSH i RDP w mapach.
+    /// Number of SSH and RDP sessions in the maps.
     pub fn live_sessions(&self) -> usize {
         self.sessions.lock().expect("sessions").len() + self.rdp.lock().expect("rdp").len()
     }
 
-    /// Zapamiętuje, że użytkownik właśnie czegoś użył (odmierzanie bezczynności).
+    /// Remembers that the user has just used something (idle timing).
     pub fn touch_activity(&self) {
         *self.activity.lock().expect("activity") = crate::idle::Activity::now();
     }
 
-    /// Dopisuje wpis do dziennika diagnostycznego (czas to sekundy epoki UNIX).
+    /// Appends an entry to the diagnostic log (time is seconds of the UNIX epoch).
     pub fn log(&self, msg: impl AsRef<str>) {
         let secs = unix_secs();
         let mut d = self.diag.lock().expect("diag");
@@ -185,8 +189,8 @@ impl AppState {
         d.push_back(format!("{secs} {}", msg.as_ref()));
     }
 
-    /// Zapisuje `config.json`. Błąd trafia do dziennika i do wyniku: komenda ustawień zgłasza go
-    /// użytkownikowi, a zapis w tle (baza synchronizacji) tylko go loguje.
+    /// Saves `config.json`. An error goes to the log and to the result: a settings command reports
+    /// it to the user, and a background save (the sync base) only logs it.
     pub fn save_config(&self) -> Result<(), String> {
         let _serial = self.config_save.lock().expect("config_save");
         let cfg = self.config.lock().expect("config").clone();
@@ -199,9 +203,9 @@ impl AppState {
         })
     }
 
-    /// Wykonuje `f` (operację na folderze synchronizacji) w wątku blokującym, po jednej naraz
-    /// (`sync_io`), i czeka na wynik najwyżej `limit`. Po upływie czasu zwraca błąd, a operacja
-    /// kończy się sama, gdy folder odpowie.
+    /// Runs `f` (an operation on the sync folder) in a blocking thread, one at a time (`sync_io`),
+    /// and waits for the result at most `limit`. After the time is up it returns an error, and the
+    /// operation ends by itself when the folder answers.
     pub async fn folder_io<T, F>(&self, limit: std::time::Duration, f: F) -> Result<T, String>
     where
         T: Send + 'static,
@@ -226,11 +230,12 @@ impl AppState {
         }
     }
 
-    /// Przed zapisem: czy plik jest zsynchronizowany, więc po zapisie można go wysłać automatycznie.
-    /// Zwraca folder i wspólny skrót obu stron. To on jest bazą dla wysyłki po zapisie, a nie
-    /// `sync_base` z konfiguracji, które bywa puste albo nieaktualne (ustawienie folderu je zeruje),
-    /// przez co zwykły zapis wyglądałby jak konflikt i wysyłka cicho by ustała. Wywołujący trzyma
-    /// blokadę dokumentu, więc folder, który nie odpowiada w `PRE_TIMEOUT`, oznacza brak wysyłki.
+    /// Before a save: whether the file is in sync, so that after the save it can be uploaded
+    /// automatically. Returns the folder and the common hash of both sides. That hash is the base
+    /// for the upload after the save, not `sync_base` from the configuration, which is sometimes
+    /// empty or stale (setting the folder zeroes it), so an ordinary save would look like a
+    /// conflict and the upload would silently stop. The caller holds the document lock, so a folder
+    /// that does not answer within `PRE_TIMEOUT` means no upload.
     pub async fn sync_pre(&self) -> SyncPre {
         let folder = self.config.lock().expect("config").sync_folder.clone()?;
         let path = self.path.clone();
@@ -254,10 +259,10 @@ impl AppState {
         }
     }
 
-    /// Po zapisie: wysyła plik, jeśli przed zapisem był zsynchronizowany. Stan sprawdzamy ponownie,
-    /// bo w trakcie zapisu zdalny plik mógł się zmienić (np. Syncthing dostarczył wersję z innej
-    /// maszyny); wtedy nie wysyłamy, a użytkownik zobaczy konflikt w oknie synchronizacji.
-    /// Wywołuje się ją po zwolnieniu blokady dokumentu. Błąd trafia tylko do dziennika.
+    /// After a save: uploads the file if it was in sync before the save. We check the state again,
+    /// because the remote file may have changed during the save (e.g. Syncthing delivered a version
+    /// from another machine); then we do not upload, and the user will see a conflict in the sync
+    /// window. It is called after the document lock is released. An error goes only to the log.
     pub async fn sync_post(&self, pre: SyncPre) {
         let Some((folder, base)) = pre else { return };
         let path = self.path.clone();
@@ -292,7 +297,7 @@ impl AppState {
             same
         };
         if same {
-            // Błąd zapisu jest już w dzienniku; utracona baza daje najwyżej ostrożny konflikt.
+            // The save error is already in the log; a lost base gives a cautious conflict at most.
             let _ = self.save_config();
             self.log("sync: file uploaded automatically");
         } else {
@@ -300,7 +305,7 @@ impl AppState {
         }
     }
 
-    /// Wykonuje mutację na kopii dokumentu, zapisuje plik i dopiero potem podmienia stan.
+    /// Runs the mutation on a copy of the document, saves the file and only then swaps the state.
     pub async fn mutate<R>(
         &self,
         f: impl FnOnce(&mut Document) -> Result<R, String>,
@@ -312,14 +317,15 @@ impl AppState {
         ))?;
         let mut next = u.doc.clone();
         let out = f(&mut next)?;
-        // Mutacja bez zmian nie zapisuje pliku: każdy zapis rotuje kopie `.bak` i wysyła plik
-        // do synchronizacji, więc pusty zapis wypychałby starsze wersje z kopii.
+        // A mutation without changes does not save the file: every save rotates the `.bak` copies
+        // and uploads the file for sync, so an empty save would push older versions out of the
+        // backups.
         if next == u.doc {
             return Ok(out);
         }
         let pre = self.sync_pre().await;
-        // Dokument z dodatkowym składnikiem jest zapisywany w wersji 2 formatu, której starszy
-        // program nie otworzy (inaczej pominąłby ten wymóg i zgubił go przy zapisie).
+        // A document with an additional factor is saved in version 2 of the format, which an older
+        // program will not open (otherwise it would skip this requirement and lose it on save).
         let was_protected = u.vault.protected();
         u.vault.set_protected(!next.mfa.is_empty());
         if let Err(e) = u.vault.save(&next) {
@@ -327,15 +333,16 @@ impl AppState {
             return Err(e.to_string());
         }
         u.doc = next;
-        // Wysyłka biegnie już bez blokady dokumentu: zawieszony folder nie wstrzymuje blokady pliku.
+        // The upload already runs without the document lock: a hung folder does not hold up the
+        // file lock.
         drop(guard);
         self.sync_post(pre).await;
         Ok(out)
     }
 
-    /// Anuluje otwarte pytania o zaufanie do klucza hosta i pytania serwerów SSH do użytkownika.
-    /// Upuszczenie nadawców kończy oczekiwanie w `ask_trust` i `ask_ssh_prompt` błędem odbioru,
-    /// więc połączenie odrzuca klucz albo przerywa logowanie zamiast czekać 120 s.
+    /// Cancels the open host key trust questions and the questions from SSH servers to the user.
+    /// Dropping the senders ends the wait in `ask_trust` and `ask_ssh_prompt` with a receive error,
+    /// so the connection rejects the key or aborts the login instead of waiting 120 s.
     pub fn cancel_trust(&self) {
         self.trust.lock().expect("trust").clear();
         self.prompts.lock().expect("prompts").clear();
@@ -369,7 +376,7 @@ mod tests {
     async fn unlocked(name: &str) -> AppState {
         let path = tmp(name);
         let doc = Document::default();
-        let vault = Vault::create(&path, "tajne-haslo", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let vault = Vault::create(&path, "hidden-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let state = AppState::new(path);
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         state
@@ -387,7 +394,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let (_, doc) = Vault::open::<Document>(&state.path, "tajne-haslo").unwrap();
+        let (_, doc) = Vault::open::<Document>(&state.path, "hidden-pass").unwrap();
         assert_eq!(doc.tree.folders.len(), 1);
         assert_eq!(doc.tree.folders[0].name, "Firma");
     }
@@ -400,12 +407,12 @@ mod tests {
                 d.tree
                     .add_folder("Tymczasowy", None)
                     .map_err(|e| e.to_string())?;
-                Err("błąd w trakcie".into())
+                Err("error on the way".into())
             })
             .await;
         assert!(res.is_err());
         assert_eq!(state.read(|d| Ok(d.tree.folders.len())).await.unwrap(), 0);
-        let (_, doc) = Vault::open::<Document>(&state.path, "tajne-haslo").unwrap();
+        let (_, doc) = Vault::open::<Document>(&state.path, "hidden-pass").unwrap();
         assert!(doc.tree.folders.is_empty());
     }
 
@@ -420,7 +427,7 @@ mod tests {
             c.sync_folder = Some(remote.clone());
             c.sync_base = base;
         }
-        // Zsynchronizowany plik: zmiana jest wysyłana automatycznie.
+        // A file in sync: the change is uploaded automatically.
         state
             .mutate(|d| {
                 d.tree
@@ -439,7 +446,7 @@ mod tests {
             sync::file_hash(&state.path).unwrap()
         );
 
-        // Ktoś zmienił zdalny plik: kolejny zapis nie może go nadpisać.
+        // Someone changed the remote file: the next save must not overwrite it.
         std::fs::write(sync::remote_path(&remote), b"zmiana z innej maszyny").unwrap();
         state
             .mutate(|d| {
@@ -469,7 +476,8 @@ mod tests {
         let state = unlocked("autosync-nobase").await;
         let remote = state.data_dir.join("remote");
         std::fs::create_dir_all(&remote).unwrap();
-        // Folder ma już identyczny plik, a bazy nie ma (tak jest po ustawieniu folderu).
+        // The folder already has an identical file, and there is no base (this is the case after
+        // the folder is set).
         std::fs::copy(&state.path, sync::remote_path(&remote)).unwrap();
         state.config.lock().unwrap().sync_folder = Some(remote.clone());
         assert_eq!(state.config.lock().unwrap().sync_base, None);
@@ -485,7 +493,7 @@ mod tests {
         assert_eq!(
             std::fs::read(&state.path).unwrap(),
             std::fs::read(sync::remote_path(&remote)).unwrap(),
-            "zapis został wysłany mimo braku bazy"
+            "the save was uploaded despite the missing base"
         );
         assert_eq!(
             state.config.lock().unwrap().sync_base,
@@ -517,7 +525,7 @@ mod tests {
         }
         let pre = state.sync_pre().await;
         assert!(pre.is_some());
-        // Zapis lokalny i jednocześnie nowa wersja z innej maszyny.
+        // A local save and at the same time a new version from another machine.
         std::fs::write(&state.path, b"lokalny zapis").unwrap();
         std::fs::write(sync::remote_path(&remote), b"z innej maszyny").unwrap();
         state.sync_post(pre).await;
@@ -550,7 +558,7 @@ mod tests {
             c.sync_folder = Some(remote.clone());
             c.sync_base = base;
         }
-        // Zawieszony folder: operacja na nim trzyma `sync_io` i nie wraca.
+        // A hung folder: the operation on it holds `sync_io` and does not return.
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let (held, is_held) = std::sync::mpsc::channel::<()>();
         let io = state.sync_io.clone();
@@ -560,7 +568,8 @@ mod tests {
             let _ = wait.recv();
         });
         is_held.recv().unwrap();
-        // Sprawdzenie przed zapisem czeka najwyżej `PRE_TIMEOUT`, a zapis się udaje (bez wysyłki).
+        // The check before the save waits at most `PRE_TIMEOUT`, and the save succeeds (without an
+        // upload).
         let started = std::time::Instant::now();
         state
             .mutate(|d| {
@@ -573,8 +582,8 @@ mod tests {
             .unwrap();
         assert!(started.elapsed() < PRE_TIMEOUT + std::time::Duration::from_secs(2));
         assert_eq!(state.read(|d| Ok(d.tree.folders.len())).await.unwrap(), 1);
-        // Wysyłka nie potrzebuje blokady dokumentu i kończy się po `FOLDER_TIMEOUT`, nawet gdy
-        // blokadę trzyma ktoś inny.
+        // The upload does not need the document lock and ends after `FOLDER_TIMEOUT`, even when
+        // someone else holds the lock.
         let doc_lock = state.inner.lock().await;
         let started = std::time::Instant::now();
         let hash = sync::file_hash(&state.path).unwrap().unwrap();
@@ -597,11 +606,11 @@ mod tests {
     async fn diagnostics_are_bounded() {
         let state = AppState::new(tmp("diag"));
         for i in 0..700 {
-            state.log(format!("wpis {i}"));
+            state.log(format!("entry {i}"));
         }
         let d = state.diag.lock().unwrap();
         assert_eq!(d.len(), 500);
-        assert!(d.back().unwrap().ends_with("wpis 699"));
+        assert!(d.back().unwrap().ends_with("entry 699"));
     }
 
     #[tokio::test]
@@ -612,7 +621,7 @@ mod tests {
         assert_eq!(std::fs::read(&state.path).unwrap(), before);
         assert!(!vault::backup_file(&state.path, 1).exists());
 
-        // Prawdziwa zmiana nadal zapisuje plik (nowy nonce zmienia bajty).
+        // A real change still saves the file (a new nonce changes the bytes).
         state
             .mutate(|d| {
                 d.tree
@@ -635,18 +644,19 @@ mod tests {
         state.cancel_trust();
         assert!(state.trust.lock().unwrap().is_empty());
         assert!(rx.await.is_err());
-        // Pytanie serwera SSH (np. o kod jednorazowy) przepada razem z pytaniami o zaufanie.
+        // A question from the SSH server (e.g. for a one-time code) is dropped together with the
+        // trust questions.
         assert!(state.prompts.lock().unwrap().is_empty());
         assert!(prx.await.is_err());
     }
 
-    /// Wstawia do mapy RDP prawdziwego klienta z atrapą procesu (bez sieci). Atrapa kończy się
-    /// dopiero po zamknięciu jej wejścia, więc zdarzenie końca na zwróconym odbiorniku dowodzi,
-    /// że klient został zamknięty. Poza Unix atrapy nie ma (`None`).
+    /// Puts a real client with a stand-in process (no network) into the RDP map. The stand-in ends
+    /// only after its input is closed, so the end event on the returned receiver proves that the
+    /// client was closed. Outside Unix there is no stand-in (`None`).
     #[cfg(unix)]
     fn insert_fake_rdp(state: &AppState) -> Option<tokio::sync::mpsc::Receiver<rdp::Event>> {
-        // Prawdziwy klient RDP z atrapą procesu (bez sieci): kończy się dopiero po zamknięciu
-        // jego wejścia, więc zdarzenie końca procesu dowodzi, że `close` zostało wywołane.
+        // A real RDP client with a stand-in process (no network): it ends only after its input is
+        // closed, so the process end event proves that `close` was called.
         let worker = tmp("reload-worker").with_file_name("rdp-worker");
         std::fs::write(&worker, "#!/bin/sh\ncat > /dev/null\n").unwrap();
         {
@@ -672,12 +682,13 @@ mod tests {
         let client = loop {
             match rdp::RdpClient::spawn(&worker, params.clone(), etx.clone()) {
                 Ok(c) => break c,
-                // Świeżo zapisany skrypt bywa chwilowo zajęty (ETXTBSY) przy równoległych testach.
+                // A freshly written script is sometimes momentarily busy (ETXTBSY) in parallel
+                // tests.
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
                     attempts += 1;
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                Err(e) => panic!("atrapa procesu: {e}"),
+                Err(e) => panic!("stand-in process: {e}"),
             }
         };
         drop(etx);
@@ -699,25 +710,26 @@ mod tests {
         let erx = insert_fake_rdp(&state);
         crate::commands::reset_after_reload(&state).await;
         assert!(state.sessions.lock().unwrap().is_empty());
-        assert!(state.rdp.lock().unwrap().is_empty(), "wpis RDP usunięty");
+        assert!(state.rdp.lock().unwrap().is_empty(), "RDP entry removed");
         if let Some(mut erx) = erx {
             assert!(
                 tokio::time::timeout(std::time::Duration::from_secs(10), erx.recv())
                     .await
                     .is_ok(),
-                "klient RDP nie został zamknięty"
+                "the RDP client was not closed"
             );
         }
         assert!(state.trust.lock().unwrap().is_empty());
         assert!(rx.await.is_err());
-        // Plik zostaje odblokowany, a link czekający na odblokowanie nie ginie.
+        // The file stays unlocked, and the link waiting for the unlock is not lost.
         assert!(state.read(|_| Ok(())).await.is_ok());
         assert_eq!(
             state.pending_link.lock().unwrap().as_deref(),
             Some("ssh://srv")
         );
         assert_eq!(state.reloads.load(std::sync::atomic::Ordering::SeqCst), 1);
-        // Zamknięta sesja zostawia wpis w dzienniku (na Windows atrapy nie ma, więc brak wpisu).
+        // A closed session leaves an entry in the log (on Windows there is no stand-in, so no
+        // entry).
         let logged = state.diag.lock().unwrap().len();
         assert_eq!(logged, usize::from(cfg!(unix)));
     }
@@ -733,10 +745,10 @@ mod tests {
                 r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }),
         );
-        // `lock_all` i `reset_after_reload` zamykają sesje przez `close_all_sessions`.
+        // `lock_all` and `reset_after_reload` close the sessions through `close_all_sessions`.
         crate::commands::reset_after_reload(&state).await;
         assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), 1);
-        // Drugi raz nie ma czego zwalniać.
+        // The second time there is nothing to release.
         crate::commands::close_all_sessions(&state).await;
         assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), 1);
     }

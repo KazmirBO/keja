@@ -1,5 +1,6 @@
-//! Proces bez aplikacji: po końcu stdin kończy się sam, także w fazie łączenia, która nie czyta
-//! poleceń (serwer milczy, a odczyt z sieci ma limit 30 s).
+//! A process without the application: after the end of stdin it exits by itself, also in the
+//! connect phase, which does not read commands (the server is silent, and the network read has a 30
+//! s limit).
 
 use std::io::BufReader;
 use std::net::TcpListener;
@@ -10,7 +11,8 @@ use rdp_proto::{ConnectParams, FromWorker, Message, ToWorker};
 
 #[test]
 fn exits_after_stdin_closes_while_connecting() {
-    // Serwer przyjmuje połączenie i nic nie odpowiada: proces stoi w negocjacji X.224.
+    // The server accepts the connection and answers nothing: the process sits in the X.224
+    // negotiation.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_rdp-worker"))
@@ -21,7 +23,7 @@ fn exits_after_stdin_closes_while_connecting() {
         .unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let Some(Message::Json(hello)) = rdp_proto::read_message(&mut stdout).unwrap() else {
-        panic!("brak powitania");
+        panic!("no hello");
     };
     assert!(matches!(
         rdp_proto::parse_json::<FromWorker>(&hello).unwrap(),
@@ -44,7 +46,7 @@ fn exits_after_stdin_closes_while_connecting() {
     };
     rdp_proto::write_json(&mut stdin, &ToWorker::Connect(params)).unwrap();
     let (_conn, _) = listener.accept().unwrap();
-    // Chwila na wysłanie żądania X.224 i wejście w odczyt odpowiedzi.
+    // A moment to send the X.224 request and enter the read of the response.
     std::thread::sleep(Duration::from_millis(300));
     drop(stdin);
     let start = Instant::now();
@@ -55,7 +57,7 @@ fn exits_after_stdin_closes_while_connecting() {
         if start.elapsed() > Duration::from_secs(15) {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("proces działa dalej po zamknięciu stdin");
+            panic!("the process keeps running after stdin is closed");
         }
         std::thread::sleep(Duration::from_millis(100));
     }

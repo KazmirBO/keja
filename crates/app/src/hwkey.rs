@@ -1,14 +1,14 @@
-//! Klucz sprzętowy FIDO2 przy otwieraniu pliku z hostami: krok odblokowania kluczem oraz
-//! dodawanie, usuwanie i sprawdzanie kluczy.
+//! FIDO2 hardware key when opening the hosts file: the unlock step with a key and adding, removing
+//! and checking keys.
 //!
-//! Inaczej niż kod TOTP (bramka w programie, patrz `mfa.rs`) klucz jest składnikiem
-//! szyfrowania: plik z kluczem da się odszyfrować tylko hasłem głównym razem z sekretem, który
-//! zwraca klucz (`vault::KeyChallenge`). Po podaniu hasła w `AppState::pending_key` czeka więc
-//! jeszcze zaszyfrowany plik, a nie jego treść. Każdy zarejestrowany klucz otwiera plik sam;
-//! drugi klucz jest jedyną drogą odzyskania dostępu po utracie pierwszego.
+//! Unlike a TOTP code (a gate in the program, see `mfa.rs`) the key is a part of the encryption: a
+//! file with a key can be decrypted only with the master password together with the secret that the
+//! key returns (`vault::KeyChallenge`). So after the password is given, `AppState::pending_key`
+//! still holds the encrypted file, not its content. Every registered key opens the file on its own;
+//! a second key is the only way to regain access after losing the first one.
 //!
-//! Operacje na kluczu blokują do czasu dotknięcia, więc biegną w wątku blokującym, bez
-//! trzymania blokady dokumentu. PIN-u i sekretów nie wolno pisać do dziennika.
+//! Key operations block until the touch, so they run in a blocking thread, without holding the
+//! document lock. The PIN and the secrets must not be written to the log.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +22,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::state::{AppState, Unlocked};
 
-/// Błąd `unlock`, po którym interfejs prosi o klucz; po dwukropku tryb PIN-u (`app`, `system`).
+/// `unlock` error after which the interface asks for the key; after the colon the PIN mode (`app`,
+/// `system`).
 pub const NEEDS_KEY: &str = "NEEDS_KEY:";
 fn locked() -> &'static str {
     lang::pick(
@@ -36,34 +37,36 @@ fn unsupported() -> &'static str {
         "Ta wersja programu nie obsługuje kluczy sprzętowych na tym systemie.",
     )
 }
-/// Tyle czasu plik czeka na klucz po podaniu hasła.
+/// This long the file waits for the key after the password is given.
 const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
-/// Tyle czasu jest na dotknięcie wszystkich kluczy, które zostają po usunięciu innego.
+/// This much time there is to touch all the keys that stay after another one is removed.
 const REMOVAL_TTL: Duration = Duration::from_secs(10 * 60);
 
 pub type Key = Arc<dyn Authenticator>;
-/// Zgłasza interfejsowi, że zaraz trzeba dotknąć klucza: numer dotknięcia i ich liczba.
+/// Tells the interface that the key has to be touched in a moment: the number of the touch and
+/// their count.
 pub type Progress = Arc<dyn Fn(u8, u8) + Send + Sync>;
 type Pin = Option<Zeroizing<String>>;
 
-/// Plik z kluczem sprzętowym po podaniu hasła, czekający na klucz.
+/// A file with a hardware key after the password was given, waiting for the key.
 pub struct PendingKey {
     challenge: Arc<KeyChallenge>,
     since: Instant,
 }
 
-/// Rozpoczęte usuwanie klucza, gdy zostają inne: plik dostanie nową sól, więc każdy
-/// pozostający klucz musi podać dla niej sekret. Sekrety czekają tu na komplet.
+/// A started key removal when others stay: the file will get a new salt, so every remaining key
+/// must give the secret for it. The secrets wait here until all are collected.
 pub struct Removal {
     target: Vec<u8>,
-    /// Sól pliku z chwili rozpoczęcia: zmiana listy kluczy w trakcie unieważnia usuwanie.
+    /// The file's salt from the moment of starting: a change of the key list in the meantime
+    /// invalidates the removal.
     base_salt: [u8; vault::KEY_SECRET_LEN],
     new_salt: [u8; vault::KEY_SECRET_LEN],
     collected: Vec<(Vec<u8>, Zeroizing<[u8; vault::KEY_SECRET_LEN]>)>,
     since: Instant,
 }
 
-/// Odkłada plik do czasu użycia klucza (zastępuje poprzednio odłożony).
+/// Sets the file aside until the key is used (replaces the one set aside before).
 pub fn begin(state: &AppState, challenge: KeyChallenge) {
     *state.pending_key.lock().expect("pending_key") = Some(PendingKey {
         challenge: Arc::new(challenge),
@@ -71,13 +74,13 @@ pub fn begin(state: &AppState, challenge: KeyChallenge) {
     });
 }
 
-/// Porzuca plik czekający na klucz i niedokończone usuwanie (blokada pliku, przeładowanie interfejsu).
+/// Drops the file waiting for the key and the unfinished removal (file lock, interface reload).
 pub fn clear(state: &AppState) {
     *state.pending_key.lock().expect("pending_key") = None;
     *state.key_removal.lock().expect("key_removal") = None;
 }
 
-/// Tryb PIN-u w postaci dla interfejsu.
+/// PIN mode in the form for the interface.
 fn pin_mode(key: &dyn Authenticator) -> &'static str {
     match key.pin_entry() {
         PinEntry::App => "app",
@@ -85,13 +88,13 @@ fn pin_mode(key: &dyn Authenticator) -> &'static str {
     }
 }
 
-/// Błąd `unlock` dla pliku z kluczem.
+/// `unlock` error for a file with a key.
 pub fn needs_key(key: &dyn Authenticator) -> String {
     format!("{NEEDS_KEY}{}", pin_mode(key))
 }
 
-/// Klucz sprzętowy tego systemu. Tworzony przy pierwszym użyciu, bo na Windows potrzebuje
-/// uchwytu głównego okna; testy wstawiają tu atrapę.
+/// The hardware key of this system. Created on first use, because on Windows it needs the handle of
+/// the main window; tests put a stand-in here.
 pub fn authenticator(app: &tauri::AppHandle, state: &AppState) -> Option<Key> {
     let mut slot = state.authenticator.lock().expect("authenticator");
     if slot.is_none() {
@@ -146,7 +149,7 @@ fn key_err(e: &fido::Error) -> String {
     }
 }
 
-/// Wykonuje blokującą operację na kluczu poza pętlą zdarzeń.
+/// Runs a blocking key operation outside the event loop.
 async fn with_key<T: Send + 'static>(
     key: &Key,
     f: impl FnOnce(&dyn Authenticator) -> Result<T, fido::Error> + Send + 'static,
@@ -162,8 +165,8 @@ fn pin_str(pin: &Pin) -> Option<&str> {
     pin.as_ref().map(|p| p.as_str())
 }
 
-/// Czyta sekret dwa razy i wymaga tego samego wyniku. Sekretem zostanie zaszyfrowany klucz
-/// danych, więc klucz, który nie odtwarza sekretu, odciąłby dostęp do pliku.
+/// Reads the secret twice and requires the same result. The data key will be encrypted with the
+/// secret, so a key that does not reproduce the secret would cut off access to the file.
 fn read_twice(
     key: &dyn Authenticator,
     credentials: &[Vec<u8>],
@@ -186,8 +189,8 @@ fn read_twice(
     Ok(first)
 }
 
-/// Porzuca odłożone wyzwanie i rozpoczęte usuwanie klucza po upływie ich czasu. Oba czekają
-/// dalej, gdy trwa operacja na kluczu (`key_op`), żeby nie przerwać dotknięcia.
+/// Drops the challenge set aside and the started key removal after their time is up. Both keep
+/// waiting while a key operation is in progress (`key_op`), so as not to interrupt a touch.
 pub fn expire(state: &AppState) {
     let Ok(_op) = state.key_op.try_lock() else {
         return;
@@ -210,8 +213,8 @@ pub fn expire(state: &AppState) {
     }
 }
 
-/// Drugi krok odblokowania pliku z kluczem sprzętowym. Błąd `KEY_BAD:` pozwala spróbować
-/// ponownie (inny klucz, PIN), `KEY_EXPIRED:` wraca do hasła głównego.
+/// The second step of unlocking a file with a hardware key. The `KEY_BAD:` error allows another try
+/// (another key, the PIN), `KEY_EXPIRED:` goes back to the master password.
 pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Result<(), String> {
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
     let _op = state.key_op.lock().await;
@@ -239,9 +242,8 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
         .await
         .map_err(|e| format!("KEY_BAD:{e}"))?;
     let opened = challenge.finish::<Document>(&answer.credential, &answer.secret);
-    // Blokada pliku albo przeładowanie interfejsu w trakcie czekania na dotknięcie porzuca
-    // odblokowanie: wynik nie może wtedy otworzyć pliku.
-    // Blok zwalnia blokadę przed `await` niżej.
+    // A file lock or an interface reload while waiting for the touch abandons the unlock: the
+    // result must not open the file then. The block releases the lock before the `await` below.
     let (mut vault, doc) = {
         let mut slot = state.pending_key.lock().expect("pending_key");
         if !slot
@@ -268,7 +270,8 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
                 .into());
             }
             Err(e) => {
-                // Hasła nie da się sprawdzić bez klucza, więc złe hasło wychodzi dopiero tutaj.
+                // The password cannot be checked without the key, so a wrong password shows only
+                // here.
                 *slot = None;
                 return Err(format!(
                     "KEY_EXPIRED:{}",
@@ -278,7 +281,7 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
         }
     };
     vault.set_backup_count(state.config.lock().expect("config").backup_count);
-    // Blokada pliku między sprawdzeniem wyzwania a tym miejscem też porzuca wynik.
+    // A file lock between the challenge check and this place also drops the result.
     let Some(mut inner) = crate::commands::unlock_guard(state, locks).await else {
         return Err(lang::pick(
             "KEY_EXPIRED:Unlocking was interrupted. Enter the master password again.",
@@ -299,7 +302,7 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct KeyView {
-    /// Identyfikator poświadczenia szesnastkowo; służy tylko do wskazania klucza przy usuwaniu.
+    /// Credential identifier in hex; used only to point at the key when removing.
     pub id: String,
     pub name: String,
 }
@@ -307,15 +310,15 @@ pub struct KeyView {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct RemovalView {
     pub id: String,
-    /// Nazwy kluczy, które trzeba jeszcze dotknąć, żeby dokończyć usuwanie.
+    /// Names of the keys that still have to be touched to finish the removal.
     pub waiting: Vec<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct KeyStatus {
-    /// Czy program obsługuje klucze sprzętowe na tym systemie.
+    /// Whether the program supports hardware keys on this system.
     pub available: bool,
-    /// Kto pyta o PIN: `app` (pole w programie) albo `system` (okno systemu).
+    /// Who asks for the PIN: `app` (a field in the program) or `system` (a system window).
     pub pin: Option<&'static str>,
     pub max: usize,
     pub keys: Vec<KeyView>,
@@ -378,8 +381,8 @@ fn save_err(e: vault::Error) -> String {
     )
 }
 
-/// Rejestruje klucz: poświadczenie na kluczu, dwukrotny odczyt sekretu i zapis pliku.
-/// Klucz trzeba dotknąć trzy razy.
+/// Registers a key: the credential on the key, reading the secret twice and saving the file. The
+/// key has to be touched three times.
 pub(crate) async fn add(
     state: &AppState,
     key: Key,
@@ -438,17 +441,18 @@ pub(crate) async fn add(
             .map_err(save_err)?;
         pre
     };
-    // Wysyłka po zwolnieniu blokady dokumentu, jak w `AppState::mutate`.
+    // Upload after the document lock is released, as in `AppState::mutate`.
     state.sync_post(pre).await;
-    // Porzucone usuwanie liczyło sekrety dla listy kluczy sprzed tej zmiany.
+    // An abandoned removal counted the secrets for the key list from before this change.
     *state.key_removal.lock().expect("key_removal") = None;
     state.log("security key added to the hosts file");
     status(state, Some(&key)).await
 }
 
-/// Zapisuje plik bez klucza `target`. Wersja formatu wraca do zwykłej, gdy po usunięciu
-/// ostatniego klucza dokument nie wymaga już żadnego dodatkowego składnika. Wywołujący sprawdza
-/// stan synchronizacji przed zapisem (`sync_pre`) i wysyła plik po zwolnieniu blokady dokumentu.
+/// Saves the file without the key `target`. The format version goes back to the ordinary one when,
+/// after the last key is removed, the document no longer requires any additional factor. The caller
+/// checks the sync state before saving (`sync_pre`) and uploads the file after releasing the
+/// document lock.
 fn write_removal(
     u: &mut Unlocked,
     target: &[u8],
@@ -464,10 +468,10 @@ fn write_removal(
     Ok(())
 }
 
-/// Usuwa klucz. Ostatni klucz trzeba przy tym dotknąć (wyłączenie składnika wymaga jego
-/// posiadania). Gdy zostają inne klucze, każdy z nich trzeba dotknąć dwa razy: plik dostaje
-/// nowy klucz danych i nową sól, a wywołanie zbiera sekret jednego klucza naraz. Wynik
-/// z `removal` oznacza, że trzeba wywołać komendę ponownie z kolejnym kluczem.
+/// Removes a key. The last key has to be touched for that (turning the factor off requires having
+/// it). When other keys stay, each of them has to be touched twice: the file gets a new data key
+/// and a new salt, and a call collects the secret of one key at a time. A result with `removal`
+/// means that the command has to be called again with the next key.
 pub(crate) async fn remove(
     state: &AppState,
     key: Key,
@@ -600,8 +604,8 @@ pub(crate) async fn remove(
     status(state, Some(&key)).await
 }
 
-/// Sprawdza, czy podłączony klucz otwiera ten plik, niczego nie zmieniając. Służy do
-/// potwierdzenia, że klucz zarejestrowany na innym systemie działa także tutaj.
+/// Checks whether the connected key opens this file, without changing anything. Used to confirm
+/// that a key registered on another system works here too.
 pub(crate) async fn check(state: &AppState, key: Key, pin: Pin) -> Result<String, String> {
     let _op = state.key_op.lock().await;
     let (keys, salt) = {
@@ -649,7 +653,7 @@ fn platform_key(app: &tauri::AppHandle, state: &AppState) -> Result<Key, String>
     authenticator(app, state).ok_or_else(|| unsupported().to_string())
 }
 
-/// Drugi krok odblokowania pliku, który wymaga klucza sprzętowego.
+/// The second step of unlocking a file that requires a hardware key.
 #[tauri::command]
 pub async fn unlock_key(
     app: tauri::AppHandle,
@@ -691,14 +695,14 @@ pub async fn key_remove(
     remove(&state, key, &id, pin_arg(pin), progress_events(&app)).await
 }
 
-/// Porzuca rozpoczęte usuwanie klucza.
+/// Abandons a started key removal.
 #[tauri::command]
 pub async fn key_remove_cancel(state: State<'_, AppState>) -> Result<(), String> {
     *state.key_removal.lock().expect("key_removal") = None;
     Ok(())
 }
 
-/// Sprawdza podłączony klucz i zwraca nazwę, pod którą jest zarejestrowany.
+/// Checks the connected key and returns the name under which it is registered.
 #[tauri::command]
 pub async fn key_check(
     app: tauri::AppHandle,
@@ -718,7 +722,7 @@ mod tests {
     use std::sync::Mutex;
     use vault::KdfParams;
 
-    const HASLO: &str = "haslo-glowne";
+    const PASS: &str = "main-pass";
     const NOW: u64 = 1_800_000_000;
 
     fn dir(name: &str) -> PathBuf {
@@ -731,7 +735,7 @@ mod tests {
     async fn unlocked_state(dir: &Path) -> AppState {
         let path = dir.join("hosts.mrm");
         let doc = Document::default();
-        let vault = Vault::create(&path, HASLO, KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let vault = Vault::create(&path, PASS, KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let state = AppState::new(path);
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         state
@@ -778,7 +782,7 @@ mod tests {
         assert_eq!((empty.pin, empty.max), (Some("app"), vault::MAX_KEYS));
         assert!(!status(&state, None).await.unwrap().available);
 
-        // Zła nazwa i zły PIN niczego nie zmieniają.
+        // A bad name and a bad PIN change nothing.
         let e = add(&state, a.clone(), pin("1234"), "  ", quiet())
             .await
             .unwrap_err();
@@ -793,7 +797,7 @@ mod tests {
         assert!(e.contains("Enter the key PIN"), "{e}");
         assert_eq!(version(&state), vault::FORMAT_VERSION);
 
-        // Rejestracja: trzy dotknięcia, zgłaszane po kolei.
+        // Registration: three touches, reported in order.
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorder = seen.clone();
         let progress: Progress =
@@ -809,7 +813,7 @@ mod tests {
             check(&state, a.clone(), pin("1234")).await.unwrap(),
             "Niebieski"
         );
-        // Zwykły zapis dokumentu zachowuje klucz.
+        // An ordinary document save keeps the key.
         state
             .mutate(|doc| {
                 doc.settings.confirm_quit = !doc.settings.confirm_quit;
@@ -819,21 +823,21 @@ mod tests {
             .unwrap();
         lock(&state).await;
 
-        // Klucz bez hasła nic nie daje, a samo hasło nie odblokowuje.
+        // The key without the password gives nothing, and the password alone does not unlock.
         let e = finish_unlock(&state, a.clone(), pin("1234"))
             .await
             .unwrap_err();
         assert!(e.starts_with("KEY_EXPIRED:") && e.contains("first"), "{e}");
-        let e = crate::commands::unlock_with(&state, HASLO.into(), None)
+        let e = crate::commands::unlock_with(&state, PASS.into(), None)
             .await
             .unwrap_err();
         assert!(e.contains("does not support"), "{e}");
-        let e = crate::commands::unlock_with(&state, HASLO.into(), Some(a.clone()))
+        let e = crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
             .await
             .unwrap_err();
         assert_eq!(e, "NEEDS_KEY:app");
         assert!(!is_unlocked(&state).await);
-        // Błędy, po których można próbować dalej: zły PIN, brak klucza, cudzy klucz.
+        // Errors after which one can keep trying: a wrong PIN, no key, someone else's key.
         let e = finish_unlock(&state, a.clone(), pin("9999"))
             .await
             .unwrap_err();
@@ -862,9 +866,9 @@ mod tests {
             ["Niebieski"]
         );
 
-        // Złe hasło wychodzi dopiero po użyciu klucza i wraca do kroku hasła.
+        // A wrong password shows only after the key is used and goes back to the password step.
         lock(&state).await;
-        let e = crate::commands::unlock_with(&state, "zle-haslo".into(), Some(a.clone()))
+        let e = crate::commands::unlock_with(&state, "wrong-pass".into(), Some(a.clone()))
             .await
             .unwrap_err();
         assert_eq!(e, "NEEDS_KEY:app");
@@ -879,8 +883,8 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("first"), "{e}");
-        // Blokada pliku porzuca plik czekający na klucz.
-        crate::commands::unlock_with(&state, HASLO.into(), Some(a.clone()))
+        // A file lock drops the file waiting for the key.
+        crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
             .await
             .unwrap_err();
         clear(&state);
@@ -903,14 +907,14 @@ mod tests {
             collected: Vec::new(),
             since: old,
         };
-        // Trwa operacja na kluczu (np. czekanie na dotknięcie): usuwanie czeka dalej.
+        // A key operation is in progress (e.g. waiting for a touch): the removal keeps waiting.
         *state.key_removal.lock().unwrap() = Some(stale());
         {
             let _op = state.key_op.lock().await;
             expire(&state);
             assert!(state.key_removal.lock().unwrap().is_some());
         }
-        // Bez operacji wygasłe usuwanie znika, a świeże zostaje.
+        // Without an operation an expired removal disappears, and a fresh one stays.
         expire(&state);
         assert!(state.key_removal.lock().unwrap().is_none());
         *state.key_removal.lock().unwrap() = Some(Removal {
@@ -931,7 +935,7 @@ mod tests {
         add(&state, a.clone(), pin("1234"), "A", quiet())
             .await
             .unwrap();
-        // Ten sam klucz drugi raz i ta sama nazwa są odrzucane.
+        // The same key a second time and the same name are rejected.
         let e = add(&state, a.clone(), pin("1234"), "A2", quiet())
             .await
             .unwrap_err();
@@ -959,7 +963,7 @@ mod tests {
         };
         let id_a = id_of(&three, "A");
 
-        // Usunięcie A wymaga po dwóch dotknięciach B i C, w dowolnej kolejności.
+        // Removing A requires two touches each of B and C, in any order.
         let e = remove(&state, a.clone(), "zz", pin("1234"), quiet())
             .await
             .unwrap_err();
@@ -980,7 +984,7 @@ mod tests {
                 waiting: vec!["B".into()]
             })
         );
-        // Ten sam klucz drugi raz nie posuwa usuwania: czeka dalej na B.
+        // The same key a second time does not advance the removal: it keeps waiting for B.
         let e = remove(&state, c.clone(), &id_a, pin("1234"), quiet())
             .await
             .unwrap_err();
@@ -992,31 +996,31 @@ mod tests {
         assert!(done.removal.is_none());
         assert_eq!(b_dev.touches() - b_before, 2);
         assert_eq!(c_dev.touches() - c_before, 2);
-        // Usunięty klucz nie otwiera pliku, pozostałe otwierają.
+        // The removed key does not open the file, the remaining ones do.
         lock(&state).await;
         for (key, ok) in [(&a, false), (&b, true), (&c, true)] {
-            crate::commands::unlock_with(&state, HASLO.into(), Some(key.clone()))
+            crate::commands::unlock_with(&state, PASS.into(), Some(key.clone()))
                 .await
                 .unwrap_err();
             let r = finish_unlock(&state, key.clone(), pin("1234")).await;
             assert_eq!(r.is_ok(), ok, "{r:?}");
             lock(&state).await;
         }
-        crate::commands::unlock_with(&state, HASLO.into(), Some(b.clone()))
+        crate::commands::unlock_with(&state, PASS.into(), Some(b.clone()))
             .await
             .unwrap_err();
         finish_unlock(&state, b.clone(), pin("1234")).await.unwrap();
 
-        // Porzucone usuwanie nie zostawia śladu.
+        // An abandoned removal leaves no trace.
         let two = status(&state, Some(&b)).await.unwrap();
         let (id_b, id_c) = (id_of(&two, "B"), id_of(&two, "C"));
         let pending = remove(&state, b.clone(), &id_c, pin("1234"), quiet())
             .await
             .unwrap();
         assert_eq!(names(&pending), ["B"]);
-        // Dwa klucze: usunięcie jednego kończy się na dotknięciu drugiego.
+        // Two keys: removing one ends with touching the other.
         assert!(pending.removal.is_none());
-        // Ostatni klucz: trzeba go dotknąć, cudzy klucz nie wystarczy.
+        // The last key: it has to be touched, someone else's key is not enough.
         let e = remove(&state, c.clone(), &id_b, pin("1234"), quiet())
             .await
             .unwrap_err();
@@ -1027,7 +1031,7 @@ mod tests {
             .unwrap();
         assert!(none.keys.is_empty());
         assert_eq!(version(&state), vault::FORMAT_VERSION);
-        Vault::open::<Document>(state.path.clone(), HASLO).unwrap();
+        Vault::open::<Document>(state.path.clone(), PASS).unwrap();
         let e = remove(&state, b.clone(), &id_b, pin("1234"), quiet())
             .await
             .unwrap_err();
@@ -1054,8 +1058,8 @@ mod tests {
             .await
             .unwrap();
         lock(&state).await;
-        // Kolejność: hasło, klucz, kod.
-        let e = crate::commands::unlock_with(&state, HASLO.into(), Some(a.clone()))
+        // Order: password, key, code.
+        let e = crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
             .await
             .unwrap_err();
         assert_eq!(e, "NEEDS_KEY:app");
@@ -1072,7 +1076,8 @@ mod tests {
             .await
             .unwrap();
         assert!(is_unlocked(&state).await);
-        // Po usunięciu ostatniego klucza plik zostaje w wersji 2, bo dalej wymaga kodu.
+        // After the last key is removed the file stays in version 2, because it still requires a
+        // code.
         remove(&state, a.clone(), &one.keys[0].id, pin("1234"), quiet())
             .await
             .unwrap();
@@ -1097,27 +1102,28 @@ mod tests {
             doc.settings.confirm_quit = !doc.settings.confirm_quit;
             Ok(())
         };
-        // Kopia nr 1 po dodaniu klucza to plik sprzed klucza: otwiera ją samo hasło.
+        // Backup no. 1 after adding a key is the file from before the key: the password alone opens
+        // it.
         add(&state, a.clone(), pin("1234"), "A", quiet())
             .await
             .unwrap();
-        crate::maintenance::read_backup(&state, 1, HASLO.into())
+        crate::maintenance::read_backup(&state, 1, PASS.into())
             .await
             .unwrap();
-        // Kopia z tą samą listą kluczy czyta się bez dotykania klucza.
+        // A backup with the same key list reads without touching the key.
         state.mutate(toggle).await.unwrap();
-        crate::maintenance::read_backup(&state, 1, HASLO.into())
+        crate::maintenance::read_backup(&state, 1, PASS.into())
             .await
             .unwrap();
-        let e = crate::maintenance::read_backup(&state, 1, "inne-haslo".into())
+        let e = crate::maintenance::read_backup(&state, 1, "other-pass".into())
             .await
             .unwrap_err();
         assert!(e.contains("Wrong password for this backup"), "{e}");
-        // Po zmianie listy kluczy starsza kopia z kluczem jest nie do odczytania.
+        // After the key list changes an older backup with a key cannot be read.
         add(&state, b.clone(), pin("1234"), "B", quiet())
             .await
             .unwrap();
-        let e = crate::maintenance::read_backup(&state, 1, HASLO.into())
+        let e = crate::maintenance::read_backup(&state, 1, PASS.into())
             .await
             .unwrap_err();
         assert!(e.contains("a different list of security keys"), "{e}");

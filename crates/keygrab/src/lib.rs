@@ -1,10 +1,10 @@
-//! Przechwytywanie wszystkich klawiszy (także systemowych: Win, Alt+Tab, Ctrl+Esc) dla sesji
-//! zdalnego pulpitu, na Windows niskopoziomowym hakiem klawiatury (`WH_KEYBOARD_LL`).
+//! Capturing all keys (system ones too: Win, Alt+Tab, Ctrl+Esc) for a remote desktop session, on
+//! Windows with a low-level keyboard hook (`WH_KEYBOARD_LL`).
 //!
-//! Ten crate jest wyjątkiem od workspace'owego zakazu `unsafe` (`unsafe_code = "forbid"`):
-//! założenie haka i odczyt struktury `KBDLLHOOKSTRUCT` wymagają wywołań WinAPI. Cały `unsafe`
-//! siedzi w jednym, cienkim module `win` (tylko Windows); decyzje podejmuje czysty, niezależny
-//! od platformy moduł `logic`, pokryty testami uruchamianymi na każdej platformie.
+//! This crate is an exception to the workspace ban on `unsafe` (`unsafe_code = "forbid"`):
+//! installing the hook and reading the `KBDLLHOOKSTRUCT` structure require WinAPI calls. All the
+//! `unsafe` sits in one thin module `win` (Windows only); the decisions are made by the pure,
+//! platform-independent module `logic`, covered by tests that run on every platform.
 
 mod logic;
 #[cfg(windows)]
@@ -12,8 +12,8 @@ mod win;
 
 use std::fmt;
 
-/// Skrót zwalniający przechwytywanie: klawisz plus dokładny zestaw modyfikatorów (lewy i prawy
-/// liczą się tak samo). Scancody jak w `app/ui/src/lib/scancodes.ts` (zestaw 1, RDP).
+/// Shortcut that releases the capture: a key plus the exact set of modifiers (left and right count
+/// the same). Scancodes as in `app/ui/src/lib/scancodes.ts` (set 1, RDP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Combo {
     pub scancode: u8,
@@ -24,7 +24,7 @@ pub struct Combo {
     pub meta: bool,
 }
 
-/// Zdarzenie klawisza w kodowaniu RDP: scancode zestawu 1 i znacznik klawisza rozszerzonego (E0).
+/// Key event in the RDP encoding: a set 1 scancode and the extended key marker (E0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key {
     pub scancode: u8,
@@ -32,16 +32,16 @@ pub struct Key {
     pub down: bool,
 }
 
-/// Powód, dla którego przechwytywanie przestało zatrzymywać klawisze.
+/// Reason why the capture stopped holding keys back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Released {
-    /// Naciśnięto skrót zwalniający.
+    /// The release shortcut was pressed.
     Combo,
-    /// Okno przestało być na pierwszym planie.
+    /// The window stopped being in the foreground.
     Foreground,
-    /// Zarezerwowane: hak usunięty przez system. Dziś nie jest emitowane, bo WinAPI nie zgłasza
-    /// usunięcia haka (po cichu klawisze wracają do okna aplikacji, a ponowne włączenie trybu
-    /// zakłada hak od nowa).
+    /// Reserved: the hook was removed by the system. It is not emitted today, because WinAPI does
+    /// not report the removal of a hook (the keys silently go back to the application window, and
+    /// turning the mode on again installs the hook anew).
     HookLost,
 }
 
@@ -51,38 +51,38 @@ pub enum Event {
     Released(Released),
 }
 
-/// Liczniki pracy haka do diagnostyki. Nie zawierają treści klawiszy.
+/// Counters of the hook's work for diagnostics. They hold no key content.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// Zdarzenia klawiatury, które system przekazał funkcji haka.
+    /// Keyboard events that the system passed to the hook function.
     pub calls: u64,
-    /// Zdarzenia zatrzymane (nie dotarły do systemu).
+    /// Events held back (they did not reach the system).
     pub swallowed: u64,
-    /// Zdarzenia przepuszczone do systemu.
+    /// Events let through to the system.
     pub passed: u64,
-    /// Zdarzenia bez scancodu; scancode wzięty z układu klawiatury.
+    /// Events without a scancode; the scancode was taken from the keyboard layout.
     pub no_scancode: u64,
-    /// Zdarzenia wstrzyknięte programowo (np. przez program współdzielący klawiaturę).
+    /// Events injected by software (e.g. by a program that shares the keyboard).
     pub injected: u64,
-    /// Zdarzenia, które system oznaczył jako klawisz rozszerzony.
+    /// Events that the system marked as an extended key.
     pub extended: u64,
 }
 
-/// Odbiorca zdarzeń. Jest wołany bezpośrednio z funkcji haka, we własnym wątku haka, a system
-/// po cichu usuwa hak, którego wywołanie trwa zbyt długo (domyślnie ok. 300 ms, najwyżej 1 s).
-/// Dlatego implementacja MUSI być nieblokująca: bez I/O, bez czekania na blokadę i bez długich
-/// obliczeń; wystarczy włożyć zdarzenie do kanału. Nie wolno z niej wołać `stop()` (czeka ono na
-/// koniec wątku haka, czyli na samo siebie); `stop()` woła się po otrzymaniu `Event::Released`
-/// z innego kontekstu.
+/// Receiver of the events. It is called directly from the hook function, on the hook's own thread,
+/// and the system silently removes a hook whose call takes too long (about 300 ms by default, 1 s
+/// at most). So the implementation MUST be non-blocking: no I/O, no waiting for a lock and no long
+/// computations; putting the event into a channel is enough. `stop()` must not be called from it
+/// (it waits for the end of the hook thread, that is for itself); `stop()` is called after
+/// `Event::Released` is received, from another context.
 pub type Sink = Box<dyn Fn(Event) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// Ta platforma nie pozwala przejąć klawiszy systemowych.
+    /// This platform does not allow taking over the system keys.
     Unsupported,
-    /// Przechwytywanie jest już włączone.
+    /// The capture is already on.
     AlreadyActive,
-    /// System odmówił założenia haka (kod błędu systemu).
+    /// The system refused to install the hook (system error code).
     HookFailed(i32),
 }
 
@@ -107,15 +107,15 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Czy ta platforma potrafi przejąć klawisze systemowe (tylko Windows).
+/// Whether this platform can take over the system keys (Windows only).
 pub fn supported() -> bool {
     cfg!(windows)
 }
 
-/// Włącza przechwytywanie dla okna (`window` to uchwyt HWND jako `isize`). Można wołać z dowolnego
-/// wątku: hak dostaje własny wątek z pętlą komunikatów, a funkcja wraca po jego założeniu.
-/// Modyfikatory wciśnięte przed `start` nie są znane (śledzimy tylko to, co hak sam zobaczył),
-/// więc skrót zwalniający zadziała po ich ponownym naciśnięciu.
+/// Turns the capture on for a window (`window` is the HWND handle as `isize`). It can be called
+/// from any thread: the hook gets its own thread with a message loop, and the function returns once
+/// the hook is installed. Modifiers pressed before `start` are not known (we track only what the
+/// hook itself saw), so the release shortcut will work after they are pressed again.
 pub fn start(window: isize, release: Option<Combo>, sink: Sink) -> Result<(), Error> {
     #[cfg(windows)]
     {
@@ -128,9 +128,9 @@ pub fn start(window: isize, release: Option<Combo>, sink: Sink) -> Result<(), Er
     }
 }
 
-/// Wyłącza przechwytywanie; idempotentne. Przed powrotem wysyła przez `sink` zwolnienia klawiszy,
-/// które hak przekazał jako wciśnięte (bez `Event::Released`); po powrocie `sink` nie jest już
-/// wołany. Zwraca liczniki zdjętego haka (`None`, gdy żaden hak nie był założony).
+/// Turns the capture off; idempotent. Before returning it sends through `sink` the releases of the
+/// keys that the hook passed on as pressed (without `Event::Released`); after it returns `sink` is
+/// no longer called. Returns the counters of the removed hook (`None` when no hook was installed).
 pub fn stop() -> Option<Stats> {
     #[cfg(windows)]
     {
@@ -142,8 +142,8 @@ pub fn stop() -> Option<Stats> {
     }
 }
 
-/// Czy przechwytywanie jest teraz aktywne, czyli hak istnieje i nadal zatrzymuje klawisze (po
-/// `Event::Released` zwraca false, dopóki wywołujący nie zawoła `stop()`).
+/// Whether the capture is active now, that is the hook exists and still holds keys back (after
+/// `Event::Released` it returns false until the caller calls `stop()`).
 pub fn active() -> bool {
     #[cfg(windows)]
     {

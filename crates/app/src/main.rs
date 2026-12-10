@@ -1,4 +1,4 @@
-// Konsolowe okno na Windows jest zbędne w wersji release.
+// The console window on Windows is unnecessary in the release build.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clipboard;
@@ -22,7 +22,7 @@ mod transfer;
 mod tray;
 mod upload;
 
-/// Link `ssh://` albo `rdp://` z listy argumentów.
+/// An `ssh://` or `rdp://` link from the argument list.
 fn link_in(args: impl IntoIterator<Item = String>) -> Option<String> {
     args.into_iter().find(|a| {
         let l = a.to_ascii_lowercase();
@@ -30,9 +30,10 @@ fn link_in(args: impl IntoIterator<Item = String>) -> Option<String> {
     })
 }
 
-/// Czy okno może przejść pod `url`: tylko strona aplikacji (`tauri://localhost`, na Windows
-/// `http(s)://tauri.localhost`, a bez wbudowanego frontendu serwer `devUrl`) albo pusta strona.
-/// Obca strona w oknie programu wyglądałaby jak jego interfejs, a każde przejście zamyka sesje.
+/// Whether the window may navigate to `url`: only the application page (`tauri://localhost`, on
+/// Windows `http(s)://tauri.localhost`, and without the embedded frontend the `devUrl` server) or
+/// an empty page. A foreign page in the program window would look like its interface, and every
+/// navigation closes the sessions.
 fn app_page(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
@@ -44,13 +45,14 @@ fn app_page(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
 
 fn main() {
     tauri::Builder::default()
-        // Wyłącza rejestrację surowego wejścia (Raw Input) myszy i klawiatury, którą biblioteka okna
-        // robi domyślnie na Windows. Dopóki proces ma zarejestrowane surowe wejście klawiatury,
-        // system nie woła jego własnego haka `WH_KEYBOARD_LL`, gdy okno aplikacji jest aktywne, więc
-        // przechwytywanie klawiszy sesji RDP (crate `keygrab`) nie widziało żadnego klawisza.
-        // Aplikacja nie używa zdarzeń urządzeń; na pozostałych platformach ustawienie nic nie robi.
+        // Turns off the registration of raw mouse and keyboard input (Raw Input), which the window
+        // library does by default on Windows. As long as the process has raw keyboard input
+        // registered, the system does not call its own `WH_KEYBOARD_LL` hook while the application
+        // window is active, so the key capture of RDP sessions (crate `keygrab`) saw no key at all.
+        // The application does not use device events; on the other platforms the setting does
+        // nothing.
         .device_event_filter(tauri::DeviceEventFilter::Always)
-        // Musi być pierwsza: kolejne uruchomienie przekazuje link działającemu oknu i kończy się.
+        // Must be first: another launch passes the link to the running window and exits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             use tauri::{Emitter, Manager};
             if let Some(w) = app.get_webview_window("main") {
@@ -58,7 +60,7 @@ fn main() {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-            // `try_state`: druga instancja może się zgłosić, zanim `setup` zarejestruje stan.
+            // `try_state`: a second instance may report before `setup` registers the state.
             if let (Some(url), Some(state)) = (
                 link_in(argv.into_iter().skip(1)),
                 app.try_state::<state::AppState>(),
@@ -67,12 +69,13 @@ fn main() {
                 let _ = app.emit("open-link", ());
             }
         }))
-        // Systemowe okna wyboru pliku i folderu. Wtyczka służy tylko komendzie `picker::pick_path`:
-        // jej własnych komend nie ma w `capabilities`, więc okno programu ich nie wywoła. Skrypt
-        // wtyczki podmienia `window.alert` i `window.confirm` na te komendy; interfejs ich nie używa.
+        // System file and folder dialogs. The plugin serves only the `picker::pick_path` command:
+        // its own commands are not in `capabilities`, so the program window will not call them. The
+        // plugin's script replaces `window.alert` and `window.confirm` with those commands; the
+        // interface does not use them.
         .plugin(tauri_plugin_dialog::init())
-        // Obrona w głąb przed upuszczonym plikiem albo linkiem (frontend ma własną blokadę w
-        // `dropGuard.ts`): żadne okno nie przechodzi poza stronę aplikacji.
+        // Defense in depth against a dropped file or link (the frontend has its own guard in
+        // `dropGuard.ts`): no window navigates away from the application page.
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("nawigacja")
                 .on_navigation(|webview, url| {
@@ -85,7 +88,7 @@ fn main() {
                     };
                     let ok = app_page(url, dev_url);
                     if !ok && let Some(state) = webview.try_state::<state::AppState>() {
-                        // Bez adresu: mógłby zawierać ścieżkę albo nazwę pliku.
+                        // Without the address: it could contain a path or a file name.
                         state.log(
                             "Blocked window navigation to an address outside the application.",
                         );
@@ -98,11 +101,12 @@ fn main() {
             use tauri::Manager;
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            // Pliki pobrane przez schowek RDP z poprzednich uruchomień nie są już potrzebne.
+            // Files downloaded through the RDP clipboard in earlier runs are no longer needed.
             let _ = std::fs::remove_dir_all(dir.join("clip"));
             let state = state::AppState::new(dir.join("hosts.mrm"));
-            // Zapisany wybór języka obowiązuje od startu także dla komunikatów backendu. Bez wyboru
-            // zostaje angielski, dopóki interfejs nie zgłosi języka systemu (`ui_language`).
+            // The saved language choice applies from the start to backend messages too. Without a
+            // choice it stays English until the interface reports the system language
+            // (`ui_language`).
             if let Some(saved) = state
                 .config
                 .lock()
@@ -113,8 +117,9 @@ fn main() {
             {
                 lang::set(saved);
             }
-            // Link ssh:// albo rdp:// z wiersza poleceń czeka na odblokowanie pliku.
-            // `args_os`: argument z niepoprawnym UTF-8 nie może zatrzymać startu (std::env::args panikuje).
+            // An ssh:// or rdp:// link from the command line waits for the file to be unlocked.
+            // `args_os`: an argument with invalid UTF-8 must not stop the start (std::env::args
+            // panics).
             *state.pending_link.lock().expect("pending") = link_in(
                 std::env::args_os()
                     .skip(1)
@@ -142,7 +147,8 @@ fn main() {
             }
             let app = webview.app_handle().clone();
             tauri::async_runtime::spawn(async move {
-                // Przy pierwszym ładowaniu stan może jeszcze nie istnieć (`setup`): nie ma wtedy sesji.
+                // On the first load the state may not exist yet (`setup`): there are no sessions
+                // then.
                 if let Some(state) = app.try_state::<state::AppState>() {
                     commands::reset_after_reload(&state).await;
                 }

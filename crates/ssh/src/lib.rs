@@ -1,5 +1,6 @@
-//! Sesje SSH: uwierzytelnianie (klucz prywatny, agent, hasło), bastiony (ProxyJump przez `direct-tcpip`),
-//! weryfikacja klucza hosta przez wstrzyknięty callback, powłoka z PTY, wysyłanie plików przez SFTP.
+//! SSH sessions: authentication (private key, agent, password), bastions (ProxyJump through
+//! `direct-tcpip`), host key verification through an injected callback, a shell with a PTY, sending
+//! files over SFTP.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -27,7 +28,7 @@ pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
 mod sftp;
 pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, valid_file_name};
 
-/// Limit prób uwierzytelniania na jeden przystanek (sshd domyślnie rozłącza po 6).
+/// Limit of authentication attempts per hop (sshd disconnects after 6 by default).
 pub const MAX_AUTH_ATTEMPTS: usize = 5;
 
 #[derive(Debug, thiserror::Error)]
@@ -38,11 +39,12 @@ pub enum Error {
     AgentUnavailable(String),
     #[error("{}", lang::tr!("the SSH agent has no keys", "agent SSH nie ma żadnych kluczy"))]
     NoIdentities,
-    /// Żadna metoda nie zadziałała. Pola służą diagnozie (dziennik, komunikat): nazwa użytkownika,
-    /// metody, które przyjmuje serwer, i metody, których próbował program. Bez haseł i kluczy.
-    /// `password_possible`: serwer przyjmuje hasło (metodą "password" albo keyboard-interactive)
-    /// albo nie podał listy metod, więc pytanie o hasło ma sens. `dropped`: serwer zerwał połączenie
-    /// w trakcie prób (np. niski `MaxAuthTries`).
+    /// No method worked. The fields are for diagnosis (the log, the message): the user name, the
+    /// methods the server accepts and the methods the program tried. Without passwords and keys.
+    /// `password_possible`: the server accepts a password (with the "password" method or
+    /// keyboard-interactive) or did not give a list of methods, so asking for a password makes
+    /// sense. `dropped`: the server dropped the connection during the attempts (e.g. a low
+    /// `MaxAuthTries`).
     #[error("{}", auth_failed_text(.user, .offered, .tried, *.dropped))]
     AuthFailed {
         user: String,
@@ -55,9 +57,10 @@ pub enum Error {
     HostKeyRejected(String),
     #[error("{}", lang::tr!("SSH protocol error: {0}", "błąd protokołu SSH: {0}", .0))]
     Protocol(String),
-    /// Program i serwer nie mają wspólnego algorytmu. `what`: rodzaj algorytmu w bieżącym języku, `theirs`:
-    /// lista serwera, `legacy`: przystanek miał już włączone starsze algorytmy, `legacy_helps`:
-    /// starsze algorytmy zawierają coś z listy serwera, więc ich włączenie ma sens.
+    /// The program and the server have no common algorithm. `what`: the kind of algorithm in the
+    /// current language, `theirs`: the list of the server, `legacy`: the hop already had the legacy
+    /// algorithms on, `legacy_helps`: the legacy algorithms contain something from the list of the
+    /// server, so turning them on makes sense.
     #[error("{}", no_common_text(.target, .what, .theirs, *.legacy, *.legacy_helps))]
     NoCommonAlgorithm {
         target: String,
@@ -82,8 +85,9 @@ pub enum Error {
     Sftp(String),
     #[error("{}", lang::tr!("the server is not reading terminal data (pending data exceeded the limit)", "serwer nie odbiera danych z terminala (zaległe dane przekroczyły limit)"))]
     WriteBacklog,
-    /// Użytkownik nie odpowiedział na pytanie serwera z keyboard-interactive (anulował okno albo
-    /// minął czas). Pytanie o hasło nie ma wtedy sensu, więc to osobny błąd, a nie `AuthFailed`.
+    /// The user did not answer a keyboard-interactive question of the server (cancelled the window
+    /// or the time ran out). Asking for a password makes no sense then, so this is a separate
+    /// error, not `AuthFailed`.
     #[error("{}", lang::tr!("login to {0} cancelled: no answer to the server's question", "logowanie do {0} przerwane: brak odpowiedzi na pytanie serwera", .0))]
     PromptCancelled(String),
 }
@@ -148,9 +152,9 @@ fn no_common_text(
     }
 }
 
-/// Zamienia błąd `russh` o braku wspólnego algorytmu na komunikat z podpowiedzią. Podpowiedź
-/// o starszych algorytmach pojawia się tylko wtedy, gdy przystanek ich nie ma, a zawierają one
-/// algorytm z listy serwera (dla kluczy hosta i kompresji obie listy są takie same).
+/// Turns the `russh` error about no common algorithm into a message with a hint. The hint about the
+/// legacy algorithms appears only when the hop does not have them and they contain an algorithm
+/// from the list of the server (for host keys and compression both lists are the same).
 fn no_common(
     target: String,
     legacy: bool,
@@ -183,17 +187,17 @@ fn no_common(
     }
 }
 
-/// Czy którakolwiek nazwa z `ours` jest na liście serwera.
+/// Whether any name from `ours` is on the list of the server.
 fn any_common<N: AsRef<str>>(ours: &[N], theirs: &[String]) -> bool {
     ours.iter()
         .any(|o| theirs.iter().any(|t| t.as_str() == o.as_ref()))
 }
 
 impl Error {
-    /// Czy hasło podane przy łączeniu może pomóc (frontend pyta wtedy o hasło na jedną sesję):
-    /// agent jest niedostępny albo pusty, albo żadna metoda nie zadziałała, a serwer przyjmuje
-    /// hasło. Serwer bez hasła i keyboard-interactive (np. same klucze) nie dostaje pytania, którego
-    /// odpowiedź i tak nie zostałaby wysłana.
+    /// Whether a password given when connecting can help (the frontend then asks for a password for
+    /// one session): the agent is unavailable or empty, or no method worked and the server accepts
+    /// a password. A server without password and keyboard-interactive (e.g. keys only) does not get
+    /// a question whose answer would not be sent anyway.
     pub fn password_may_help(&self) -> bool {
         match self {
             Error::AgentUnavailable(_) | Error::NoIdentities => true,
@@ -205,7 +209,8 @@ impl Error {
     }
 }
 
-/// Nazwy metod z listy serwera, np. "password, publickey"; pusta lista daje "nieznane".
+/// Names of the methods from the list of the server, e.g. "password, publickey"; an empty list
+/// gives "unknown".
 fn method_names(methods: &russh::MethodSet) -> String {
     if methods.is_empty() {
         return lang::pick("unknown", "nieznane").into();
@@ -219,13 +224,13 @@ fn method_names(methods: &russh::MethodSet) -> String {
 
 #[derive(Clone)]
 pub enum Auth {
-    /// Agent z `SSH_AUTH_SOCK` (Unix) albo domyślny agent systemu (Windows).
+    /// Agent from `SSH_AUTH_SOCK` (Unix) or the default agent of the system (Windows).
     Agent,
-    /// Agent pod wskazaną ścieżką gniazda (Unix) albo potoku nazwanego (Windows).
+    /// Agent under the given path of a socket (Unix) or of a named pipe (Windows).
     AgentSocket(std::path::PathBuf),
     Password(Arc<Zeroizing<String>>),
-    /// Klucz prywatny (odszyfrowany przed `Session::connect`, więc hasło klucza nie liczy się do
-    /// limitu czasu).
+    /// Private key (decrypted before `Session::connect`, so the key passphrase does not count
+    /// towards the time limit).
     Key {
         key: SecretKey,
         origin: KeyOrigin,
@@ -249,43 +254,43 @@ impl Auth {
     }
 }
 
-/// Skąd pochodzi klucz `Auth::Key`.
+/// Where an `Auth::Key` key comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyOrigin {
-    /// Z pliku hostów.
+    /// From the hosts file.
     Stored,
-    /// Ze ścieżki dokładnie tak, jak podał ją użytkownik (do dziennika).
+    /// From a path exactly as the user gave it (for the log).
     File(String),
 }
 
-/// Jeden przystanek łańcucha (bastion albo cel).
+/// One hop of the chain (a bastion or the target).
 #[derive(Debug, Clone)]
 pub struct Hop {
     pub host: String,
     pub port: u16,
     pub username: String,
-    /// Metody w kolejności prób.
+    /// Methods in the order of the attempts.
     pub methods: Vec<Auth>,
-    /// Dopuszcza starsze algorytmy dla serwerów, które nie znają nowych (patrz `legacy_preferred`).
+    /// Allows legacy algorithms for servers that do not know the new ones (see `legacy_preferred`).
     pub legacy: bool,
-    /// Odstęp pakietów podtrzymujących (`keepalive@openssh.com`); `None` wyłącza podtrzymywanie.
+    /// Interval of the keepalive packets (`keepalive@openssh.com`); `None` turns the keepalive off.
     pub keepalive: Option<Duration>,
 }
 
-/// Domyślny odstęp podtrzymywania połączenia (zgodny z `Settings::ssh_keepalive_secs`).
+/// Default keepalive interval (consistent with `Settings::ssh_keepalive_secs`).
 pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(30);
 
-/// Najdłuższe polecenie po zalogowaniu (w znakach).
+/// Longest command after login (in characters).
 pub const MAX_LOGIN_COMMAND: usize = 1024;
 
-/// Czy polecenie po zalogowaniu jest poprawne: od 1 do `MAX_LOGIN_COMMAND` znaków, bez znaków
-/// sterujących poza tabulatorem.
+/// Whether a command after login is valid: from 1 to `MAX_LOGIN_COMMAND` characters, without
+/// control characters other than the tab.
 pub fn valid_login_command(cmd: &str) -> bool {
     let n = cmd.chars().count();
     (1..=MAX_LOGIN_COMMAND).contains(&n) && !cmd.chars().any(|c| c.is_control() && c != '\t')
 }
 
-/// Metoda, która zadziałała na danym przystanku.
+/// Method that worked on a given hop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthUsed {
     StoredKey(KeyInfo),
@@ -295,38 +300,41 @@ pub enum AuthUsed {
     },
     Agent(KeyInfo),
     Password,
-    /// Odpowiedzi użytkownika na pytania serwera (keyboard-interactive), np. kod jednorazowy.
-    /// Przy logowaniu łańcuchowym (klucz albo hasło, potem pytania) to ostatnia z metod.
+    /// Answers of the user to the questions of the server (keyboard-interactive), e.g. a one-time
+    /// code. In a chained login (a key or a password, then questions) this is the last of the
+    /// methods.
     Interactive,
-    /// Serwer wpuścił bez uwierzytelniania (metoda "none").
+    /// The server let the user in without authentication (the "none" method).
     None,
 }
 
-/// Informacje o kluczu hosta pokazywane przy decyzji o zaufaniu.
+/// Information about the host key shown at the trust decision.
 #[derive(Debug, Clone)]
 pub struct HostKeyInfo {
     pub host: String,
     pub port: u16,
     pub algorithm: String,
-    /// Odcisk w formacie `SHA256:...`.
+    /// Fingerprint in the `SHA256:...` format.
     pub fingerprint: String,
 }
 
-/// Decyzja o zaufaniu kluczowi: `true` = kontynuuj.
+/// Decision about trusting a key: `true` = continue.
 pub type HostKeyVerifier =
     Arc<dyn Fn(HostKeyInfo) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
-/// Jedno pole pytania serwera w keyboard-interactive.
+/// One field of a keyboard-interactive question of the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KbdField {
-    /// Tekst pola od serwera (niezaufany, przycięty do `MAX_KBD_TEXT` znaków).
+    /// Text of the field from the server (untrusted, cut to `MAX_KBD_TEXT` characters).
     pub prompt: String,
-    /// `false`: odpowiedź jest tajna (hasło, kod) i nie powinna być widoczna przy wpisywaniu.
+    /// `false`: the answer is secret (a password, a code) and should not be visible while it is
+    /// typed.
     pub echo: bool,
 }
 
-/// Pytanie serwera w keyboard-interactive, na które program nie zna odpowiedzi (np. kod
-/// jednorazowy po haśle albo po kluczu). Teksty pochodzą z serwera i są niezaufane.
+/// A keyboard-interactive question of the server to which the program does not know the answer
+/// (e.g. a one-time code after the password or after the key). The texts come from the server and
+/// are untrusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KbdQuestion {
     pub host: String,
@@ -334,26 +342,28 @@ pub struct KbdQuestion {
     pub username: String,
     pub name: String,
     pub instructions: String,
-    /// Od 1 do `MAX_KBD_FIELDS` pól.
+    /// From 1 to `MAX_KBD_FIELDS` fields.
     pub fields: Vec<KbdField>,
 }
 
-/// Odpowiedzi użytkownika na pytanie serwera, po jednej na pole i w kolejności pól; `None`, gdy
-/// użytkownik anulował. Czas czekania nie liczy się do limitu łączenia (osobny limit
-/// `KBD_USER_TIMEOUT`).
+/// Answers of the user to a question of the server, one per field and in the order of the fields;
+/// `None` when the user cancelled. The waiting time does not count towards the connection limit
+/// (the separate limit `KBD_USER_TIMEOUT`).
 pub type KbdResponder = Arc<
     dyn Fn(KbdQuestion) -> Pin<Box<dyn Future<Output = Option<Vec<Zeroizing<String>>>> + Send>>
         + Send
         + Sync,
 >;
 
-/// Najwięcej pól w jednym pytaniu serwera; pytanie z większą liczbą kończy próbę.
+/// Maximum number of fields in one question of the server; a question with more ends the attempt.
 pub const MAX_KBD_FIELDS: usize = 8;
-/// Najwięcej pytań do użytkownika w jednej próbie keyboard-interactive (serwer nie może pytać bez końca).
+/// Maximum number of questions to the user in one keyboard-interactive attempt (the server cannot
+/// ask without end).
 pub const MAX_KBD_QUESTIONS: usize = 3;
-/// Najdłuższy tekst z serwera (nazwa, instrukcja, pole) przekazywany do pytania, w znakach.
+/// Longest text from the server (a name, an instruction, a field) passed to a question, in
+/// characters.
 pub const MAX_KBD_TEXT: usize = 512;
-/// Najdłuższe czekanie na odpowiedź użytkownika na pytanie serwera.
+/// Longest wait for the answer of the user to a question of the server.
 pub const KBD_USER_TIMEOUT: Duration = Duration::from_secs(120);
 
 struct Client {
@@ -361,7 +371,8 @@ struct Client {
     port: u16,
     verifier: HostKeyVerifier,
     rejected: Option<oneshot::Sender<()>>,
-    /// Ustawiane na czas pytania użytkownika o zaufanie: ten czas nie liczy się do limitu łączenia.
+    /// Set for the time the user is asked about trust: that time does not count towards the
+    /// connection limit.
     asking: Arc<AtomicBool>,
 }
 
@@ -391,11 +402,11 @@ impl client::Handler for Client {
         Ok(ok)
     }
 
-    // Kanały otwierane przez serwer odrzucamy wszystkie: program nie prosi o przekierowanie portów,
-    // X11 ani agenta, a domyślne metody russh przyjmują każdy taki kanał i trzymają go do końca
-    // połączenia (bez limitu liczby), więc wrogi serwer mógłby nimi zająć dowolnie dużo pamięci.
-    // Upuszczenie `reply` wysyła CHANNEL_OPEN_FAILURE (AdministrativelyProhibited); jawne
-    // `reject` robi to samo, ale czytelniej.
+    // We reject all channels opened by the server: the program does not ask for port forwarding,
+    // X11 or the agent, and the default russh methods accept every such channel and keep it until
+    // the end of the connection (without a limit on their number), so a hostile server could take
+    // any amount of memory with them. Dropping `reply` sends CHANNEL_OPEN_FAILURE
+    // (AdministrativelyProhibited); an explicit `reject` does the same, but more clearly.
 
     async fn server_channel_open_session(
         &mut self,
@@ -480,18 +491,19 @@ impl client::Handler for Client {
     }
 }
 
-/// Odrzuca kanał otwierany przez serwer (patrz `impl client::Handler for Client`).
+/// Rejects a channel opened by the server (see `impl client::Handler for Client`).
 async fn refuse(reply: client::ChannelOpenHandle) {
     reply
         .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
         .await;
 }
 
-/// Typ terminala zgłaszany serwerowi (zmienna `TERM`), gdy host nie ustawia własnego.
+/// Terminal type reported to the server (the `TERM` variable) when the host does not set its own.
 pub const DEFAULT_TERM: &str = "xterm-256color";
 
-/// Czy nazwa typu terminala jest poprawna: od 1 do 64 znaków ASCII z liter, cyfr oraz `-`, `_`,
-/// `.` i `+` (tak wyglądają nazwy w bazie terminfo, np. `vt100`, `aixterm`, `xterm-256color`).
+/// Whether the name of a terminal type is valid: from 1 to 64 ASCII characters made of letters,
+/// digits and `-`, `_`, `.` and `+` (this is what the names in the terminfo database look like,
+/// e.g. `vt100`, `aixterm`, `xterm-256color`).
 pub fn valid_term(term: &str) -> bool {
     (1..=64).contains(&term.len())
         && term
@@ -499,11 +511,11 @@ pub fn valid_term(term: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
 }
 
-/// Wymiana kluczy: domyślna lista `russh` uzupełniona o ECDH na krzywych NIST
-/// (`ecdh-sha2-nistp256`, `-nistp384`, `-nistp521`), w tym samym miejscu co w OpenSSH, czyli zaraz
-/// po `curve25519`. Część serwerów (urządzenia sieciowe, systemy w trybie FIPS) oferuje tylko je.
-/// To nie są słabe algorytmy, więc nie wymagają opcji starszych algorytmów; serwer, który zna
-/// `curve25519`, nadal wybierze `curve25519`.
+/// Key exchange: the default `russh` list with ECDH on the NIST curves added (`ecdh-sha2-nistp256`,
+/// `-nistp384`, `-nistp521`), in the same place as in OpenSSH, that is right after `curve25519`.
+/// Some servers (network devices, systems in FIPS mode) offer only these. They are not weak
+/// algorithms, so they do not need the legacy algorithms option; a server that knows `curve25519`
+/// will still choose `curve25519`.
 fn kex_order() -> Vec<russh::kex::Name> {
     let mut kex = russh::Preferred::DEFAULT.kex.to_vec();
     let ecdh = [
@@ -519,7 +531,8 @@ fn kex_order() -> Vec<russh::kex::Name> {
     kex
 }
 
-/// Algorytmy dla zwykłych połączeń: domyślne `russh` z wymianą kluczy z `kex_order`.
+/// Algorithms for ordinary connections: the `russh` defaults with the key exchange from
+/// `kex_order`.
 fn modern_preferred() -> russh::Preferred {
     russh::Preferred {
         kex: kex_order().into(),
@@ -527,9 +540,10 @@ fn modern_preferred() -> russh::Preferred {
     }
 }
 
-/// Algorytmy dla starych serwerów (np. AIX ze starym OpenSSH): zestaw zwykły, a po nim wymiana
-/// kluczy oparta na SHA-1, szyfry CBC i `hmac-sha1`. Starsze są na końcu listy, więc serwer, który
-/// zna nowe, nadal je wybierze. Te algorytmy są słabsze, dlatego wymagają włączenia dla hosta.
+/// Algorithms for old servers (e.g. AIX with an old OpenSSH): the ordinary set, and after it key
+/// exchange based on SHA-1, CBC ciphers and `hmac-sha1`. The legacy ones are at the end of the
+/// list, so a server that knows the new ones will still choose them. These algorithms are weaker,
+/// which is why they have to be turned on for a host.
 fn legacy_preferred() -> russh::Preferred {
     let default = russh::Preferred::DEFAULT;
     let mut kex = kex_order();
@@ -554,13 +568,14 @@ fn legacy_preferred() -> russh::Preferred {
     }
 }
 
-/// Czy wymiana kluczy uzgadnia grupę DH z serwerem (group-exchange, RFC 4419).
+/// Whether the key exchange negotiates the DH group with the server (group-exchange, RFC 4419).
 fn is_gex(kex: &russh::kex::Name) -> bool {
     *kex == russh::kex::DH_GEX_SHA256 || *kex == russh::kex::DH_GEX_SHA1
 }
 
-/// Algorytmy przystanku. `gex: false` usuwa group-exchange z wymiany kluczy: to druga próba dla
-/// serwera, z którym ta wymiana zawiodła (patrz `Session::connect_with_timeout`).
+/// Algorithms of a hop. `gex: false` removes group-exchange from the key exchange: this is the
+/// second attempt for a server with which that exchange failed (see
+/// `Session::connect_with_timeout`).
 fn preferred(legacy: bool, gex: bool) -> russh::Preferred {
     let mut preferred = if legacy {
         legacy_preferred()
@@ -579,10 +594,10 @@ fn preferred(legacy: bool, gex: bool) -> russh::Preferred {
     preferred
 }
 
-/// Zakres grupy DH w group-exchange dla starszych algorytmów: od 2048 bitów (najmniej, ile
-/// dopuszczają `russh` i OpenSSH) zamiast domyślnych 3072, z preferowanym rozmiarem 3072 zamiast
-/// 8192. Stare urządzenia mają w tej wymianie najwyżej grupy 2048-bitowe, a 8192 bity liczyłyby
-/// na nich kilkadziesiąt sekund.
+/// Range of the DH group in group-exchange for the legacy algorithms: from 2048 bits (the least
+/// that `russh` and OpenSSH allow) instead of the default 3072, with a preferred size of 3072
+/// instead of 8192. Old devices have at most 2048-bit groups in this exchange, and 8192 bits would
+/// take them a few dozen seconds to compute.
 fn legacy_gex() -> client::GexParams {
     client::GexParams::new(2048, 3072, 8192).unwrap_or_default()
 }
@@ -602,9 +617,9 @@ fn config(legacy: bool, gex: bool, keepalive: Option<Duration>) -> Arc<client::C
     })
 }
 
-/// Serwery ("host:port"), z którymi group-exchange zawiodło w tym uruchomieniu programu. Kolejne
-/// połączenia pomijają tę wymianę od razu, bez straconej pierwszej próby (także ponowienie po
-/// pytaniu o hasło).
+/// Servers ("host:port") with which group-exchange failed in this run of the program. Further
+/// connections skip this exchange right away, without a wasted first attempt (a retry after a
+/// password question too).
 static GEX_FAILED: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
@@ -642,9 +657,10 @@ async fn agent(socket: Option<&std::path::Path>) -> Result<DynAgent> {
     a.map_err(|e| Error::AgentUnavailable(e.to_string()))
 }
 
-/// Opis błędu odczytu z agenta. Połączenie zamknięte bez odpowiedzi (z biblioteki jako samo
-/// "early eof") dostaje czytelny opis: w Windows tak kończy się próba, gdy nie działa usługa
-/// agenta OpenSSH, a zapasowe połączenie z Pageantem nie ma z kim rozmawiać.
+/// Description of an error of reading from the agent. A connection closed without an answer (from
+/// the library as a bare "early eof") gets a clear description: on Windows this is how an attempt
+/// ends when the OpenSSH agent service is not running and the fallback connection to Pageant has
+/// nobody to talk to.
 fn agent_error_text(e: &russh::keys::Error) -> String {
     match e {
         russh::keys::Error::IO(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
@@ -658,14 +674,15 @@ fn agent_error_text(e: &russh::keys::Error) -> String {
     }
 }
 
-/// Najdłuższe czekanie na odpowiedź agenta, która może wymagać działania użytkownika: odblokowania
-/// agenta, potwierdzenia użycia klucza (`ssh-add -c`, 1Password, KeePassXC) albo dotknięcia klucza
-/// sprzętowego.
+/// Longest wait for an answer of the agent that may need an action of the user: unlocking the
+/// agent, confirming the use of a key (`ssh-add -c`, 1Password, KeePassXC) or touching a security
+/// key.
 pub const AGENT_USER_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Czeka na odpowiedź agenta, która może wymagać działania użytkownika. Na ten czas ustawia `asking`,
-/// więc nie liczy się on do limitu łączenia (tak samo jak pytanie o zaufanie do klucza hosta);
-/// osobny limit `AGENT_USER_TIMEOUT` chroni przed agentem, który nie odpowiada wcale.
+/// Waits for an answer of the agent that may need an action of the user. For that time it sets
+/// `asking`, so it does not count towards the connection limit (just like the question about
+/// trusting a host key); the separate limit `AGENT_USER_TIMEOUT` protects against an agent that
+/// does not answer at all.
 async fn agent_reply<F: Future>(asking: &AtomicBool, f: F) -> Option<F::Output> {
     asking.store(true, Ordering::Relaxed);
     let out = tokio::time::timeout(AGENT_USER_TIMEOUT, f).await.ok();
@@ -683,7 +700,8 @@ enum SignError {
     Timeout,
 }
 
-/// Podpisywanie przez agenta z wstrzymaniem limitu łączenia na czas podpisu (patrz `agent_reply`).
+/// Signing through the agent with the connection limit paused for the time of the signature (see
+/// `agent_reply`).
 struct UserSigner<'a> {
     agent: &'a mut DynAgent,
     asking: &'a AtomicBool,
@@ -706,7 +724,7 @@ impl Signer for UserSigner<'_> {
     }
 }
 
-/// Algorytm skrótu dla kluczy RSA, ustalany najwyżej raz na przystanek (czeka do 1 s na
+/// Hash algorithm for RSA keys, determined at most once per hop (it waits up to 1 s for
 /// `server-sig-algs`).
 async fn rsa_hash<H: client::Handler>(
     handle: &Handle<H>,
@@ -717,12 +735,12 @@ async fn rsa_hash<H: client::Handler>(
         return Ok(*h);
     }
     let h = match handle.best_supported_rsa_hash().await? {
-        // Serwer ogłosił rsa-sha2-*.
+        // The server announced rsa-sha2-*.
         Some(Some(h)) => Some(h),
-        // Serwer zna tylko ssh-rsa.
+        // The server knows only ssh-rsa.
         Some(None) => None,
-        // Brak server-sig-algs: rsa-sha2-512, bo OpenSSH >= 8.8 odrzuca ssh-rsa. Stary serwer
-        // (tryb starszych algorytmów) tego rozszerzenia nie ma i zna tylko ssh-rsa.
+        // No server-sig-algs: rsa-sha2-512, because OpenSSH >= 8.8 rejects ssh-rsa. An old server
+        // (the legacy algorithms mode) does not have this extension and knows only ssh-rsa.
         None if legacy => None,
         None => Some(HashAlg::Sha512),
     };
@@ -730,19 +748,21 @@ async fn rsa_hash<H: client::Handler>(
     Ok(h)
 }
 
-/// Stan prób na jednym przystanku.
+/// State of the attempts on one hop.
 struct Attempts {
-    /// Zużyte próby (każdy podpis kluczem i każde hasło).
+    /// Attempts used (every signature with a key and every password).
     used: usize,
     rsa: Option<Option<HashAlg>>,
-    /// Przystanek w trybie starszych algorytmów.
+    /// Hop in the legacy algorithms mode.
     legacy: bool,
-    /// Serwer zerwał połączenie w trakcie prób. OpenSSH z niskim `MaxAuthTries` rozłącza po kilku
-    /// odrzuconych kluczach; to też jest nieudane uwierzytelnianie, a nie błąd protokołu.
+    /// The server dropped the connection during the attempts. OpenSSH with a low `MaxAuthTries`
+    /// disconnects after a few rejected keys; this is a failed authentication too, not a protocol
+    /// error.
     dropped: bool,
 }
 
-/// Czy błąd russh oznacza zerwane połączenie (pętla zdarzeń skończyła pracę albo serwer rozłączył).
+/// Whether a russh error means a dropped connection (the event loop finished its work or the server
+/// disconnected).
 fn connection_lost(e: &russh::Error) -> bool {
     matches!(
         e,
@@ -754,23 +774,23 @@ fn connection_lost(e: &russh::Error) -> bool {
     )
 }
 
-/// Tożsamość z agenta: zwykły klucz albo certyfikat OpenSSH.
+/// Identity from the agent: an ordinary key or an OpenSSH certificate.
 enum AgentKey {
     Key(russh::keys::PublicKey),
     Cert(Box<russh::keys::Certificate>),
 }
 
-/// Wynik prób z agentem.
+/// Result of the attempts with the agent.
 enum AgentOutcome {
     Success(KeyInfo),
-    /// Serwer przyjął klucz, ale żąda jeszcze jednej z podanych metod.
+    /// The server accepted the key, but still demands one of the given methods.
     Partial(russh::MethodSet),
-    /// Żaden klucz nie zadziałał albo serwer zerwał połączenie (`att.dropped`).
+    /// No key worked or the server dropped the connection (`att.dropped`).
     Rejected,
 }
 
-/// Próbuje kluczy agenta, najwyżej `budget` razy: najpierw zwykłych kluczy, potem certyfikatów
-/// (certyfikaty na końcu, żeby nie zabierały prób kluczom, które działały wcześniej).
+/// Tries the keys of the agent, at most `budget` times: ordinary keys first, then certificates
+/// (certificates at the end, so that they do not take attempts away from keys that worked before).
 async fn try_agent<H: client::Handler>(
     handle: &mut Handle<H>,
     username: &str,
@@ -780,7 +800,7 @@ async fn try_agent<H: client::Handler>(
     att: &mut Attempts,
 ) -> Result<AgentOutcome> {
     let mut agent = agent(socket).await?;
-    // Zablokowany agent może przy liście kluczy poprosić użytkownika o odblokowanie.
+    // A locked agent may ask the user to unlock it when the keys are listed.
     let ids = agent_reply(asking, agent.request_identities())
         .await
         .ok_or(Error::AgentTimeout)?
@@ -831,7 +851,8 @@ async fn try_agent<H: client::Handler>(
         let res = match res {
             Ok(res) => res,
             Err(SignError::Timeout) => return Err(Error::AgentTimeout),
-            // Pętla zdarzeń połączenia już nie działa: serwer rozłączył się w trakcie prób.
+            // The event loop of the connection no longer runs: the server disconnected during the
+            // attempts.
             Err(SignError::Send(_) | SignError::Agent(AgentAuthError::Send(_))) => {
                 att.dropped = true;
                 return Ok(AgentOutcome::Rejected);
@@ -840,7 +861,7 @@ async fn try_agent<H: client::Handler>(
         };
         match res {
             russh::client::AuthResult::Success => return Ok(AgentOutcome::Success(info)),
-            // Kolejne klucze nie mają już sensu: serwer czeka na następną metodę.
+            // Further keys make no sense any more: the server waits for the next method.
             russh::client::AuthResult::Failure {
                 remaining_methods,
                 partial_success: true,
@@ -851,22 +872,23 @@ async fn try_agent<H: client::Handler>(
     Ok(AgentOutcome::Rejected)
 }
 
-/// Najwięcej rund keyboard-interactive w jednej próbie (serwery z PAM wysyłają czasem puste
-/// rundy przed właściwym pytaniem o hasło i po nim, a po haśle bywa jeszcze pytanie o kod).
+/// Maximum number of keyboard-interactive rounds in one attempt (servers with PAM sometimes send
+/// empty rounds before the actual password question and after it, and after the password there may
+/// be a question about a code).
 const KBD_ROUNDS: usize = 8;
 
-/// Wynik próby keyboard-interactive.
+/// Result of a keyboard-interactive attempt.
 enum KbdOutcome {
     Success,
     Failure,
-    /// Serwer przyjął odpowiedzi, ale żąda jeszcze jednej z podanych metod.
+    /// The server accepted the answers, but still demands one of the given methods.
     Partial(russh::MethodSet),
 }
 
-/// Dlaczego próba keyboard-interactive się nie odbyła do końca.
+/// Why a keyboard-interactive attempt did not run to the end.
 enum KbdError {
     Russh(russh::Error),
-    /// Użytkownik nie odpowiedział na pytanie serwera.
+    /// The user did not answer a question of the server.
     Cancelled,
 }
 
@@ -876,26 +898,26 @@ impl From<russh::Error> for KbdError {
     }
 }
 
-/// Pytanie użytkownika o odpowiedzi dla serwera (patrz `KbdResponder`).
+/// Asking the user for answers for the server (see `KbdResponder`).
 struct KbdAsk<'a> {
     responder: &'a KbdResponder,
     asking: &'a AtomicBool,
     hop: &'a Hop,
 }
 
-/// Tekst z serwera przycięty do `MAX_KBD_TEXT` znaków.
+/// Text from the server cut to `MAX_KBD_TEXT` characters.
 fn clip(text: &str) -> String {
     text.chars().take(MAX_KBD_TEXT).collect()
 }
 
-/// Co zrobić z rundą keyboard-interactive.
+/// What to do with a keyboard-interactive round.
 #[derive(Debug, PartialEq, Eq)]
 enum KbdRound {
-    /// Runda bez pól: pusta odpowiedź.
+    /// A round without fields: an empty answer.
     Empty,
-    /// Jedno ukryte pole, a hasło jeszcze nie było użyte: odpowiedzią jest hasło.
+    /// One hidden field and the password has not been used yet: the password is the answer.
     Password,
-    /// Pytanie, na które program nie zna odpowiedzi: pyta użytkownika.
+    /// A question to which the program does not know the answer: it asks the user.
     Ask,
 }
 
@@ -907,11 +929,11 @@ fn kbd_round(prompts: &[russh::client::Prompt], password_left: bool) -> KbdRound
     }
 }
 
-/// Logowanie metodą keyboard-interactive. `password` (dla serwerów, które nie przyjmują metody
-/// "password", częste w urządzeniach sieciowych) jest odpowiedzią tylko raz i tylko na rundę
-/// z jednym ukrytym polem; rundy bez pól odpowiadają pustą listą. Każde inne pytanie (np. kod
-/// jednorazowy) idzie do użytkownika przez `ask`, a bez `ask` kończy próbę niepowodzeniem, bo
-/// nie znamy na nie odpowiedzi.
+/// Login with the keyboard-interactive method. `password` (for servers that do not accept the
+/// "password" method, common in network devices) is the answer only once and only to a round with
+/// one hidden field; rounds without fields are answered with an empty list. Every other question
+/// (e.g. a one-time code) goes to the user through `ask`, and without `ask` it ends the attempt
+/// with a failure, because we do not know the answer to it.
 async fn try_keyboard_interactive<H: client::Handler>(
     handle: &mut Handle<H>,
     username: &str,
@@ -962,8 +984,9 @@ async fn try_keyboard_interactive<H: client::Handler>(
                             .collect(),
                     };
                     let fields = question.fields.len();
-                    // Czas odpowiedzi użytkownika nie liczy się do limitu łączenia (jak pytanie
-                    // o klucz hosta); osobny limit chroni przed oknem, na które nikt nie odpowie.
+                    // The time of the user's answer does not count towards the connection limit
+                    // (like the question about the host key); a separate limit protects against a
+                    // window that nobody answers.
                     ask.asking.store(true, Ordering::Relaxed);
                     let reply =
                         tokio::time::timeout(KBD_USER_TIMEOUT, (ask.responder)(question)).await;
@@ -991,16 +1014,16 @@ async fn try_keyboard_interactive<H: client::Handler>(
     })
 }
 
-/// Próbuje metod przystanku po kolei, najwyżej `MAX_AUTH_ATTEMPTS` prób. Agentowi zostawia się
-/// po jednej próbie na każdą późniejszą metodę, żeby agent z wieloma kluczami nie wyczerpał
-/// limitu przed kluczem albo hasłem. Niedostępny agent (albo agent bez kluczy) jest pomijany,
-/// gdy na liście jest inna metoda; jako jedyna metoda zgłasza swój błąd.
+/// Tries the methods of a hop in turn, at most `MAX_AUTH_ATTEMPTS` attempts. The agent is left with
+/// one attempt for every later method, so that an agent with many keys does not use up the limit
+/// before the key or the password. An unavailable agent (or an agent without keys) is skipped when
+/// another method is on the list; as the only method it reports its error.
 ///
-/// Logowanie łańcuchowe: gdy serwer przyjmie metodę, ale żąda następnej (częściowy sukces, np.
-/// `AuthenticationMethods publickey,keyboard-interactive` w OpenSSH), dalsze próby idą według
-/// nowej listy serwera. Pytania keyboard-interactive, na które program nie zna odpowiedzi (kod
-/// jednorazowy), trafiają do użytkownika przez `responder`; bez niego takie logowanie kończy się
-/// niepowodzeniem jak dotąd.
+/// Chained login: when the server accepts a method but demands the next one (partial success, e.g.
+/// `AuthenticationMethods publickey,keyboard-interactive` in OpenSSH), further attempts follow the
+/// new list of the server. Keyboard-interactive questions to which the program does not know the
+/// answer (a one-time code) go to the user through `responder`; without it such a login fails as
+/// before.
 async fn authenticate<H: client::Handler>(
     handle: &mut Handle<H>,
     hop: &Hop,
@@ -1020,10 +1043,11 @@ async fn authenticate<H: client::Handler>(
         legacy: hop.legacy,
         dropped: false,
     };
-    // Najpierw pytamy serwer, jakie metody przyjmuje (żądanie "none", jak OpenSSH), i pomijamy
-    // pozostałe. Urządzenia sieciowe często przyjmują samo hasło i rozłączają już po kilku nieudanych
-    // próbach, więc klucze z agenta wysłane przed hasłem wyczerpywały limit, zanim hasło dotarło.
-    // Pusta lista (serwer jej nie podał) oznacza: próbujemy wszystkiego jak dotąd.
+    // First we ask the server which methods it accepts (a "none" request, like OpenSSH) and skip
+    // the others. Network devices often accept the password alone and disconnect after just a few
+    // failed attempts, so keys from the agent sent before the password used up the limit before the
+    // password arrived. An empty list (the server did not give it) means: we try everything as
+    // before.
     let mut offered = match handle.authenticate_none(hop.username.clone()).await? {
         AuthResult::Success => return Ok(AuthUsed::None),
         AuthResult::Failure {
@@ -1041,13 +1065,15 @@ async fn authenticate<H: client::Handler>(
     let target = || format!("{}:{}", hop.host, hop.port);
     let mut tried: Vec<&str> = Vec::new();
     let mut skipped: Option<Error> = None;
-    // Użytkownik odpowiadał już w tej próbie na pytania serwera zadane bez hasła.
+    // The user has already answered, in this attempt, questions of the server asked without a
+    // password.
     let mut questioned = false;
     for (i, method) in hop.methods.iter().enumerate() {
         if att.used >= MAX_AUTH_ATTEMPTS || att.dropped {
             break;
         }
-        // Hasło idzie metodą "password", a gdy serwer jej nie przyjmuje, przez keyboard-interactive.
+        // The password goes with the "password" method, and when the server does not accept it,
+        // through keyboard-interactive.
         let allowed = match method {
             Auth::Password(_) => {
                 allows(&offered, MethodKind::Password)
@@ -1058,7 +1084,7 @@ async fn authenticate<H: client::Handler>(
         if !allowed {
             continue;
         }
-        // Lista metod serwera po częściowym sukcesie tej metody.
+        // List of the methods of the server after a partial success of this method.
         let mut partial: Option<russh::MethodSet> = None;
         match method {
             Auth::Password(p) => {
@@ -1167,9 +1193,10 @@ async fn authenticate<H: client::Handler>(
         let Some(remaining) = partial else {
             continue;
         };
-        // Częściowy sukces: serwer żąda kolejnej metody. Późniejsze metody z listy idą już według
-        // jego nowej listy, a pytania keyboard-interactive od razu do użytkownika. Zapisane hasło
-        // nie jest tu odpowiedzią: po kluczu serwer pyta zwykle o kod jednorazowy, też w ukrytym polu.
+        // Partial success: the server demands another method. The later methods from the list
+        // follow its new list, and keyboard-interactive questions go straight to the user. The
+        // saved password is not the answer here: after a key the server usually asks for a one-time
+        // code, also in a hidden field.
         offered = remaining;
         if ask.is_none()
             || questioned
@@ -1191,8 +1218,9 @@ async fn authenticate<H: client::Handler>(
             Err(KbdError::Russh(e)) => return Err(e.into()),
         }
     }
-    // Serwer przyjmuje hasło tylko przez keyboard-interactive, a hasła nie ma na liście metod:
-    // zamiast pytać o hasło "w ciemno", pokazujemy użytkownikowi pytania serwera (hasło, kod).
+    // The server accepts a password only through keyboard-interactive, and there is no password on
+    // the list of methods: instead of asking for a password "blindly", we show the user the
+    // questions of the server (password, code).
     let has_password = hop.methods.iter().any(|m| matches!(m, Auth::Password(_)));
     if ask.is_some()
         && !questioned
@@ -1214,14 +1242,14 @@ async fn authenticate<H: client::Handler>(
             Err(KbdError::Russh(e)) => return Err(e.into()),
         }
     }
-    // Żadna próba się nie odbyła, bo jedyne metody to niedostępni agenci: ich błąd jest
-    // czytelniejszy niż ogólne "uwierzytelnianie nie powiodło się".
+    // No attempt took place, because the only methods are unavailable agents: their error is
+    // clearer than a general "authentication failed".
     match skipped {
         Some(e) if att.used == 0 && hop.methods.iter().all(Auth::is_agent) => Err(e),
         _ => {
             tried.dedup();
-            // Po pytaniach serwera, na które użytkownik już odpowiadał, pytanie o hasło nic nie
-            // wnosi: ponowne połączenie zada te same pytania.
+            // After questions of the server that the user has already answered, asking for a
+            // password adds nothing: a new connection will ask the same questions.
             let password_possible = !questioned
                 && (allows(&offered, MethodKind::Password)
                     || allows(&offered, MethodKind::KeyboardInteractive));
@@ -1236,37 +1264,37 @@ async fn authenticate<H: client::Handler>(
     }
 }
 
-/// Zdarzenia z powłoki.
+/// Events from the shell.
 #[derive(Debug)]
 pub enum ShellEvent {
     Data(Vec<u8>),
-    /// Kod wyjścia powłoki; najwyżej raz na sesję.
+    /// Exit code of the shell; at most once per session.
     Exit(u32),
     Closed,
 }
 
-/// Połączona sesja. Trzyma uchwyty wszystkich przystanków, żeby tunel żył razem z nią.
+/// Connected session. It holds the handles of all hops, so that the tunnel lives together with it.
 pub struct Session {
     handles: Vec<Handle<Client>>,
     auth_used: Vec<AuthUsed>,
-    /// Limit czasu z `connect_with_timeout`; obowiązuje też przy otwieraniu powłoki.
+    /// Time limit from `connect_with_timeout`; it also applies when the shell is opened.
     limit: Duration,
-    /// Adres celu ("host:port") do komunikatów.
+    /// Address of the target ("host:port") for messages.
     target: String,
-    /// Uwagi z łączenia do dziennika (np. pominięta wymiana kluczy), bez sekretów.
+    /// Notes from connecting for the log (e.g. a skipped key exchange), without secrets.
     notes: Vec<String>,
 }
 
-/// Wynik jednej próby zestawienia połączenia z przystankiem (przed uwierzytelnianiem).
+/// Result of one attempt to set up a connection to a hop (before authentication).
 enum Dialed {
     Connected(Handle<Client>),
-    /// `russh` przerwał wymianę kluczy ogólnym błędem `KexInit`. Najczęstsza przyczyna przy starych
-    /// urządzeniach: w group-exchange serwer podał grupę DH mniejszą niż dopuszczalna.
+    /// `russh` aborted the key exchange with the general `KexInit` error. The most common cause
+    /// with old devices: in group-exchange the server gave a DH group smaller than allowed.
     KexFailed,
 }
 
-/// Zestawia połączenie z jednym przystankiem: bezpośrednio albo kanałem `direct-tcpip` przez
-/// poprzedni przystanek. `gex: false` pomija group-exchange w wymianie kluczy.
+/// Sets up a connection to one hop: directly or through a `direct-tcpip` channel through the
+/// previous hop. `gex: false` skips group-exchange in the key exchange.
 async fn dial(
     prev: Option<&Handle<Client>>,
     hop: &Hop,
@@ -1319,7 +1347,7 @@ async fn dial(
     }
 }
 
-/// Błąd wymiany kluczy, której nie uratowało pominięcie group-exchange.
+/// Key exchange error that skipping group-exchange did not rescue.
 fn kex_failed(target: &str) -> Error {
     Error::Protocol(lang::tr!(
         "key exchange with {target} failed ({})",
@@ -1328,16 +1356,16 @@ fn kex_failed(target: &str) -> Error {
     ))
 }
 
-/// Polecenie dla pisarza powłoki. Dane i zmiana rozmiaru idą jedną kolejką, więc rozmiar nie
-/// wyprzedza danych wysłanych przed nim.
+/// Command for the shell writer. Data and a resize go through one queue, so a resize does not
+/// overtake the data sent before it.
 enum ShellCmd {
     Write(Vec<u8>),
     Resize(u32, u32),
 }
 
 impl ShellCmd {
-    /// Koszt polecenia w kolejce: bajty danych i stały narzut wpisu, żeby wiele drobnych zapisów
-    /// (np. odpowiedzi terminala na zapytania serwera) liczyło się uczciwie.
+    /// Cost of a command in the queue: the data bytes and a fixed overhead of the entry, so that
+    /// many small writes (e.g. answers of the terminal to queries of the server) count fairly.
     fn cost(&self) -> usize {
         QUEUED_COST
             + match self {
@@ -1347,25 +1375,26 @@ impl ShellCmd {
     }
 }
 
-/// Najwięcej bajtów (z narzutem `QUEUED_COST` na polecenie) czekających w kolejce pisarza powłoki.
-/// Serwer, który nie otwiera okna kanału, zatrzymuje pisarza, a xterm sam odpowiada na zapytania
-/// terminala (DSR, DA): bez limitu wrogi serwer zapełniałby kolejkę bez końca.
+/// Maximum number of bytes (with the `QUEUED_COST` overhead per command) waiting in the queue of
+/// the shell writer. A server that does not open the channel window stops the writer, and xterm
+/// answers terminal queries (DSR, DA) by itself: without a limit a hostile server would fill the
+/// queue without end.
 pub const MAX_WRITE_BACKLOG: usize = 8 * 1024 * 1024;
-/// Narzut jednego polecenia w kolejce pisarza.
+/// Overhead of one command in the writer queue.
 const QUEUED_COST: usize = 64;
 
-/// Licznik bajtów w kolejce pisarza powłoki.
+/// Counter of the bytes in the queue of the shell writer.
 #[derive(Default)]
 struct Backlog {
     bytes: std::sync::atomic::AtomicUsize,
-    /// Czy przepełnienie zostało już zgłoszone (`ShellHandle::first_backlog_report`).
+    /// Whether the overflow has already been reported (`ShellHandle::first_backlog_report`).
     reported: AtomicBool,
 }
 
 impl Backlog {
-    /// Rezerwuje miejsce na `cost` bajtów. Pojedynczy zapis do pustej kolejki przechodzi zawsze
-    /// (duże wklejenie), kolejne tylko w granicy `MAX_WRITE_BACKLOG`. Zmiana rozmiaru (`force`)
-    /// przechodzi zawsze, ale się liczy.
+    /// Reserves room for `cost` bytes. A single write to an empty queue always passes (a large
+    /// paste), further ones only within `MAX_WRITE_BACKLOG`. A resize (`force`) always passes, but
+    /// it counts.
     fn reserve(&self, cost: usize, force: bool) -> bool {
         let prev = self.bytes.fetch_add(cost, Ordering::Relaxed);
         if force || prev == 0 || prev + cost <= MAX_WRITE_BACKLOG {
@@ -1380,19 +1409,19 @@ impl Backlog {
     }
 }
 
-/// Uchwyt do wysyłania danych i zmiany rozmiaru okna. `write` i `resize` tylko wstawiają polecenie
-/// do kolejki (kolejność wywołań = kolejność w kanale); wysyła je jedno zadanie pisarza,
-/// które kończy się po upuszczeniu wszystkich uchwytów, po błędzie zapisu albo po zamknięciu kanału.
-/// Kolejka ma limit `MAX_WRITE_BACKLOG`; ponad nim `write` zwraca `Error::WriteBacklog`.
+/// Handle for sending data and resizing the window. `write` and `resize` only put a command into
+/// the queue (the order of the calls = the order in the channel); a single writer task sends them,
+/// and it ends after all handles are dropped, after a write error or after the channel is closed.
+/// The queue has the limit `MAX_WRITE_BACKLOG`; above it `write` returns `Error::WriteBacklog`.
 #[derive(Clone)]
 pub struct ShellHandle {
     writer: Arc<russh::ChannelWriteHalf<client::Msg>>,
     queue: mpsc::UnboundedSender<ShellCmd>,
     backlog: Arc<Backlog>,
-    /// Przyczyna przerwania pisarza; po jej ustawieniu kolejne zapisy zwracają błąd.
+    /// Reason why the writer stopped; once it is set, further writes return an error.
     failed: Arc<std::sync::OnceLock<String>>,
-    /// Sygnał końca dla pisarza (zamknięcie powłoki albo koniec kanału); budzi także pisarza
-    /// zablokowanego na zerowym oknie kanału, który sam by nie wrócił.
+    /// End signal for the writer (the shell was closed or the channel ended); it also wakes a
+    /// writer blocked on a zero channel window, which would not return by itself.
     stop: Arc<tokio::sync::Notify>,
 }
 
@@ -1414,19 +1443,20 @@ impl ShellHandle {
         })
     }
 
-    /// `true` tylko przy pierwszym wywołaniu w tej sesji: przepełnienie kolejki zapisu
-    /// (`Error::WriteBacklog`) trafia do dziennika raz, a nie przy każdym klawiszu.
+    /// `true` only on the first call in this session: an overflow of the write queue
+    /// (`Error::WriteBacklog`) goes to the log once, not at every key.
     pub fn first_backlog_report(&self) -> bool {
         !self.backlog.reported.swap(true, Ordering::Relaxed)
     }
 
-    /// Kolejkuje bajty do wysłania; nie czeka na sieć. Błąd oznacza, że kanał jest już martwy.
+    /// Queues bytes to send; does not wait for the network. An error means the channel is already
+    /// dead.
     pub fn write(&self, data: Vec<u8>) -> Result<()> {
         self.enqueue(ShellCmd::Write(data))
     }
 
-    /// Kolejkuje `line` zakończone "\n" (jak `write`). Niepoprawne polecenie
-    /// (`valid_login_command`) daje błąd i niczego nie wysyła.
+    /// Queues `line` terminated with "\n" (like `write`). An invalid command
+    /// (`valid_login_command`) gives an error and sends nothing.
     pub fn send_line(&self, line: &str) -> Result<()> {
         if !valid_login_command(line) {
             return Err(Error::Protocol(
@@ -1448,13 +1478,14 @@ impl ShellHandle {
 
     pub async fn close(&self) -> Result<()> {
         let _ = self.failed.set(shell_closed_text());
-        // `notify_one` zapamiętuje sygnał, więc pisarz zobaczy go także, gdy jeszcze nie czeka.
+        // `notify_one` remembers the signal, so the writer will see it also when it is not waiting
+        // yet.
         self.stop.notify_one();
         self.writer.close().await.map_err(Into::into)
     }
 }
 
-/// Zadanie pisarza: wysyła polecenia z kolejki po kolei, aż do błędu albo końca kolejki.
+/// Writer task: sends the commands from the queue in turn, until an error or the end of the queue.
 async fn run_writer(
     writer: Arc<russh::ChannelWriteHalf<client::Msg>>,
     mut queue: mpsc::UnboundedReceiver<ShellCmd>,
@@ -1466,7 +1497,7 @@ async fn run_writer(
         if failed.get().is_some() {
             return;
         }
-        // Polecenie zwalnia miejsce w kolejce dopiero po wysłaniu (do tej chwili zajmuje pamięć).
+        // A command frees its room in the queue only after it is sent (until then it takes memory).
         let cost = cmd.cost();
         let send = async {
             match cmd {
@@ -1490,15 +1521,15 @@ async fn run_writer(
     }
 }
 
-/// Domyślny limit czasu na połączenie i uwierzytelnienie jednego przystanku, a także na otwarcie
-/// powłoki.
+/// Default time limit for connecting to and authenticating on one hop, and also for opening the
+/// shell.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Limit czasu rozłączania jednego przystanku (`Session::disconnect`).
+/// Time limit for disconnecting one hop (`Session::disconnect`).
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Czeka na `f`, ale najwyżej `limit` czasu, w którym `paused` było fałszywe (czas pytania
-/// użytkownika o zaufanie nie jest liczony). `None` oznacza przekroczenie limitu.
+/// Waits for `f`, but at most `limit` of time during which `paused` was false (the time the user is
+/// asked about trust is not counted). `None` means the limit was exceeded.
 async fn within<F: Future>(f: F, limit: Duration, paused: &AtomicBool) -> Option<F::Output> {
     const TICK: Duration = Duration::from_millis(250);
     tokio::pin!(f);
@@ -1519,13 +1550,13 @@ async fn within<F: Future>(f: F, limit: Duration, paused: &AtomicBool) -> Option
 }
 
 impl Session {
-    /// Łączy przez kolejne przystanki; ostatni element `hops` to cel.
+    /// Connects through the successive hops; the last element of `hops` is the target.
     pub async fn connect(hops: &[Hop], verifier: HostKeyVerifier) -> Result<Self> {
         Self::connect_with_timeout(hops, verifier, CONNECT_TIMEOUT).await
     }
 
-    /// Jak `connect`, ale pytania serwera z keyboard-interactive, na które program nie zna
-    /// odpowiedzi (np. kod jednorazowy), trafiają do użytkownika przez `responder`.
+    /// Like `connect`, but keyboard-interactive questions of the server to which the program does
+    /// not know the answer (e.g. a one-time code) go to the user through `responder`.
     pub async fn connect_interactive(
         hops: &[Hop],
         verifier: HostKeyVerifier,
@@ -1534,8 +1565,8 @@ impl Session {
         Self::connect_inner(hops, verifier, Some(responder), CONNECT_TIMEOUT).await
     }
 
-    /// Jak `connect`, z własnym limitem czasu na przystanek. Serwer, który przyjmuje połączenie TCP
-    /// i milczy, kończy się błędem `Timeout` zamiast wiecznego "Łączenie...".
+    /// Like `connect`, with its own time limit per hop. A server that accepts the TCP connection
+    /// and stays silent ends with the `Timeout` error instead of an endless "Connecting...".
     pub async fn connect_with_timeout(
         hops: &[Hop],
         verifier: HostKeyVerifier,
@@ -1556,12 +1587,12 @@ impl Session {
         for (i, hop) in hops.iter().enumerate() {
             let asking = Arc::new(AtomicBool::new(false));
             let target = format!("{}:{}", hop.host, hop.port);
-            // Group-exchange zawodzi na starych urządzeniach, które podają w niej grupę DH mniejszą
-            // niż dopuszczalna (`russh` zgłasza wtedy samo "Key exchange init failed"), a program
-            // woli tę wymianę od stałych grup SHA-1. Po takim błędzie łączymy więc drugi raz bez
-            // niej: lista zostaje w tej samej kolejności, tylko bez group-exchange, czyli serwer
-            // dostaje najlepszą stałą grupę, którą zna. Błąd powstaje przed sprawdzeniem klucza
-            // hosta, więc pytanie o zaufanie nie pojawia się dwa razy.
+            // Group-exchange fails on old devices that give in it a DH group smaller than allowed
+            // (`russh` then reports only "Key exchange init failed"), and the program prefers this
+            // exchange to the fixed SHA-1 groups. So after such an error we connect a second time
+            // without it: the list stays in the same order, only without group-exchange, that is
+            // the server gets the best fixed group it knows. The error arises before the host key
+            // is checked, so the trust question does not appear twice.
             let skip_gex = gex_failed(&target);
             let mut handle = match dial(handles.last(), hop, &verifier, &asking, limit, !skip_gex)
                 .await?
@@ -1584,8 +1615,8 @@ impl Session {
                             ));
                             handle
                         }
-                        // Bez group-exchange nie ma już wspólnej wymiany kluczy albo zawodzi także
-                        // stała grupa: właściwą przyczyną jest pierwszy błąd.
+                        // Without group-exchange there is no common key exchange any more, or the
+                        // fixed group fails too: the first error is the real cause.
                         Ok(Dialed::KexFailed) | Err(Error::NoCommonAlgorithm { .. }) => {
                             return Err(kex_failed(&target));
                         }
@@ -1598,7 +1629,7 @@ impl Session {
                 .await
                 .unwrap_or_else(|| Err(Error::Timeout(target.clone())))
                 .map_err(|e| {
-                    // Dla czytelności błędu przy bastionie.
+                    // For a clear error with a bastion.
                     if i + 1 < hops.len() {
                         Error::Protocol(format!("bastion {}: {e}", hop.host))
                     } else {
@@ -1626,21 +1657,21 @@ impl Session {
         })
     }
 
-    /// Uwagi z łączenia przeznaczone do dziennika, np. pominięta wymiana kluczy group-exchange.
+    /// Notes from connecting meant for the log, e.g. a skipped group-exchange key exchange.
     pub fn notes(&self) -> &[String] {
         &self.notes
     }
 
-    /// Metoda uwierzytelniania, która zadziałała: po jednym wpisie na przystanek, w kolejności
-    /// `hops`.
+    /// Authentication method that worked: one entry per hop, in the order of `hops`.
     pub fn auth_used(&self) -> &[AuthUsed] {
         &self.auth_used
     }
 
-    /// Otwiera powłokę z PTY typu `term` (nazwa niepoprawna według `valid_term` jest zastępowana
-    /// przez `DEFAULT_TERM`). Zdarzenia płyną kanałem; kanał zamyka się po zakończeniu sesji.
-    /// Serwer, który nie potwierdza kanału w czasie limitu łączenia, daje błąd `Timeout`
-    /// (bez limitu karta wisiałaby w "Łączenie..." z połączeniem trzymanym do końca programu).
+    /// Opens a shell with a PTY of the type `term` (a name that is invalid according to
+    /// `valid_term` is replaced with `DEFAULT_TERM`). The events flow through a channel; the
+    /// channel closes when the session ends. A server that does not confirm the channel within the
+    /// connection limit gives the `Timeout` error (without the limit the tab would hang in
+    /// "Connecting..." with the connection held until the end of the program).
     pub async fn open_shell(
         &self,
         term: &str,
@@ -1650,9 +1681,10 @@ impl Session {
         self.open_pty(term, cols, rows, None).await
     }
 
-    /// Jak `open_shell`, ale w PTY uruchamia `command` (żądanie `exec`) zamiast domyślnej powłoki
-    /// konta, np. `powershell.exe` na serwerze OpenSSH dla Windows. Polecenie przechodzi przez
-    /// powłokę serwera, więc nie wolno go składać z niezaufanego tekstu.
+    /// Like `open_shell`, but it runs `command` in the PTY (an `exec` request) instead of the
+    /// default shell of the account, e.g. `powershell.exe` on an OpenSSH server for Windows. The
+    /// command passes through the shell of the server, so it must not be assembled from untrusted
+    /// text.
     pub async fn open_command(
         &self,
         term: &str,
@@ -1670,7 +1702,7 @@ impl Session {
         rows: u32,
         command: Option<&str>,
     ) -> Result<(ShellHandle, mpsc::Receiver<ShellEvent>)> {
-        let target = self.handles.last().expect("co najmniej jeden przystanek");
+        let target = self.handles.last().expect("at least one hop");
         let term = if valid_term(term) { term } else { DEFAULT_TERM };
         let opening = async {
             let channel = target.channel_open_session().await?;
@@ -1693,8 +1725,8 @@ impl Session {
         let stop = Arc::new(tokio::sync::Notify::new());
         let reader_stop = stop.clone();
         tokio::spawn(async move {
-            // Kod wyjścia przekazujemy tylko raz: serwer może powtarzać "exit-status" bez końca,
-            // a każde zdarzenie byłoby osobnym komunikatem do interfejsu.
+            // We pass the exit code on only once: the server may repeat "exit-status" without end,
+            // and every event would be a separate message to the interface.
             let mut exited = false;
             while let Some(msg) = reader.wait().await {
                 let ev = match msg {
@@ -1711,7 +1743,8 @@ impl Session {
                     break;
                 }
             }
-            // Kanał zamknięty (przez serwer albo lokalnie): dalsze zapisy mają zwracać błąd.
+            // The channel is closed (by the server or locally): further writes are to return an
+            // error.
             let _ = closed.set(shell_closed_text());
             reader_stop.notify_one();
             let _ = tx.send(ShellEvent::Closed).await;
@@ -1738,9 +1771,9 @@ impl Session {
         ))
     }
 
-    /// Rozłącza wszystkie przystanki, od celu. Każde rozłączenie ma limit czasu: serwer, który
-    /// przestał odbierać, nie może zatrzymać zamykania (połączenie i tak kończy się, gdy znikną
-    /// uchwyty).
+    /// Disconnects all hops, starting from the target. Every disconnect has a time limit: a server
+    /// that stopped receiving cannot hold up the closing (the connection ends anyway when the
+    /// handles disappear).
     pub async fn disconnect(&self) {
         for h in self.handles.iter().rev() {
             let _ = tokio::time::timeout(
@@ -1764,9 +1797,10 @@ mod tests {
         };
         assert_eq!(kbd_round(&[], true), KbdRound::Empty);
         assert_eq!(kbd_round(&[field(false)], true), KbdRound::Password);
-        // Hasło już użyte albo go nie ma: kolejne ukryte pole to np. kod jednorazowy.
+        // The password is already used or there is none: another hidden field is e.g. a one-time
+        // code.
         assert_eq!(kbd_round(&[field(false)], false), KbdRound::Ask);
-        // Pole jawne i runda z kilkoma polami nigdy nie dostają hasła.
+        // A visible field and a round with several fields never get the password.
         assert_eq!(kbd_round(&[field(true)], true), KbdRound::Ask);
         assert_eq!(
             kbd_round(&[field(false), field(false)], true),
@@ -1790,9 +1824,9 @@ mod tests {
         assert!(pos("ecdh-sha2-nistp256") < pos("ecdh-sha2-nistp384"));
         assert!(pos("ecdh-sha2-nistp384") < pos("ecdh-sha2-nistp521"));
         assert!(pos("ecdh-sha2-nistp521") < pos("diffie-hellman-group-exchange-sha256"));
-        // Pierwsza zostaje wymiana kluczy odporna na komputery kwantowe.
+        // The key exchange resistant to quantum computers stays first.
         assert_eq!(names[0], "mlkem768x25519-sha256");
-        // Opcja starszych algorytmów zachowuje ECDH i dopisuje SHA-1 na końcu.
+        // The legacy algorithms option keeps ECDH and adds SHA-1 at the end.
         let legacy = legacy_preferred();
         let legacy: Vec<&str> = legacy.kex.iter().map(|k| k.as_ref()).collect();
         assert!(legacy.contains(&"ecdh-sha2-nistp384"));
@@ -1807,19 +1841,16 @@ mod tests {
     #[test]
     fn write_backlog_is_bounded() {
         let b = Backlog::default();
-        // Pierwszy zapis przechodzi niezależnie od rozmiaru (duże wklejenie).
+        // The first write passes regardless of its size (a large paste).
         assert!(b.reserve(MAX_WRITE_BACKLOG * 2, false));
         assert!(
             !b.reserve(1, false),
-            "przy pełnej kolejce kolejne zapisy są odrzucane"
+            "with a full queue further writes are rejected"
         );
-        assert!(
-            b.reserve(QUEUED_COST, true),
-            "zmiana rozmiaru przechodzi zawsze"
-        );
+        assert!(b.reserve(QUEUED_COST, true), "a resize always gets through");
         b.release(MAX_WRITE_BACKLOG * 2);
         b.release(QUEUED_COST);
-        // Wiele drobnych zapisów: narzut wpisu liczy się do limitu.
+        // Many small writes: the overhead of an entry counts towards the limit.
         let small = ShellCmd::Write(vec![0; 8]).cost();
         let fits = MAX_WRITE_BACKLOG / small;
         for _ in 0..fits {
@@ -1827,10 +1858,7 @@ mod tests {
         }
         assert!(!b.reserve(small, false));
         b.release(small);
-        assert!(
-            b.reserve(small, false),
-            "zwolnione miejsce można zająć ponownie"
-        );
+        assert!(b.reserve(small, false), "a freed slot can be taken again");
     }
 
     #[test]
@@ -1854,14 +1882,14 @@ mod tests {
             let without = names(&preferred(legacy, false));
             assert!(with.iter().any(|k| k.contains("group-exchange")));
             assert!(!without.iter().any(|k| k.contains("group-exchange")));
-            // Reszta listy zostaje w tej samej kolejności.
+            // The rest of the list stays in the same order.
             let kept: Vec<String> = with
                 .into_iter()
                 .filter(|k| !k.contains("group-exchange"))
                 .collect();
             assert_eq!(kept, without);
         }
-        // Stałe grupy SHA-1 zostają dla serwerów, które poza group-exchange znają tylko je.
+        // The fixed SHA-1 groups stay for servers that besides group-exchange know only them.
         let legacy = names(&preferred(true, false));
         assert!(legacy.contains(&"diffie-hellman-group14-sha1".to_owned()));
         assert!(legacy.contains(&"diffie-hellman-group1-sha1".to_owned()));
@@ -1881,7 +1909,7 @@ mod tests {
     fn no_common_algorithm_suggests_legacy_only_when_it_helps() {
         let list =
             |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
-        // Lista z dziennika: urządzenie zna tylko wymiany SHA-1.
+        // List from the log: the device knows only SHA-1 exchanges.
         let old = list(&[
             "diffie-hellman-group-exchange-sha1",
             "diffie-hellman-group1-sha1",
@@ -1905,7 +1933,8 @@ mod tests {
         assert!(text.contains("diffie-hellman-group1-sha1"), "{text}");
         assert!(!e.password_may_help());
 
-        // Starsze algorytmy już włączone albo serwer zna tylko coś, czego program nie ma wcale.
+        // The legacy algorithms are already on, or the server knows only something that the program
+        // does not have at all.
         let e = no_common("10.0.0.1:22".into(), true, &kex, &old);
         assert!(!e.to_string().contains("Turn on"), "{e}");
         let unknown = list(&["sntrup761x25519-sha512"]);
@@ -1921,7 +1950,7 @@ mod tests {
             "{e:?}"
         );
 
-        // Szyfry i MAC też mają starsze odpowiedniki, klucze hosta nie.
+        // Ciphers and MACs have legacy counterparts too, host keys do not.
         let cbc = list(&["aes128-cbc", "3des-cbc"]);
         let e = no_common("h:22".into(), false, &russh::AlgorithmKind::Cipher, &cbc);
         assert!(e.to_string().contains("Legacy SSH algorithms"), "{e}");
@@ -1939,8 +1968,8 @@ mod tests {
         let text = agent_error_text(&eof);
         assert!(!text.contains("early eof"), "{text}");
         assert!(text.contains("Pageant"), "{text}");
-        let other = russh::keys::Error::IO(std::io::Error::other("inny błąd"));
-        assert_eq!(agent_error_text(&other), "inny błąd");
+        let other = russh::keys::Error::IO(std::io::Error::other("another error"));
+        assert_eq!(agent_error_text(&other), "another error");
     }
 
     #[test]

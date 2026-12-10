@@ -1,8 +1,8 @@
-//! Klucz FIDO2 po USB HID (hidraw) przez bibliotekę `ctap-hid-fido2`.
+//! FIDO2 key over USB HID (hidraw) through the `ctap-hid-fido2` library.
 //!
-//! Dostęp do urządzenia daje zwykłemu użytkownikowi systemd (reguły udev oznaczają klucze
-//! FIDO, a `uaccess` nadaje prawa zalogowanemu użytkownikowi). PIN podaje program, bo na
-//! Linuksie nie ma systemowego okna dla kluczy.
+//! Access to the device is given to an ordinary user by systemd (udev rules mark FIDO keys, and
+//! `uaccess` grants rights to the logged-in user). The program supplies the PIN, because Linux has
+//! no system window for keys.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -13,12 +13,12 @@ use ctap_hid_fido2::public_key_credential_user_entity::PublicKeyCredentialUserEn
 use ctap_hid_fido2::{Cfg, FidoKeyHid, FidoKeyHidFactory};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{Authenticator, Error, PinEntry, RP_ID, RP_NAME, SECRET_LEN, Secret, prf_salt};
+use crate::{Authenticator, Error, PinEntry, RP_ID, SECRET_LEN, Secret, prf_salt, rp_name};
 
 pub struct HidKey;
 
-/// Biblioteka zgłasza błędy tekstem i w kilku miejscach panikuje (brak dostępu do udev,
-/// nietypowa odpowiedź urządzenia), więc każde wywołanie idzie przez tę osłonę.
+/// The library reports errors as text and panics in a few places (no access to udev, an unusual
+/// answer of the device), so every call goes through this guard.
 fn guarded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
         Err(Error::Other(
@@ -31,7 +31,7 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     })
 }
 
-/// Otwiera jedyny podłączony klucz FIDO.
+/// Opens the only connected FIDO key.
 fn open() -> Result<FidoKeyHid, Error> {
     let mut devices = ctap_hid_fido2::get_fidokey_devices();
     let device = match devices.len() {
@@ -40,7 +40,7 @@ fn open() -> Result<FidoKeyHid, Error> {
         _ => return Err(Error::ManyDevices),
     };
     let mut cfg = Cfg::init();
-    // Biblioteka domyślnie wypisuje prośbę o dotknięcie klucza na standardowe wyjście.
+    // By default the library prints the request to touch the key to standard output.
     cfg.enable_keep_alive_msg = false;
     FidoKeyHidFactory::create_by_params(&[device.param], &cfg).map_err(|_| {
         Error::Other(
@@ -53,7 +53,7 @@ fn open() -> Result<FidoKeyHid, Error> {
     })
 }
 
-/// Tłumaczy tekst błędu biblioteki (zawiera nazwę kodu CTAP) na nasz błąd.
+/// Translates the error text of the library (it contains the name of the CTAP code) into our error.
 fn map_err(device: &FidoKeyHid, e: &str) -> Error {
     let has = |code: &str| e.contains(code);
     if has("CTAP2_ERR_PIN_INVALID") || has("CTAP2_ERR_PIN_AUTH_INVALID") {
@@ -87,7 +87,8 @@ fn map_err(device: &FidoKeyHid, e: &str) -> Error {
             .into(),
         )
     } else {
-        // Tekst biblioteki to nazwa kodu stanu albo opis błędu transportu, bez danych użytkownika.
+        // The text of the library is the name of a status code or a description of a transport
+        // error, without user data.
         Error::Other(e.to_owned())
     }
 }
@@ -106,12 +107,12 @@ impl Authenticator for HidKey {
         guarded(|| {
             let device = open()?;
             let challenge = crate::challenge()?;
-            // Poświadczenie nie jest zapisywane na kluczu (bez `rk`), więc nie zajmuje miejsca.
-            // Identyfikator użytkownika nic nie znaczy: protokół wymaga, żeby był.
+            // The credential is not stored on the key (no `rk`), so it takes no space. The user
+            // identifier means nothing: the protocol requires it to be there.
             let user = PublicKeyCredentialUserEntity::new(
                 Some(&challenge[..16]),
-                Some(RP_NAME),
-                Some(RP_NAME),
+                Some(rp_name()),
+                Some(rp_name()),
             );
             let mut builder = MakeCredentialArgsBuilder::new(RP_ID, &challenge)
                 .pin(pin)
@@ -174,7 +175,8 @@ impl Authenticator for HidKey {
             let mut assertion = assertions.into_iter().next().ok_or_else(|| {
                 Error::Other(lang::pick("the key did not respond", "klucz nie odpowiedział").into())
             })?;
-            // Sekret z operacji bez sprawdzenia użytkownika jest inny niż z PIN-em.
+            // The secret from an operation without user verification is different from the one with
+            // the PIN.
             if !assertion.flags.user_verified_result {
                 return Err(Error::Other(
                     lang::pick(
@@ -184,7 +186,8 @@ impl Authenticator for HidKey {
                     .into(),
                 ));
             }
-            // Źródło zerujemy po skopiowaniu; wewnętrzne bufory biblioteki zostają poza naszym zasięgiem.
+            // We zero the source after copying; the internal buffers of the library stay out of our
+            // reach.
             let secret = assertion
                 .extensions
                 .iter_mut()
@@ -205,7 +208,7 @@ impl Authenticator for HidKey {
                         .into(),
                     )
                 })?;
-            // Klucz może pominąć identyfikator, gdy pytanie dotyczyło jednego poświadczenia.
+            // The key may leave the identifier out when the question concerned a single credential.
             let credential = if assertion.credential_id.is_empty() && credentials.len() == 1 {
                 credentials[0].clone()
             } else {

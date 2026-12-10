@@ -1,13 +1,14 @@
-//! Wysyłanie plików do sesji SSH przez SFTP (`ssh::Sftp`). Kanał SFTP otwiera się przy pierwszej
-//! wysyłce w danej sesji i działa w tym samym połączeniu co terminal.
+//! Uploading files to an SSH session over SFTP (`ssh::Sftp`). The SFTP channel opens with the first
+//! upload in a given session and works in the same connection as the terminal.
 //!
-//! Interfejs czyta plik porcjami i przesyła je surowymi bajtami (`upload_chunk`, nagłówek
-//! `x-upload`), czekając na każdą porcję, zanim wyśle następną; nie ma więc potrzeby osobnej kontroli
-//! przepływu. Wysyłka trwa od `upload_start` do `upload_finish` albo `upload_cancel`; koniec sesji,
-//! blokada pliku i przeładowanie interfejsu przerywają rozpoczęte wysyłki przed rozłączeniem
-//! (`take_session_uploads`, `abort_pending`), żeby na serwerze nie zostały pliki tymczasowe.
+//! The interface reads the file in chunks and sends them as raw bytes (`upload_chunk`, header
+//! `x-upload`), waiting for every chunk before it sends the next one; so there is no need for
+//! separate flow control. An upload lasts from `upload_start` to `upload_finish` or
+//! `upload_cancel`; the end of the session, a file lock and an interface reload abort the started
+//! uploads before disconnecting (`take_session_uploads`, `abort_pending`), so that no temporary
+//! files stay on the server.
 //!
-//! Nazwy plików i ścieżki nie trafiają do dziennika diagnostycznego, tylko host i rozmiar.
+//! File names and paths do not go to the diagnostic log, only the host and the size.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -19,17 +20,17 @@ use uuid::Uuid;
 
 use crate::state::{AppState, Live};
 
-/// Przedrostek błędu `upload_start`, gdy plik o tej nazwie już istnieje (interfejs pyta wtedy,
-/// czy go zastąpić).
+/// Prefix of the `upload_start` error when a file with this name already exists (the interface then
+/// asks whether to replace it).
 pub const EXISTS: &str = "EXISTS:";
 
-/// Rozpoczęta wysyłka jednego pliku.
+/// A started upload of one file.
 pub struct Pending {
     session: Uuid,
     host: String,
     size: u64,
     started: Instant,
-    /// `None` po zakończeniu albo przerwaniu (komenda, która przyjdzie później, dostaje błąd).
+    /// `None` after finishing or aborting (a command that comes later gets an error).
     upload: tokio::sync::Mutex<Option<ssh::Upload>>,
 }
 
@@ -47,7 +48,7 @@ pub(crate) fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
         })
 }
 
-/// Kanał SFTP sesji: otwierany przy pierwszym użyciu i zapamiętywany w `Live`.
+/// SFTP channel of the session: opened on first use and remembered in `Live`.
 pub(crate) async fn sftp(state: &AppState, id: Uuid) -> Result<Arc<ssh::Sftp>, String> {
     let live = live(state, id)?;
     live.sftp
@@ -60,7 +61,7 @@ pub(crate) async fn sftp(state: &AppState, id: Uuid) -> Result<Arc<ssh::Sftp>, S
         })
 }
 
-/// Komunikat błędu dla interfejsu (zdanie zaczyna się wielką literą).
+/// Error message for the interface (the sentence starts with a capital letter).
 pub(crate) fn message(e: &ssh::Error) -> String {
     match e {
         ssh::Error::FileExists(name) => format!("{EXISTS}{name}"),
@@ -75,7 +76,7 @@ pub(crate) fn message(e: &ssh::Error) -> String {
     }
 }
 
-/// Opis błędu do dziennika diagnostycznego, bez nazw plików, ścieżek i tekstów serwera.
+/// Error description for the diagnostic log, without file names, paths and server texts.
 fn log_text(e: &ssh::Error) -> &'static str {
     match e {
         ssh::Error::FileExists(_) => "file already exists",
@@ -100,10 +101,10 @@ fn pending(state: &AppState, upload: Uuid) -> Result<Arc<Pending>, String> {
         })
 }
 
-/// Przerywa wysyłkę i usuwa ją z mapy (plik tymczasowy znika z serwera, jeśli połączenie żyje).
-/// Wpis zostaje w mapie do końca przerywania: zamykanie sesji (`take_session_uploads`) czeka wtedy
-/// na blokadę wysyłki i nie rozłącza połączenia, zanim plik tymczasowy zostanie usunięty
-/// (zamknięcie karty wysyła `upload_cancel` i `ssh_close` naraz).
+/// Aborts the upload and removes it from the map (the temporary file disappears from the server if
+/// the connection is alive). The entry stays in the map until the abort ends: closing the session
+/// (`take_session_uploads`) then waits for the upload's lock and does not disconnect before the
+/// temporary file is removed (closing a tab sends `upload_cancel` and `ssh_close` at once).
 async fn abort(state: &AppState, upload: Uuid) {
     let p = state.uploads.lock().expect("uploads").get(&upload).cloned();
     if let Some(p) = p {
@@ -116,7 +117,8 @@ async fn abort(state: &AppState, upload: Uuid) {
     }
 }
 
-/// Wyjmuje z mapy wysyłki zamykanej sesji (`None`: wszystkie); przerywa je `abort_pending`.
+/// Takes the uploads of a session being closed out of the map (`None`: all of them);
+/// `abort_pending` aborts them.
 pub fn take_session_uploads(state: &AppState, id: Option<Uuid>) -> Vec<Arc<Pending>> {
     let mut map = state.uploads.lock().expect("uploads");
     let keys: Vec<Uuid> = map
@@ -128,19 +130,19 @@ pub fn take_session_uploads(state: &AppState, id: Option<Uuid>) -> Vec<Arc<Pendi
 }
 
 impl Pending {
-    /// Sesja, do której należy wysyłka.
+    /// The session the upload belongs to.
     pub fn session(&self) -> Uuid {
         self.session
     }
 }
 
-/// Najdłuższe przerywanie wysyłek zamykanej sesji. Serwer, który przestał odpowiadać, nie może
-/// zatrzymać blokady pliku ani zamknięcia karty; plik tymczasowy zostaje wtedy na serwerze.
+/// The longest abort of the uploads of a session being closed. A server that stopped answering must
+/// not hold up the file lock or the closing of a tab; the temporary file then stays on the server.
 const ABORT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Przerywa wyjęte wysyłki, zanim sesja zostanie rozłączona, żeby pliki tymczasowe zniknęły
-/// z serwera. Wysyłka przerywana równolegle przez `upload_cancel` trzyma swoją blokadę, więc
-/// czekamy tu na jej koniec.
+/// Aborts the uploads taken out before the session is disconnected, so that the temporary files
+/// disappear from the server. An upload being aborted in parallel by `upload_cancel` holds its
+/// lock, so here we wait for it to end.
 pub async fn abort_pending(uploads: Vec<Arc<Pending>>) {
     if uploads.is_empty() {
         return;
@@ -156,7 +158,7 @@ pub async fn abort_pending(uploads: Vec<Arc<Pending>>) {
     .await;
 }
 
-/// Pełna ścieżka katalogu domowego na serwerze (domyślny katalog docelowy).
+/// Full path of the home directory on the server (the default target directory).
 #[tauri::command]
 pub async fn sftp_home(state: State<'_, AppState>, id: Uuid) -> Result<String, String> {
     sftp(&state, id)
@@ -166,8 +168,8 @@ pub async fn sftp_home(state: State<'_, AppState>, id: Uuid) -> Result<String, S
         .map_err(|e| message(&e))
 }
 
-/// Zaczyna wysyłanie pliku `name` o rozmiarze `size` do katalogu `dir`. Gdy plik już istnieje,
-/// a `overwrite` jest fałszywe, zwraca błąd z przedrostkiem `EXISTS:`.
+/// Starts uploading the file `name` of size `size` to the directory `dir`. When the file already
+/// exists and `overwrite` is false, returns an error with the `EXISTS:` prefix.
 #[tauri::command]
 pub async fn upload_start(
     state: State<'_, AppState>,
@@ -192,7 +194,7 @@ pub async fn upload_start(
         upload: tokio::sync::Mutex::new(Some(upload)),
     });
     state.uploads.lock().expect("uploads").insert(key, p);
-    // Sesja zamknięta w trakcie `begin_upload` (karta, blokada pliku) nie sprzątnęła tej wysyłki.
+    // A session closed during `begin_upload` (tab, file lock) did not clean up this upload.
     if live(&state, id).is_err() {
         abort(&state, key).await;
         return Err(lang::pick("The session no longer exists.", "Sesja już nie istnieje.").into());
@@ -200,8 +202,8 @@ pub async fn upload_start(
     Ok(key)
 }
 
-/// Kolejna porcja danych jako surowe bajty; identyfikator wysyłki w nagłówku `x-upload`.
-/// Błąd przerywa wysyłkę (plik tymczasowy jest usuwany).
+/// The next chunk of data as raw bytes; the upload identifier in the `x-upload` header. An error
+/// aborts the upload (the temporary file is removed).
 #[tauri::command]
 pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else {
@@ -241,7 +243,7 @@ pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> R
     res.map_err(|(m, _)| m)
 }
 
-/// Kończy wysyłkę: czeka na zapis wszystkich danych i nadaje plikowi właściwą nazwę.
+/// Finishes the upload: waits until all data is written and gives the file its real name.
 #[tauri::command]
 pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(), String> {
     let p = state
@@ -282,8 +284,8 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
     }
 }
 
-/// Przerywa wysyłkę na prośbę interfejsu (anulowanie, zamknięcie karty). Nieznana wysyłka nie jest
-/// błędem: mogła się już zakończyć.
+/// Aborts the upload at the interface's request (cancel, closing a tab). An unknown upload is not
+/// an error: it may have finished already.
 #[tauri::command]
 pub async fn upload_cancel(state: State<'_, AppState>, upload: Uuid) -> Result<(), String> {
     abort(&state, upload).await;

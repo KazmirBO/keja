@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Pośrednik do testu `shadow`: serwer RDP, który w TLS zna tylko stare zestawy szyfrów.
+"""Proxy for the `shadow` test: an RDP server that knows only old cipher suites in TLS.
 
-Stoi między procesem RDP a `freerdp-shadow-cli`. Negocjację przed TLS (X.224) przekazuje bez zmian,
-potem sam kończy TLS po stronie klienta: najwyżej TLS 1.2 i tylko zestawy, których rustls nie zna
-(jak Windows Server 2012 R2 z certyfikatem RSA). Używa certyfikatu i klucza serwera testowego,
-więc CredSSP (wiązanie z kluczem publicznym serwera) przechodzi dalej bez zmian.
+It stands between the RDP process and `freerdp-shadow-cli`. It passes the negotiation before TLS
+(X.224) on unchanged, then terminates TLS on the client side itself: TLS 1.2 at most and only suites
+that rustls does not know (like Windows Server 2012 R2 with an RSA certificate). It uses the
+certificate and key of the test server, so CredSSP (the binding to the public key of the server)
+goes through unchanged.
 
-Użycie: legacy_tls_proxy.py PORT_SERWERA CERT KLUCZ
-Na stdout wypisuje numer portu, na którym słucha.
+Usage: legacy_tls_proxy.py SERVER_PORT CERT KEY
+It prints to stdout the number of the port it listens on.
 """
 import socket
 import ssl
@@ -22,7 +23,7 @@ def read_exact(sock, n):
     while len(data) < n:
         chunk = sock.recv(n - len(data))
         if not chunk:
-            raise ConnectionError("koniec strumienia")
+            raise ConnectionError("end of stream")
         data += chunk
     return data
 

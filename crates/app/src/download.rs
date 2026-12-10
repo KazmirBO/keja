@@ -1,11 +1,11 @@
-//! Pobieranie plików i katalogów z sesji SSH (SFTP) na dysk lokalny.
+//! Downloading files and directories from an SSH session (SFTP) to the local disk.
 //!
-//! `download_prepare` przegląda wskazaną ścieżkę na serwerze (`ssh::Sftp::scan`, z limitami)
-//! i proponuje wolną ścieżkę w katalogu pobranych plików. `download_start` sprawdza ścieżkę
-//! docelową i od razu wraca, a kopiowanie (`ssh::fetch_to`: bez nadpisywania, przez pliki
-//! tymczasowe, z oczyszczaniem nazw) biegnie w tle; postęp i wynik idą kanałem `on_event`. Dane nie
-//! przechodzą przez interfejs. Do dziennika diagnostycznego trafia host, liczba plików i rozmiar,
-//! bez nazw i ścieżek.
+//! `download_prepare` scans the given path on the server (`ssh::Sftp::scan`, with limits) and
+//! proposes a free path in the downloads directory. `download_start` checks the target path and
+//! returns right away, and the copying (`ssh::fetch_to`: no overwriting, through temporary files,
+//! with name cleaning) runs in the background; progress and the result go through the `on_event`
+//! channel. The data does not pass through the interface. The diagnostic log gets the host, the
+//! number of files and the size, without names and paths.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,18 +21,18 @@ use uuid::Uuid;
 use crate::state::AppState;
 use crate::upload::{live, message, sftp};
 
-/// Przygotowane albo trwające pobieranie.
+/// A prepared or running download.
 pub struct Job {
     session: Uuid,
     host: String,
-    /// Wynik przeglądu; zabierany przez `download_start`.
+    /// Result of the scan; taken by `download_start`.
     tree: Mutex<Option<ssh::Tree>>,
     cancel: AtomicBool,
 }
 
 pub type Downloads = Mutex<HashMap<Uuid, Arc<Job>>>;
 
-/// Ścieżka docelowa z pola formularza: bezwzględna, w istniejącym katalogu, jeszcze niezajęta.
+/// Target path from the form field: absolute, in an existing directory, not taken yet.
 fn target_path(raw: &str) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -77,7 +77,7 @@ fn target_path(raw: &str) -> Result<PathBuf, String> {
 pub struct PrepareView {
     token: Uuid,
     name: String,
-    /// `file` albo `dir`.
+    /// `file` or `dir`.
     kind: &'static str,
     files: usize,
     dirs: usize,
@@ -85,11 +85,11 @@ pub struct PrepareView {
     skipped_links: usize,
     skipped_other: usize,
     unreadable: usize,
-    /// Propozycja ścieżki zapisu (wolna nazwa w katalogu pobranych plików).
+    /// Proposed save path (a free name in the downloads directory).
     default_path: String,
 }
 
-/// Zdarzenia pobierania dla interfejsu.
+/// Download events for the interface.
 #[derive(Serialize, Clone)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Event {
@@ -100,9 +100,9 @@ pub enum Event {
     Done {
         path: String,
         files: usize,
-        /// Nazwy zmienione przez `local_name` albo dla uniknięcia kolizji.
+        /// Names changed by `local_name` or to avoid a collision.
         renamed: usize,
-        /// Pliki pominięte, bo nie dało się ich otworzyć (np. brak uprawnień).
+        /// Files skipped because they could not be opened (e.g. no permissions).
         unreadable: usize,
         cancelled: bool,
     },
@@ -129,7 +129,7 @@ fn job(state: &AppState, token: Uuid) -> Result<Arc<Job>, String> {
         })
 }
 
-/// Przerywa pobierania zamykanej sesji (kopiowanie kończy się przy następnej porcji).
+/// Cancels the downloads of a session being closed (copying ends at the next chunk).
 pub fn drop_session_downloads(state: &AppState, id: Uuid) {
     state.downloads.lock().expect("downloads").retain(|_, j| {
         if j.session == id {
@@ -141,7 +141,7 @@ pub fn drop_session_downloads(state: &AppState, id: Uuid) {
     });
 }
 
-/// Przerywa wszystkie pobierania (blokada pliku, przeładowanie interfejsu).
+/// Cancels all downloads (file lock, interface reload).
 pub fn cancel_all(state: &AppState) {
     let mut map = state.downloads.lock().expect("downloads");
     for j in map.values() {
@@ -150,7 +150,7 @@ pub fn cancel_all(state: &AppState) {
     map.clear();
 }
 
-/// Przegląda plik albo katalog na serwerze przed pobraniem.
+/// Scans a file or directory on the server before a download.
 #[tauri::command]
 pub async fn download_prepare(
     app: tauri::AppHandle,
@@ -198,7 +198,7 @@ pub async fn download_prepare(
         .lock()
         .expect("downloads")
         .insert(view.token, job);
-    // Sesja zamknięta w trakcie przeglądu nie sprzątnęła tego wpisu.
+    // A session closed during the scan did not clean up this entry.
     if live(&state, id).is_err() {
         state
             .downloads
@@ -210,8 +210,8 @@ pub async fn download_prepare(
     Ok(view)
 }
 
-/// Sprawdza ścieżkę docelową i zaczyna kopiowanie w tle. Błąd oznacza, że nic nie zostało
-/// utworzone (np. ścieżka zajęta); dalszy przebieg przychodzi zdarzeniami `on_event`.
+/// Checks the target path and starts copying in the background. An error means that nothing was
+/// created (e.g. the path is taken); the rest comes through `on_event` events.
 #[tauri::command]
 pub async fn download_start(
     app: tauri::AppHandle,
@@ -260,7 +260,8 @@ pub async fn download_start(
                 }
             }
             Err(e) => {
-                // Do dziennika tylko etap i rodzaj błędu: komunikat zawiera ścieżki i nazwy.
+                // Only the stage and kind of the error go to the log: the message contains paths
+                // and names.
                 state.log(format!(
                     "SFTP: {}: download failed ({} files): {}",
                     job.host, e.done.files, e.log
@@ -277,8 +278,8 @@ pub async fn download_start(
     Ok(())
 }
 
-/// Przerywa pobieranie (także przygotowane, ale nierozpoczęte). Nieznany identyfikator nie jest
-/// błędem: pobieranie mogło się już skończyć.
+/// Cancels a download (also one prepared but not started). An unknown identifier is not an error:
+/// the download may have finished already.
 #[tauri::command]
 pub fn download_cancel(state: State<'_, AppState>, token: Uuid) {
     let job = state
@@ -289,7 +290,7 @@ pub fn download_cancel(state: State<'_, AppState>, token: Uuid) {
         .cloned();
     if let Some(job) = job {
         job.cancel.store(true, Ordering::SeqCst);
-        // Nierozpoczęte pobieranie nie ma zadania, które by je sprzątnęło.
+        // A download that has not started has no task that would clean it up.
         if job.tree.lock().expect("tree").is_some() {
             state.downloads.lock().expect("downloads").remove(&token);
         }
@@ -304,17 +305,17 @@ mod tests {
     fn target_paths() {
         let dir = std::env::temp_dir().join(format!("keja-dl-{}", Uuid::new_v4().simple()));
         std::fs::create_dir(&dir).unwrap();
-        let f = dir.join("plik.txt");
+        let f = dir.join("file.txt");
         std::fs::write(&f, b"").unwrap();
         assert!(
             target_path(&f.display().to_string())
                 .unwrap_err()
                 .contains("already exists")
         );
-        assert!(target_path("wzgledna").is_err());
+        assert!(target_path("relative").is_err());
         assert!(target_path("").is_err());
-        assert!(target_path(&dir.join("brak/x").display().to_string()).is_err());
-        let ok = dir.join("nowy");
+        assert!(target_path(&dir.join("missing/x").display().to_string()).is_err());
+        let ok = dir.join("new");
         assert_eq!(target_path(&format!("{}/", ok.display())).unwrap(), ok);
         std::fs::remove_dir_all(&dir).unwrap();
     }

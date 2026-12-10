@@ -1,5 +1,5 @@
-//! Programowa atrapa klucza sprzętowego do testów: zachowuje się jak klucz z hmac-secret
-//! (poświadczenia, PIN, ten sam sekret dla tej samej soli), ale niczego nie chroni.
+//! Software stand-in for a security key for tests: it behaves like a key with hmac-secret
+//! (credentials, a PIN, the same secret for the same salt), but it protects nothing.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -21,7 +21,7 @@ pub struct SoftKey {
 }
 
 impl SoftKey {
-    /// Klucz o tajemnicy urządzenia wyprowadzonej z `seed` i podanym PIN-ie.
+    /// Key with the device secret derived from `seed` and with the given PIN.
     pub fn new(seed: u8, pin: &str) -> Self {
         Self {
             device: Sha256::digest([b's', b'o', b'f', b't', seed]).into(),
@@ -34,18 +34,18 @@ impl SoftKey {
         }
     }
 
-    /// Klucz, o którego PIN pyta "system" (PIN z wywołania jest ignorowany).
+    /// Key whose PIN the "system" asks for (the PIN from the call is ignored).
     pub fn system_pin(mut self) -> Self {
         self.entry = PinEntry::System;
         self
     }
 
-    /// Wyjmuje klucz z gniazda albo wkłada go z powrotem.
+    /// Takes the key out of the socket or puts it back.
     pub fn set_present(&self, present: bool) {
         self.present.store(present, Ordering::SeqCst);
     }
 
-    /// Ile razy klucz został "dotknięty" (udane operacje).
+    /// How many times the key was "touched" (successful operations).
     pub fn touches(&self) -> u32 {
         self.touches.load(Ordering::SeqCst)
     }
@@ -72,8 +72,7 @@ impl SoftKey {
     }
 
     fn mac(&self, key: &[u8], msg: &[u8]) -> [u8; 32] {
-        let mut m =
-            Hmac::<Sha256>::new_from_slice(key).expect("HMAC przyjmuje klucz każdej długości");
+        let mut m = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts a key of any length");
         m.update(msg);
         m.finalize().into_bytes().into()
     }
@@ -135,7 +134,8 @@ mod tests {
         let ca = a.register(Some("1234"), &[]).unwrap();
         let cb = b.register(Some("1234"), &[]).unwrap();
         assert_ne!(ca, cb);
-        // Ten sam klucz, poświadczenie i sól: ten sam sekret; inna sól albo inny klucz: inny.
+        // The same key, credential and salt: the same secret; a different salt or a different key:
+        // a different one.
         let s1 = a
             .secret(std::slice::from_ref(&ca), &salt, Some("1234"))
             .unwrap();
@@ -153,7 +153,7 @@ mod tests {
             .unwrap();
         assert_eq!(sb.credential, cb);
         assert_ne!(*sb.secret, *s1.secret);
-        // Cudze poświadczenie, klucz już zarejestrowany, klucz wyjęty.
+        // Someone else's credential, a key already registered, a key taken out.
         assert!(matches!(
             a.secret(std::slice::from_ref(&cb), &salt, Some("1234")),
             Err(Error::NotRegistered)
@@ -168,7 +168,7 @@ mod tests {
             Err(Error::NoDevice)
         ));
         assert_eq!(a.touches(), 4);
-        // Klucz z PIN-em w oknie systemu nie potrzebuje PIN-u w wywołaniu.
+        // A key with the PIN in a system window needs no PIN in the call.
         let w = SoftKey::new(3, "9999").system_pin();
         assert_eq!(w.pin_entry(), PinEntry::System);
         let cw = w.register(None, &[]).unwrap();
@@ -180,7 +180,7 @@ mod tests {
         let k = SoftKey::new(4, "1234");
         for left in (0..8).rev() {
             assert_eq!(
-                k.register(Some("zly"), &[]),
+                k.register(Some("bad"), &[]),
                 Err(Error::PinInvalid {
                     retries: Some(left)
                 })
