@@ -11,15 +11,16 @@
   export interface Prefill { protocol: Protocol; address: string; port: number | null; username: string | null; domain: string | null }
   let { host, copy = null, defaultFolder = null, prefill = null, onclose }: {
     host: HostView | null;
-    /** Nowy host jako kopia istniejącego: formularz startuje z jego danych, a zapisane hasło
-     *  i klucz kopiuje backend (`copy_from`), bo interfejs nie zna ich treści. */
+    /** A new host as a copy of an existing one: the form starts from its data, and the stored
+     *  password and key are copied by the backend (`copy_from`), because the interface does not
+     *  know their contents. */
     copy?: HostView | null;
     defaultFolder?: Id | null; prefill?: Prefill | null; onclose: () => void;
   } = $props();
   // svelte-ignore state_referenced_locally
   const source = host ?? copy;
 
-  // Dialog jest tworzony od nowa przy każdym otwarciu, więc wartości początkowe są zamierzone.
+  // The dialog is created anew at every opening, so the initial values are intended.
   // svelte-ignore state_referenced_locally
   let name = $state(host?.name ?? (copy ? t('hosts.host.copy_name', { name: copy.name }) : prefill?.address ?? ''));
   // svelte-ignore state_referenced_locally
@@ -45,7 +46,7 @@
   let touched = $state(false);
 
   let tab = $state<string>('general');
-  /** Zakładka, w której jest błąd ostatniej próby zapisu. */
+  /** Tab in which the error of the last save attempt is. */
   let badTab = $state<HostTab | null>(null);
   const tabItems = $derived(
     visibleTabs(protocol).map((id) => ({ id, label: TAB_LABELS[id], invalid: id === badTab })),

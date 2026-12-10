@@ -21,14 +21,14 @@
     fields: FieldsIo;
     folders: FolderView[];
     hosts: HostView[];
-    /** Katalog, od którego zaczyna się dziedziczenie (dla katalogu: jego rodzic). */
+    /** Folder from which inheritance starts (for a folder: its parent). */
     startFolder: Id | null;
-    /** `null` dla katalogu (pokazuje wszystkie pola). */
+    /** `null` for a folder (shows all fields). */
     protocol: Protocol | null;
     selfId?: Id | null;
-    /** Sekcja (zakładka okna), której pola pokazujemy. */
+    /** Section (tab of the window) whose fields we show. */
     section: 'login' | 'connection' | 'terminal' | 'redirects';
-    /** Ustawia dialog, gdy import klucza wymaga hasła klucza. */
+    /** Sets up the dialog when the key import needs the key passphrase. */
     keyPassphraseNeeded?: boolean;
   } = $props();
 
@@ -71,7 +71,7 @@
   const settingsFont = $derived(ui.doc?.settings.terminal_font_size ?? 13);
   const legacyHint = $derived(inherited(folders, startFolder, 'ssh_legacy'));
   const yesNo = (v: unknown) => (v ? t('hosts.fields.yes_lower') : t('hosts.fields.no_lower'));
-  /** Opcja "Dziedzicz" z wartością odziedziczoną (albo "nie", gdy żaden poziom jej nie ustawia). */
+  /** The "Inherit" option with the inherited value (or "no" when no level sets it). */
   const inheritOption = (hintValue: { value: unknown } | null) => t('hosts.fields.inherit_value', { value: hintValue ? yesNo(hintValue.value) : t('hosts.fields.no_lower') });
 </script>
 
@@ -129,8 +129,8 @@
       <input bind:this={keyFile} type="file" hidden onchange={loadKeyFile} />
     </div>
     {#if keyError}<span class="error"><Icon name="alert" size={12} /> {keyError}</span>{/if}
-    <!-- Pole jest widoczne, gdy tylko klucz jest wpisany: hasło zaszyfrowanego klucza można podać
-         od razu, a nie dopiero po nieudanym zapisie. -->
+    <!-- The field is visible as soon as a key is typed in: the passphrase of an encrypted key
+         can be given right away, not only after a failed save. -->
     {#if keyPassphraseNeeded || fields.ssh_key?.trim()}
       <label for="f-key-pass">{t('hosts.fields.key_passphrase')}</label>
       <input id="f-key-pass" type="password" bind:value={fields.ssh_key_passphrase} autocomplete="off" />
@@ -156,7 +156,7 @@
 {#if protocol !== 'ssh'}
   <div class="field">
     <label for="f-krb">{t('hosts.fields.kerberos')}</label>
-    <!-- Trzy stany: "nie" musi dać się wybrać jawnie, żeby wyłączyć Kerberos odziedziczony z katalogu. -->
+    <!-- Three states: "no" must be selectable explicitly to turn off Kerberos inherited from a folder. -->
     <select id="f-krb" value={fields.rdp_kerberos === null ? 'inherit' : fields.rdp_kerberos ? 'yes' : 'no'}
       onchange={(e) => { const v = e.currentTarget.value; fields.rdp_kerberos = v === 'inherit' ? null : v === 'yes'; }}>
       <option value="inherit">{inheritOption(kerberosHint)}</option>
@@ -210,7 +210,7 @@
 {#if protocol !== 'rdp'}
   <div class="field">
     <label for="f-legacy">{t('hosts.fields.legacy')}</label>
-    <!-- Trzy stany jak przy Kerberosie: "nie" wyłącza ustawienie odziedziczone z katalogu. -->
+    <!-- Three states as with Kerberos: "no" turns off the setting inherited from a folder. -->
     <select id="f-legacy" value={fields.ssh_legacy === null ? 'inherit' : fields.ssh_legacy ? 'yes' : 'no'}
       onchange={(e) => { const v = e.currentTarget.value; fields.ssh_legacy = v === 'inherit' ? null : v === 'yes'; }}>
       <option value="inherit">{inheritOption(legacyHint)}</option>
@@ -312,7 +312,7 @@
 {#if protocol !== 'ssh'}
   <div class="field">
     <label for="f-webauthn">{t('hosts.fields.webauthn')}</label>
-    <!-- Trzy stany jak przy Kerberosie: "nie" wyłącza przekierowanie odziedziczone z katalogu. -->
+    <!-- Three states as with Kerberos: "no" turns off the redirection inherited from a folder. -->
     <select id="f-webauthn" value={fields.rdp_webauthn === null ? 'inherit' : fields.rdp_webauthn ? 'yes' : 'no'}
       onchange={(e) => { const v = e.currentTarget.value; fields.rdp_webauthn = v === 'inherit' ? null : v === 'yes'; }}>
       <option value="inherit">{inheritOption(webauthnHint)}</option>

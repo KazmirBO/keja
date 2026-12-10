@@ -1,21 +1,21 @@
-// Dodatkowe składniki przy otwieraniu pliku (klucz sprzętowy, kody TOTP): rozpoznawanie odpowiedzi
-// backendu i drobne pomocniki do wyświetlania.
+// Second factors for opening the file (hardware key, TOTP codes): recognizing backend replies and
+// small display helpers.
 
 import { t } from './i18n/index.svelte';
 
-/** Co backend odpowiedział na próbę odblokowania albo podanie kodu. */
+/** What the backend replied to an unlock attempt or a submitted code. */
 export type UnlockStep =
-  /** Plik wymaga klucza sprzętowego; `message` to tryb PIN-u (`app` albo `system`). */
+  /** The file requires a hardware key; `message` is the PIN mode (`app` or `system`). */
   | { kind: 'needs_key'; message: string }
-  /** Klucz albo PIN nie pasował, można próbować dalej. */
+  /** The key or PIN did not match, trying again is possible. */
   | { kind: 'bad_key'; message: string }
-  /** Hasło było dobre, trzeba jeszcze podać kod. */
+  /** The password was right, a code is still needed. */
   | { kind: 'needs_code'; message: string }
-  /** Kod był zły, można próbować dalej. */
+  /** The code was wrong, trying again is possible. */
   | { kind: 'bad_code'; message: string }
-  /** Trzeba zacząć od hasła (za dużo prób albo minął czas). */
+  /** We have to start from the password (too many attempts or the time ran out). */
   | { kind: 'start_over'; message: string }
-  /** Inny błąd, np. złe hasło. */
+  /** Another error, e.g. a wrong password. */
   | { kind: 'error'; message: string };
 
 const PREFIXES: [string, UnlockStep['kind']][] = [
@@ -27,7 +27,10 @@ const PREFIXES: [string, UnlockStep['kind']][] = [
   ['TOTP_EXPIRED:', 'start_over'],
 ];
 
-/** Zamienia błąd komendy `unlock`, `unlock_key` albo `unlock_totp` na krok ekranu odblokowania. */
+/**
+ * Turns an error of the `unlock`, `unlock_key` or `unlock_totp` command into a step of the unlock
+ * screen.
+ */
 export function unlockStep(err: unknown): UnlockStep {
   const text = String(err);
   for (const [prefix, kind] of PREFIXES) {
@@ -36,31 +39,38 @@ export function unlockStep(err: unknown): UnlockStep {
   return { kind: 'error', message: text };
 }
 
-/** Sekret base32 w grupach po cztery znaki, żeby dało się go przepisać bez pomyłki. */
+/**
+ * Base32 secret in groups of four characters, so that it can be copied by hand without a mistake.
+ */
 export function groupSecret(secret: string): string {
   return secret.replace(/\s+/g, '').replace(/(.{4})(?=.)/g, '$1 ');
 }
 
-/** Czy tekst wygląda na kod TOTP (6 cyfr) albo kod zapasowy (10 znaków); spacje i łącznik się nie liczą. */
+/**
+ * Whether the text looks like a TOTP code (6 digits) or a backup code (10 characters); spaces and the
+ * hyphen do not count.
+ */
 export function looksLikeCode(text: string): boolean {
   const t = text.replace(/[\s-]/g, '');
   return /^\d{6}$/.test(t) || /^[A-Za-z2-7]{10}$/.test(t);
 }
 
-/** Kto pyta o PIN klucza: program (pole w oknie) albo system we własnym oknie. */
+/**
+ * Who asks for the key PIN: the program (a field in the window) or the system in its own window.
+ */
 export type PinMode = 'app' | 'system';
 
-/** Tryb PIN-u z odpowiedzi backendu; nieznana wartość oznacza pole w programie. */
+/** PIN mode from the backend reply; an unknown value means a field in the program. */
 export function pinMode(text: string | null | undefined): PinMode {
   return text === 'system' ? 'system' : 'app';
 }
 
-/** Czy można zacząć operację na kluczu: w trybie `app` potrzebny jest wpisany PIN. */
+/** Whether an operation on the key can start: in `app` mode a typed PIN is needed. */
 export function pinReady(mode: PinMode, pin: string): boolean {
   return mode === 'system' || pin.length > 0;
 }
 
-/** Napis na czas czekania na klucz, z numerem dotknięcia, gdy jest ich kilka. */
+/** Label for the time of waiting for the key, with the touch number when there are several. */
 export function touchLabel(touch: { step: number; of: number } | null): string {
   if (!touch || touch.of <= 1) return t('unlock.touch_key');
   return t('unlock.touch_key_step', { step: touch.step, of: touch.of });

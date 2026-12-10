@@ -1,23 +1,23 @@
 import type { Size } from './rdpSize';
 
-/** Miejsce panelu sesji RDP: odległości (w pikselach) od bliższych krawędzi widoku. Zakotwiczenie
- * w bliższym rogu sprawia, że panel zostaje przy nim, gdy okno zmienia rozmiar. */
+/** Position of the RDP session panel: distances (in pixels) from the nearer edges of the view.
+ * Anchoring in the nearer corner makes the panel stay at it when the window changes size. */
 export interface BarPos { h: 'left' | 'right'; x: number; v: 'top' | 'bottom'; y: number }
 
-/** Miejsce domyślne: prawy górny róg. */
+/** Default position: top right corner. */
 export const DEFAULT_BAR: BarPos = { h: 'right', x: 8, v: 'top', y: 8 };
 
 const KEY = 'mrm.rdpBar';
-/** Górna granica zapisanej odległości; większa wartość to uszkodzony zapis, a nie położenie. */
+/** Upper limit of a saved distance; a larger value is a damaged value, not a position. */
 const MAX_OFFSET = 100_000;
 
-/** Lewy górny róg panelu ograniczony tak, żeby cały panel został w widoku. */
+/** Top left corner of the panel limited so that the whole panel stays in the view. */
 export function clampBar(left: number, top: number, bar: Size, box: Size): { left: number; top: number } {
   const side = (v: number, max: number) => Math.round(Math.min(Math.max(0, max), Math.max(0, v)));
   return { left: side(left, box.width - bar.width), top: side(top, box.height - bar.height) };
 }
 
-/** Zamienia położenie lewego górnego rogu na odległości od bliższych krawędzi widoku. */
+/** Turns the position of the top left corner into distances from the nearer edges of the view. */
 export function anchorBar(left: number, top: number, bar: Size, box: Size): BarPos {
   const p = clampBar(left, top, bar, box);
   const right = Math.max(0, box.width - bar.width - p.left);
@@ -30,14 +30,14 @@ export function anchorBar(left: number, top: number, bar: Size, box: Size): BarP
   };
 }
 
-/** Styl CSS panelu. Odległość jest ograniczona rozmiarem widoku, więc panel nie wychodzi poza okno,
- * które zmalało od chwili zapisania położenia. */
+/** CSS style of the panel. The distance is limited by the view size, so the panel does not leave
+ * a window that has shrunk since the position was saved. */
 export function barStyle(pos: BarPos, bar: Size): string {
   const side = (offset: number, size: number) => `max(0px, min(${offset}px, calc(100% - ${size}px)))`;
   return `${pos.h}: ${side(pos.x, bar.width)}; ${pos.v}: ${side(pos.y, bar.height)};`;
 }
 
-/** Odczytuje zapisane położenie; brak zapisu albo zapis niepoprawny dają miejsce domyślne. */
+/** Reads the saved position; no value or an invalid value gives the default position. */
 export function parseBarPos(raw: string | null): BarPos {
   try {
     const p = JSON.parse(raw ?? 'null') as Partial<BarPos> | null;
@@ -49,11 +49,14 @@ export function parseBarPos(raw: string | null): BarPos {
   return { ...DEFAULT_BAR };
 }
 
-/** Położenie panelu zapamiętane na tej maszynie (pamięć lokalna widoku, jak rozwinięte katalogi). */
+/**
+ * Position of the panel remembered on this machine (local storage of the view, like expanded
+ * folders).
+ */
 export function loadBarPos(): BarPos {
   try { return parseBarPos(localStorage.getItem(KEY)); } catch { return { ...DEFAULT_BAR }; }
 }
 
 export function saveBarPos(pos: BarPos) {
-  try { localStorage.setItem(KEY, JSON.stringify(pos)); } catch { /* brak pamięci lokalnej */ }
+  try { localStorage.setItem(KEY, JSON.stringify(pos)); } catch { /* no local storage */ }
 }

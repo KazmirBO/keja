@@ -6,9 +6,9 @@
   import { notify, refresh } from '../store.svelte';
   import { PARTS, defaultParts, reportText, summaryText, type ImportFormat, type ImportSummary, type Parts } from '../transfer';
 
-  // Import hostów z pliku w osobnym oknie, krok po kroku: hasło pliku (tylko .mrmx), podgląd
-  // z wyborem danych, wynik. Okno leży nad oknem ustawień, które ma własny formularz, dlatego tu nie
-  // ma elementu <form>, a Enter obsługują pola.
+  // Import of hosts from a file in a separate window, step by step: file password (.mrmx only),
+  // preview with a choice of data, result. The window lies above the settings window, which has its
+  // own form, which is why there is no <form> element here and the fields handle Enter.
   let { name, data, format, onclose }: { name: string; data: Uint8Array; format: ImportFormat; onclose: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -42,7 +42,7 @@
     }
   }
 
-  // Lista CSV nie ma hasła: podgląd od razu po otwarciu okna.
+  // A CSV list has no password: the preview right after the window opens.
   // svelte-ignore state_referenced_locally
   if (format === 'csv') void preview();
 

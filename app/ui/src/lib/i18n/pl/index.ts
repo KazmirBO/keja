@@ -1,5 +1,5 @@
-// Słownik polski. Typ `Translation` wymusza te same klucze co w słowniku angielskim: brakujący
-// albo nadmiarowy klucz jest błędem kompilacji w tym pliku.
+// Polish dictionary. The `Translation` type enforces the same keys as in the English dictionary: a
+// missing or extra key is a compile error in this file.
 import type { Translation } from '../types';
 import { common } from './common';
 import { data } from './data';

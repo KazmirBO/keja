@@ -17,7 +17,7 @@ export interface TerminalOpts {
   pasteRightClick: boolean;
 }
 
-/** Rozmiar i schemat: host -> katalogi (inherited) -> Settings; reszta z Settings; brak ustawień = defaultSettings(). */
+/** Size and scheme: host -> folders (inherited) -> Settings; the rest from Settings; no settings = defaultSettings(). */
 export function terminalOptions(settings: Settings | undefined, host: HostView | undefined, folders: FolderView[]): TerminalOpts {
   const s = settings ?? defaultSettings();
   const fontSize =

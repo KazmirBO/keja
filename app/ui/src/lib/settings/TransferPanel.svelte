@@ -13,7 +13,7 @@
     type ImportFormat, type Parts,
   } from '../transfer';
 
-  /** Katalog wybrany z menu drzewa hostów; bez niego eksport obejmuje całą listę. */
+  /** Folder chosen from the hosts tree menu; without it the export covers the whole list. */
   let { folder = null }: { folder?: Id | null } = $props();
 
   // ---------- eksport ----------
@@ -54,7 +54,8 @@
   }
 
   // ---------- import ----------
-  // Po wybraniu pliku import prowadzi osobne okno (`ImportDialog`): hasło, podgląd, wynik.
+  // After a file is chosen a separate window (`ImportDialog`) leads the import: password, preview,
+  // result.
   let picker = $state<HTMLInputElement>();
   let importFile = $state<{ name: string; data: Uint8Array; format: ImportFormat } | null>(null);
   let importError = $state('');
@@ -70,14 +71,14 @@
       return;
     }
     try {
-      // Zaszyfrowane bajty pliku; treść odszyfrowuje wyłącznie backend.
+      // Encrypted bytes of the file; only the backend decrypts the contents.
       importFile = { name: file.name, data: new Uint8Array(await file.arrayBuffer()), format: importFormat(file.name) };
     } catch (err) {
       importError = t('data.transfer_panel.file_unreadable', { error: String(err) });
     }
   }
 
-  /** Enter w polu nie może wysłać formularza całych ustawień. */
+  /** Enter in the field must not submit the form of the whole settings. */
   const onEnter = (action: () => void) => (e: KeyboardEvent) => {
     if (e.key === 'Enter') { e.preventDefault(); action(); }
   };
@@ -122,7 +123,8 @@
   <label for="tr-path">{t('data.transfer_panel.export_file')}</label>
   <div class="row">
     <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t(isWindows() ? 'data.transfer_panel.export_path_placeholder_win' : 'data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
-    <!-- Okno wskazuje folder, a nazwa pliku zostaje z pola: eksport nie nadpisuje istniejących plików. -->
+    <!-- The window picks the folder and the file name stays from the field: export does not overwrite
+         existing files. -->
     <PathPickButton kind="folder" title={t('data.transfer_panel.export_file')} current={path} onpick={(p) => (path = inFolder(p, path, 'hosty.mrmx'))} disabled={exporting} />
   </div>
   <span class="hint muted">{t('data.transfer_panel.export_path_hint')}</span>

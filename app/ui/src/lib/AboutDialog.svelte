@@ -25,7 +25,7 @@
       const { getVersion } = await import('@tauri-apps/api/app');
       version = await getVersion();
     } catch {
-      /* poza Tauri zostaje wartość domyślna */
+      /* outside Tauri the default value stays */
     }
   });
 </script>

@@ -9,9 +9,9 @@
   }: {
     title: string; onclose: () => void; children: Snippet; footer?: Snippet;
     width?: number; dismissible?: boolean;
-    /** Stała wysokość okna (px, najwyżej 92vh). */
+    /** Fixed height of the window (px, at most 92vh). */
     height?: number;
-    /** Treść bez paddingu i bez przewijania (rodzic zarządza układem). */
+    /** Content without padding and without scrolling (the parent manages the layout). */
     flush?: boolean;
   } = $props();
 
@@ -20,14 +20,16 @@
 
   $effect(() => {
     previous = document.activeElement;
-    // Wyłączone elementy (np. przycisk główny okna zaufania przez pierwsze 500 ms) są pomijane;
-    // bez aktywnego kandydata fokus dostaje samo okno, żeby Escape i Tab działały od razu.
+    // Disabled elements (e.g. the primary button of the trust window for the first 500 ms) are
+    // skipped; without an active candidate the window itself gets focus, so that Escape and Tab
+    // work right away.
     const found = [...dialog.querySelectorAll<HTMLElement>('input:not([type=hidden]), select, textarea, button.primary')]
       .filter((el) => el.tabIndex >= 0 && !el.closest('[hidden]'));
     const i = initialFocusIndex(found.map((el) => ({ disabled: (el as HTMLButtonElement).disabled })));
     (i === null ? dialog : found[i]).focus();
     return () => {
-      // Fokus wraca tylko wtedy, gdy nikt inny go nie przejął (np. terminal po nawiązaniu połączenia).
+      // Focus returns only when nobody else took it over (e.g. the terminal after the connection is
+      // made).
       const a = document.activeElement;
       if (!a || a === document.body) (previous as HTMLElement | null)?.focus?.();
     };
@@ -38,17 +40,17 @@
       e.stopPropagation();
       onclose();
     } else if (e.key === 'Tab') {
-      // Pułapka fokusu wewnątrz okna. Zdarzenie nie idzie dalej: okno otwarte nad innym oknem
-      // (np. import nad ustawieniami) leży w jego drzewie i obie pułapki przesuwałyby fokus.
+      // Focus trap inside the window. The event does not go further: a window opened above another
+      // window (e.g. import above settings) lies in its tree and both traps would move focus.
       e.stopPropagation();
-      // Pomijamy wyłączone elementy, ukryte panele i elementy poza kolejnością Tab (tabindex < 0).
+      // We skip disabled elements, hidden panels and elements outside the Tab order (tabindex < 0).
       const items = [...dialog.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex="0"]')].filter(
         (el) => !el.hasAttribute('disabled') && el.tabIndex >= 0 && !el.closest('[hidden]'),
       );
       if (!items.length) return;
       const first = items[0], last = items[items.length - 1];
-      // Fokus na samym oknie (np. przy wyłączonym przycisku głównym): Tab wchodzi na pierwszy element,
-      // Shift+Tab na ostatni, zamiast wyjść poza okno.
+      // Focus on the window itself (e.g. with the primary button disabled): Tab goes to the first
+      // element, Shift+Tab to the last, instead of leaving the window.
       if (document.activeElement === dialog) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
       else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }

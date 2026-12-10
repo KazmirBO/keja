@@ -13,8 +13,9 @@
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
   import { releaseFocusInside } from './focus';
 
-  // `visible`: widok jest pokazany (bez podziału ekranu tylko karta z fokusem), `active`: ma fokus,
-  // od niego zależy przechwytywanie klawiszy. `place`: położenie w podziale ekranu, pusty tekst to cały obszar.
+  // `visible`: the view is shown (without a screen split only the focused tab), `active`: it has
+  // focus, key capture depends on it. `place`: position in the screen split, empty text means the
+  // whole area.
   let { tabId, hostId, visible, active, place = '' }: { tabId: string; hostId: Id; visible: boolean; active: boolean; place?: string } = $props();
 
   let wrap: HTMLDivElement;
@@ -24,9 +25,9 @@
   let message = $state('');
   let sessionId = $state<string | null>(null);
   const pressed = new Set<string>();
-  /** Wciśnięte przyciski myszy (numeracja RDP), zwalniane przy utracie fokusu. */
+  /** Pressed mouse buttons (RDP numbering), released when focus is lost. */
   const buttons = new Set<number>();
-  /** Niewysłana reszta przewijania z touchpada (w pikselach). */
+  /** Unsent remainder of touchpad scrolling (in pixels). */
   let wheelRest = { x: 0, y: 0 };
   let pendingMove: { x: number; y: number } | null = null;
 
@@ -42,7 +43,7 @@
   function onMove(e: MouseEvent) {
     const first = pendingMove === null;
     pendingMove = toRemote(e);
-    // Ruchy myszy są zbierane do jednej wiadomości na klatkę.
+    // Mouse moves are collected into one message per frame.
     if (first) {
       requestAnimationFrame(() => {
         if (pendingMove) send({ t: 'mouse_move', ...pendingMove });
@@ -63,9 +64,10 @@
     send({ t: 'mouse_button', button, down });
   }
 
-  /** Liczba pełnych "ząbków" kółka z delty; reszta z płynnego przewijania czeka na kolejne zdarzenia. */
+  /** Number of full wheel "notches" from the delta; the remainder of smooth scrolling waits for
+   *  further events. */
   function wheelSteps(delta: number, mode: number, axis: 'x' | 'y'): number {
-    // Linie i strony przeliczamy na piksele; jeden ząbek to ok. 100 px.
+    // Lines and pages are converted to pixels; one notch is about 100 px.
     const px = mode === 1 ? delta * 40 : mode === 2 ? delta * 800 : delta;
     if (Math.abs(px) >= 50) {
       wheelRest[axis] = 0;
@@ -80,7 +82,7 @@
 
   function onWheel(e: WheelEvent) {
     e.preventDefault();
-    // Jeden ząbek kółka to 120 jednostek w RDP; szybkie przewijanie ograniczamy do 5 ząbków na zdarzenie.
+    // One wheel notch is 120 units in RDP; fast scrolling is limited to 5 notches per event.
     const y = Math.max(-5, Math.min(5, wheelSteps(e.deltaY, e.deltaMode, 'y')));
     const x = Math.max(-5, Math.min(5, wheelSteps(e.deltaX, e.deltaMode, 'x')));
     for (let i = 0; i < Math.abs(y); i++) send({ t: 'wheel', vertical: true, delta: -Math.sign(y) * 120 });
@@ -88,8 +90,8 @@
   }
 
   function onKey(e: KeyboardEvent, down: boolean) {
-    // Skróty aplikacji (np. zamknięcie karty) zostają lokalne, chyba że sesja przechwytuje klawisze:
-    // wtedy poza skrótem zwalniającym wszystko idzie do zdalnego pulpitu.
+    // Application shortcuts (e.g. closing a tab) stay local, unless the session captures keys: then
+    // everything except the release shortcut goes to the remote desktop.
     const route = keyRoute(matchAction(ui.doc?.settings, e), grabbing);
     if (route === 'app') return;
     if (route === 'release') {
@@ -102,7 +104,8 @@
       return;
     }
     const sc = scancodeFor(e.code);
-    // W trybie przechwytywania klawisz bez scancode też jest zatrzymany, żeby nie wykonał skrótu aplikacji.
+    // In capture mode a key without a scancode is stopped too, so that it does not run an
+    // application shortcut.
     if (!sc) {
       if (grabbing) {
         e.preventDefault();
@@ -127,30 +130,33 @@
     buttons.clear();
   }
 
-  // Obraz jest zawsze rysowany 1:1, bez skalowania. Za rozmiarem okna podąża rozdzielczość zdalnego
-  // pulpitu (prośba do serwera po chwili spokoju). Dopóki serwer jej nie zmieni albo gdy zmiany nie
-  // obsługuje, mniejszy pulpit zostaje w lewym górnym rogu, a większy da się przewijać.
+  // The image is always drawn 1:1, without scaling. The resolution of the remote desktop follows
+  // the window size (a request to the server after a quiet moment). Until the server changes it, or
+  // when it does not support the change, a smaller desktop stays in the top left corner and a
+  // larger one can be scrolled.
   function resizeCanvas(w: number, h: number) {
     canvas.width = w;
     canvas.height = h;
   }
 
-  /** Miejsce na pulpit w oknie. Wymiary zewnętrzne, razem z paskami przewijania: liczone bez nich
-   * dałyby mniejszy pulpit, po którego ustawieniu paski znikają i trzeba by prosić serwer drugi raz. */
+  /** Room for the desktop in the window. Outer dimensions, including scrollbars: measured without
+   * them they would give a smaller desktop, after setting which the scrollbars disappear and the
+   * server would have to be asked a second time. */
   const room = () => ({ width: stage.offsetWidth, height: stage.offsetHeight });
 
   let fullscreen = $state(false);
-  /** Pełny ekran włączył powiększenie panelu w podziale ekranu, więc wyjście ma je wyłączyć. */
+  /** Full screen turned on the zoom of the pane in the screen split, so leaving it should turn
+   *  it off. */
   let zoomedForFullscreen = false;
 
-  // Panel z przyciskami da się przesunąć uchwytem, bo w stałym miejscu zasłaniał elementy zdalnego
-  // pulpitu. Miejsce jest wspólne dla kart i zapamiętane (`ui.rdpBar`); `drag` to lewy górny róg
-  // panelu w trakcie przeciągania.
+  // The button panel can be moved by its handle, because in a fixed place it covered elements of
+  // the remote desktop. The position is shared by tabs and remembered (`ui.rdpBar`); `drag` is the
+  // top left corner of the panel while dragging.
   let bar = $state<HTMLDivElement>();
   let barWidth = $state(0);
   let barHeight = $state(0);
   let drag = $state<{ left: number; top: number } | null>(null);
-  /** Punkt chwytu względem rogu panelu i to, czy panel faktycznie się przesunął. */
+  /** Grab point relative to the panel corner and whether the panel actually moved. */
   let grip = { dx: 0, dy: 0, moved: false };
   const barCss = $derived(
     drag ? `left: ${drag.left}px; top: ${drag.top}px;` : barStyle(ui.rdpBar, { width: barWidth, height: barHeight }),
@@ -178,32 +184,35 @@
 
   function onGripUp() {
     if (!drag) return;
-    // Samo kliknięcie uchwytu niczego nie zapisuje.
+    // A mere click on the handle saves nothing.
     if (grip.moved) setRdpBar(anchorBar(drag.left, drag.top, barSize(), viewSize()));
     drag = null;
     canvas.focus();
   }
 
-  // Panel znika razem z połączeniem; przerwane przeciąganie nie może zostać jako jego położenie.
+  // The panel disappears together with the connection; an interrupted drag must not stay as its
+  // position.
   $effect(() => setTabLive(tabId, status === 'connected'));
 
   $effect(() => {
     if (status !== 'connected') drag = null;
   });
 
-  // Tryb przechwytywania klawiszy. `manual` to wybór użytkownika dla tej sesji (przycisk albo skrót
-  // zwalniający) i ma pierwszeństwo przed ustawieniem; `null` oznacza brak wyboru.
+  // Key capture mode. `manual` is the user's choice for this session (button or release shortcut)
+  // and takes precedence over the setting; `null` means no choice.
   let manual = $state<boolean | null>(null);
   let focused = $state(false);
   let modal = $state(false);
   const wanted = $derived(grabWanted(ui.doc?.settings.rdp_keys ?? 'never', manual, fullscreen));
   const grabbing = $derived(grabActive(wanted, { connected: status === 'connected', tabActive: active, focused, modal }));
   const releaseKey = $derived(binding(ui.doc?.settings, 'release_keys'));
-  // Czy backend ma teraz przejętą klawiaturę tej sesji, i czy ostrzeżenie o klawiszach systemowych już padło.
+  // Whether the backend has the keyboard of this session grabbed right now, and whether the warning
+  // about system keys has already been given.
   let grabbed = false;
   let warnedSystem = false;
-  // Wywołania `rdp_grab_keys` idą po kolei: każde jest osobnym zadaniem w backendzie i bez kolejki
-  // wyłączenie mogłoby je wyprzedzić. `grabGen` unieważnia wynik włączenia, które wyłączono w międzyczasie.
+  // Calls to `rdp_grab_keys` go one after another: each is a separate task in the backend and
+  // without the queue a turn-off could overtake them. `grabGen` invalidates the result of a turn-on
+  // that was turned off in the meantime.
   const grabQueue = createSerialQueue();
   let grabGen = 0;
 
@@ -215,7 +224,7 @@
     if (on) {
       const release = parseRelease(releaseKey);
       void grabQueue(() => rdpGrabKeys(id, true, release)).then((r) => {
-        // Błąd wywołania (r === null) albo tryb wyłączony w międzyczasie: bez powiadomienia.
+        // Failed call (r === null) or mode turned off in the meantime: no notification.
         if (!r || r.system || warnedSystem || gen !== grabGen || !grabbed) return;
         warnedSystem = true;
         notify(t('shell.rdp.system_keys_local'));
@@ -231,7 +240,8 @@
     untrack(() => setGrab(on));
   });
 
-  /** Wskaźnik myszy zdalnego pulpitu jako kursor CSS kanwy; dane niepoprawne dają kursor domyślny. */
+  /** Mouse pointer of the remote desktop as the CSS cursor of the canvas; invalid data gives the
+   *  default cursor. */
   function applyPointer(c: RdpControl) {
     if (c.t === 'pointer_hidden') {
       canvas.style.cursor = 'none';
@@ -251,8 +261,8 @@
       canvas.style.cursor = '';
     }
   }
-  // W podziale ekranu panel najpierw zajmuje cały obszar sesji (powiększenie), a wyjście z pełnego
-  // ekranu przywraca układ, jeśli to pełny ekran go powiększył.
+  // In a screen split the pane first takes the whole session area (zoom), and leaving full screen
+  // restores the layout if it was the full screen that zoomed it.
   async function toggleFullscreen() {
     if (!fullscreen) zoomedForFullscreen = zoomForFullscreen(tabId);
     try {
@@ -270,31 +280,32 @@
 
   $effect(() => {
     if (active && status === 'connected') queueMicrotask(() => !modalOpen() && canvas?.focus());
-    // Ukryta karta może nie dostać `blur`, więc wciśnięte klawisze zwalniamy też przy przełączeniu.
+    // A hidden tab may not get `blur`, so pressed keys are also released on switching.
     if (!active) releaseAll();
-    // Utrata fokusu panelu: widok oddaje fokus DOM (`focus.ts`), bo w podziale ekranu zostaje widoczny,
-    // a nowy panel bez połączenia fokusu sam nie przejmie. Blur kanwy wyłącza też fokus schowka RDP.
+    // Pane focus lost: the view gives up DOM focus (`focus.ts`), because in a screen split it stays
+    // visible and a new pane without a connection will not take focus by itself. The canvas blur
+    // also turns off the RDP clipboard focus.
     if (!active) untrack(() => !modalOpen() && releaseFocusInside(wrap, document.activeElement as HTMLElement | null));
   });
 
   onMount(() => {
     let disposed = false;
     const ctx = canvas.getContext('2d', { alpha: false })!;
-    // Rozmiar pulpitu dopasowany do dostępnego miejsca.
+    // Desktop size fitted to the available room.
     const first = room();
     const { width, height } = desktopSize(first.width, first.height);
     resizeCanvas(width, height);
 
-    // Prośba do serwera o pulpit pasujący do miejsca, po chwili spokoju. Ten sam rozmiar nie jest
-    // wysyłany drugi raz: serwer, który go nie przyjął albo przyciął do własnego limitu, odpowiadałby
-    // w kółko tą samą reaktywacją sesji.
+    // Request to the server for a desktop fitting the room, after a quiet moment. The same size is
+    // not sent twice: a server that did not accept it or clamped it to its own limit would keep
+    // answering with the same session reactivation.
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     let requested = `${width}x${height}`;
     const scheduleResize = () => {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         const box = room();
-        // Ukryta karta albo okno w trakcie zwijania nie mają wymiarów.
+        // A hidden tab or a window being minimized has no dimensions.
         if (status !== 'connected' || !box.width || !box.height) return;
         const want = desktopSize(box.width, box.height);
         const key = `${want.width}x${want.height}`;
@@ -312,7 +323,7 @@
           if (c.t === 'connected' || c.t === 'resized') {
             resizeCanvas(c.width, c.height);
             status = 'connected';
-            // Okno mogło zmienić rozmiar w trakcie łączenia albo reaktywacji sesji.
+            // The window may have changed size while connecting or during a session reactivation.
             scheduleResize();
             if (active) queueMicrotask(() => !modalOpen() && canvas?.focus());
           } else if (c.t === 'notice') {
@@ -328,7 +339,7 @@
           }
         },
       ).catch(async (e) => {
-        // RDP z NLA wymaga hasła: bez zapisanego pytamy na tę sesję.
+        // RDP with NLA requires a password: without a saved one we ask for this session.
         const reason = needsPassword(e);
         if (reason === null || password !== null) throw e;
         const pw = await requestPassword(t('shell.session.subject_host', { name: hostById(hostId)?.name ?? '' }).trim(), reason, tabId);
@@ -343,8 +354,8 @@
           return;
         }
         sessionId = id;
-        // Identyfikator nie jest stanem reaktywnym, a komunikat o połączeniu mógł przyjść przed nim:
-        // tryb przechwytywania wynikający z ustawienia trzeba wtedy włączyć tutaj.
+        // The identifier is not reactive state, and the connection message may have arrived before
+        // it: the capture mode that follows from the setting has to be turned on here then.
         setGrab(grabbing);
       })
       .catch((e) => {
@@ -352,19 +363,21 @@
         message = String(e);
       });
 
-    // Zmiana rozmiaru okna: po chwili spokoju prosimy serwer o pulpit pasujący do miejsca.
+    // Window resize: after a quiet moment we ask the server for a desktop fitting the room.
     const observer = new ResizeObserver(scheduleResize);
     observer.observe(stage);
 
-    // Okno modalne zabiera fokus kanwie, ale stan sprawdzamy też jawnie, przy każdej zmianie fokusu.
-    // Odroczone: focusout wywołuje też usuwanie elementu z DOM w trakcie aktualizacji szablonu.
+    // A modal window takes focus from the canvas, but we also check the state explicitly, on every
+    // focus change. Deferred: focusout is also triggered by removing an element from the DOM during
+    // a template update.
     const checkModal = () => queueMicrotask(() => (modal = modalOpen()));
     document.addEventListener('focusin', checkModal);
     document.addEventListener('focusout', checkModal);
 
-    // Backend zwolnił przechwycone klawisze. Skrót zwalniający (rozpoznany przez hak) wyłącza tryb
-    // dla sesji jak przycisk. Utrata pierwszego planu trybu nie wyłącza: po powrocie fokusu na kanwę
-    // przechwytywanie włączy się ponownie. Hak zdjęty przez system wymaga ponownego włączenia.
+    // The backend released the captured keys. The release shortcut (recognized by the hook) turns
+    // the mode off for the session like the button. Losing the foreground does not turn the mode
+    // off: when focus returns to the canvas the capture turns on again. A hook removed by the
+    // system needs turning on again.
     const unlisten = listen<{ id: string; reason?: 'combo' | 'foreground' | 'hook_lost' }>('rdp-keys-released', (e) => {
       if (e.payload.id !== sessionId) return;
       grabbed = false;
@@ -383,7 +396,7 @@
       document.removeEventListener('focusin', checkModal);
       document.removeEventListener('focusout', checkModal);
       void unlisten.then((f) => f()).catch(() => {});
-      // Backend nie może zostać z przejętą klawiaturą po zamknięciu widoku.
+      // The backend must not be left with a grabbed keyboard after the view is closed.
       if (grabbed && sessionId) {
         const id = sessionId;
         void grabQueue(() => rdpGrabKeys(id, false, null));
@@ -391,19 +404,19 @@
       grabbed = false;
       grabGen++;
       if (fullscreen) void import('@tauri-apps/api/window').then((m) => m.getCurrentWindow().setFullscreen(false)).catch(() => {});
-      // Widok zamknięty w pełnym ekranie (np. ponowne łączenie) przywraca też układ paneli. Przy
-      // zamknięciu karty i blokadzie pliku powiększenie jest już wyłączone.
+      // A view closed in full screen (e.g. a reconnect) also restores the pane layout. On closing
+      // the tab and on locking the file the zoom is already off.
       if (zoomedForFullscreen) endFullscreenZoom();
       if (sessionId) void rdpClose(sessionId);
     };
   });
 </script>
 
-<!-- Powrót okna na pierwszy plan: po zwolnieniu klawiszy przez backend (powód `foreground`) kanwa mogła
-  nie stracić fokusu, więc żaden stan się nie zmienił; przejęcie włączamy tu ponownie, jeśli nadal jest chciane. -->
+<!-- Window back in the foreground: after the backend released the keys (reason `foreground`) the canvas may
+  not have lost focus, so no state changed; the grab is turned on again here if it is still wanted. -->
 <svelte:window onblur={releaseAll} onfocus={() => setGrab(grabbing)} />
 
-<!-- Kliknięcie w panel podziału przenosi na niego fokus (`focusPane` bez podziału nic nie robi). -->
+<!-- A click in a split pane moves focus to it (`focusPane` does nothing without a split). -->
 <div class="wrap" class:hidden={!visible} style={place} bind:this={wrap} onpointerdowncapture={() => focusPane(tabId)} onfocusin={() => visible && focusPane(tabId)}>
   <div class="stage" bind:this={stage}>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -433,7 +446,8 @@
   </div>
   {#if status === 'connected'}
     <div class="bar" class:dragging={drag !== null} style={barCss} bind:this={bar} bind:offsetWidth={barWidth} bind:offsetHeight={barHeight}>
-      <!-- Uchwyt jest tylko dla myszy: panel zasłania cele kliknięć, a klawiaturą się go nie omija. -->
+      <!-- The handle is for the mouse only: the panel covers click targets, and the keyboard does
+           not have to get around it. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="grip"
@@ -488,22 +502,25 @@
 </div>
 
 <style>
-  /* `overflow: hidden`: nakładka i panel nie wychodzą na sąsiedni panel podziału ekranu. Nie tworzy
-     kontekstu warstw, więc okna modalne (`position: fixed`) nie są przez to przycinane. */
+  /* `overflow: hidden`: the overlay and the panel do not spill onto the neighboring pane of the
+     screen split. It does not create a stacking context, so modal windows (`position: fixed`)
+     are not clipped by it. */
   .wrap { position: absolute; inset: 0; background: var(--terminal); overflow: hidden; }
   .wrap.hidden { visibility: hidden; pointer-events: none; }
-  /* Pulpit większy od okna (serwer bez zmiany rozdzielczości) da się przewijać, zamiast go zmniejszać. */
+  /* A desktop larger than the window (server without resolution change) can be scrolled instead of
+     being shrunk. */
   .stage { position: absolute; inset: 0; overflow: auto; }
-  /* Bez `max-width`: obraz jest zawsze 1:1. */
+  /* No `max-width`: the image is always 1:1. */
   canvas { display: block; outline-offset: -2px; background: #000; cursor: default; }
-  /* Miejsce panelu (krawędzie i odległości) ustawia styl elementu, patrz `barStyle`. */
+  /* The position of the panel (edges and distances) is set by the element style, see `barStyle`. */
   .bar { position: absolute; display: flex; gap: 4px; padding: 4px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-control); opacity: 0.35; transition: opacity 0.15s; }
-  /* Stan włączony: wypełnienie akcentem i pogrubione obramowanie, nie sam kolor. */
+  /* On state: filled with the accent and a thicker border, not color alone. */
   .icon-btn.toggle.on { background: var(--accent); color: var(--on-accent); border-color: var(--text); box-shadow: inset 0 0 0 1px var(--on-accent); }
   .icon-btn.toggle.on:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
   .bar:hover, .bar:focus-within, .bar.dragging { opacity: 1; }
   .bar.dragging { transition: none; }
-  /* Uchwyt: dwie kolumny kropek. `touch-action: none`, żeby przeciąganie dotykiem nie przewijało widoku. */
+  /* Handle: two columns of dots. `touch-action: none`, so that dragging by touch does not scroll the
+     view. */
   .grip { width: 12px; align-self: stretch; cursor: grab; touch-action: none; user-select: none; border-radius: var(--radius-badge);
     background-image: radial-gradient(circle, var(--text-muted) 1px, transparent 1.5px), radial-gradient(circle, var(--text-muted) 1px, transparent 1.5px);
     background-size: 4px 6px; background-repeat: repeat-y; background-position: 2px center, 7px center; }

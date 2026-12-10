@@ -11,7 +11,7 @@
   let input: HTMLInputElement;
 
   const isLink = $derived(/^(ssh|rdp):\/\//i.test(query.trim()));
-  // Bez zapytania lista zaczyna się od ostatnio używanych hostów (`recent.ts`).
+  // Without a query the list starts with recently used hosts (`recent.ts`).
   const results = $derived(quickResults(ui.doc?.hosts ?? [], query, ui.recent));
   const recent = $derived(new Set(query.trim() ? [] : ui.recent));
   $effect(() => { query; index = 0; });

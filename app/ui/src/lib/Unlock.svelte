@@ -13,20 +13,20 @@
   let error = $state('');
   let busy = $state(false);
   let show = $state(false);
-  // Kolejne kroki po haśle: klucz sprzętowy (plik jest jeszcze zaszyfrowany, hasło sprawdzi się
-  // dopiero razem z kluczem), potem kod z aplikacji uwierzytelniającej.
+  // Further steps after the password: the hardware key (the file is still encrypted, the password
+  // is only checked together with the key), then the code from the authenticator app.
   let step = $state<'password' | 'key' | 'code'>('password');
   let keyPin = $state<PinMode>('app');
   let pin = $state('');
   let code = $state('');
   let pinInput = $state<HTMLInputElement>();
   let codeInput = $state<HTMLInputElement>();
-  // Kopia zapasowa proponowana, gdy pliku nie ma albo jest uszkodzony, i wynik jej przywrócenia.
+  // Backup offered when the file is absent or damaged, and the result of restoring it.
   let rescue = $state<BackupRescue | null>(null);
   let rescued = $state<string[]>([]);
 
-  // Pierwsze uruchomienie z plikiem z innego komputera: wybór pliku i wycofanie tego wyboru,
-  // dopóki przyjętego pliku nie odblokowano.
+  // First run with a file from another computer: choosing the file and withdrawing that choice as
+  // long as the adopted file has not been unlocked.
   const MAX_VAULT_FILE = 64 * 1024 * 1024;
   let picker = $state<HTMLInputElement>();
   let adopted = $state(false);
@@ -51,7 +51,8 @@
     try {
       let data: Uint8Array;
       try {
-        // Zaszyfrowane bajty pliku; strukturę sprawdza backend, treść odszyfruje dopiero odblokowanie.
+        // Encrypted bytes of the file; the backend checks the structure, the contents are only
+        // decrypted by the unlock.
         data = new Uint8Array(await file.arrayBuffer());
       } catch (err) {
         error = t('unlock.existing.unreadable', { error: String(err) });
@@ -79,7 +80,8 @@
     } catch (err) {
       error = String(err);
     } finally {
-      // Po odmowie backendu też: plik nie jest już świeżo przyjęty, więc przycisk znika.
+      // Also after a refusal by the backend: the file is no longer freshly adopted, so the button
+      // disappears.
       adopted = false;
       password = '';
       ui.phase = await api.vaultState().catch(() => ui.phase);
@@ -110,7 +112,7 @@
     if (step === 'key') pinInput?.focus();
   });
 
-  /** Przechodzi do kroku, którego żąda backend; zwraca false, gdy to zwykły błąd. */
+  /** Goes to the step the backend demands; returns false when it is an ordinary error. */
   function advance(next: UnlockStep): boolean {
     if (next.kind === 'needs_key') {
       keyPin = pinMode(next.message);
@@ -142,7 +144,7 @@
       await afterUnlock();
     } catch (err) {
       const next = unlockStep(err);
-      // Hasło zostało przyjęte przez backend: nie trzymamy go dłużej w polu.
+      // The password was accepted by the backend: we do not keep it in the field any longer.
       if (advance(next)) password = '';
       else error = next.message;
     } finally {
@@ -162,7 +164,7 @@
       pin = '';
       if (advance(next)) return;
       error = next.message;
-      // Złe hasło wychodzi dopiero z kluczem, podobnie jak upływ czasu: wracamy do hasła.
+      // A wrong password only shows with the key, like a timeout: we go back to the password.
       if (next.kind !== 'bad_key') step = 'password';
     } finally {
       busy = false;
@@ -180,7 +182,7 @@
       const next = unlockStep(err);
       error = next.message;
       code = '';
-      // Za dużo prób albo minął czas: odblokowanie zaczyna się od hasła.
+      // Too many attempts or the time ran out: the unlock starts from the password.
       if (next.kind !== 'bad_code') step = 'password';
     } finally {
       busy = false;
@@ -309,12 +311,13 @@
   p { margin: 0 0 20px; font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: center; }
   .back { margin-top: 8px; }
-  /* Druga droga pierwszego uruchomienia: pod przyciskiem tworzenia, oddzielona kreską jak wybór języka. */
+  /* Second way of the first run: below the create button, separated by a line like the language choice. */
   .existing-file { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
   .lang { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: center; justify-content: flex-end; font-size: 12px; }
   .lang :global(select) { width: auto; }
-  /* overflow-wrap: komunikat może zawierać długą ścieżkę pliku bez spacji. */
-  /* Ramka bez koloru: znaczenie niesie obramowanie, jak przy błędzie. overflow-wrap jak niżej. */
+  /* overflow-wrap: the message may contain a long file path without spaces. */
+  /* Frame without color: the meaning is carried by the border, as with an error. overflow-wrap
+     as below. */
   .rescue { font-size: 13px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; overflow-wrap: anywhere; border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 10px; }
   .error { font-size: 13px; margin-bottom: 14px; display: flex; gap: 6px; align-items: center; overflow-wrap: anywhere; border: 1px solid var(--text); border-radius: var(--radius-control); padding: 8px 10px; }
 </style>

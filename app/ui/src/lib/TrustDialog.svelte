@@ -10,15 +10,17 @@
   const rdp = $derived(request.protocol === 'rdp');
   const text = $derived(t(`shell.trust.text_${rdp ? 'rdp' : 'ssh'}_${changed ? 'changed' : 'new'}` as const));
 
-  // Kolejne pytanie pojawia się w tym samym miejscu, więc przez chwilę po pokazaniu przyciski są
-  // nieaktywne: podwójne kliknięcie w poprzednim oknie nie zatwierdzi klucza bez przeczytania odcisku.
+  // The next question appears in the same place, so for a moment after showing the buttons are
+  // inactive: a double click in the previous window will not approve a key without reading the
+  // fingerprint.
   let ready = $state(false);
   $effect(() => {
     const t = setTimeout(() => (ready = true), 500);
     return () => clearTimeout(t);
   });
 
-  // Odpowiedź idzie raz: drugie kliknięcie albo Escape w trakcie wywołania nie może zdjąć kolejnego pytania.
+  // The answer goes once: a second click or Escape during the call must not take off the next
+  // question.
   let answering = false;
   async function answer(accept: boolean, remember: boolean) {
     if (answering) return;

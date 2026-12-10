@@ -1,5 +1,5 @@
-// Słownik angielski (wzorcowy). Każdy obszar interfejsu ma własny plik; klucze zaczynają się od
-// nazwy obszaru, więc się nie nakładają.
+// English dictionary (the reference). Each area of the interface has its own file; keys start with
+// the area name, so they do not overlap.
 import { common } from './common';
 import { data } from './data';
 import { hosts } from './hosts';

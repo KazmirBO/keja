@@ -1,4 +1,4 @@
-// Mapowanie KeyboardEvent.code na scancode zestawu 1 (PS/2) używany przez RDP: [kod, rozszerzony].
+// Mapping of KeyboardEvent.code to the set 1 (PS/2) scancode used by RDP: [code, extended].
 export const SCANCODES: Record<string, [number, boolean]> = {
   Escape: [0x01, false], Digit1: [0x02, false], Digit2: [0x03, false], Digit3: [0x04, false],
   Digit4: [0x05, false], Digit5: [0x06, false], Digit6: [0x07, false], Digit7: [0x08, false],

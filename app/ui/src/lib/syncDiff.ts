@@ -1,9 +1,10 @@
-// Różnice między wersją lokalną a plikiem z folderu synchronizacji: typy z backendu i teksty.
+// Differences between the local version and the file from the sync folder: types from the backend
+// and texts.
 import type { Id, Protocol, SyncStatus } from './api';
 import { t, tn } from './i18n/index.svelte';
 
 export type DiffSide = 'local_only' | 'remote_only' | 'changed';
-/** Kategoria pól, w której host albo katalog się różni; wartości backend nie ujawnia. */
+/** Category of fields in which a host or folder differs; the backend does not reveal the values. */
 export type FieldPart = 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'login_command';
 export type DiffChange =
   | { kind: 'name'; local: string; remote: string }
@@ -15,7 +16,7 @@ export type DiffChange =
   | { kind: 'part'; part: FieldPart };
 export interface DiffItem {
   id: Id; name: string; path: string;
-  /** Tylko hosty. */
+  /** Hosts only. */
   address: string | null; protocol: Protocol | null;
   side: DiffSide; changes: DiffChange[];
 }
@@ -24,13 +25,16 @@ export interface DocDiff {
   defaults: FieldPart[];
   trusted_local_only: number; trusted_remote_only: number;
   settings_differ: boolean;
-  /** Różni się wymóg dodatkowego składnika przy otwieraniu pliku. */
+  /** The second factor requirement for opening the file differs. */
   mfa_differ: boolean;
 }
-/** `readable: false` oznacza plik z innym hasłem głównym albo inną listą kluczy sprzętowych: nie da się go odczytać kluczem z pamięci. */
+/**
+ * `readable: false` means a file with a different master password or a different list of hardware keys: it
+ * cannot be read with the key from memory.
+ */
 export interface SyncDiff { readable: boolean; diff: DocDiff | null }
 
-// Gettery, żeby zmiana języka była widoczna bez ponownego ładowania modułu.
+// Getters, so that a language change is visible without reloading the module.
 const PART_LABELS: Record<FieldPart, string> = {
   get usernames() { return t('data.diff.part_usernames'); },
   get passwords() { return t('data.diff.part_passwords'); },
@@ -42,7 +46,7 @@ const PART_LABELS: Record<FieldPart, string> = {
 
 const place = (path: string) => path || t('data.diff.top_level');
 
-/** Jedna różnica słowami. Wartości mają tylko nazwa, adres, protokół i położenie. */
+/** One difference in words. Only name, address, protocol and location have values. */
 export function changeText(c: DiffChange): string {
   switch (c.kind) {
     case 'name': return t('data.diff.name', { local: c.local, remote: c.remote });
@@ -64,7 +68,7 @@ const TITLES: Record<DiffSide, string> = {
   get changed() { return t('data.diff.title_changed'); },
 };
 
-/** Pozycje pogrupowane według strony; w grupie najpierw katalogi, potem hosty. Puste grupy odpadają. */
+/** Entries grouped by side; within a group folders first, then hosts. Empty groups drop out. */
 export function diffGroups(d: DocDiff): DiffGroup[] {
   const rows: DiffRow[] = [
     ...d.folders.map((f) => ({ ...f, type: 'folder' as const })),
@@ -75,7 +79,9 @@ export function diffGroups(d: DocDiff): DiffGroup[] {
     .filter((g) => g.rows.length > 0);
 }
 
-/** Różnice poza hostami i katalogami: ustawienia domyślne drzewa, zaufane klucze, ustawienia programu. */
+/**
+ * Differences outside hosts and folders: default settings of the tree, trusted keys, program settings.
+ */
 export function extraLines(d: DocDiff): string[] {
   const out: string[] = [];
   if (d.defaults.length) out.push(t('data.diff.extra_defaults', { parts: d.defaults.map((p) => PART_LABELS[p]).join(', ') }));
@@ -91,13 +97,13 @@ export function diffIsEmpty(d: DocDiff): boolean {
   return d.folders.length === 0 && d.hosts.length === 0 && extraLines(d).length === 0;
 }
 
-/** Liczba różniących się hostów i katalogów, do nagłówka listy. */
+/** Number of differing hosts and folders, for the list header. */
 export function diffCount(d: DocDiff): string {
   const h = d.hosts.length, f = d.folders.length;
   return t('data.diff.count', { hosts: tn('data.count.hosts', h), folders: tn('data.count.folders', f) });
 }
 
-/** Co synchronizacja zrobi z pokazanymi różnicami, zależnie od stanu. */
+/** What sync will do with the shown differences, depending on the state. */
 export function diffIntro(status: SyncStatus | null): string {
   switch (status) {
     case 'zdalne_zmiany':

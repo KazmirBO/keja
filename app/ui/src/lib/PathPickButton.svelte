@@ -4,13 +4,13 @@
   import { t } from './i18n/index.svelte';
   import { notify } from './store.svelte';
 
-  // Przycisk obok pola ze ścieżką: otwiera systemowe okno wyboru (backend, `pick_path`) i oddaje
-  // wskazaną ścieżkę. Pole zostaje zwykłym polem tekstowym; okno niczego nie czyta ani nie zapisuje.
+  // Button next to a path field: opens the system picker (backend, `pick_path`) and hands back the
+  // picked path. The field stays an ordinary text field; the picker reads and writes nothing.
   let { kind, title, current, onpick, disabled = false }: {
     kind: PickKind;
-    /** Tytuł okna wyboru (zwykle etykieta pola). */
+    /** Title of the picker (usually the field label). */
     title: string;
-    /** Bieżąca treść pola: od niej okno zaczyna. */
+    /** Current contents of the field: the picker starts from it. */
     current: string;
     onpick: (path: string) => void;
     disabled?: boolean;
