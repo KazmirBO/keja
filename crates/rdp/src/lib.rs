@@ -1,7 +1,7 @@
 //! Klient procesu `rdp-worker`: uruchamia go, tłumaczy polecenia i zdarzenia.
 //!
 //! IronRDP działa w osobnym procesie, bo jego zależności nie mieszczą się w jednym `Cargo.lock`
-//! z `russh` (patrz PROJECT.md). Hasło trafia do procesu przez stdin, nie przez argumenty.
+//! z `russh`. Hasło trafia do procesu przez stdin, nie przez argumenty.
 
 use std::io;
 use std::path::{Path, PathBuf};

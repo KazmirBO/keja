@@ -8,7 +8,7 @@ Program nazywa się Keja (w mowie żeglarzy: nabrzeże, przy którym się cumuje
 
 Wczesna wersja rozwojowa. Bieżące wydanie to 0.1.3, które względem 0.1.2 dodaje m.in. pytania serwera przy logowaniu SSH (kody jednorazowe), szukanie i odnośniki w terminalu, przyjęcie istniejącego pliku z hostami przy pierwszym uruchomieniu, listę zaufanych kluczy, systemowe okna wyboru ścieżek i proces RDP na nowszym stosie IronRDP oraz poprawia łączenie RDP ze starszymi serwerami Windows i z serwerami usług pulpitu zdalnego, zrywanie długich sesji RDP na Windows i łączenie SSH ze starszymi urządzeniami sieciowymi; pakiety są niepodpisane: instalator dla Windows i deb; opis zmian jest w [CHANGELOG.md](CHANGELOG.md). Wcześniejsze wydania wstępne mają numery 0.0.0-0.0.5 (do 20.11.2026 nosiły numery 0.1.0-0.1.5 i ich instalatory nadal je zgłaszają). Rozwijana i używana na Linuksie (Gentoo, KDE na Waylandzie). Kod jest pisany także pod Windows: instalator był uruchamiany na Windows, a sesje RDP i przechwytywanie klawiszy (hak klawiatury, od 0.0.3) potwierdzono tam w 0.0.4, ale większość funkcji nie ma na Windows pełnego sprawdzenia.
 
-Sprawdzone w działaniu: sesje SSH (także przez bastion), sesje RDP z NLA, zmiana rozdzielczości pulpitu razem z oknem i schowek w obie strony. Niesprawdzone: Kerberos z prawdziwym KDC oraz dodane 16.11.2026 lokalny kursor RDP, profil łącza, przechwytywanie klawiszy na Linuksie (na Windows potwierdzone w 0.0.4) i renderer WebGL terminala. Szczegóły i lista rzeczy niezweryfikowanych są w [PROJECT.md](PROJECT.md). Lista kontrolna do przejścia ręcznie przed wydaniem jest w [TESTY-RECZNE.md](TESTY-RECZNE.md).
+Sprawdzone w działaniu: sesje SSH (także przez bastion), sesje RDP z NLA, zmiana rozdzielczości pulpitu razem z oknem i schowek w obie strony. Niesprawdzone: Kerberos z prawdziwym KDC oraz dodane 16.11.2026 lokalny kursor RDP, profil łącza, przechwytywanie klawiszy na Linuksie (na Windows potwierdzone w 0.0.4) i renderer WebGL terminala.
 
 ## Możliwości
 
@@ -125,7 +125,7 @@ Układ repozytorium:
 | `tools/rdp` | proces RDP na IronRDP i sonda diagnostyczna |
 | `design` | tokeny wizualne, ikony i plansze projektu |
 
-Więcej: [PROJECT.md](PROJECT.md) (ustalenia i stan prac), [design/DESIGN.md](design/DESIGN.md) (reguły wizualne), [CLAUDE.md](CLAUDE.md) (architektura i pułapki, pisane dla asystenta kodu, ale przydatne także ludziom).
+Więcej: [CLAUDE.md](CLAUDE.md) (architektura i pułapki, pisane dla asystenta kodu, ale przydatne także ludziom).
 
 ## Licencja
 

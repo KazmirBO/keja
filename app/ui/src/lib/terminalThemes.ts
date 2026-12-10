@@ -9,7 +9,7 @@ export const SCHEMES: Record<string, string> = {
   get kolorowy() { return t('settings.scheme.color'); },
 };
 
-// Paleta ANSI w skali szarości (DESIGN.md: interfejs bez barwy). Kolejność: black, red,
+// Paleta ANSI w skali szarości (interfejs bez barwy). Kolejność: black, red,
 // green, yellow, blue, magenta, cyan, white, potem odmiany jasne. Odcienie różnią się jasnością,
 // żeby kolory dało się rozróżnić bez barwy.
 // Ciemne tło: jasne odcienie, "black" ciemny jak w zwykłych paletach.
