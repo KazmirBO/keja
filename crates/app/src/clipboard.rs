@@ -103,7 +103,7 @@ impl Fetch {
     }
 }
 
-/// Element gotowy do wstawienia do schowka lokalnego.
+/// An item ready to be put into the local clipboard.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Item {
     Text(String),
@@ -623,7 +623,7 @@ mod tests {
                 rx,
                 0u32,
                 |served, (n, reply): (u32, mpsc::Sender<u32>)| {
-                    assert!(n != 13, "symulowana panika biblioteki schowka");
+                    assert!(n != 13, "simulated panic of the clipboard library");
                     *served += 1;
                     let _ = reply.send(*served);
                 },
@@ -665,14 +665,14 @@ mod tests {
     fn remote_item_is_not_echoed_even_when_read_back_fails() {
         let mut seen = Seen::default();
         // The read after setting succeeded: these contents are known.
-        seen.applied(Some(text("ze zdalnej")));
-        assert!(seen.observe(Some(text("ze zdalnej"))).is_none());
+        seen.applied(Some(text("from remote")));
+        assert!(seen.observe(Some(text("from remote"))).is_none());
         // The read after setting failed: the next successful read is accepted without announcing.
         seen.applied(None);
         assert!(seen.observe(None).is_none());
-        assert!(seen.observe(Some(text("ze zdalnej 2"))).is_none());
-        let announced = seen.observe(Some(text("lokalna"))).and_then(|s| s.text);
-        assert_eq!(announced.as_deref(), Some("lokalna"));
+        assert!(seen.observe(Some(text("from remote 2"))).is_none());
+        let announced = seen.observe(Some(text("local"))).and_then(|s| s.text);
+        assert_eq!(announced.as_deref(), Some("local"));
     }
 
     #[test]
@@ -871,7 +871,7 @@ mod tests {
             Some(Fetch::Kind(ClipKind::Text))
         );
         // With focus the data goes to the clipboard right away.
-        let item = || Ready::Item(Item::Text("zdalny".into()));
+        let item = || Ready::Item(Item::Text("remote".into()));
         assert_eq!(sync.arrived(item()), Arrived::Apply(item()));
         // The user moved to another program before the server answered: the data waits ready.
         sync.watching.store(false, Ordering::Relaxed);

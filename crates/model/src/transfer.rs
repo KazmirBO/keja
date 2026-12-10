@@ -781,40 +781,40 @@ mod tests {
     use super::*;
     use crate::{Protocol, StoredKey};
 
-    /// Document: the folder Firma with the subfolder Produkcja (a bastion and db inside), a loose
+    /// Document: the folder Company with the subfolder Production (a bastion and db inside), a loose
     /// host.
     struct Sample {
         doc: Document,
-        firma: Id,
+        company: Id,
         prod: Id,
         bastion: Id,
         db: Id,
-        luzem: Id,
+        loose: Id,
     }
 
     fn sample() -> Sample {
         let mut doc = Document::default();
         let t = &mut doc.tree;
-        let firma = t.add_folder("Firma", None).unwrap();
-        let prod = t.add_folder("Produkcja", Some(firma)).unwrap();
+        let company = t.add_folder("Company", None).unwrap();
+        let prod = t.add_folder("Production", Some(company)).unwrap();
         let bastion = t
             .add_host("bastion", "bastion.example", Protocol::Ssh, Some(prod))
             .unwrap();
         let db = t
             .add_host("db", "10.0.0.5", Protocol::Ssh, Some(prod))
             .unwrap();
-        let luzem = t
-            .add_host("pulpit", "pc.example", Protocol::Rdp, None)
+        let loose = t
+            .add_host("desktop", "pc.example", Protocol::Rdp, None)
             .unwrap();
         t.folders[0].fields.username = Some("admin".into());
         t.folders[1].fields.jump_host = Some(bastion);
         let h = t.hosts.iter_mut().find(|h| h.id == db).unwrap();
         h.favorite = true;
-        h.notes = "baza główna".into();
+        h.notes = "main database".into();
         h.fields = Fields {
             port: Some(2222),
             username: Some("postgres".into()),
-            domain: Some("FIRMA".into()),
+            domain: Some("CORP".into()),
             password: Some("hidden".into()),
             ssh_key: Some(StoredKey {
                 openssh: "KEYTEXT".into(),
@@ -842,11 +842,11 @@ mod tests {
         });
         Sample {
             doc,
-            firma,
+            company,
             prod,
             bastion,
             db,
-            luzem,
+            loose,
         }
     }
 
@@ -936,12 +936,12 @@ mod tests {
             "KEYTEXT",
             "~/.ssh/id",
             "sudo -i",
-            "baza główna",
+            "main database",
             "SHA256:db",
         ] {
-            assert!(!json.contains(secret), "{secret} w pakiecie");
+            assert!(!json.contains(secret), "{secret} in the package");
         }
-        assert!(json.contains("postgres") && json.contains("FIRMA") && json.contains("vt100"));
+        assert!(json.contains("postgres") && json.contains("CORP") && json.contains("vt100"));
         assert_eq!(pkg.folders.len(), 2);
         assert_eq!(pkg.hosts.len(), 3);
         assert!(pkg.trusted_keys.is_empty());
@@ -957,11 +957,11 @@ mod tests {
         assert_eq!(pkg.folders[0].parent, None);
         let ids: HashSet<Id> = pkg.hosts.iter().map(|h| h.id).collect();
         assert_eq!(ids, HashSet::from([s.bastion, s.db]));
-        assert!(!ids.contains(&s.luzem));
+        assert!(!ids.contains(&s.loose));
         assert_eq!(pkg.trusted_keys.len(), 1);
         assert_eq!(pkg.trusted_keys[0].host, "10.0.0.5");
         // A parent folder takes the subfolders too.
-        let pkg = export(&s.doc, Some(s.firma), Parts::default()).unwrap();
+        let pkg = export(&s.doc, Some(s.company), Parts::default()).unwrap();
         assert_eq!(pkg.folders.len(), 2);
         assert_eq!(pkg.hosts.len(), 2);
         assert_eq!(
@@ -991,14 +991,14 @@ mod tests {
         let db = host(&doc, s.db);
         assert_eq!(db.folder, Some(s.prod));
         assert!(db.favorite);
-        assert_eq!(db.notes, "baza główna");
+        assert_eq!(db.notes, "main database");
         assert_eq!(db.fields.username.as_deref(), Some("postgres"));
         assert_eq!(db.fields.port, Some(2222));
         assert_eq!(db.fields.password, None);
         assert_eq!(db.fields.ssh_key, None);
         assert_eq!(db.fields.ssh_key_path, None);
         assert_eq!(db.fields.ssh_login_command, None);
-        assert_eq!(doc.tree.folder(s.prod).unwrap().parent, Some(s.firma));
+        assert_eq!(doc.tree.folder(s.prod).unwrap().parent, Some(s.company));
         assert_eq!(
             doc.tree.folder(s.prod).unwrap().fields.jump_host,
             Some(s.bastion)
@@ -1030,16 +1030,16 @@ mod tests {
         // Locally the same host has its own password and port.
         let mut doc = s.doc.clone();
         let local = doc.tree.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
-        local.fields.password = Some("moje".into());
+        local.fields.password = Some("mine".into());
         local.fields.port = Some(5432);
         local.fields.username = Some("ja".into());
         // The user ticked everything, but the package has only the user names.
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Update).unwrap();
         let db = host(&doc, s.db);
         assert_eq!(db.fields.username.as_deref(), Some("postgres"));
-        assert_eq!(db.fields.password.as_deref(), Some("moje"));
+        assert_eq!(db.fields.password.as_deref(), Some("mine"));
         assert_eq!(db.fields.port, Some(5432));
-        assert_eq!(db.notes, "baza główna");
+        assert_eq!(db.notes, "main database");
         assert_eq!(r.hosts_updated, 1);
         assert_eq!(r.hosts_added + r.folders_added, 0);
     }
@@ -1053,10 +1053,10 @@ mod tests {
         let mut doc = s.doc.clone();
         {
             let h = doc.tree.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
-            h.name = "moja baza".into();
+            h.name = "my database".into();
             h.favorite = false;
             h.folder = None;
-            h.fields.password = Some("moje".into());
+            h.fields.password = Some("mine".into());
         }
         let changed = doc.clone();
         let sum = summarize(&doc, &pkg);
@@ -1077,7 +1077,7 @@ mod tests {
         let db = host(&doc, s.db);
         assert_eq!(db.name, "db");
         assert_eq!(db.folder, Some(s.prod));
-        assert_eq!(db.fields.password.as_deref(), Some("moje"));
+        assert_eq!(db.fields.password.as_deref(), Some("mine"));
         assert!(!db.favorite);
         // Importing the same file again adds nothing and changes nothing.
         let again = doc.clone();
@@ -1100,7 +1100,7 @@ mod tests {
             .iter_mut()
             .find(|h| h.id == s.bastion)
             .unwrap();
-        b.fields.password = Some("lokalne".into());
+        b.fields.password = Some("local".into());
         b.fields.port = Some(22022);
         let parts = Parts {
             passwords: true,
@@ -1159,41 +1159,41 @@ mod tests {
         let s = sample();
         // A cycle in the package itself.
         let mut pkg = export(&s.doc, None, Parts::default()).unwrap();
-        let firma = pkg.folders.iter_mut().find(|f| f.id == s.firma).unwrap();
-        firma.parent = Some(s.prod);
+        let company = pkg.folders.iter_mut().find(|f| f.id == s.company).unwrap();
+        company.parent = Some(s.prod);
         let mut doc = Document::default();
         assert_eq!(
             import(&mut doc, &pkg, Parts::default(), Existing::Skip).err(),
             Some(Error::FolderCycle)
         );
-        // A cycle from the combination: locally Firma lies in Produkcja, the package says the
+        // A cycle from the combination: locally Company lies in Production, the package says the
         // opposite.
         let pkg = export(&s.doc, None, Parts::default()).unwrap();
         let mut doc = Document::default();
         doc.tree.folders.push(Folder {
             id: s.prod,
-            name: "Produkcja".into(),
+            name: "Production".into(),
             parent: None,
             fields: Fields::default(),
         });
         doc.tree.folders.push(Folder {
-            id: s.firma,
-            name: "Firma".into(),
+            id: s.company,
+            name: "Company".into(),
             parent: Some(s.prod),
             fields: Fields::default(),
         });
         // Skipping the existing ones leaves the local structure: no cycle.
         let mut skip = doc.clone();
         import(&mut skip, &pkg, Parts::default(), Existing::Skip).unwrap();
-        // An update moves the folders according to the package: Produkcja into Firma, Firma to the
+        // An update moves the folders according to the package: Production into Company, Company to the
         // top.
         let mut update = doc.clone();
         import(&mut update, &pkg, Parts::default(), Existing::Update).unwrap();
-        assert_eq!(update.tree.folder(s.firma).unwrap().parent, None);
-        assert_eq!(update.tree.folder(s.prod).unwrap().parent, Some(s.firma));
-        // A partial package does not touch the position of its root folder, so when locally Firma
-        // lies in Produkcja and the package (from Firma) puts Produkcja into Firma, a cycle arises.
-        let pkg = export(&s.doc, Some(s.firma), Parts::default()).unwrap();
+        assert_eq!(update.tree.folder(s.company).unwrap().parent, None);
+        assert_eq!(update.tree.folder(s.prod).unwrap().parent, Some(s.company));
+        // A partial package does not touch the position of its root folder, so when locally Company
+        // lies in Production and the package (from Company) puts Production into Company, a cycle arises.
+        let pkg = export(&s.doc, Some(s.company), Parts::default()).unwrap();
         let mut cyc = doc.clone();
         assert_eq!(
             import(&mut cyc, &pkg, Parts::default(), Existing::Update).err(),
@@ -1248,7 +1248,7 @@ mod tests {
             folders: Vec::new(),
             hosts: Vec::new(),
             trusted_keys: vec![
-                key("10.0.0.5", "ssh-rsa", "SHA256:obcy"),
+                key("10.0.0.5", "ssh-rsa", "SHA256:foreign"),
                 key("10.0.0.5", "ssh-ed25519", "SHA256:db"),
                 key("new.example", "ssh-ed25519", "SHA256:n1"),
                 key("NEW.example", "ssh-rsa", "SHA256:n2"),
@@ -1269,7 +1269,7 @@ mod tests {
             .collect();
         new.sort();
         assert_eq!(new, ["SHA256:n1", "SHA256:n2"]);
-        // Importing the same file again: nowy.example is already known, so the matching keys are
+        // Importing the same file again: new.example is already known, so the matching keys are
         // skipped, and only the second ed25519 fingerprint is a collision.
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
         assert_eq!((r.trusted_added, r.trusted_conflicts), (0, 2));
@@ -1277,7 +1277,7 @@ mod tests {
         let mut other_port = pkg.clone();
         other_port.trusted_keys = vec![TrustedKey {
             port: 22,
-            ..key("10.0.0.5", "ssh-rsa", "SHA256:obcy")
+            ..key("10.0.0.5", "ssh-rsa", "SHA256:foreign")
         }];
         let r = import(&mut doc, &other_port, Parts::ALL, Existing::Skip).unwrap();
         assert_eq!((r.trusted_added, r.trusted_conflicts), (1, 0));
@@ -1288,7 +1288,7 @@ mod tests {
         let s = sample();
         let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
         let db = pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
-        db.address = "obcy.example".into();
+        db.address = "foreign.example".into();
         db.fields.password = Some("from-file".into());
         // Without passwords, keys and paths from the file: the local ones disappear together with
         // the old address, the rest (user, port, command) stays.
@@ -1296,7 +1296,7 @@ mod tests {
         let r = import(&mut doc, &pkg, Parts::default(), Existing::Update).unwrap();
         assert_eq!(r.secrets_cleared, 1);
         let h = host(&doc, s.db);
-        assert_eq!(h.address, "obcy.example");
+        assert_eq!(h.address, "foreign.example");
         assert_eq!(h.fields.password, None);
         assert_eq!(h.fields.ssh_key, None);
         assert_eq!(h.fields.ssh_key_path, None);
@@ -1342,10 +1342,10 @@ mod tests {
         prod.unwrap().fields.password = Some("folder-pass".into());
         // A file from an export without a password on the folder changes the address of db.
         let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
-        pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap().address = "obcy.example".into();
+        pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap().address = "foreign.example".into();
         pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap().name = "db-new".into();
 
-        // Without passwords from the file the folder Produkcja keeps the local password that db
+        // Without passwords from the file the folder Production keeps the local password that db
         // would inherit, so db stays with the old address (with its own data), and the rest of the
         // changes goes in.
         let mut doc = local.clone();
@@ -1368,7 +1368,7 @@ mod tests {
         };
         let r = import(&mut doc, &pkg, parts, Existing::Update).unwrap();
         assert_eq!((r.addresses_kept, r.secrets_cleared), (0, 1));
-        assert_eq!(host(&doc, s.db).address, "obcy.example");
+        assert_eq!(host(&doc, s.db).address, "foreign.example");
         assert_eq!(host(&doc, s.db).fields.ssh_key, None);
 
         // A local folder that is not in the file stays local also with passwords chosen. An own
@@ -1394,7 +1394,7 @@ mod tests {
             .password = Some("from-file".into());
         let r = import(&mut doc, &own, Parts::ALL, Existing::Update).unwrap();
         assert_eq!(r.addresses_kept, 0);
-        assert_eq!(host(&doc, s.db).address, "obcy.example");
+        assert_eq!(host(&doc, s.db).address, "foreign.example");
 
         // The default settings of the tree are local too.
         let mut doc = s.doc.clone();

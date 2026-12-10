@@ -388,7 +388,7 @@ mod tests {
         state
             .mutate(|d| {
                 d.tree
-                    .add_folder("Firma", None)
+                    .add_folder("Company", None)
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             })
@@ -396,7 +396,7 @@ mod tests {
             .unwrap();
         let (_, doc) = Vault::open::<Document>(&state.path, "hidden-pass").unwrap();
         assert_eq!(doc.tree.folders.len(), 1);
-        assert_eq!(doc.tree.folders[0].name, "Firma");
+        assert_eq!(doc.tree.folders[0].name, "Company");
     }
 
     #[tokio::test]
@@ -405,7 +405,7 @@ mod tests {
         let res: Result<(), String> = state
             .mutate(|d| {
                 d.tree
-                    .add_folder("Tymczasowy", None)
+                    .add_folder("Temporary", None)
                     .map_err(|e| e.to_string())?;
                 Err("error on the way".into())
             })
@@ -447,7 +447,7 @@ mod tests {
         );
 
         // Someone changed the remote file: the next save must not overwrite it.
-        std::fs::write(sync::remote_path(&remote), b"zmiana z innej maszyny").unwrap();
+        std::fs::write(sync::remote_path(&remote), b"change from another machine").unwrap();
         state
             .mutate(|d| {
                 d.tree
@@ -459,7 +459,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             std::fs::read(sync::remote_path(&remote)).unwrap(),
-            b"zmiana z innej maszyny"
+            b"change from another machine"
         );
         assert!(
             state
@@ -467,7 +467,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|l| !l.contains("zmiana z innej maszyny"))
+                .all(|l| !l.contains("change from another machine"))
         );
     }
 
@@ -499,17 +499,17 @@ mod tests {
             state.config.lock().unwrap().sync_base,
             sync::file_hash(&state.path).unwrap()
         );
-        let konflikty = std::fs::read_dir(&remote)
+        let conflicts = std::fs::read_dir(&remote)
             .unwrap()
             .filter(|e| {
                 e.as_ref()
                     .unwrap()
                     .file_name()
                     .to_string_lossy()
-                    .contains(".konflikt-")
+                    .contains(".conflict-")
             })
             .count();
-        assert_eq!(konflikty, 0);
+        assert_eq!(conflicts, 0);
     }
 
     #[tokio::test]
@@ -526,25 +526,25 @@ mod tests {
         let pre = state.sync_pre().await;
         assert!(pre.is_some());
         // A local save and at the same time a new version from another machine.
-        std::fs::write(&state.path, b"lokalny zapis").unwrap();
-        std::fs::write(sync::remote_path(&remote), b"z innej maszyny").unwrap();
+        std::fs::write(&state.path, b"local write").unwrap();
+        std::fs::write(sync::remote_path(&remote), b"from another machine").unwrap();
         state.sync_post(pre).await;
         assert_eq!(
             std::fs::read(sync::remote_path(&remote)).unwrap(),
-            b"z innej maszyny"
+            b"from another machine"
         );
         assert_eq!(state.config.lock().unwrap().sync_base, base);
-        let konflikty = std::fs::read_dir(&remote)
+        let conflicts = std::fs::read_dir(&remote)
             .unwrap()
             .filter(|e| {
                 e.as_ref()
                     .unwrap()
                     .file_name()
                     .to_string_lossy()
-                    .contains(".konflikt-")
+                    .contains(".conflict-")
             })
             .count();
-        assert_eq!(konflikty, 0);
+        assert_eq!(conflicts, 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -625,7 +625,7 @@ mod tests {
         state
             .mutate(|d| {
                 d.tree
-                    .add_folder("Zmiana", None)
+                    .add_folder("Change", None)
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             })

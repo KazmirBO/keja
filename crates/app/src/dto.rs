@@ -48,7 +48,7 @@ pub struct FieldsIo {
     /// Command after login; `None` inherits. Input and output.
     #[serde(default)]
     pub ssh_login_command: Option<String>,
-    /// Port konsoli CLI (SSH) hosta RDP; `None` dziedziczy.
+    /// Port of the CLI console (SSH) of an RDP host; `None` inherits.
     #[serde(default)]
     pub cli_port: Option<u16>,
     /// Shell of the CLI console of an RDP host; `None` inherits.
@@ -518,7 +518,7 @@ mod tests {
 
     fn stored() -> StoredKey {
         StoredKey {
-            openssh: "-----BEGIN OPENSSH PRIVATE KEY-----\nsekretny\n".into(),
+            openssh: "-----BEGIN OPENSSH PRIVATE KEY-----\nhidden-text\n".into(),
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:abc".into(),
         }
@@ -560,7 +560,7 @@ mod tests {
         };
         let json = serde_json::to_string(&FieldsIo::view(&f)).unwrap();
         assert!(!json.contains("BEGIN OPENSSH"), "{json}");
-        assert!(!json.contains("sekretny"), "{json}");
+        assert!(!json.contains("hidden-text"), "{json}");
         assert!(json.contains("\"has_ssh_key\":true"));
         assert!(json.contains("SHA256:abc"));
         assert!(json.contains("ssh-ed25519"));
@@ -592,9 +592,9 @@ mod tests {
             "/\\server\\id",
             "\\\\?\\UNC\\server\\id",
             "\\\\.\\pipe\\x",
-            "~/\\\\atakujacy.example\\k\\id",
-            "~\\\\\\atakujacy.example\\k\\id",
-            "~/\\\\?\\UNC\\atakujacy\\k\\id",
+            "~/\\\\attacker.example\\k\\id",
+            "~\\\\\\attacker.example\\k\\id",
+            "~/\\\\?\\UNC\\attacker\\k\\id",
             "~///server/id",
         ] {
             assert!(is_network_path(net), "{net}");
@@ -819,7 +819,7 @@ mod tests {
                 .starts_with("KEY_BAD_PASSPHRASE:")
         );
         assert!(run(&enc, Some("key-phrase")).unwrap().is_some());
-        assert!(run("smieci", None).unwrap_err().starts_with("KEY_INVALID:"));
+        assert!(run("junk", None).unwrap_err().starts_with("KEY_INVALID:"));
         assert!(run("   ", None).unwrap().is_none());
         // A bad key contributes nothing: `apply` is not called, and the existing key stays.
         let big = "a".repeat(ssh::MAX_KEY_TEXT + 1);

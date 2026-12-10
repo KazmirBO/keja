@@ -56,7 +56,7 @@ mod tests {
     #[test]
     fn sanitize_blocks_path_tricks() {
         assert_eq!(sanitize("../../etc/passwd"), "_.._etc_passwd");
-        assert_eq!(sanitize("db-01.firma"), "db-01.firma");
+        assert_eq!(sanitize("db-01.corp"), "db-01.corp");
         assert_eq!(sanitize("..."), "session");
         assert_eq!(sanitize(""), "session");
         assert_eq!(sanitize("żółć host"), "żółć_host");
@@ -68,7 +68,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mrm-log-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut f = open(&dir, "../zły/host", "a1").unwrap();
-        f.write_all(b"dane").unwrap();
+        f.write_all(b"data").unwrap();
         // A second session with the same host in the same second gets a separate file.
         open(&dir, "../zły/host", "b2").unwrap();
         let entries: Vec<_> = fs::read_dir(dir.join("logs"))
@@ -81,7 +81,7 @@ mod tests {
             .iter()
             .find(|e| e.to_string_lossy().ends_with("-a1.log"))
             .unwrap();
-        assert_eq!(fs::read(with_data).unwrap(), b"dane");
+        assert_eq!(fs::read(with_data).unwrap(), b"data");
         let _ = fs::remove_dir_all(dir);
     }
 

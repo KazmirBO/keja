@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(remote_dir("~/srv/a").as_deref(), Some("srv/a"));
         assert_eq!(remote_dir("~//srv").as_deref(), Some("srv"));
         assert_eq!(remote_dir("/tmp").as_deref(), Some("/tmp"));
-        assert_eq!(remote_dir("dane").as_deref(), Some("dane"));
+        assert_eq!(remote_dir("data").as_deref(), Some("data"));
         assert_eq!(remote_dir("~root"), None);
         assert_eq!(remote_dir(""), None);
         assert_eq!(remote_dir("  "), None);

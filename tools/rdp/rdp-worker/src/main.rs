@@ -1374,7 +1374,7 @@ fn connect(
         };
         let mut framed = ironrdp_blocking::Framed::new(stream);
         let should_upgrade =
-            ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("negocjacja")?;
+            ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("negotiation")?;
         let stream = framed.into_inner_no_leftover();
         let Some(rustls_error) = first_failure.take() else {
             match tls_handshake(stream, &p.host) {
@@ -1440,7 +1440,7 @@ fn connect(
     Ok((result, framed))
 }
 
-/// Konfiguracja TLS klienta RDP.
+/// TLS configuration of the RDP client.
 fn tls_client_config() -> rustls::ClientConfig {
     // The same crypto provider that `ClientConfig::builder()` uses.
     let provider = rustls::crypto::CryptoProvider::get_default()
@@ -1777,7 +1777,7 @@ mod tests {
                 if l <= cr && t <= cb {
                     added.push((l, t, cr, cb));
                 }
-                assert!(d.rects.len() <= MAX_DIRTY_RECTS, "runda {round}");
+                assert!(d.rects.len() <= MAX_DIRTY_RECTS, "round {round}");
             }
             for &(l, t, r, b) in &d.rects {
                 assert!(l <= r && t <= b && r < w && b < h, "{:?}", d.rects);
@@ -1789,7 +1789,7 @@ mod tests {
                             d.rects
                                 .iter()
                                 .any(|&(a, c, e, f)| a <= x && x <= e && c <= y && y <= f),
-                            "piksel {x},{y} niepokryty, runda {round}"
+                            "pixel {x},{y} not covered, round {round}"
                         );
                     }
                 }
@@ -1852,9 +1852,9 @@ mod tests {
     fn kind(o: &Option<PointerOut>) -> &'static str {
         match o {
             None => "nic",
-            Some(PointerOut::Default) => "domyslny",
-            Some(PointerOut::Hidden) => "ukryty",
-            Some(PointerOut::Frame(_)) => "ksztalt",
+            Some(PointerOut::Default) => "default",
+            Some(PointerOut::Hidden) => "hidden",
+            Some(PointerOut::Frame(_)) => "shape",
         }
     }
 
@@ -1886,12 +1886,12 @@ mod tests {
         // counts).
         let mut st = PointerState::new();
         st.set(a.clone());
-        assert_eq!(kind(&st.take_due(start)), "ksztalt");
+        assert_eq!(kind(&st.take_due(start)), "shape");
         st.set(b.clone());
         assert_eq!(kind(&st.take_due(start + POLL)), "nic");
         st.set(PointerShape::Hidden);
         assert_eq!(kind(&st.take_due(start + POLL * 2)), "nic");
-        assert_eq!(kind(&st.take_due(start + POINTER_GAP)), "ukryty");
+        assert_eq!(kind(&st.take_due(start + POINTER_GAP)), "hidden");
         // A return to the sent state within the gap sends nothing.
         st.set(b);
         st.set(PointerShape::Hidden);
@@ -1907,12 +1907,12 @@ mod tests {
         st.set(shape(2, 2));
         st.set(PointerShape::Default);
         st.set(PointerShape::Hidden);
-        assert_eq!(kind(&due(&mut st)), "ukryty");
+        assert_eq!(kind(&due(&mut st)), "hidden");
         assert_eq!(kind(&due(&mut st)), "nic");
         // Hiding right before a shape from the cache gives the shape alone.
         st.set(PointerShape::Hidden);
         st.set(shape(2, 2));
-        assert_eq!(kind(&due(&mut st)), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "shape");
     }
 
     #[test]
@@ -1920,7 +1920,7 @@ mod tests {
         let mut st = PointerState::new();
         let a = shape(4, 4);
         st.set(a.clone());
-        assert_eq!(kind(&due(&mut st)), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "shape");
         st.set(a.clone());
         assert_eq!(kind(&due(&mut st)), "nic");
         // Hiding right before the same shape (a shape from the cache) sends nothing either.
@@ -1929,7 +1929,7 @@ mod tests {
         assert_eq!(kind(&due(&mut st)), "nic");
         // Another shape with the same content is a separate `Arc` and is sent.
         st.set(shape(4, 4));
-        assert_eq!(kind(&due(&mut st)), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "shape");
     }
 
     #[test]
@@ -1937,35 +1937,35 @@ mod tests {
         let mut st = PointerState::new();
         let a = shape(4, 4);
         st.set(a.clone());
-        assert_eq!(kind(&due(&mut st)), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "shape");
         st.set(PointerShape::Hidden);
-        assert_eq!(kind(&due(&mut st)), "ukryty");
+        assert_eq!(kind(&due(&mut st)), "hidden");
         st.set(a);
-        assert_eq!(kind(&due(&mut st)), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "shape");
     }
 
     #[test]
     fn reactivation_default_overrides_hidden_or_shape() {
         let mut st = PointerState::new();
         st.set(PointerShape::Hidden);
-        assert_eq!(kind(&due(&mut st)), "ukryty");
+        assert_eq!(kind(&due(&mut st)), "hidden");
         st.set(PointerShape::Default);
-        assert_eq!(kind(&due(&mut st)), "domyslny");
+        assert_eq!(kind(&due(&mut st)), "default");
         st.set(shape(4, 4));
-        assert_eq!(kind(&due(&mut st)), "ksztalt");
+        assert_eq!(kind(&due(&mut st)), "shape");
         st.set(PointerShape::Default);
-        assert_eq!(kind(&due(&mut st)), "domyslny");
+        assert_eq!(kind(&due(&mut st)), "default");
     }
 
     #[test]
     fn zero_sized_shape_hides_and_bad_shape_falls_back_to_default() {
         let mut st = PointerState::new();
         st.set(PointerShape::Bitmap(Arc::new(decoded(0, 0, 0, (0, 0)))));
-        assert_eq!(kind(&due(&mut st)), "ukryty");
+        assert_eq!(kind(&due(&mut st)), "hidden");
         st.set(PointerShape::Bitmap(Arc::new(decoded(0, 8, 0, (0, 0)))));
         assert_eq!(kind(&due(&mut st)), "nic");
         st.set(PointerShape::Bitmap(Arc::new(decoded(8, 8, 3, (0, 0)))));
-        assert_eq!(kind(&due(&mut st)), "domyslny");
+        assert_eq!(kind(&due(&mut st)), "default");
     }
 
     #[test]
@@ -2244,7 +2244,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pairs = (
             openssl_pair(&dir, "server"),
-            openssl_pair(&dir, "posrednik"),
+            openssl_pair(&dir, "intermediate"),
         );
         let _ = std::fs::remove_dir_all(&dir);
         let (Some((server_cert, server_key)), Some((_, intruder_key))) = pairs else {
@@ -2277,7 +2277,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pairs = (
             openssl_pair(&dir, "server"),
-            openssl_pair(&dir, "posrednik"),
+            openssl_pair(&dir, "intermediate"),
         );
         let _ = std::fs::remove_dir_all(&dir);
         let (Some((server_cert, server_key)), Some((_, intruder_key))) = pairs else {

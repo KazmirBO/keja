@@ -424,7 +424,7 @@ mod tests {
             ),
         ] {
             let (text, fp) = generate(&kg, &dir.0, name, &args);
-            for pass in [None, Some("niepotrzebne")] {
+            for pass in [None, Some("unneeded")] {
                 let info = parse_key(&text, pass)
                     .unwrap_or_else(|e| panic!("{name} {pass:?}: {e}"))
                     .info();
@@ -561,10 +561,10 @@ mod tests {
         let p = dir.0.join("big");
         std::fs::write(&p, vec![b'A'; MAX_KEY_TEXT + 1]).unwrap();
         assert_eq!(read_key_file(&p).err(), Some(KeyError::TooLarge));
-        let p = dir.0.join("rowno");
+        let p = dir.0.join("exact");
         std::fs::write(&p, vec![b'A'; MAX_KEY_TEXT]).unwrap();
         assert_eq!(read_key_file(&p).unwrap().len(), MAX_KEY_TEXT);
-        let p = dir.0.join("binarny");
+        let p = dir.0.join("binary");
         std::fs::write(&p, [0xff, 0xfe, 0x00]).unwrap();
         assert!(matches!(read_key_file(&p), Err(KeyError::Unreadable(_))));
         // A directory (like a FIFO pipe) is not a regular file.

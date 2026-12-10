@@ -17,7 +17,7 @@ describe('terminalOptions', () => {
     expect(o.cursorStyle).toBe('block');
     expect(o.cursorBlink).toBe(true);
     expect(o.fontFamily).toBe(FONT_STACKS.bundled);
-    expect(o.scheme).toBe('domyslny');
+    expect(o.scheme).toBe('default');
   });
 
   it('size: host before folder before settings', () => {

@@ -505,7 +505,7 @@ mod tests {
             port: 3389,
             username: "u".into(),
             domain: Some("D".into()),
-            password: "sekret".into(),
+            password: "hidden-pass".into(),
             kerberos: false,
             kdc: None,
             width: 1280,
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn debug_hides_password() {
         let s = format!("{:?}", ToWorker::Connect(params()));
-        assert!(!s.contains("sekret"));
+        assert!(!s.contains("hidden-pass"));
         assert!(s.contains("***"));
     }
 

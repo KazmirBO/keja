@@ -111,7 +111,7 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
         let by_code = totp.verify(code, now);
         let by_recovery = !by_code && totp.has_recovery(code);
         if by_code || by_recovery {
-            Ok((slot.take().expect("sprawdzone").unlocked, by_recovery))
+            Ok((slot.take().expect("checked").unlocked, by_recovery))
         } else {
             p.failures += 1;
             if p.failures >= MAX_FAILURES {
@@ -370,7 +370,7 @@ mod tests {
 
     #[tokio::test]
     async fn expire_drops_stale_pending_unlock() {
-        let d = dir("wygasanie");
+        let d = dir("expiry");
         let state = unlocked_state(&d).await;
         let (vault, doc) = Vault::open::<Document>(state.path.clone(), "main-pass").unwrap();
         begin_second_step(&state, Unlocked { vault, doc });
@@ -389,7 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn enabling_requires_a_valid_code_and_protects_the_file() {
-        let d = dir("wlacz");
+        let d = dir("enable");
         let state = unlocked_state(&d).await;
         assert_eq!(
             std::fs::read(&state.path).unwrap()[4],
@@ -439,7 +439,7 @@ mod tests {
 
     #[tokio::test]
     async fn unlock_needs_password_then_code_and_limits_attempts() {
-        let d = dir("odblokuj");
+        let d = dir("unlock");
         let state = unlocked_state(&d).await;
         let setup = begin_enrollment(&state).await.unwrap();
         let codes = finish_enrollment(&state, &current(&setup, NOW), NOW)
@@ -516,7 +516,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabling_requires_a_code_and_returns_file_to_version_1() {
-        let d = dir("wylacz");
+        let d = dir("disable");
         let state = unlocked_state(&d).await;
         let setup = begin_enrollment(&state).await.unwrap();
         let codes = finish_enrollment(&state, &current(&setup, NOW), NOW)

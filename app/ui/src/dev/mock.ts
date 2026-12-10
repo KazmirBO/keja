@@ -183,8 +183,8 @@ function openImport(data: number[], pw: string, format: string | undefined) {
   if (data.length > 4 * 1024 * 1024) throw 'The file is too large for a hosts import file (the limit is 4 MiB).';
   if (format === 'csv') {
     const header = new TextDecoder().decode(new Uint8Array(data)).split('\n')[0].toLowerCase();
-    for (const col of ['nazwa', 'adres', 'protokol']) {
-      if (!header.includes(col)) throw `Cannot read the CSV file: column ${col} is missing in the header (required: nazwa, adres, protokol; optional: katalog).`;
+    for (const col of ['name', 'address', 'protocol']) {
+      if (!header.includes(col)) throw `Cannot read the CSV file: column ${col} is missing in the header (required: name, address, protocol; optional: folder).`;
     }
     return;
   }
@@ -217,7 +217,7 @@ const handlers: Record<string, Handler> = {
   discard_adopted: () => {
     if (!adoptedFile || unlocked) throw 'This hosts file is no longer a freshly adopted file, so it stays in place.';
     adoptedFile = false; password = null;
-    return '/home/mock/.local/share/dev.multiremotemanager.client/hosts.mrm.odrzucony-1765200000';
+    return '/home/mock/.local/share/dev.multiremotemanager.client/hosts.mrm.rejected-1765200000';
   },
   unlock: (a) => {
     // File with a key: the password cannot be checked without the key, so the error only shows in
@@ -395,7 +395,7 @@ const handlers: Record<string, Handler> = {
     if (cli && host.protocol !== 'rdp') throw 'The CLI console is available only for RDP hosts.';
     if (!cli && host.protocol !== 'ssh') throw 'This host does not use SSH.';
     const port = cli ? (host.fields.cli_port ?? 22) : (host.fields.port ?? 22);
-    // A key from a path ending in `_enc` is encrypted (passphrase: key-pass).
+    // A key from a path ending in `_enc` is encrypted; the stand-in accepts the one value checked below.
     const path = host.fields.ssh_key_path;
     if (path?.endsWith('_enc')) {
       if (!keyPassphrase) throw `NEEDS_KEY_PASSPHRASE:Key ${path} is encrypted. Enter its passphrase.`;
@@ -599,11 +599,11 @@ const handlers: Record<string, Handler> = {
     return { path: real, entries, more: real === '/var/log' ? 1234 : 0 };
   },
   sync_status: () => syncView(),
-  sync_set_folder: ({ folder }) => { syncFolder = folder; syncStatus = 'brak_pliku'; return syncView(); },
+  sync_set_folder: ({ folder }) => { syncFolder = folder; syncStatus = 'no_file'; return syncView(); },
   sync_run: ({ keep }) => {
-    if (syncStatus === 'konflikt' && !keep) throw 'Conflict: choose which version to keep.';
-    const locked = syncStatus === 'zdalne_zmiany' || keep === 'remote';
-    syncStatus = 'aktualny';
+    if (syncStatus === 'conflict' && !keep) throw 'Conflict: choose which version to keep.';
+    const locked = syncStatus === 'remote_changes' || keep === 'remote';
+    syncStatus = 'in_sync';
     if (locked) unlocked = false;
     diag.push(`${Math.floor(Date.now() / 1000)} sync (stand-in)`);
     return { view: syncView(), locked };
@@ -612,10 +612,10 @@ const handlers: Record<string, Handler> = {
   // master password.
   sync_diff: () => {
     if (!syncFolder) throw 'Sync is not configured.';
-    if (syncStatus === 'brak_pliku') throw 'There is no hosts file in the sync folder yet.';
+    if (syncStatus === 'no_file') throw 'There is no hosts file in the sync folder yet.';
     if (params.get('sync_diff') === 'other') return { readable: false, diff: null };
     const empty = { folders: [], hosts: [], defaults: [], trusted_local_only: 0, trusted_remote_only: 0, settings_differ: false, mfa_differ: false };
-    if (syncStatus === 'aktualny') return { readable: true, diff: empty };
+    if (syncStatus === 'in_sync') return { readable: true, diff: empty };
     const item = (id: string, name: string, path: string, address: string | null, protocol: string | null, side: string, changes: unknown[] = []) =>
       ({ id, name, path, address, protocol, side, changes });
     return {
@@ -755,9 +755,9 @@ const handlers: Record<string, Handler> = {
   rdp_clipboard_focus: () => {},
 };
 
-// `?sync=konflikt` (or zdalne_zmiany, lokalne_zmiany) starts with sync configured in that state.
+// `?sync=conflict` (or remote_changes, local_changes) starts with sync configured in that state.
 let syncFolder: string | null = params.get('sync') ? '/home/user/Sync' : null;
-let syncStatus = params.get('sync') ?? 'aktualny';
+let syncStatus = params.get('sync') ?? 'in_sync';
 let logSessions = false;
 let backupCount = 5;
 // `?update=1` turns on the new version check in the stand-in (a test substitutes the GitHub

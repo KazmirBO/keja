@@ -1792,7 +1792,7 @@ mod tests {
     #[test]
     fn keyboard_interactive_round_uses_the_password_once_and_asks_for_the_rest() {
         let field = |echo| russh::client::Prompt {
-            prompt: "pole".into(),
+            prompt: "field".into(),
             echo,
         };
         assert_eq!(kbd_round(&[], true), KbdRound::Empty);

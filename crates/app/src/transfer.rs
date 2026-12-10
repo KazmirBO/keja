@@ -49,7 +49,7 @@ fn civil_date(secs: u64) -> (i64, u32, u32) {
 fn default_name() -> String {
     let secs = crate::state::unix_secs();
     let (y, m, d) = civil_date(secs);
-    format!("hosty-{y:04}-{m:02}-{d:02}.{EXTENSION}")
+    format!("hosts-{y:04}-{m:02}-{d:02}.{EXTENSION}")
 }
 
 /// Suggested path of the export file: the downloads directory, and when the system does not give
@@ -566,9 +566,9 @@ mod tests {
             .add_host("db", "10.0.0.5", Protocol::Ssh, Some(prod))
             .unwrap();
         let h = doc.tree.hosts.iter_mut().find(|h| h.id == db).unwrap();
-        h.notes = "baza".into();
+        h.notes = "database".into();
         h.fields.username = Some("postgres".into());
-        h.fields.password = Some("sekret-bazy".into());
+        h.fields.password = Some("db-pass".into());
         h.fields.port = Some(2222);
         h.fields.jump_host = Some(bastion);
         doc.trusted_keys.push(TrustedKey {
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(civil_date(1_795_132_800), (2026, 11, 20));
         assert_eq!(civil_date(1_795_219_199), (2026, 11, 20));
         assert_eq!(civil_date(1_798_761_600), (2027, 1, 1));
-        assert!(default_name().starts_with("hosty-") && default_name().ends_with(".mrmx"));
+        assert!(default_name().starts_with("hosts-") && default_name().ends_with(".mrmx"));
     }
 
     #[test]
@@ -612,10 +612,10 @@ mod tests {
 
     #[tokio::test]
     async fn export_then_import_moves_only_selected_parts() {
-        let d = dir("obieg");
+        let d = dir("roundtrip");
         let (doc, prod, bastion, db) = sample();
         let source = state_with(&d, doc).await;
-        let target_dir = dir("obieg-cel");
+        let target_dir = dir("roundtrip-target");
         let target = state_with(&target_dir, Document::default()).await;
 
         let file = d.join("list").to_string_lossy().into_owned();
@@ -628,7 +628,7 @@ mod tests {
         assert_eq!(&data[..4], b"MRMX");
         // Secrets are not in the file in the clear.
         let text = String::from_utf8_lossy(&data);
-        assert!(!text.contains("sekret-bazy") && !text.contains("postgres"));
+        assert!(!text.contains("db-pass") && !text.contains("postgres"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -676,7 +676,7 @@ mod tests {
             .read(|doc| {
                 let h = doc.tree.host(db).unwrap();
                 assert_eq!(h.folder, Some(prod));
-                assert_eq!(h.notes, "baza");
+                assert_eq!(h.notes, "database");
                 assert_eq!(h.fields.username.as_deref(), Some("postgres"));
                 assert_eq!(h.fields.port, Some(2222));
                 assert_eq!(h.fields.jump_host, Some(bastion));
@@ -708,7 +708,7 @@ mod tests {
             .read(|doc| {
                 assert_eq!(
                     doc.tree.host(db).unwrap().fields.password.as_deref(),
-                    Some("sekret-bazy")
+                    Some("db-pass")
                 );
                 assert_eq!(doc.tree.hosts.len(), 2);
                 Ok(())
@@ -722,7 +722,7 @@ mod tests {
         let d = dir("folder");
         let (mut doc, prod, _, _) = sample();
         doc.tree
-            .add_host("luzem", "pc.example", Protocol::Rdp, None)
+            .add_host("loose", "pc.example", Protocol::Rdp, None)
             .unwrap();
         let state = state_with(&d, doc).await;
         let file = d.join("prod.mrmx").to_string_lossy().into_owned();
@@ -738,7 +738,7 @@ mod tests {
         .unwrap();
         assert_eq!((done.folders, done.hosts, done.trusted_keys), (1, 2, 0));
         // Too short a password, a tree folder that does not exist, an empty list.
-        let short = export_to(&state, &file, pass("krotkie"), Parts::ALL, None, FAST).await;
+        let short = export_to(&state, &file, pass("short-1"), Parts::ALL, None, FAST).await;
         assert!(short.unwrap_err().contains("at least 8"));
         let other = d.join("other.mrmx").to_string_lossy().into_owned();
         let missing = export_to(
@@ -762,7 +762,7 @@ mod tests {
         let mut long = Document::default();
         let h = long
             .tree
-            .add_host("dlugi", "dlugi.example", Protocol::Ssh, None)
+            .add_host("long", "long.example", Protocol::Ssh, None)
             .unwrap();
         long.tree
             .hosts
@@ -817,11 +817,15 @@ mod tests {
         let e = try_import(sealed(&good)[..40].to_vec(), "file-pass").await;
         assert!(e.contains("damaged or truncated"), "{e}");
         // A correctly encrypted file with invalid content: a message without the file's content.
-        let odd = vault::seal_export("file-pass", FAST, &serde_json::json!({"format": "sekret"}))
-            .unwrap();
+        let odd = vault::seal_export(
+            "file-pass",
+            FAST,
+            &serde_json::json!({"format": "odd-thing"}),
+        )
+        .unwrap();
         let e = try_import(odd, "file-pass").await;
         assert!(
-            e.contains("unknown structure") && !e.contains("sekret"),
+            e.contains("unknown structure") && !e.contains("odd-thing"),
             "{e}"
         );
         let mut newer = good.clone();
@@ -860,7 +864,7 @@ mod tests {
                 f.ssh_key = Some(StoredKey {
                     openssh: "this is not a key".into(),
                     algorithm: "ssh-ed25519".into(),
-                    fingerprint: "SHA256:zmyslony".into(),
+                    fingerprint: "SHA256:made-up".into(),
                 })
             }),
             "file-pass",
@@ -935,21 +939,21 @@ mod tests {
             .find(|f| f.id == prod)
             .unwrap()
             .fields
-            .ssh_key_path = Some("//atakujacy.example/k/id".into());
+            .ssh_key_path = Some("//attacker.example/k/id".into());
         pkg.hosts
             .iter_mut()
             .find(|h| h.id == db)
             .unwrap()
             .fields
-            .ssh_key_path = Some("\\\\atakujacy.example\\k\\id".into());
+            .ssh_key_path = Some("\\\\attacker.example\\k\\id".into());
         // A UNC path after `~/` or `~\`: on Windows `join` with the home directory would give the
         // share alone.
         let template = pkg.hosts.iter().find(|h| h.id == db).unwrap().clone();
         let mut tilde = Vec::new();
         for (i, path) in [
-            "~/\\\\atakujacy.example\\k\\id",
-            "~\\\\\\atakujacy.example\\k\\id",
-            "~/\\\\?\\UNC\\atakujacy.example\\k\\id",
+            "~/\\\\attacker.example\\k\\id",
+            "~\\\\\\attacker.example\\k\\id",
+            "~/\\\\?\\UNC\\attacker.example\\k\\id",
         ]
         .into_iter()
         .enumerate()
@@ -982,7 +986,7 @@ mod tests {
                     assert_eq!(doc.tree.host(*id).unwrap().fields.ssh_key_path, None);
                 }
                 // The rest of the host's fields and ordinary paths stay.
-                assert_eq!(h.password.as_deref(), Some("sekret-bazy"));
+                assert_eq!(h.password.as_deref(), Some("db-pass"));
                 assert_eq!(
                     doc.tree
                         .host(bastion)
@@ -998,16 +1002,16 @@ mod tests {
             .unwrap();
         let diag = state.diag.lock().unwrap();
         assert!(diag.iter().any(|e| e.contains("network share: 5")));
-        assert!(!diag.iter().any(|e| e.contains("atakujacy")));
+        assert!(!diag.iter().any(|e| e.contains("attacker")));
     }
 
     #[tokio::test]
     async fn csv_list_is_previewed_imported_and_refreshed_without_password() {
         let d = dir("csv");
         let state = state_with(&d, Document::default()).await;
-        let csv = "nazwa,adres,protokol,katalog\n\
-            SRV-DC01,srv-dc01.example.com,rdp,Serwery/Kontrolery\n\
-            jump,jump.example.com,ssh,Serwery\n";
+        let csv = "name,address,protocol,folder\n\
+            SRV-DC01,srv-dc01.example.com,rdp,Servers/Controllers\n\
+            jump,jump.example.com,ssh,Servers\n";
         let sum = preview_as(&state, csv.as_bytes().to_vec(), pass(""), FileFormat::Csv)
             .await
             .unwrap();
@@ -1036,10 +1040,10 @@ mod tests {
             .await
             .unwrap();
         // A refreshed list: a changed name and a new host; a password set locally stays.
-        let refreshed = "nazwa;adres;protokol;katalog\r\n\
-            DC-01;srv-dc01.example.com;rdp;Serwery/Kontrolery\r\n\
-            jump;jump.example.com;ssh;Serwery\r\n\
-            nowy;nowy.example.com;rdp;Serwery\r\n";
+        let refreshed = "name;address;protocol;folder\r\n\
+            DC-01;srv-dc01.example.com;rdp;Servers/Controllers\r\n\
+            jump;jump.example.com;ssh;Servers\r\n\
+            new;new.example.com;rdp;Servers\r\n";
         let sum = preview_as(
             &state,
             refreshed.as_bytes().to_vec(),
@@ -1079,16 +1083,16 @@ mod tests {
                     .unwrap_err()
             }
         };
-        let e = bad(b"nazwa,adres,protokol\na,a.example,telnet\n").await;
+        let e = bad(b"name,address,protocol\na,a.example,telnet\n").await;
         assert!(e.contains("row 2") && e.contains("ssh or rdp"), "{e}");
-        let e = bad(b"nazwa,adres\na,a.example\n").await;
-        assert!(e.contains("column protokol is missing"), "{e}");
-        let e = bad(b"nazwa,adres,protokol\n\xff\xfe,a.example,ssh\n").await;
+        let e = bad(b"name,address\na,a.example\n").await;
+        assert!(e.contains("column protocol is missing"), "{e}");
+        let e = bad(b"name,address,protocol\n\xff\xfe,a.example,ssh\n").await;
         assert!(e.contains("UTF-8"), "{e}");
-        let e = bad(b"MRMX\x01\x00\x00binarne").await;
+        let e = bad(b"MRMX\x01\x00\x00binary").await;
         assert!(e.contains("Cannot read the CSV file"), "{e}");
         // A CSV list given as an export file is also rejected readably.
-        let e = preview(&state, csv.as_bytes().to_vec(), pass("cokolwiek"))
+        let e = preview(&state, csv.as_bytes().to_vec(), pass("anything-1"))
             .await
             .unwrap_err();
         assert!(e.contains("This is not a hosts export file"), "{e}");
@@ -1127,7 +1131,7 @@ mod tests {
             .ssh_key = Some(StoredKey {
             openssh: text,
             algorithm: "ssh-rsa".into(),
-            fingerprint: "SHA256:podstawiony".into(),
+            fingerprint: "SHA256:planted".into(),
         });
         import_from(
             &state,

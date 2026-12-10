@@ -1,6 +1,6 @@
 # Zmiany
 
-Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `wydanie`).
+Opis wydań. Sekcja danej wersji trafia do opisu wydania na GitHubie (workflow `release`).
 
 ## 0.1.3 - 2026-12-10
 

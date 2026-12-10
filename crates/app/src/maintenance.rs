@@ -1,4 +1,4 @@
-//! Synchronizacja, kopie zapasowe, dziennik diagnostyczny, konfiguracja lokalna i linki.
+//! Sync, backups, the diagnostic log, local configuration and links.
 
 use std::path::PathBuf;
 
@@ -14,12 +14,12 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-// ---------- synchronizacja ----------
+// ---------- sync ----------
 
 #[derive(Serialize)]
 pub struct SyncView {
     folder: Option<String>,
-    /// "brak_pliku", "aktualny", "lokalne_zmiany", "zdalne_zmiany" or "konflikt".
+    /// "no_file", "in_sync", "local_changes", "remote_changes" or "conflict".
     status: Option<&'static str>,
     error: Option<String>,
 }
@@ -34,11 +34,11 @@ pub struct SyncRun {
 
 fn status_name(s: sync::Status) -> &'static str {
     match s {
-        sync::Status::RemoteMissing => "brak_pliku",
-        sync::Status::InSync => "aktualny",
-        sync::Status::LocalChanged => "lokalne_zmiany",
-        sync::Status::RemoteChanged => "zdalne_zmiany",
-        sync::Status::Conflict => "konflikt",
+        sync::Status::RemoteMissing => "no_file",
+        sync::Status::InSync => "in_sync",
+        sync::Status::LocalChanged => "local_changes",
+        sync::Status::RemoteChanged => "remote_changes",
+        sync::Status::Conflict => "conflict",
     }
 }
 
@@ -299,9 +299,7 @@ async fn sync_pull_locked(
     };
     if pulled {
         state.cancel_trust();
-        state.log(
-            "sync: the previous local version was kept in a file ending with .przed-pobraniem",
-        );
+        state.log("sync: the previous local version was kept in a file ending with .before-pull");
     }
     Ok(SyncOutcome {
         status,
@@ -458,7 +456,7 @@ pub async fn sync_diff(state: State<'_, AppState>) -> Result<SyncDiff, String> {
     sync_diff_for(&state, &folder).await
 }
 
-// ---------- kopie zapasowe ----------
+// ---------- backups ----------
 
 #[derive(Serialize)]
 pub struct BackupInfo {
@@ -607,7 +605,7 @@ async fn backup_rescue_in(state: &AppState) -> Result<Option<BackupRescue>, Stri
 
 /// Sets backup no. `n` as the hosts file when there is no file or it is damaged. The file stays
 /// locked: the backup is opened by the password (and the hardware key) that applied when it was
-/// written. The damaged file is not removed, it only gets the `.uszkodzony-<time>` suffix; the
+/// written. The damaged file is not removed, it only gets the `.damaged-<time>` suffix; the
 /// command returns its path.
 #[tauri::command]
 pub async fn rescue_backup(state: State<'_, AppState>, n: usize) -> Result<Option<String>, String> {
@@ -647,7 +645,7 @@ async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, 
     state.log(format!(
         "restored backup no. {n} as the hosts file{}",
         if aside.is_some() {
-            "; the damaged file was kept under a name ending with .uszkodzony"
+            "; the damaged file was kept under a name ending with .damaged"
         } else {
             ""
         }
@@ -692,7 +690,7 @@ pub(crate) async fn restore_in(state: &AppState, n: usize, password: String) -> 
     Ok(())
 }
 
-// ---------- diagnostyka i konfiguracja lokalna ----------
+// ---------- diagnostics and local configuration ----------
 
 #[tauri::command]
 pub async fn get_diagnostics(state: State<'_, AppState>) -> Result<Vec<String>, String> {
@@ -1048,7 +1046,7 @@ mod tests {
 
     /// State with an unlocked file and one pending trust question.
     async fn unlocked(path: PathBuf) -> (AppState, oneshot::Receiver<crate::state::TrustAnswer>) {
-        let doc = doc_with("Lokalny");
+        let doc = doc_with("Local");
         let vault = Vault::create(&path, "main-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let state = AppState::new(path);
         *state.inner.lock().await = Some(Unlocked { vault, doc });
@@ -1059,7 +1057,7 @@ mod tests {
 
     #[tokio::test]
     async fn restoring_backup_keeps_current_one_time_codes() {
-        let (path, _) = dirs("przywracanie-mfa");
+        let (path, _) = dirs("restore-mfa");
         let (state, _rx) = unlocked(path).await;
         // Backup no. 1 is the file from before the codes were enabled, with one folder more.
         state
@@ -1127,7 +1125,7 @@ mod tests {
                     .find(|h| h.id == id)
                     .unwrap()
                     .fields
-                    .password = Some("sekret-bazy".into());
+                    .password = Some("db-pass".into());
                 Ok(())
             })
             .await
@@ -1140,7 +1138,7 @@ mod tests {
         assert_eq!(d.hosts[0].side, model::diff::Side::LocalOnly);
         assert_eq!(d.hosts[0].name, "db");
         let json = serde_json::to_string(&d).unwrap();
-        assert!(!json.contains("sekret-bazy"), "{json}");
+        assert!(!json.contains("db-pass"), "{json}");
         // The comparison saves nothing.
         assert_eq!(std::fs::read(&path).unwrap(), local_before);
         assert_eq!(
@@ -1149,7 +1147,7 @@ mod tests {
         );
         // A file in the folder with a different master password: unreadable, but that is not an
         // error.
-        let foreign = remote.join("obcy.mrm");
+        let foreign = remote.join("foreign.mrm");
         Vault::create(
             &foreign,
             "other-pass",
@@ -1188,7 +1186,7 @@ mod tests {
             &other,
             "new-pass",
             KdfParams::FAST_FOR_TESTS,
-            &doc_with("Zdalny"),
+            &doc_with("Remote"),
         )
         .unwrap();
         std::fs::copy(&other, sync::remote_path(&remote)).unwrap();
@@ -1200,7 +1198,7 @@ mod tests {
         assert!(out.pulled);
         assert!(state.inner.lock().await.is_none(), "file locked");
         assert!(state.trust.lock().unwrap().is_empty());
-        assert!(rx.await.is_err(), "pytanie o zaufanie anulowane");
+        assert!(rx.await.is_err(), "the trust question is canceled");
         assert_eq!(
             std::fs::read(sync::pre_pull_copy(&path)).unwrap(),
             before,
@@ -1237,7 +1235,7 @@ mod tests {
     async fn remote_truncated_inside_ciphertext_with_same_key_is_refused() {
         let (path, remote) = dirs("trunc-mid");
         // A document big enough for the ciphertext to be clearly longer than the header.
-        let mut doc = doc_with("Lokalny");
+        let mut doc = doc_with("Local");
         for i in 0..50 {
             doc.tree.add_folder(format!("k{i}"), None).unwrap();
         }
@@ -1250,7 +1248,7 @@ mod tests {
         let full = std::fs::read(&remote_file).unwrap();
         // Structurally valid (longer than the header and the tag), but cut in half.
         std::fs::write(&remote_file, &full[..full.len() / 2]).unwrap();
-        vault::validate_file(&remote_file).expect("strukturalnie przechodzi");
+        vault::validate_file(&remote_file).expect("passes the structure check");
 
         let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
             .await
@@ -1359,7 +1357,7 @@ mod tests {
             u.vault.save(&plain).unwrap();
             let stripped = std::fs::read(&path).unwrap();
             let mut changed = u.doc.clone();
-            changed.tree.add_folder("Zdalny", None).unwrap();
+            changed.tree.add_folder("Remote", None).unwrap();
             u.vault.save(&changed).unwrap();
             let legit = std::fs::read(&path).unwrap();
             u.vault.save(&u.doc).unwrap();
@@ -1388,7 +1386,7 @@ mod tests {
 
     #[tokio::test]
     async fn rescue_offers_backup_only_for_missing_or_damaged_file() {
-        let (path, _) = dirs("ratunek");
+        let (path, _) = dirs("rescue");
         let v = Vault::create(
             &path,
             "main-pass",
@@ -1448,7 +1446,7 @@ mod tests {
 
     #[test]
     fn unlock_error_points_to_newest_backup() {
-        let (path, _) = dirs("komunikat");
+        let (path, _) = dirs("message");
         let msg = crate::commands::unlock_err(vault::Error::Truncated, &path);
         assert!(!msg.contains("newest backup"), "{msg}");
         std::fs::write(vault::backup_file(&path, 2), b"x").unwrap();

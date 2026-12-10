@@ -106,11 +106,11 @@ export function diffCount(d: DocDiff): string {
 /** What sync will do with the shown differences, depending on the state. */
 export function diffIntro(status: SyncStatus | null): string {
   switch (status) {
-    case 'zdalne_zmiany':
+    case 'remote_changes':
       return t('data.diff.intro_remote');
-    case 'lokalne_zmiany':
+    case 'local_changes':
       return t('data.diff.intro_local');
-    case 'konflikt':
+    case 'conflict':
       return t('data.diff.intro_conflict');
     default:
       return '';

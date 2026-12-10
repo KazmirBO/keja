@@ -125,7 +125,7 @@
     <input id="tr-path" type="text" class="mono" bind:value={path} placeholder={t(isWindows() ? 'data.transfer_panel.export_path_placeholder_win' : 'data.transfer_panel.export_path_placeholder')} onkeydown={onEnter(doExport)} />
     <!-- The window picks the folder and the file name stays from the field: export does not overwrite
          existing files. -->
-    <PathPickButton kind="folder" title={t('data.transfer_panel.export_file')} current={path} onpick={(p) => (path = inFolder(p, path, 'hosty.mrmx'))} disabled={exporting} />
+    <PathPickButton kind="folder" title={t('data.transfer_panel.export_file')} current={path} onpick={(p) => (path = inFolder(p, path, 'hosts.mrmx'))} disabled={exporting} />
   </div>
   <span class="hint muted">{t('data.transfer_panel.export_path_hint')}</span>
 </div>

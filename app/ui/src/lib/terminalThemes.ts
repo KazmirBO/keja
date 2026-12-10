@@ -3,10 +3,10 @@ import { t } from './i18n/index.svelte';
 
 // Labels are getters, so that a language change works without a reload.
 export const SCHEMES: Record<string, string> = {
-  get domyslny() { return t('settings.scheme.default'); },
-  get szary() { return t('settings.scheme.gray'); },
-  get kontrast() { return t('settings.scheme.contrast'); },
-  get kolorowy() { return t('settings.scheme.color'); },
+  get default() { return t('settings.scheme.default'); },
+  get gray() { return t('settings.scheme.gray'); },
+  get contrast() { return t('settings.scheme.contrast'); },
+  get color() { return t('settings.scheme.color'); },
 };
 
 // ANSI palette in grayscale (interface without hue). Order: black, red, green, yellow, blue,
@@ -58,14 +58,14 @@ export function terminalTheme(scheme: string, css: CSSStyleDeclaration): ITheme 
     background: c('--terminal'), foreground: c('--text'), cursor: c('--accent'), selectionBackground: c('--border-strong'),
     ...palette,
   };
-  if (scheme === 'kolorowy') {
+  if (scheme === 'color') {
     return { ...base, ...ansi(light ? COLOR_LIGHT : COLOR_DARK) };
   }
-  if (scheme === 'szary') {
+  if (scheme === 'gray') {
     // Dimmed: lower contrast of background and text, for long work.
     return { ...base, background: light ? '#f2f2f2' : '#1c1c1c', foreground: light ? '#3a3a3a' : '#b4b4b4' };
   }
-  if (scheme === 'kontrast') {
+  if (scheme === 'contrast') {
     return {
       ...base,
       background: light ? '#ffffff' : '#000000', foreground: light ? '#000000' : '#ffffff',

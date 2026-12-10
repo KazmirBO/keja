@@ -773,7 +773,7 @@ mod tests {
 
     #[tokio::test]
     async fn key_is_needed_together_with_password() {
-        let d = dir("odblokuj");
+        let d = dir("unlock");
         let state = unlocked_state(&d).await;
         let (a_dev, a) = soft(1);
         let (_, b) = soft(2);
@@ -787,11 +787,11 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("key name"), "{e}");
-        let e = add(&state, a.clone(), pin("0000"), "Niebieski", quiet())
+        let e = add(&state, a.clone(), pin("0000"), "Blue", quiet())
             .await
             .unwrap_err();
         assert!(e.contains("Attempts left: 7"), "{e}");
-        let e = add(&state, a.clone(), None, "Niebieski", quiet())
+        let e = add(&state, a.clone(), None, "Blue", quiet())
             .await
             .unwrap_err();
         assert!(e.contains("Enter the key PIN"), "{e}");
@@ -802,17 +802,14 @@ mod tests {
         let recorder = seen.clone();
         let progress: Progress =
             Arc::new(move |step, of| recorder.lock().unwrap().push((step, of)));
-        let after = add(&state, a.clone(), pin("1234"), " Niebieski ", progress)
+        let after = add(&state, a.clone(), pin("1234"), " Blue ", progress)
             .await
             .unwrap();
-        assert_eq!(names(&after), ["Niebieski"]);
+        assert_eq!(names(&after), ["Blue"]);
         assert_eq!(*seen.lock().unwrap(), [(1, 3), (2, 3), (3, 3)]);
         assert_eq!(a_dev.touches(), 3);
         assert_eq!(version(&state), vault::FORMAT_PROTECTED);
-        assert_eq!(
-            check(&state, a.clone(), pin("1234")).await.unwrap(),
-            "Niebieski"
-        );
+        assert_eq!(check(&state, a.clone(), pin("1234")).await.unwrap(), "Blue");
         // An ordinary document save keeps the key.
         state
             .mutate(|doc| {
@@ -861,10 +858,7 @@ mod tests {
         assert!(!is_unlocked(&state).await);
         finish_unlock(&state, a.clone(), pin("1234")).await.unwrap();
         assert!(is_unlocked(&state).await);
-        assert_eq!(
-            names(&status(&state, Some(&a)).await.unwrap()),
-            ["Niebieski"]
-        );
+        assert_eq!(names(&status(&state, Some(&a)).await.unwrap()), ["Blue"]);
 
         // A wrong password shows only after the key is used and goes back to the password step.
         lock(&state).await;
@@ -897,7 +891,7 @@ mod tests {
 
     #[tokio::test]
     async fn expire_drops_stale_removal_only_when_no_key_operation_runs() {
-        let d = dir("wygasanie");
+        let d = dir("expiry");
         let state = unlocked_state(&d).await;
         let old = Instant::now() - REMOVAL_TTL - Duration::from_secs(1);
         let stale = || Removal {
@@ -927,7 +921,7 @@ mod tests {
 
     #[tokio::test]
     async fn several_keys_and_removal() {
-        let d = dir("usun");
+        let d = dir("remove");
         let state = unlocked_state(&d).await;
         let (a_dev, a) = soft(1);
         let (b_dev, b) = soft(2);
@@ -1094,7 +1088,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn backups_of_a_keyed_file() {
-        let d = dir("kopie");
+        let d = dir("backups");
         let state = unlocked_state(&d).await;
         let (_, a) = soft(1);
         let (_, b) = soft(2);

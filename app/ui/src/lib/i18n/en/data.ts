@@ -98,7 +98,7 @@ export const data = {
   'data.transfer_panel.export_notify': 'Export finished.',
   'data.transfer_panel.import': 'Import',
   'data.transfer_panel.import_file': 'Export file or CSV list',
-  'data.transfer_panel.import_hint': 'An .mrmx export file or a host list in .csv with the columns: nazwa, adres, protokol (ssh or rdp), katalog.',
+  'data.transfer_panel.import_hint': 'An .mrmx export file or a host list in .csv with the columns: name, address, protocol (ssh or rdp), folder.',
   'data.import_dialog.open': 'Import from file...',
   'data.import_dialog.title': 'Import hosts',
   'data.import_dialog.password_note': 'Enter the password the file was encrypted with during export. Next you will see what the file contains and choose what to import.',

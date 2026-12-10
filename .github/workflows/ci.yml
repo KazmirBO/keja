@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Zależności systemowe Tauri (Linux)
+      - name: Tauri system dependencies (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libudev-dev libssl-dev openssh-server
       - run: pnpm --dir app/ui install --frozen-lockfile
@@ -41,7 +41,7 @@ jobs:
       # Building the application (also clippy and the workspace tests) needs a copy of the RDP
       # process as a Tauri sidecar; the crates/app/binaries directory is outside the repository.
       # scripts/build-release.sh does the same.
-      - name: Kopia procesu RDP dla Tauri
+      - name: Copy of the RDP process for Tauri
         shell: bash
         run: |
           triple="$(rustc -vV | sed -n 's/^host: //p')"

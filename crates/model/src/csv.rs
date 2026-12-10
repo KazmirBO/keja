@@ -1,8 +1,8 @@
 //! List of hosts in a CSV file as an import package.
 //!
-//! The file has a header row and the columns `nazwa` (name), `adres` (address), `protokol`
-//! (protocol) and optionally `katalog` (folder: a path of folders separated with a slash, e.g.
-//! `Serwery/Bazy`). The separator is a comma, a semicolon or a tab (recognised from the header),
+//! The file has a header row and the columns `name`, `address`, `protocol` and optionally `folder`
+//! (a path of folders separated with a slash, e.g. `Servers/Databases`); the Polish column names
+//! written by versions up to 0.1.x (`nazwa`, `adres`, `protokol`, `katalog`) are read as well. The separator is a comma, a semicolon or a tab (recognised from the header),
 //! fields may be in quotes. Such a list carries no passwords or options: the package has only
 //! names, addresses, the protocol and the folder structure.
 //!
@@ -28,7 +28,7 @@ pub enum Error {
     NotText,
     #[error("{}", lang::tr!("the file is empty or has no header row", "plik jest pusty albo nie ma wiersza nagłówka"))]
     Empty,
-    #[error("{}", lang::tr!("column {0} is missing in the header (required: nazwa, adres, protokol; optional: katalog)", "brak kolumny {0} w nagłówku (wymagane: nazwa, adres, protokol; opcjonalnie: katalog)", .0))]
+    #[error("{}", lang::tr!("column {0} is missing in the header (required: name, address, protocol; optional: folder)", "brak kolumny {0} w nagłówku (wymagane: name, address, protocol; opcjonalnie: folder)", .0))]
     MissingColumn(&'static str),
     #[error("{}", lang::tr!("row {row}: {reason}", "wiersz {row}: {reason}"))]
     Row { row: usize, reason: &'static str },
@@ -194,11 +194,11 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         .into_iter()
         .filter(|(_, f)| f.iter().any(|v| !v.trim().is_empty()));
     let (_, header) = rows.next().ok_or(Error::Empty)?;
-    let name_col = find(&header, &["nazwa", "name"]).ok_or(Error::MissingColumn("nazwa"))?;
+    let name_col = find(&header, &["nazwa", "name"]).ok_or(Error::MissingColumn("name"))?;
     let addr_col =
-        find(&header, &["adres", "address", "host"]).ok_or(Error::MissingColumn("adres"))?;
+        find(&header, &["adres", "address", "host"]).ok_or(Error::MissingColumn("address"))?;
     let proto_col =
-        find(&header, &["protokol", "protocol"]).ok_or(Error::MissingColumn("protokol"))?;
+        find(&header, &["protokol", "protocol"]).ok_or(Error::MissingColumn("protocol"))?;
     let folder_col = find(&header, &["katalog", "folder"]);
 
     // Folder path -> identifier; BTreeMap gives a fixed order (parent before child). The key is the
@@ -300,11 +300,11 @@ mod tests {
     use crate::Document;
     use crate::transfer::{Existing, check, import};
 
-    const SAMPLE: &str = "nazwa,adres,protokol,katalog\n\
-        SRV-DC01,srv-dc01.example.com,rdp,Serwery/Kontrolery\n\
-        SRV-SQL01,srv-sql01.example.com,RDP,Serwery/Bazy/Produkcja\n\
-        jump,jump.example.com,ssh,Serwery\n\
-        luzem,10.0.0.9,ssh,\n";
+    const SAMPLE: &str = "name,address,protocol,folder\n\
+        SRV-DC01,srv-dc01.example.com,rdp,Servers/Controllers\n\
+        SRV-SQL01,srv-sql01.example.com,RDP,Servers/Databases/Production\n\
+        jump,jump.example.com,ssh,Servers\n\
+        loose,10.0.0.9,ssh,\n";
 
     fn folder<'a>(p: &'a Package, name: &str) -> &'a Folder {
         p.folders.iter().find(|f| f.name == name).unwrap()
@@ -321,24 +321,27 @@ mod tests {
         assert_eq!(p.parts, Parts::default());
         assert_eq!(p.hosts.len(), 4);
         let names: Vec<&str> = p.folders.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Serwery", "Bazy", "Produkcja", "Kontrolery"]);
-        let servers = folder(&p, "Serwery");
+        assert_eq!(names, ["Servers", "Controllers", "Databases", "Production"]);
+        let servers = folder(&p, "Servers");
         assert_eq!(servers.parent, None);
-        assert_eq!(folder(&p, "Bazy").parent, Some(servers.id));
-        assert_eq!(folder(&p, "Produkcja").parent, Some(folder(&p, "Bazy").id));
-        assert_eq!(folder(&p, "Kontrolery").parent, Some(servers.id));
+        assert_eq!(folder(&p, "Databases").parent, Some(servers.id));
+        assert_eq!(
+            folder(&p, "Production").parent,
+            Some(folder(&p, "Databases").id)
+        );
+        assert_eq!(folder(&p, "Controllers").parent, Some(servers.id));
         let dc = host(&p, "SRV-DC01");
         assert_eq!(dc.address, "srv-dc01.example.com");
         assert_eq!(dc.protocol, Protocol::Rdp);
-        assert_eq!(dc.folder, Some(folder(&p, "Kontrolery").id));
+        assert_eq!(dc.folder, Some(folder(&p, "Controllers").id));
         assert_eq!(host(&p, "SRV-SQL01").protocol, Protocol::Rdp);
         assert_eq!(host(&p, "jump").folder, Some(servers.id));
-        assert_eq!(host(&p, "luzem").folder, None);
+        assert_eq!(host(&p, "loose").folder, None);
         // A single top-level folder is the root folder of the package.
         assert_eq!(p.root, Some(servers.id));
         // Two top-level folders: no root folder.
         let two = package_from_csv(
-            "nazwa,adres,protokol,katalog\na,a.example,ssh,A\nb,b.example,ssh,B\n",
+            "name,address,protocol,folder\na,a.example,ssh,A\nb,b.example,ssh,B\n",
         )
         .unwrap();
         assert_eq!(two.root, None);
@@ -355,22 +358,22 @@ mod tests {
             "64d3ae63-7615-8291-bd21-9f38ccba09e1"
         );
         assert_eq!(
-            folder_id(&["Serwery".into(), "Bazy".into()]).to_string(),
-            "a3c7919e-1ade-87fc-a4fb-ff58d4d3b8a1"
+            folder_id(&["Servers".into(), "Databases".into()]).to_string(),
+            "29af0fc7-3143-8c04-a1ca-d52fc3720179"
         );
         // The case of the address and of the path does not change the identifier.
         assert_eq!(host_id("SRV-01.Example.COM"), host_id("srv-01.example.com"));
         assert_eq!(
-            folder_id(&["SERWERY".into(), "bazy".into()]),
-            folder_id(&["Serwery".into(), "Bazy".into()])
+            folder_id(&["SERVERS".into(), "databases".into()]),
+            folder_id(&["Servers".into(), "Databases".into()])
         );
         // The same file gives the same identifiers, and the order of the rows does not matter.
         let a = package_from_csv(SAMPLE).unwrap();
-        let reordered = "nazwa,adres,protokol,katalog\n\
-            luzem,10.0.0.9,ssh,\n\
-            SRV-DC01,srv-dc01.example.com,rdp,Serwery/Kontrolery\n\
-            jump,jump.example.com,ssh,Serwery\n\
-            SRV-SQL01,srv-sql01.example.com,RDP,Serwery/Bazy/Produkcja\n";
+        let reordered = "name,address,protocol,folder\n\
+            loose,10.0.0.9,ssh,\n\
+            SRV-DC01,srv-dc01.example.com,rdp,Servers/Controllers\n\
+            jump,jump.example.com,ssh,Servers\n\
+            SRV-SQL01,srv-sql01.example.com,RDP,Servers/Databases/Production\n";
         let b = package_from_csv(reordered).unwrap();
         assert_eq!(host(&a, "jump").id, host(&b, "jump").id);
         assert_eq!(a.folders, b.folders);
@@ -391,17 +394,17 @@ mod tests {
             .unwrap()
             .fields
             .username = Some("admin".into());
-        let mine = doc.tree.add_folder("Moje", None).unwrap();
+        let mine = doc.tree.add_folder("Mine", None).unwrap();
         doc.tree
             .move_folder(first.root.unwrap(), Some(mine))
             .unwrap();
         // A refreshed list: a new host, a changed name of one, one moved.
-        let refreshed = "nazwa;adres;protokol;katalog\r\n\
-            DC-01;srv-dc01.example.com;rdp;Serwery/Kontrolery\r\n\
-            SRV-SQL01;srv-sql01.example.com;rdp;Serwery/Bazy\r\n\
-            jump;jump.example.com;ssh;Serwery\r\n\
-            luzem;10.0.0.9;ssh;\r\n\
-            nowy;nowy.example.com;rdp;Serwery/Kontrolery\r\n";
+        let refreshed = "name;address;protocol;folder\r\n\
+            DC-01;srv-dc01.example.com;rdp;Servers/Controllers\r\n\
+            SRV-SQL01;srv-sql01.example.com;rdp;Servers/Databases\r\n\
+            jump;jump.example.com;ssh;Servers\r\n\
+            loose;10.0.0.9;ssh;\r\n\
+            new;new.example.com;rdp;Servers/Controllers\r\n";
         let second = package_from_csv(refreshed).unwrap();
         let r = import(&mut doc, &second, Parts::default(), Existing::Update).unwrap();
         assert_eq!(r.hosts_added, 1);
@@ -433,7 +436,7 @@ mod tests {
         // No folder column, a different order of columns, an extra column, empty rows, no line end
         // at the end.
         let loose =
-            "adres,opis,protokol,nazwa\n\n10.0.0.1,cokolwiek,rdp,pc\n ,, , \n10.0.0.2,,ssh,srv";
+            "address,note,protocol,name\n\n10.0.0.1,anything,rdp,pc\n ,, , \n10.0.0.2,,ssh,srv";
         let p = package_from_csv(loose).unwrap();
         assert_eq!(p.hosts.len(), 2);
         assert!(p.folders.is_empty());
@@ -446,46 +449,46 @@ mod tests {
         let err = |text: &str| package_from_csv(text).err().unwrap();
         assert_eq!(err(""), Error::Empty);
         assert_eq!(err("\n \n"), Error::Empty);
-        assert_eq!(err("nazwa,adres,protokol\n"), Error::NoHosts);
-        assert_eq!(err("nazwa,adres\na,b\n"), Error::MissingColumn("protokol"));
+        assert_eq!(err("name,address,protocol\n"), Error::NoHosts);
+        assert_eq!(err("name,address\na,b\n"), Error::MissingColumn("protocol"));
         assert_eq!(
-            err("adres,protokol\nb,ssh\n"),
-            Error::MissingColumn("nazwa")
+            err("address,protocol\nb,ssh\n"),
+            Error::MissingColumn("name")
         );
         assert_eq!(
-            err("nazwa,protokol\nb,ssh\n"),
-            Error::MissingColumn("adres")
+            err("name,protocol\nb,ssh\n"),
+            Error::MissingColumn("address")
         );
         assert_eq!(
-            err("nazwa,adres,protokol\na,a.example,ssh\n,b.example,ssh\n"),
+            err("name,address,protocol\na,a.example,ssh\n,b.example,ssh\n"),
             Error::Row {
                 row: 3,
                 reason: "the name is missing"
             }
         );
         assert_eq!(
-            err("nazwa,adres,protokol\na,,ssh\n"),
+            err("name,address,protocol\na,,ssh\n"),
             Error::Row {
                 row: 2,
                 reason: "the address is missing"
             }
         );
         assert_eq!(
-            err("nazwa,adres,protokol\na,a.example,telnet\n"),
+            err("name,address,protocol\na,a.example,telnet\n"),
             Error::Row {
                 row: 2,
                 reason: "the protocol must be ssh or rdp"
             }
         );
         assert_eq!(
-            err("nazwa,adres,protokol\na,a.example,ssh\n\nb,A.EXAMPLE,rdp\n"),
+            err("name,address,protocol\na,a.example,ssh\n\nb,A.EXAMPLE,rdp\n"),
             Error::Row {
                 row: 4,
                 reason: "the address repeats an earlier row"
             }
         );
         assert_eq!(
-            err("nazwa,adres,protokol\n\"a,a.example,ssh\n"),
+            err("name,address,protocol\n\"a,a.example,ssh\n"),
             Error::Row {
                 row: 2,
                 reason: "unclosed quotation mark"
@@ -495,7 +498,7 @@ mod tests {
         assert_eq!(err(&"x".repeat(MAX_CSV + 1)), Error::TooLarge);
         // A row in quotes spread over two file lines: the number of the next one is right.
         assert_eq!(
-            err("nazwa,adres,protokol\n\"a\nb\",a.example,ssh\nc,,ssh\n"),
+            err("name,address,protocol\n\"a\nb\",a.example,ssh\nc,,ssh\n"),
             Error::Row {
                 row: 4,
                 reason: "the address is missing"
@@ -507,28 +510,28 @@ mod tests {
     fn names_with_control_characters_fail_the_import_check() {
         // A control character in a name passes through CSV (a field in quotes), but not through the
         // package check that the import performs.
-        let p = package_from_csv("nazwa,adres,protokol\n\"a\nb\",a.example,ssh\n").unwrap();
+        let p = package_from_csv("name,address,protocol\n\"a\nb\",a.example,ssh\n").unwrap();
         assert_eq!(check(&p), Err(transfer::Error::BadName));
     }
 
     #[test]
     fn folders_differing_only_in_case_are_one_folder() {
         let p = package_from_csv(
-            "nazwa,adres,protokol,katalog\na,a.example,ssh,Serwery\nb,b.example,ssh,serwery\n",
+            "name,address,protocol,folder\na,a.example,ssh,Servers\nb,b.example,ssh,servers\n",
         )
         .unwrap();
         assert_eq!(check(&p), Ok(()));
         assert_eq!(p.folders.len(), 1);
-        assert_eq!(p.folders[0].name, "Serwery");
+        assert_eq!(p.folders[0].name, "Servers");
         assert_eq!(host(&p, "a").folder, host(&p, "b").folder);
     }
 
     #[test]
     fn accepts_lone_cr_line_endings() {
         let p =
-            package_from_csv("nazwa;adres;protokol\ra;a.example;ssh\rb;b.example;rdp\r").unwrap();
+            package_from_csv("name;address;protocol\ra;a.example;ssh\rb;b.example;rdp\r").unwrap();
         assert_eq!(p.hosts.len(), 2);
-        let err = package_from_csv("nazwa,adres,protokol\ra,a.example,ssh\rb,,ssh\r").err();
+        let err = package_from_csv("name,address,protocol\ra,a.example,ssh\rb,,ssh\r").err();
         assert_eq!(
             err,
             Some(Error::Row {
@@ -542,7 +545,7 @@ mod tests {
     fn deep_folder_path_is_rejected_before_building_folders() {
         let at_limit = vec!["a"; transfer::MAX_DEPTH].join("/");
         let p = package_from_csv(&format!(
-            "nazwa,adres,protokol,katalog\nx,x.example,ssh,{at_limit}\n"
+            "name,address,protocol,folder\nx,x.example,ssh,{at_limit}\n"
         ))
         .unwrap();
         assert_eq!(p.folders.len(), transfer::MAX_DEPTH);
@@ -551,7 +554,7 @@ mod tests {
         // building quadratically many prefixes.
         let deep = vec!["a"; 50_000].join("/");
         let err = package_from_csv(&format!(
-            "nazwa,adres,protokol,katalog\nx,x.example,ssh,{deep}\n"
+            "name,address,protocol,folder\nx,x.example,ssh,{deep}\n"
         ))
         .err();
         assert_eq!(
@@ -565,13 +568,13 @@ mod tests {
 
     #[test]
     fn too_many_items_stop_the_parse() {
-        let mut text = String::from("nazwa,adres,protokol,katalog\n");
+        let mut text = String::from("name,address,protocol,folder\n");
         for i in 0..transfer::MAX_ITEMS {
             text.push_str(&format!("h{i},h{i}.example,ssh,k{i}\n"));
         }
         assert_eq!(package_from_csv(&text).err(), Some(Error::TooMany));
         // At the bound: hosts and folders together fit in the import limit.
-        let mut text = String::from("nazwa,adres,protokol,katalog\n");
+        let mut text = String::from("name,address,protocol,folder\n");
         for i in 0..transfer::MAX_ITEMS / 2 {
             text.push_str(&format!("h{i},h{i}.example,ssh,k{i}\n"));
         }
@@ -583,15 +586,15 @@ mod tests {
     #[test]
     fn shared_prefixes_keep_first_spelling_and_parents() {
         let p = package_from_csv(
-            "nazwa,adres,protokol,katalog\n\
-             a,a.example,ssh,Serwery/Bazy/Prod\n\
-             b,b.example,ssh,SERWERY/bazy/Test\n\
-             c,c.example,ssh,serwery\n",
+            "name,address,protocol,folder\n\
+             a,a.example,ssh,Servers/Databases/Prod\n\
+             b,b.example,ssh,SERVERS/databases/Test\n\
+             c,c.example,ssh,servers\n",
         )
         .unwrap();
         let names: Vec<&str> = p.folders.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Serwery", "Bazy", "Prod", "Test"]);
-        assert_eq!(folder(&p, "Test").parent, Some(folder(&p, "Bazy").id));
-        assert_eq!(host(&p, "c").folder, Some(folder(&p, "Serwery").id));
+        assert_eq!(names, ["Servers", "Databases", "Prod", "Test"]);
+        assert_eq!(folder(&p, "Test").parent, Some(folder(&p, "Databases").id));
+        assert_eq!(host(&p, "c").folder, Some(folder(&p, "Servers").id));
     }
 }
