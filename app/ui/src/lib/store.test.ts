@@ -6,6 +6,9 @@ vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }))
 const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, reportActivity, setTabLive, onLocked, requestPassword, ui,
   selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
 const { panes } = await import('./split');
+const { setLanguage } = await import('./i18n/index.svelte');
+// Oczekiwane teksty są tu po polsku (także polskie formy liczby), a językiem domyślnym jest angielski.
+setLanguage('pl');
 
 function host(id: string) {
   return { id, name: id, address: id, protocol: 'ssh' as const, folder: null, favorite: false, notes: '', fields: {} as never };

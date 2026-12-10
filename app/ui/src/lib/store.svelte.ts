@@ -1,5 +1,5 @@
 import { api, type DocView, type QuitRequest, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
-import { setLanguage, t, tn } from './i18n/index.svelte';
+import { resolveLanguage, setLanguage, systemLanguage, t, tn } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { loadRecent, pushRecent, saveRecent } from './recent';
 import { dropIndex, moveItem } from './tabOrder';
@@ -107,12 +107,13 @@ export async function refresh() {
 }
 
 export async function init() {
-  // Język jest w konfiguracji komputera, więc znamy go przed odblokowaniem pliku. Błąd odczytu
-  // zostawia język domyślny.
+  // Wybór języka jest w konfiguracji komputera, więc znamy go przed odblokowaniem pliku. Bez
+  // wyboru (także przy błędzie odczytu) obowiązuje język systemu, a gdy nie jest nim polski,
+  // angielski.
   try {
-    setLanguage((await api.getLocalConfig()).language);
+    setLanguage(resolveLanguage((await api.getLocalConfig()).language));
   } catch {
-    // Zostaje język domyślny.
+    setLanguage(systemLanguage());
   }
   ui.phase = await api.vaultState();
   if (ui.phase === 'unlocked') await refresh();

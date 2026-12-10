@@ -28,21 +28,19 @@ pub struct Config {
     /// Kto używa wydania wstępnego, i tak dostaje informację o kolejnych. Domyślnie wyłączone.
     #[serde(default)]
     pub prerelease_updates: bool,
-    /// Język interfejsu na tej maszynie (`pl` albo `en`). Leży tutaj, a nie w zaszyfrowanym pliku,
-    /// bo ekran odblokowania musi go znać przed otwarciem pliku, a plik bywa wspólny dla kilku osób.
-    #[serde(default = "default_language")]
-    pub language: String,
+    /// Język interfejsu wybrany na tej maszynie (`en` albo `pl`). Brak wyboru (`None`, także plik
+    /// sprzed wyboru języka) oznacza język systemu, a gdy nie jest nim polski, angielski; rozstrzyga
+    /// to interfejs. Leży tutaj, a nie w zaszyfrowanym pliku, bo ekran odblokowania musi go znać
+    /// przed otwarciem pliku, a plik bywa wspólny dla kilku osób.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 /// Największa liczba kopii zapasowych `.bakN`: tyle numerów widzi i przywraca okno kopii.
 pub const MAX_BACKUPS: usize = 20;
 
-/// Języki interfejsu, które zna program.
-pub const LANGUAGES: [&str; 2] = ["pl", "en"];
-
-fn default_language() -> String {
-    LANGUAGES[0].to_owned()
-}
+/// Języki interfejsu, które zna program. Angielski jest językiem głównym.
+pub const LANGUAGES: [&str; 2] = ["en", "pl"];
 
 fn default_backup_count() -> usize {
     vault::DEFAULT_BACKUPS
@@ -62,7 +60,7 @@ impl Default for Config {
             backup_count: vault::DEFAULT_BACKUPS,
             check_updates: true,
             prerelease_updates: false,
-            language: default_language(),
+            language: None,
         }
     }
 }
@@ -163,7 +161,7 @@ mod tests {
             backup_count: 12,
             check_updates: false,
             prerelease_updates: true,
-            language: "en".into(),
+            language: Some("pl".into()),
         };
         assert!(
             Config::default().rdp_clipboard,
@@ -187,10 +185,12 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"log_sessions":true}"#).unwrap();
         assert_eq!(c.backup_count, 5);
         assert_eq!(c.backup_count, vault::DEFAULT_BACKUPS);
-        // Plik sprzed wyboru języka: interfejs zostaje po polsku.
-        assert_eq!(c.language, "pl");
-        let en: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
-        assert_eq!(en.language, "en");
+        // Plik sprzed wyboru języka: wyboru nie ma, więc interfejs bierze język systemu.
+        assert_eq!(c.language, None);
+        let pl: Config = serde_json::from_str(r#"{"language":"pl"}"#).unwrap();
+        assert_eq!(pl.language.as_deref(), Some("pl"));
+        // Brak wyboru nie trafia do pliku, więc zapis innego ustawienia nie utrwala języka.
+        assert!(!serde_json::to_string(&c).unwrap().contains("language"));
     }
 
     #[test]
