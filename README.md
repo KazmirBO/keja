@@ -1,40 +1,42 @@
-# Keja - menedżer sesji SSH i RDP
+# Keja - SSH and RDP session manager
 
-Desktopowa aplikacja do sesji SSH i RDP z drzewem hostów w stylu mRemoteNG: katalogi, dziedziczenie ustawień z katalogu na host, hasła w pliku zaszyfrowanym hasłem głównym. Rust + Tauri 2, interfejs w Svelte 5 z terminalem xterm.js, po angielsku albo po polsku (dziennik diagnostyczny jest zawsze po angielsku). Dopóki nie wybierzesz języka, program bierze język systemu, a gdy nie jest nim polski, angielski.
+Polish version: [README.pl.md](README.pl.md).
 
-Program nazywa się Keja (w mowie żeglarzy: nabrzeże, przy którym się cumuje), a polecenie to `keja`. Do wersji 0.1.1-rc3 nosił roboczą nazwę "Menedżer sesji" i polecenie `multiremotemanager`; katalog danych zachował dawny identyfikator `dev.multiremotemanager.client`, więc plik z hostami i ustawienia zostają na miejscu.
+A desktop application for SSH and RDP sessions with a host tree in the style of mRemoteNG: folders, settings inherited from a folder by a host, passwords in a file encrypted with a master password. Rust + Tauri 2, interface in Svelte 5 with the xterm.js terminal, in English or in Polish (the diagnostic log is always in English). Until you choose a language, the program takes the system language, and when that is not Polish, English.
 
-## Stan projektu
+The program is called Keja (in Polish sailors' speech: the quay you moor at), and the command is `keja`. Up to version 0.1.1-rc3 it had the working name "Menedżer sesji" and the command `multiremotemanager`; the data directory kept the old identifier `dev.multiremotemanager.client`, so the hosts file and the settings stay in place.
 
-Wczesna wersja rozwojowa. Bieżące wydanie to 0.1.3, które względem 0.1.2 dodaje m.in. pytania serwera przy logowaniu SSH (kody jednorazowe), szukanie i odnośniki w terminalu, przyjęcie istniejącego pliku z hostami przy pierwszym uruchomieniu, listę zaufanych kluczy, systemowe okna wyboru ścieżek i proces RDP na nowszym stosie IronRDP oraz poprawia łączenie RDP ze starszymi serwerami Windows i z serwerami usług pulpitu zdalnego, zrywanie długich sesji RDP na Windows i łączenie SSH ze starszymi urządzeniami sieciowymi; pakiety są niepodpisane: instalator dla Windows i deb; opis zmian jest w [CHANGELOG.md](CHANGELOG.md). Wcześniejsze wydania wstępne mają numery 0.0.0-0.0.5 (do 20.11.2026 nosiły numery 0.1.0-0.1.5 i ich instalatory nadal je zgłaszają). Rozwijana i używana na Linuksie (Gentoo, KDE na Waylandzie). Kod jest pisany także pod Windows: instalator był uruchamiany na Windows, a sesje RDP i przechwytywanie klawiszy (hak klawiatury, od 0.0.3) potwierdzono tam w 0.0.4, ale większość funkcji nie ma na Windows pełnego sprawdzenia.
+## Project status
 
-Sprawdzone w działaniu: sesje SSH (także przez bastion), sesje RDP z NLA, zmiana rozdzielczości pulpitu razem z oknem i schowek w obie strony. Niesprawdzone: Kerberos z prawdziwym KDC oraz dodane 16.11.2026 lokalny kursor RDP, profil łącza, przechwytywanie klawiszy na Linuksie (na Windows potwierdzone w 0.0.4) i renderer WebGL terminala.
+An early development version. The current release is 0.1.3, which compared to 0.1.2 adds, among others, server questions during SSH login (one-time codes), search and links in the terminal, adopting an existing hosts file on the first run, the list of trusted keys, system dialogs for choosing paths and the RDP process on a newer IronRDP stack, and fixes RDP connections to older Windows servers and to Remote Desktop Services servers, long RDP sessions breaking on Windows and SSH connections to older network devices; the packages are unsigned: an installer for Windows and a deb; the changes are described in [CHANGELOG.md](CHANGELOG.md). Earlier pre-releases have the numbers 0.0.0-0.0.5 (until 2026-11-20 they had the numbers 0.1.0-0.1.5 and their installers still report them). Developed and used on Linux (Gentoo, KDE on Wayland). The code is also written for Windows: the installer was run on Windows, and RDP sessions and key capture (keyboard hook, since 0.0.3) were confirmed there in 0.0.4, but most features have no full check on Windows.
 
-## Możliwości
+Checked in use: SSH sessions (also through a bastion), RDP sessions with NLA, the desktop resolution following the window and the clipboard in both directions. Not checked: Kerberos with a real KDC and, added on 2026-11-16, the local RDP cursor, the link profile, key capture on Linux (confirmed on Windows in 0.0.4) and the WebGL renderer of the terminal.
 
-- **Drzewo hostów** z katalogami, ulubionymi, wyszukiwaniem, przeciąganiem, duplikowaniem hosta i podglądem notatki. Port, użytkownik, domena, hasło, bastion i schemat terminala dziedziczą się z katalogu, a host może każde pole nadpisać.
-- **Zaszyfrowany plik hostów**: Argon2id i XChaCha20-Poly1305, zapis atomowy, rotowane kopie zapasowe (domyślnie pięć, do 20) z przywracaniem. Hasła nie trafiają do warstwy interfejsu. Opcjonalnie klucz sprzętowy FIDO2 jako składnik szyfrowania i kod jednorazowy (TOTP) przy otwieraniu.
-- **SSH**: terminal w karcie z rendererem WebGL, uwierzytelnianie kluczem prywatnym (zapisanym w pliku hostów albo wskazanym ścieżką, także zaszyfrowanym), agentem SSH albo hasłem, bastiony (odpowiednik ProxyJump, także łańcuchy), typ terminala i starsze algorytmy SSH dla starych serwerów (np. AIX), zapamiętywanie kluczy hostów z ostrzeżeniem o zmianie, polecenie po zalogowaniu, podtrzymywanie połączenia, opcjonalny dziennik sesji, wysyłanie plików na serwer przez SFTP (przeciągnięciem na terminal albo z menu karty) wysuwany panel z drzewem plików na serwerze, rozwiniętym do bieżącego katalogu terminala, oraz pobieranie plików i całych katalogów z tego panelu. Szukanie tekstu w buforze terminala (przycisk w rogu terminala, menu karty albo własny skrót) i adresy w terminalu, które Ctrl+klik kopiuje do schowka.
-- **RDP**: pulpit w karcie z uwierzytelnianiem NLA (CredSSP), rozdzielczość podążająca za rozmiarem okna, pełny ekran, Ctrl+Alt+Del, lokalny kursor, profil łącza (szybkie albo wolne, także dla katalogu i hosta), przechwytywanie klawiszy z ustawieniem i przyciskiem (także klawiszy systemowych, np. Win i Alt+Tab), schowek w obie strony (tekst, HTML, obrazy, pliki i katalogi), zapamiętywanie certyfikatów. Na Windows także przekierowanie kluczy bezpieczeństwa FIDO2/WebAuthn (np. YubiKey) do zdalnego pulpitu, włączane dla hosta albo katalogu; niesprawdzone z prawdziwym kluczem. Tak samo włącza się przekierowanie czytników kart inteligentnych (PIV, klucz sprzętowy z interfejsem kart), też niesprawdzone z prawdziwym czytnikiem. Serwer bez nowoczesnych szyfrów TLS (Windows Server 2012 R2 i starsze) dostaje drugą próbę z TLS biblioteki systemowej (Schannel na Windows, OpenSSL na Linuksie); niesprawdzone z prawdziwym serwerem.
-- **Szybkie łączenie** (domyślnie Ctrl+Shift+K), które bez wpisanego tekstu zaczyna od ostatnio używanych hostów, i linki `ssh://` oraz `rdp://`. Link nigdy nie łączy sam: otwiera zapisany host z pytaniem albo formularz nowego.
-- **Powiadomienie o nowej wersji** po uruchomieniu, z linkiem do strony wydań (do wyłączenia w Ustawieniach).
-- **Logowanie SSH z dodatkowym pytaniem serwera** (keyboard-interactive): kod jednorazowy po haśle albo po kluczu (np. `AuthenticationMethods publickey,keyboard-interactive`) wpisuje się w oknie z pytaniem serwera; odpowiedzi nie są zapisywane.
-- **Synchronizacja** zaszyfrowanego pliku przez wskazany folder (np. Syncthing, Nextcloud, dysk sieciowy) z wykrywaniem konfliktów i podglądem różnic między wersją lokalną a tą z folderu.
-- **Eksport i import hostów**: osobny plik zaszyfrowany hasłem, z wyborem danych (np. bez haseł i kluczy) przy eksporcie i przy imporcie. Import scala po identyfikatorach: nowe hosty dodaje, a istniejące pomija albo aktualizuje, zostawiając niezaznaczone dane bez zmian. Importuje też zwykłą listę hostów w CSV, np. zrzuconą z Active Directory (opis niżej).
-- Ikona w zasobniku, blokada pliku (także automatyczna po bezczynności), ustawienia podzielone na kategorie z wyborem czcionki, kursora i historii terminala, edytowalne skróty, motyw jasny i ciemny, dziennik diagnostyczny bez sekretów. Lista zaufanych kluczy hostów i certyfikatów z wyszukiwaniem i usuwaniem (Ustawienia, Bezpieczeństwo).
+## Features
 
-Poza zakresem: zmiana i usuwanie plików na serwerze (SFTP służy do wysyłania, pobierania i przeglądania), tunele, podzielone widoki, import z mRemoteNG. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, pakiet dla Gentoo, aktualizacje.
+- **Host tree** with folders, favorites, search, drag and drop, duplicating a host and a note preview. The port, user, domain, password, bastion and terminal scheme are inherited from the folder, and a host can override every field.
+- **Encrypted hosts file**: Argon2id and XChaCha20-Poly1305, atomic save, rotated backups (five by default, up to 20) with restoring. Passwords do not reach the interface layer. Optionally a FIDO2 hardware key as a component of the encryption and a one-time code (TOTP) on opening.
+- **SSH**: a terminal in a tab with the WebGL renderer, authentication with a private key (stored in the hosts file or given by a path, also an encrypted one), the SSH agent or a password, bastions (the equivalent of ProxyJump, also chains), the terminal type and legacy SSH algorithms for old servers (e.g. AIX), remembering host keys with a warning when one changes, a command after login, keepalive, an optional session log, sending files to the server over SFTP (by dropping them on the terminal or from the tab menu), a slide-out panel with the tree of files on the server, expanded to the current directory of the terminal, and downloading files and whole directories from that panel. Text search in the terminal buffer (the button in the corner of the terminal, the tab menu or your own shortcut) and addresses in the terminal that Ctrl+click copies to the clipboard.
+- **RDP**: a desktop in a tab with NLA authentication (CredSSP), the resolution following the window size, full screen, Ctrl+Alt+Del, a local cursor, a link profile (fast or slow, also for a folder and a host), key capture with a setting and a button (also system keys, e.g. Win and Alt+Tab), the clipboard in both directions (text, HTML, images, files and directories), remembering certificates. On Windows also redirection of FIDO2/WebAuthn security keys (e.g. YubiKey) to the remote desktop, turned on for a host or a folder; not checked with a real key. Redirection of smart card readers (PIV, a hardware key with a card interface) is turned on the same way, also not checked with a real reader. A server without modern TLS ciphers (Windows Server 2012 R2 and older) gets a second attempt with the TLS of the system library (Schannel on Windows, OpenSSL on Linux); not checked with a real server.
+- **Quick connect** (Ctrl+Shift+K by default), which without typed text starts with the recently used hosts, and `ssh://` and `rdp://` links. A link never connects by itself: it opens a saved host with a question or the form of a new one.
+- **Notification about a new version** after start, with a link to the releases page (can be turned off in Settings).
+- **SSH login with an additional server question** (keyboard-interactive): a one-time code after the password or after the key (e.g. `AuthenticationMethods publickey,keyboard-interactive`) is typed in a window with the server's question; the answers are not saved.
+- **Sync** of the encrypted file through a chosen folder (e.g. Syncthing, Nextcloud, a network drive) with conflict detection and a preview of the differences between the local version and the one from the folder.
+- **Export and import of hosts**: a separate file encrypted with a password, with a choice of data (e.g. without passwords and keys) on export and on import. The import merges by identifiers: it adds new hosts, and skips or updates existing ones, leaving unselected data unchanged. It also imports a plain host list in CSV, e.g. dumped from Active Directory (described below).
+- A tray icon, locking the file (also automatic after inactivity), settings split into categories with a choice of the font, cursor and scrollback of the terminal, editable shortcuts, light and dark theme, a diagnostic log without secrets. The list of trusted host keys and certificates with search and removal (Settings, Security).
 
-## Wymagania
+Out of scope: changing and deleting files on the server (SFTP is for sending, downloading and browsing), tunnels, split views, import from mRemoteNG. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, a package for Gentoo, updates.
 
-- Rust 1.94 lub nowszy, Node.js 22 lub nowszy, pnpm.
-- Linux: biblioteki Tauri, czyli WebKitGTK 4.1, GTK 3 i libsoup 3 (w Debianie i Ubuntu pakiety `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`), biblioteka appindicator dla ikony w zasobniku oraz nagłówki libudev dla klucza sprzętowego (`libudev-dev`) i nagłówki OpenSSL dla procesu RDP (`libssl-dev`).
-- Windows: narzędzia MSVC (Visual Studio Build Tools z obsługą C++). Asembler NASM nie jest potrzebny: `.cargo/config.toml` pozwala bibliotece kryptograficznej użyć gotowych obiektów, gdy polecenia `nasm` nie ma w `PATH`.
-- Do testów opcjonalnie: OpenSSH (`sshd`, `ssh-agent`) i `freerdp-shadow-cli`. Testy, które ich potrzebują, pomijają się, gdy ich nie ma.
+## Requirements
 
-## Budowa i uruchomienie
+- Rust 1.94 or newer, Node.js 22 or newer, pnpm.
+- Linux: the Tauri libraries, that is WebKitGTK 4.1, GTK 3 and libsoup 3 (in Debian and Ubuntu the packages `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`), the appindicator library for the tray icon, the libudev headers for the hardware key (`libudev-dev`) and the OpenSSL headers for the RDP process (`libssl-dev`).
+- Windows: the MSVC tools (Visual Studio Build Tools with C++ support). The NASM assembler is not needed: `.cargo/config.toml` lets the cryptographic library use prebuilt objects when the `nasm` command is not in `PATH`.
+- Optionally for tests: OpenSSH (`sshd`, `ssh-agent`) and `freerdp-shadow-cli`. The tests that need them are skipped when they are missing.
 
-Polecenia uruchamia się z katalogu repozytorium; działają w bash i w fish.
+## Building and running
+
+The commands are run from the repository directory; they work in bash and in fish.
 
 ```
 pnpm --dir app/ui install
@@ -46,87 +48,88 @@ cargo build -p app --features custom-protocol
 ./target/debug/keja
 ```
 
-Kilka rzeczy, które nie są oczywiste:
+A few things that are not obvious:
 
-- Obsługa RDP jest osobnym procesem (`tools/rdp`, własny workspace Cargo), bo zależności IronRDP nie mieszczą się w jednym `Cargo.lock` z biblioteką SSH. Budowa aplikacji wymaga jego kopii w `crates/app/binaries`, stąd kroki `mkdir` i `cp`; bez niej nie przejdzie także `cargo clippy` ani `cargo test` dla całego workspace. Na Windows plik ma rozszerzenie `.exe`.
-- Cecha `custom-protocol` wbudowuje interfejs w binarkę. Bez niej okno ładuje `http://localhost:1420` i wymaga działającego `pnpm --dir app/ui dev`.
-- Po zmianie interfejsu trzeba ponowić `pnpm --dir app/ui build` i budowę aplikacji, a po zmianie procesu RDP jego budowę.
+- RDP support is a separate process (`tools/rdp`, its own Cargo workspace), because the IronRDP dependencies do not fit into one `Cargo.lock` with the SSH library. Building the application requires its copy in `crates/app/binaries`, hence the `mkdir` and `cp` steps; without it `cargo clippy` and `cargo test` for the whole workspace do not pass either. On Windows the file has the `.exe` extension.
+- The `custom-protocol` feature embeds the interface in the binary. Without it the window loads `http://localhost:1420` and requires a running `pnpm --dir app/ui dev`.
+- After a change of the interface, `pnpm --dir app/ui build` and the build of the application have to be repeated, and after a change of the RDP process, its build.
 
-Pakiet instalacyjny (deb) z procesem RDP w środku buduje `scripts/build-release.sh --bundles deb`. Wydanie na GitHubie (tag, instalator NSIS i deb) robi workflow `release` uruchamiany ręcznie z gałęzi `main`; wersję bierze z `crates/app/tauri.conf.json`, a opis z `CHANGELOG.md`. Pakiety nie mają podpisu, ale każde wydanie ma plik `SHA256SUMS` i atestację pochodzenia z GitHub Actions: pobrany plik sprawdza `sha256sum -c --ignore-missing SHA256SUMS` (w katalogu z pobranymi plikami) albo `gh attestation verify keja_<wersja>_x64-setup.exe --repo KazmirBO/keja`.
+The installation package (deb) with the RDP process inside is built by `scripts/build-release.sh --bundles deb`. A release on GitHub (the tag, the NSIS installer and the deb) is made by the `release` workflow run by hand from the `main` branch; it takes the version from `crates/app/tauri.conf.json` and the description from `CHANGELOG.md`. The packages have no signature, but every release has a `SHA256SUMS` file and a provenance attestation from GitHub Actions: a downloaded file is checked with `sha256sum -c --ignore-missing SHA256SUMS` (in the directory with the downloaded files) or `gh attestation verify keja_<version>_x64-setup.exe --repo KazmirBO/keja`.
 
-## Import listy hostów z CSV
+## Importing a host list from CSV
 
-Oprócz własnych plików eksportu program importuje zwykłą listę hostów w CSV (Ustawienia, "Import i eksport", sekcja Import). Plik ma wiersz nagłówka i kolumny:
+Besides its own export files the program imports a plain host list in CSV (Settings, "Import and export", section Import). The file has a header row and the columns:
 
-| Kolumna | Znaczenie |
+| Column | Meaning |
 |---|---|
-| `nazwa` | nazwa hosta w drzewie |
-| `adres` | adres albo nazwa DNS |
-| `protokol` | `ssh` albo `rdp` |
-| `katalog` | opcjonalnie: ścieżka katalogów rozdzielona ukośnikiem, np. `Serwery/Bazy` |
+| `name` | name of the host in the tree |
+| `address` | address or DNS name |
+| `protocol` | `ssh` or `rdp` |
+| `folder` | optional: a path of folders separated with a slash, e.g. `Servers/Databases` |
 
-Separatorem może być przecinek, średnik albo tabulator, pola mogą być w cudzysłowach, a plik musi być zapisany w UTF-8. Lista niesie tylko nazwy, adresy, protokół i strukturę katalogów; loginy i hasła ustawiasz w programie (np. raz, we właściwościach katalogu).
+The separator can be a comma, a semicolon or a tab, fields can be in quotes, and the file must be saved in UTF-8. The Polish column names used by versions up to 0.1.x (`nazwa`, `adres`, `protokol`, `katalog`) are still accepted. The list carries only names, addresses, the protocol and the folder structure; you set logins and passwords in the program (e.g. once, in the properties of a folder).
 
-Identyfikator hosta wynika z jego adresu, a katalogu ze ścieżki. Dzięki temu import odświeżonej listy z opcją "Zaktualizuj" zmienia te same hosty zamiast je dublować, a dane ustawione w programie zostają. Hostów, które z listy zniknęły, import nie usuwa.
+The identifier of a host follows from its address, and that of a folder from its path. Thanks to that, importing a refreshed list with the "Update" option changes the same hosts instead of duplicating them, and the data set in the program stays. The import does not remove hosts that disappeared from the list.
 
-Przykład dla Active Directory: lista komputerów z jednostki organizacyjnej, z jej podjednostkami jako podkatalogami (PowerShell z modułem ActiveDirectory; podstaw własną ścieżkę jednostki i sufiks DNS):
+An example for Active Directory: the list of computers from an organizational unit, with its subunits as subfolders (PowerShell with the ActiveDirectory module; substitute your own unit path and DNS suffix):
 
 ```powershell
-$ou = "OU=Serwery,DC=firma,DC=example"
-$sufiks = "firma.example"
+$ou = "OU=Servers,DC=corp,DC=example"
+$suffix = "corp.example"
 Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
-  $czesci = @($_.DistinguishedName -split '(?<!\\),' | Where-Object { $_ -like 'OU=*' } | ForEach-Object { $_.Substring(3) })
-  [array]::Reverse($czesci)
-  [pscustomobject]@{ nazwa = $_.Name; adres = "$($_.Name).$sufiks"; protokol = "rdp"; katalog = $czesci -join "/" }
-} | Export-Csv -Path serwery.csv -NoTypeInformation -Encoding UTF8
+  $parts = @($_.DistinguishedName -split '(?<!\\),' | Where-Object { $_ -like 'OU=*' } | ForEach-Object { $_.Substring(3) })
+  [array]::Reverse($parts)
+  [pscustomobject]@{ name = $_.Name; address = "$($_.Name).$suffix"; protocol = "rdp"; folder = $parts -join "/" }
+} | Export-Csv -Path servers.csv -NoTypeInformation -Encoding UTF8
 ```
 
-Żeby pominąć wybrane podjednostki, dodaj filtr zaraz po `Get-ADComputer`, np. `| Where-Object { $_.DistinguishedName -notmatch 'OU=(Wylaczone|Linux),' }`.
+To skip chosen subunits, add a filter right after `Get-ADComputer`, e.g. `| Where-Object { $_.DistinguishedName -notmatch 'OU=(Disabled|Linux),' }`.
 
-## Dane i bezpieczeństwo
+## Data and security
 
-- Plik hostów `hosts.mrm` leży w katalogu danych aplikacji, na Linuksie w `~/.local/share/dev.multiremotemanager.client/`. Do prób bez dotykania własnych danych: `env XDG_DATA_HOME=/tmp/proba ./target/debug/keja`.
-- Przy pierwszym uruchomieniu ustawiasz hasło główne (co najmniej 8 znaków). Nie da się go odzyskać: bez niego pliku nie można odszyfrować.
-- Masz już plik z hostami z innego komputera? Na ekranie pierwszego uruchomienia wybierz "Mam już plik z hostami..." i wskaż plik `hosts.mrm` (z katalogu danych tamtego komputera albo z folderu synchronizacji). Program sprawdza tylko, czy to plik z hostami, kopiuje go do katalogu danych i pyta o jego hasło główne (oraz klucz sprzętowy albo kod, jeśli plik ich wymaga). Wskazanego pliku nie zmienia. Jeśli hasło nie pasuje, "To nie ten plik" odkłada przyjętą kopię pod nazwę `hosts.mrm.odrzucony-<czas>` i wraca do pierwszego uruchomienia.
-- Plik możesz zabezpieczyć kluczem sprzętowym FIDO2 (Ustawienia, Bezpieczeństwo). Sekret, który klucz zwraca (rozszerzenie hmac-secret), jest częścią szyfrowania: plik otwiera wtedy hasło główne razem z kluczem, także w innym narzędziu. Każdy zarejestrowany klucz (do 4) otwiera plik sam, więc zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu; kodu odzyskiwania nie ma i po utracie jedynego klucza pliku nie da się otworzyć. Klucz musi mieć ustawiony PIN. Na Linuksie program pyta o PIN sam i rozmawia z kluczem po USB (dostęp do urządzenia dają zalogowanemu użytkownikowi reguły udev z systemd), na Windows pyta okno systemu. Kopie zapasowe pliku sprzed dodania klucza nadal otwiera samo hasło: jeśli to ma znaczenie, usuń je po dodaniu klucza. Plik z kluczem ma nowszą wersję formatu i starsze wersje programu go nie otworzą.
-- Otwieranie pliku możesz dodatkowo zabezpieczyć kodem jednorazowym z aplikacji uwierzytelniającej (TOTP; Ustawienia, Bezpieczeństwo). Sekret leży w zaszyfrowanym pliku, więc to bramka w programie, a nie część szyfrowania: chroni przed otwarciem pliku w programie przez kogoś, kto zna samo hasło, ale nie przed odszyfrowaniem pliku innym narzędziem. Przy włączaniu dostajesz kody zapasowe; bez telefonu i bez nich pliku nie otworzysz w programie. Plik z włączonymi kodami ma nowszą wersję formatu i starsze wersje programu go nie otworzą.
-- Klucz prywatny SSH możesz zapisać w pliku hostów (jest odszyfrowywany przy imporcie i chroniony hasłem głównym) albo wskazać ścieżką do pliku; program korzysta też z agenta SSH.
-- Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs` (na Linuksie z dostępem tylko dla właściciela).
-- Pola ze ścieżkami (folder synchronizacji, plik klucza SSH, plik eksportu, cel pobierania) mają obok przycisk otwierający systemowe okno wyboru. Okno tylko podaje ścieżkę: program nie dostaje przez nie dostępu do żadnych plików, a ścieżkę nadal można wpisać ręcznie.
-- Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć w Ustawieniach.
-- Po uruchomieniu program pyta `api.github.com` o listę wydań i informuje, gdy jest nowsza wersja. To jedyne połączenie, którego nie zlecasz sam; nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć (Ustawienia, Narzędzia).
+- The hosts file `hosts.mrm` lies in the application data directory, on Linux in `~/.local/share/dev.multiremotemanager.client/`. For trials without touching your own data: `env XDG_DATA_HOME=/tmp/trial ./target/debug/keja`.
+- On the first run you set the master password (at least 8 characters). It cannot be recovered: without it the file cannot be decrypted.
+- Do you already have a hosts file from another computer? On the first run screen choose "I already have a hosts file..." and point at the `hosts.mrm` file (from the data directory of that computer or from the sync folder). The program only checks that it is a hosts file, copies it to the data directory and asks for its master password (and the hardware key or the code, if the file requires them). It does not change the file you pointed at. If the password does not match, "Not this file" sets the adopted copy aside under the name `hosts.mrm.rejected-<time>` and goes back to the first run.
+- You can protect the file with a FIDO2 hardware key (Settings, Security). The secret the key returns (the hmac-secret extension) is part of the encryption: the file is then opened by the master password together with the key, also in another tool. Every registered key (up to 4) opens the file by itself, so register two and keep the second one in a safe place; there is no recovery code and after losing the only key the file cannot be opened. The key must have a PIN set. On Linux the program asks for the PIN itself and talks to the key over USB (access to the device is given to the logged-in user by the udev rules from systemd), on Windows a system window asks. Backups of the file from before adding the key are still opened by the password alone: if that matters, remove them after adding the key. A file with a key has a newer format version and older versions of the program will not open it.
+- You can additionally protect opening the file with a one-time code from an authenticator application (TOTP; Settings, Security). The secret lies in the encrypted file, so it is a gate in the program and not part of the encryption: it protects against opening the file in the program by someone who knows the password alone, but not against decrypting the file with another tool. When turning it on you get backup codes; without the phone and without them you will not open the file in the program. A file with codes turned on has a newer format version and older versions of the program will not open it.
+- You can store an SSH private key in the hosts file (it is decrypted on import and protected by the master password) or give the path of a file; the program also uses the SSH agent.
+- The session log, if you turn it on, writes the terminal output in plain text to the `logs` directory (on Linux with access only for the owner).
+- Fields with paths (the sync folder, the SSH key file, the export file, the download target) have a button next to them that opens the system dialog. The dialog only gives a path: the program gets no access to any files through it, and the path can still be typed by hand.
+- The RDP clipboard works only when the session view has focus, and it can be turned off in Settings.
+- After start the program asks `api.github.com` for the list of releases and tells you when there is a newer version. It is the only connection you do not order yourself; it sends no data from the program, downloads nothing and can be turned off (Settings, Tools).
 
-## Praca nad kodem
+## Working on the code
 
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                          # w tym testy na prawdziwym sshd (ok. 20 s)
-cargo test --manifest-path tools/rdp/Cargo.toml # testy procesu RDP
+cargo test --workspace                          # including tests on a real sshd (about 20 s)
+cargo test --manifest-path tools/rdp/Cargo.toml # tests of the RDP process
 pnpm --dir app/ui check                         # svelte-check
 pnpm --dir app/ui test                          # vitest
 ```
 
-Sam interfejs da się obejrzeć w przeglądarce bez Tauri i bez prawdziwych połączeń: `pnpm --dir app/ui dev`, potem `http://localhost:1420/mock.html?seed=1`.
+The interface alone can be viewed in a browser without Tauri and without real connections: `pnpm --dir app/ui dev`, then `http://localhost:1420/mock.html?seed=1`.
 
-Układ repozytorium:
+Repository layout:
 
-| Katalog | Zawartość |
+| Directory | Contents |
 |---|---|
-| `crates/vault` | format i szyfrowanie pliku, kopie zapasowe |
-| `crates/model` | drzewo hostów, dziedziczenie ustawień, parser linków |
-| `crates/ssh` | sesje SSH, bastiony, agent |
-| `crates/sync` | synchronizacja pliku przez folder |
-| `crates/fido` | klucz sprzętowy FIDO2 (hmac-secret) jako składnik szyfrowania pliku (Linux: USB HID, Windows: WebAuthn, atrapa do testów) |
-| `crates/keygrab` | hak klawiatury Windows do przechwytywania klawiszy w sesji RDP |
-| `crates/rdp`, `crates/rdp-proto` | klient procesu RDP i wspólny protokół |
-| `crates/app` | aplikacja Tauri: komendy, sesje, schowek, zasobnik |
-| `app/ui` | interfejs (Svelte 5, xterm.js) |
-| `tools/rdp` | proces RDP na IronRDP i sonda diagnostyczna |
-| `design` | tokeny wizualne, ikony i plansze projektu |
+| `crates/lang` | language of the backend messages (English and Polish) |
+| `crates/vault` | format and encryption of the file, backups |
+| `crates/model` | host tree, inheritance of settings, link parser |
+| `crates/ssh` | SSH sessions, bastions, agent |
+| `crates/sync` | sync of the file through a folder |
+| `crates/fido` | FIDO2 hardware key (hmac-secret) as a component of the file encryption (Linux: USB HID, Windows: WebAuthn, a stand-in for tests) |
+| `crates/keygrab` | Windows keyboard hook for capturing keys in an RDP session |
+| `crates/rdp`, `crates/rdp-proto` | client of the RDP process and the shared protocol |
+| `crates/app` | the Tauri application: commands, sessions, clipboard, tray |
+| `app/ui` | interface (Svelte 5, xterm.js) |
+| `tools/rdp` | the RDP process on IronRDP and a diagnostic probe |
+| `design` | visual tokens, icons and design boards |
 
-Więcej: [CLAUDE.md](CLAUDE.md) (architektura i pułapki, pisane dla asystenta kodu, ale przydatne także ludziom).
+More: [CLAUDE.md](CLAUDE.md) (architecture and pitfalls, written for a coding assistant, but useful to people too).
 
-## Licencja
+## License
 
-Do wyboru: [MIT](LICENSE-MIT) albo [Apache-2.0](LICENSE-APACHE).
+Your choice of: [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
