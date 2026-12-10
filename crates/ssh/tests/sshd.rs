@@ -927,7 +927,7 @@ async fn agent_certificate_authenticates() {
     let _ = std::fs::remove_dir_all(&ca_dir);
     match used {
         Ok(AuthUsed::Agent(info)) => {
-            assert!(info.algorithm.contains("certyfikat"), "{info:?}");
+            assert!(info.algorithm.contains("certificate"), "{info:?}");
         }
         other => panic!("{other:?}"),
     }
@@ -1016,7 +1016,7 @@ async fn legacy_server_needs_legacy_algorithms() {
     // Komunikat podaje listę serwera i mówi, którą opcję włączyć.
     let text = err.to_string();
     assert!(
-        text.contains("diffie-hellman-group14-sha1") && text.contains("Starsze algorytmy SSH"),
+        text.contains("diffie-hellman-group14-sha1") && text.contains("Legacy SSH algorithms"),
         "{text}"
     );
 
@@ -1496,7 +1496,7 @@ async fn sftp_fetches_trees_to_local_disk() {
     let err = ssh::fetch_to(&sftp, &file, &one, &never, &progress, false)
         .await
         .unwrap_err();
-    assert!(err.message.contains("już istnieje"), "{}", err.message);
+    assert!(err.message.contains("already exists"), "{}", err.message);
     assert_eq!(std::fs::read(&one).unwrap(), big);
 
     // Przerwanie: plik tymczasowy już powstał i musi zniknąć, a cel nie powstaje. Katalog powstaje

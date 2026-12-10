@@ -18,6 +18,9 @@ describe('errorTab', () => {
     expect(errorTab('Ścieżka klucza jest niepoprawna.')).toBe('login');
     expect(errorTab('Zmiana psuje łańcuch bastionów: x')).toBe('connection');
     expect(errorTab('cykl w łańcuchu bastionów')).toBe('connection');
+    expect(errorTab('cycle in the bastion chain')).toBe('connection');
+    expect(errorTab('a bastion must be an SSH host')).toBe('connection');
+    expect(errorTab('the move would create a folder cycle')).toBe('general');
     expect(errorTab('bastion musi być hostem SSH')).toBe('connection');
     expect(errorTab('Typ terminala może mieć')).toBe('terminal');
     expect(errorTab('Rozmiar czcionki terminala musi być liczbą od 9 do 32.')).toBe('terminal');

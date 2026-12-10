@@ -1,5 +1,5 @@
 import { api, type DocView, type QuitRequest, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
-import { resolveLanguage, setLanguage, systemLanguage, t, tn } from './i18n/index.svelte';
+import { language, resolveLanguage, setLanguage, systemLanguage, t, tn } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { loadRecent, pushRecent, saveRecent } from './recent';
 import { dropIndex, moveItem } from './tabOrder';
@@ -115,6 +115,9 @@ export async function init() {
   } catch {
     setLanguage(systemLanguage());
   }
+  // Backend dowiaduje się, w jakim języku działa interfejs, żeby jego komunikaty były w tym samym
+  // (bez zapisanego wyboru sam go nie zna). Niepowodzenie zostawia komunikaty backendu po angielsku.
+  void api.uiLanguage(language()).catch(() => {});
   ui.phase = await api.vaultState();
   if (ui.phase === 'unlocked') await refresh();
   void checkUpdates();

@@ -32,11 +32,11 @@ pub const MAX_AUTH_ATTEMPTS: usize = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("nie można połączyć z {0}")]
+    #[error("{}", lang::tr!("cannot connect to {0}", "nie można połączyć z {0}", .0))]
     Connect(String),
-    #[error("agent SSH jest niedostępny: {0}")]
+    #[error("{}", lang::tr!("the SSH agent is unavailable: {0}", "agent SSH jest niedostępny: {0}", .0))]
     AgentUnavailable(String),
-    #[error("agent SSH nie ma żadnych kluczy")]
+    #[error("{}", lang::tr!("the SSH agent has no keys", "agent SSH nie ma żadnych kluczy"))]
     NoIdentities,
     /// Żadna metoda nie zadziałała. Pola służą diagnozie (dziennik, komunikat): nazwa użytkownika,
     /// metody, które przyjmuje serwer, i metody, których próbował program. Bez haseł i kluczy.
@@ -51,11 +51,11 @@ pub enum Error {
         password_possible: bool,
         dropped: bool,
     },
-    #[error("klucz hosta {0} został odrzucony")]
+    #[error("{}", lang::tr!("the host key of {0} was rejected", "klucz hosta {0} został odrzucony", .0))]
     HostKeyRejected(String),
-    #[error("błąd protokołu SSH: {0}")]
+    #[error("{}", lang::tr!("SSH protocol error: {0}", "błąd protokołu SSH: {0}", .0))]
     Protocol(String),
-    /// Program i serwer nie mają wspólnego algorytmu. `what`: rodzaj algorytmu po polsku, `theirs`:
+    /// Program i serwer nie mają wspólnego algorytmu. `what`: rodzaj algorytmu w bieżącym języku, `theirs`:
     /// lista serwera, `legacy`: przystanek miał już włączone starsze algorytmy, `legacy_helps`:
     /// starsze algorytmy zawierają coś z listy serwera, więc ich włączenie ma sens.
     #[error("{}", no_common_text(.target, .what, .theirs, *.legacy, *.legacy_helps))]
@@ -66,27 +66,25 @@ pub enum Error {
         legacy: bool,
         legacy_helps: bool,
     },
-    #[error("{0} nie odpowiada (przekroczono czas oczekiwania)")]
+    #[error("{}", lang::tr!("{0} does not respond (timed out)", "{0} nie odpowiada (przekroczono czas oczekiwania)", .0))]
     Timeout(String),
-    #[error("agent SSH nie odpowiedział (przekroczono czas oczekiwania na potwierdzenie)")]
+    #[error("{}", lang::tr!("the SSH agent did not respond (timed out waiting for confirmation)", "agent SSH nie odpowiedział (przekroczono czas oczekiwania na potwierdzenie)"))]
     AgentTimeout,
-    #[error("serwer nie udostępnia SFTP (brak podsystemu sftp)")]
+    #[error("{}", lang::tr!("the server does not offer SFTP (no sftp subsystem)", "serwer nie udostępnia SFTP (brak podsystemu sftp)"))]
     SftpUnavailable,
-    #[error("plik {0} już istnieje")]
+    #[error("{}", lang::tr!("the file {0} already exists", "plik {0} już istnieje", .0))]
     FileExists(String),
-    #[error(
-        "niepoprawna nazwa pliku (niedozwolone są znaki / i \\, znaki sterujące oraz nazwy . i ..)"
-    )]
+    #[error("{}", lang::tr!("invalid file name (the characters / and \\, control characters and the names . and .. are not allowed)", "niepoprawna nazwa pliku (niedozwolone są znaki / i \\, znaki sterujące oraz nazwy . i ..)"))]
     InvalidFileName,
-    #[error("katalog docelowy {0} nie istnieje albo nie jest katalogiem")]
+    #[error("{}", lang::tr!("the target directory {0} does not exist or is not a directory", "katalog docelowy {0} nie istnieje albo nie jest katalogiem", .0))]
     NotADirectory(String),
-    #[error("SFTP: {0}")]
+    #[error("{}", lang::tr!("SFTP: {0}", "SFTP: {0}", .0))]
     Sftp(String),
-    #[error("serwer nie odbiera danych z terminala (zaległe dane przekroczyły limit)")]
+    #[error("{}", lang::tr!("the server is not reading terminal data (pending data exceeded the limit)", "serwer nie odbiera danych z terminala (zaległe dane przekroczyły limit)"))]
     WriteBacklog,
     /// Użytkownik nie odpowiedział na pytanie serwera z keyboard-interactive (anulował okno albo
     /// minął czas). Pytanie o hasło nie ma wtedy sensu, więc to osobny błąd, a nie `AuthFailed`.
-    #[error("logowanie do {0} przerwane: brak odpowiedzi na pytanie serwera")]
+    #[error("{}", lang::tr!("login to {0} cancelled: no answer to the server's question", "logowanie do {0} przerwane: brak odpowiedzi na pytanie serwera", .0))]
     PromptCancelled(String),
 }
 
@@ -98,17 +96,28 @@ impl From<russh::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+fn shell_closed_text() -> String {
+    lang::pick(
+        "the shell channel is closed",
+        "kanał powłoki jest zamknięty",
+    )
+    .into()
+}
+
 fn auth_failed_text(user: &str, offered: &str, tried: &str, dropped: bool) -> String {
     if tried.is_empty() {
-        format!(
+        lang::tr!(
+            "authentication failed: the server accepts only {offered}, and there is no matching method for user {user}",
             "uwierzytelnianie nie powiodło się: serwer przyjmuje tylko {offered}, a dla użytkownika {user} nie ma pasującej metody"
         )
     } else if dropped {
-        format!(
+        lang::tr!(
+            "authentication failed: the server dropped the connection after failed attempts (user {user}; the server accepts: {offered}; tried: {tried})",
             "uwierzytelnianie nie powiodło się: serwer zerwał połączenie po nieudanych próbach (użytkownik {user}; serwer przyjmuje: {offered}; próbowano: {tried})"
         )
     } else {
-        format!(
+        lang::tr!(
+            "authentication failed (user {user}; the server accepts: {offered}; tried: {tried})",
             "uwierzytelnianie nie powiodło się (użytkownik {user}; serwer przyjmuje: {offered}; próbowano: {tried})"
         )
     }
@@ -122,15 +131,20 @@ fn no_common_text(
     legacy_helps: bool,
 ) -> String {
     if legacy_helps {
-        format!(
+        lang::tr!(
+            "the server {target} offers only legacy algorithms ({what}: {theirs}). Turn on \"Legacy SSH algorithms\" in the settings of this host and connect again",
             "serwer {target} oferuje tylko starsze algorytmy ({what}: {theirs}). Włącz opcję \"Starsze algorytmy SSH\" w ustawieniach tego hosta i połącz ponownie"
         )
     } else if legacy {
-        format!(
+        lang::tr!(
+            "no common algorithm with {target}, also among the legacy ones ({what}; the server offers: {theirs})",
             "brak wspólnego algorytmu z {target} także wśród starszych ({what}; serwer oferuje: {theirs})"
         )
     } else {
-        format!("brak wspólnego algorytmu z {target} ({what}; serwer oferuje: {theirs})")
+        lang::tr!(
+            "no common algorithm with {target} ({what}; the server offers: {theirs})",
+            "brak wspólnego algorytmu z {target} ({what}; serwer oferuje: {theirs})"
+        )
     }
 }
 
@@ -145,11 +159,20 @@ fn no_common(
 ) -> Error {
     let ours = legacy_preferred();
     let (what, in_legacy) = match kind {
-        russh::AlgorithmKind::Kex => ("wymiana kluczy", any_common(&ours.kex, theirs)),
-        russh::AlgorithmKind::Cipher => ("szyfr", any_common(&ours.cipher, theirs)),
-        russh::AlgorithmKind::Mac => ("kod uwierzytelniający MAC", any_common(&ours.mac, theirs)),
-        russh::AlgorithmKind::Key => ("klucz hosta", false),
-        russh::AlgorithmKind::Compression => ("kompresja", false),
+        russh::AlgorithmKind::Kex => (
+            lang::pick("key exchange", "wymiana kluczy"),
+            any_common(&ours.kex, theirs),
+        ),
+        russh::AlgorithmKind::Cipher => (
+            lang::pick("cipher", "szyfr"),
+            any_common(&ours.cipher, theirs),
+        ),
+        russh::AlgorithmKind::Mac => (
+            lang::pick("MAC", "kod uwierzytelniający MAC"),
+            any_common(&ours.mac, theirs),
+        ),
+        russh::AlgorithmKind::Key => (lang::pick("host key", "klucz hosta"), false),
+        russh::AlgorithmKind::Compression => (lang::pick("compression", "kompresja"), false),
     };
     Error::NoCommonAlgorithm {
         target,
@@ -185,7 +208,7 @@ impl Error {
 /// Nazwy metod z listy serwera, np. "password, publickey"; pusta lista daje "nieznane".
 fn method_names(methods: &russh::MethodSet) -> String {
     if methods.is_empty() {
-        return "nieznane".into();
+        return lang::pick("unknown", "nieznane").into();
     }
     methods
         .iter()
@@ -625,7 +648,11 @@ async fn agent(socket: Option<&std::path::Path>) -> Result<DynAgent> {
 fn agent_error_text(e: &russh::keys::Error) -> String {
     match e {
         russh::keys::Error::IO(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
-            "agent nie odpowiedział i zamknął połączenie (w Windows zwykle znaczy to, że nie działa ani usługa agenta OpenSSH, ani Pageant)".into()
+            lang::pick(
+                "the agent did not respond and closed the connection (on Windows this usually means that neither the OpenSSH agent service nor Pageant is running)",
+                "agent nie odpowiedział i zamknął połączenie (w Windows zwykle znaczy to, że nie działa ani usługa agenta OpenSSH, ani Pageant)",
+            )
+            .into()
         }
         other => other.to_string(),
     }
@@ -652,7 +679,7 @@ enum SignError {
     Agent(#[from] AgentAuthError),
     #[error(transparent)]
     Send(#[from] SendError),
-    #[error("agent SSH nie odpowiedział")]
+    #[error("{}", lang::tr!("the SSH agent did not respond", "agent SSH nie odpowiedział"))]
     Timeout,
 }
 
@@ -983,7 +1010,9 @@ async fn authenticate<H: client::Handler>(
     use russh::MethodKind;
     use russh::client::AuthResult;
     if hop.methods.is_empty() {
-        return Err(Error::Protocol("brak metod uwierzytelniania".into()));
+        return Err(Error::Protocol(
+            lang::pick("no authentication methods", "brak metod uwierzytelniania").into(),
+        ));
     }
     let mut att = Attempts {
         used: 0,
@@ -1033,7 +1062,7 @@ async fn authenticate<H: client::Handler>(
         let mut partial: Option<russh::MethodSet> = None;
         match method {
             Auth::Password(p) => {
-                tried.push("hasło");
+                tried.push(lang::pick("password", "hasło"));
                 att.used += 1;
                 if allows(&offered, MethodKind::Password) {
                     match handle
@@ -1069,8 +1098,10 @@ async fn authenticate<H: client::Handler>(
             }
             Auth::Key { key, origin } => {
                 tried.push(match origin {
-                    KeyOrigin::Stored => "klucz z pliku z hostami",
-                    KeyOrigin::File(_) => "plik klucza",
+                    KeyOrigin::Stored => {
+                        lang::pick("key from the hosts file", "klucz z pliku z hostami")
+                    }
+                    KeyOrigin::File(_) => lang::pick("key file", "plik klucza"),
                 });
                 let hash = if key.0.algorithm().is_rsa() {
                     rsa_hash(handle, &mut att.rsa, att.legacy).await?
@@ -1120,10 +1151,10 @@ async fn authenticate<H: client::Handler>(
                 match try_agent(handle, &hop.username, socket, asking, budget, &mut att).await {
                     Ok(AgentOutcome::Success(info)) => return Ok(AuthUsed::Agent(info)),
                     Ok(AgentOutcome::Partial(remaining)) => {
-                        tried.push("agent SSH");
+                        tried.push(lang::pick("SSH agent", "agent SSH"));
                         partial = Some(remaining);
                     }
-                    Ok(AgentOutcome::Rejected) => tried.push("agent SSH"),
+                    Ok(AgentOutcome::Rejected) => tried.push(lang::pick("SSH agent", "agent SSH")),
                     Err(e @ (Error::AgentUnavailable(_) | Error::NoIdentities))
                         if hop.methods.len() > 1 =>
                     {
@@ -1149,7 +1180,7 @@ async fn authenticate<H: client::Handler>(
             continue;
         }
         questioned = true;
-        tried.push("pytania serwera");
+        tried.push(lang::pick("server questions", "pytania serwera"));
         att.used += 1;
         match try_keyboard_interactive(handle, &hop.username, None, ask.as_ref()).await {
             Ok(KbdOutcome::Success) => return Ok(AuthUsed::Interactive),
@@ -1172,7 +1203,7 @@ async fn authenticate<H: client::Handler>(
         && !offered.contains(&MethodKind::Password)
     {
         questioned = true;
-        tried.push("pytania serwera");
+        tried.push(lang::pick("server questions", "pytania serwera"));
         att.used += 1;
         match try_keyboard_interactive(handle, &hop.username, None, ask.as_ref()).await {
             Ok(KbdOutcome::Success) => return Ok(AuthUsed::Interactive),
@@ -1290,7 +1321,8 @@ async fn dial(
 
 /// Błąd wymiany kluczy, której nie uratowało pominięcie group-exchange.
 fn kex_failed(target: &str) -> Error {
-    Error::Protocol(format!(
+    Error::Protocol(lang::tr!(
+        "key exchange with {target} failed ({})",
         "wymiana kluczy z {target} nie powiodła się ({})",
         russh::Error::KexInit
     ))
@@ -1378,7 +1410,7 @@ impl ShellHandle {
         }
         self.queue.send(cmd).map_err(|_| {
             self.backlog.release(cost);
-            Error::Protocol("kanał powłoki jest zamknięty".into())
+            Error::Protocol(shell_closed_text())
         })
     }
 
@@ -1398,7 +1430,11 @@ impl ShellHandle {
     pub fn send_line(&self, line: &str) -> Result<()> {
         if !valid_login_command(line) {
             return Err(Error::Protocol(
-                "niepoprawne polecenie po zalogowaniu".into(),
+                lang::pick(
+                    "invalid command after login",
+                    "niepoprawne polecenie po zalogowaniu",
+                )
+                .into(),
             ));
         }
         let mut data = line.as_bytes().to_vec();
@@ -1411,7 +1447,7 @@ impl ShellHandle {
     }
 
     pub async fn close(&self) -> Result<()> {
-        let _ = self.failed.set("kanał powłoki jest zamknięty".to_string());
+        let _ = self.failed.set(shell_closed_text());
         // `notify_one` zapamiętuje sygnał, więc pisarz zobaczy go także, gdy jeszcze nie czeka.
         self.stop.notify_one();
         self.writer.close().await.map_err(Into::into)
@@ -1445,7 +1481,10 @@ async fn run_writer(
         };
         backlog.release(cost);
         if let Err(e) = res {
-            let _ = failed.set(format!("zapis do powłoki nie powiódł się: {e}"));
+            let _ = failed.set(lang::tr!(
+                "writing to the shell failed: {e}",
+                "zapis do powłoki nie powiódł się: {e}"
+            ));
             return;
         }
     }
@@ -1530,7 +1569,7 @@ impl Session {
                 Dialed::Connected(handle) => {
                     if skip_gex {
                         notes.push(format!(
-                            "{target}: pominięto wymianę kluczy group-exchange (zawiodła przy poprzednim połączeniu)"
+                            "{target}: skipped group-exchange key exchange (it failed on the previous connection)"
                         ));
                     }
                     handle
@@ -1541,7 +1580,7 @@ impl Session {
                         Ok(Dialed::Connected(handle)) => {
                             remember_gex_failed(&target);
                             notes.push(format!(
-                                "{target}: wymiana kluczy group-exchange nie powiodła się (serwer podał zbyt małą grupę DH albo ją przerwał), połączono ze stałą grupą DH"
+                                "{target}: group-exchange key exchange failed (the server gave a DH group that is too small or aborted it), connected with a fixed DH group"
                             ));
                             handle
                         }
@@ -1570,7 +1609,9 @@ impl Session {
             handles.push(handle);
         }
         if handles.is_empty() {
-            return Err(Error::Protocol("pusta lista przystanków".into()));
+            return Err(Error::Protocol(
+                lang::pick("empty list of hops", "pusta lista przystanków").into(),
+            ));
         }
         let target = hops
             .last()
@@ -1671,7 +1712,7 @@ impl Session {
                 }
             }
             // Kanał zamknięty (przez serwer albo lokalnie): dalsze zapisy mają zwracać błąd.
-            let _ = closed.set("kanał powłoki jest zamknięty".to_string());
+            let _ = closed.set(shell_closed_text());
             reader_stop.notify_one();
             let _ = tx.send(ShellEvent::Closed).await;
         });
@@ -1858,13 +1899,15 @@ mod tests {
             "{e:?}"
         );
         let text = e.to_string();
-        assert!(text.contains("Starsze algorytmy SSH"), "{text}");
+        assert!(text.contains("Legacy SSH algorithms"), "{text}");
+        let polish = lang::with(lang::Lang::Pl, || e.to_string());
+        assert!(polish.contains("Starsze algorytmy SSH"), "{polish}");
         assert!(text.contains("diffie-hellman-group1-sha1"), "{text}");
         assert!(!e.password_may_help());
 
         // Starsze algorytmy już włączone albo serwer zna tylko coś, czego program nie ma wcale.
         let e = no_common("10.0.0.1:22".into(), true, &kex, &old);
-        assert!(!e.to_string().contains("Włącz"), "{e}");
+        assert!(!e.to_string().contains("Turn on"), "{e}");
         let unknown = list(&["sntrup761x25519-sha512"]);
         let e = no_common("10.0.0.1:22".into(), false, &kex, &unknown);
         assert!(
@@ -1881,10 +1924,10 @@ mod tests {
         // Szyfry i MAC też mają starsze odpowiedniki, klucze hosta nie.
         let cbc = list(&["aes128-cbc", "3des-cbc"]);
         let e = no_common("h:22".into(), false, &russh::AlgorithmKind::Cipher, &cbc);
-        assert!(e.to_string().contains("Starsze algorytmy SSH"), "{e}");
+        assert!(e.to_string().contains("Legacy SSH algorithms"), "{e}");
         let dss = list(&["ssh-dss"]);
         let e = no_common("h:22".into(), false, &russh::AlgorithmKind::Key, &dss);
-        assert!(!e.to_string().contains("Włącz"), "{e}");
+        assert!(!e.to_string().contains("Turn on"), "{e}");
     }
 
     #[test]

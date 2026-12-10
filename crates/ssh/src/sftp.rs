@@ -34,8 +34,12 @@ const MAX_DIR_REQUESTS: usize = 10_000;
 /// jest prawdziwa i jest pomijana.
 const MAX_ENTRY_NAME: usize = 1024;
 /// Komunikat, gdy serwer nie pozwolił otworzyć kanału do czytania katalogów.
-const NO_DIR_CHANNEL: &str =
-    "serwer nie pozwolił otworzyć drugiego kanału SFTP potrzebnego do czytania katalogów";
+fn no_dir_channel() -> &'static str {
+    lang::pick(
+        "the server did not allow opening the second SFTP channel needed for reading directories",
+        "serwer nie pozwolił otworzyć drugiego kanału SFTP potrzebnego do czytania katalogów",
+    )
+}
 
 /// Czy `name` nadaje się na nazwę pliku w katalogu docelowym: niepusta, bez `/`, `\`, znaków
 /// sterujących i nazw specjalnych `.` i `..`, najwyżej `MAX_NAME_LEN` bajtów. Ukośnik wsteczny jest
@@ -84,16 +88,24 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
     }
 }
 
-/// Czytelny opis błędu SFTP (kody stanu po polsku, z komunikatem serwera, gdy go podał).
+/// Czytelny opis błędu SFTP (kody stanu w bieżącym języku, z komunikatem serwera, gdy go podał).
 pub(crate) fn describe(e: &SftpErr) -> String {
     match e {
         SftpErr::Status(s) => {
             let what = match s.status_code {
-                StatusCode::NoSuchFile => "nie ma takiego pliku ani katalogu",
-                StatusCode::PermissionDenied => "brak uprawnień",
-                StatusCode::NoConnection | StatusCode::ConnectionLost => "połączenie przerwane",
-                StatusCode::OpUnsupported => "serwer nie obsługuje tej operacji",
-                _ => "operacja nie powiodła się",
+                StatusCode::NoSuchFile => lang::pick(
+                    "no such file or directory",
+                    "nie ma takiego pliku ani katalogu",
+                ),
+                StatusCode::PermissionDenied => lang::pick("permission denied", "brak uprawnień"),
+                StatusCode::NoConnection | StatusCode::ConnectionLost => {
+                    lang::pick("connection lost", "połączenie przerwane")
+                }
+                StatusCode::OpUnsupported => lang::pick(
+                    "the server does not support this operation",
+                    "serwer nie obsługuje tej operacji",
+                ),
+                _ => lang::pick("the operation failed", "operacja nie powiodła się"),
             };
             let msg = s.error_message.trim();
             if msg.is_empty() || msg.eq_ignore_ascii_case(&s.status_code.to_string()) {
@@ -102,7 +114,11 @@ pub(crate) fn describe(e: &SftpErr) -> String {
                 format!("{what} ({msg})")
             }
         }
-        SftpErr::Timeout => "serwer nie odpowiedział w czasie".to_string(),
+        SftpErr::Timeout => lang::pick(
+            "the server did not respond in time",
+            "serwer nie odpowiedział w czasie",
+        )
+        .to_string(),
         SftpErr::UnexpectedBehavior(m) => m.clone(),
         other => other.to_string(),
     }
@@ -192,7 +208,7 @@ impl Session {
         let channel = self.sftp_channel().await?.ok_or(Error::SftpUnavailable)?;
         let sftp = SftpSession::new(channel.into_stream())
             .await
-            .map_err(|e| sftp_err("start SFTP", e))?;
+            .map_err(|e| sftp_err(lang::pick("starting SFTP", "start SFTP"), e))?;
         sftp.set_timeout(REQUEST_TIMEOUT_SECS);
         // Kanał katalogów jest dodatkiem: jego brak nie odbiera wysyłania plików.
         let dirs = match self.sftp_channel().await {
@@ -223,7 +239,7 @@ impl Sftp {
         let raw = self
             .dirs
             .as_ref()
-            .ok_or_else(|| SftpErr::UnexpectedBehavior(NO_DIR_CHANNEL.into()))?;
+            .ok_or_else(|| SftpErr::UnexpectedBehavior(no_dir_channel().into()))?;
         let handle = raw.opendir(path).await?.handle;
         let mut out = DirRead {
             items: Vec::new(),
@@ -276,7 +292,7 @@ impl Sftp {
         self.inner
             .canonicalize(".")
             .await
-            .map_err(|e| sftp_err("katalog domowy", e))
+            .map_err(|e| sftp_err(lang::pick("home directory", "katalog domowy"), e))
     }
 
     /// Zaczyna wysyłanie pliku `name` do katalogu `dir` (ścieżka jak w `remote_dir`). Gdy plik
@@ -290,13 +306,23 @@ impl Sftp {
         let dir = match self.inner.canonicalize(requested.as_str()).await {
             Ok(d) => d,
             Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(requested)),
-            Err(e) => return Err(sftp_err("katalog docelowy", e)),
+            Err(e) => {
+                return Err(sftp_err(
+                    lang::pick("target directory", "katalog docelowy"),
+                    e,
+                ));
+            }
         };
         match self.inner.metadata(dir.as_str()).await {
             Ok(m) if m.is_dir() => {}
             Ok(_) => return Err(Error::NotADirectory(dir)),
             Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(dir)),
-            Err(e) => return Err(sftp_err("katalog docelowy", e)),
+            Err(e) => {
+                return Err(sftp_err(
+                    lang::pick("target directory", "katalog docelowy"),
+                    e,
+                ));
+            }
         }
         let target = join(&dir, name);
         // `lstat`: dowiązanie symboliczne pod tą nazwą to istniejący plik, który zostałby zastąpiony
@@ -304,11 +330,17 @@ impl Sftp {
         let existing = match self.inner.symlink_metadata(target.as_str()).await {
             Ok(m) => Some(m),
             Err(e) if is_no_such_file(&e) => None,
-            Err(e) => return Err(sftp_err("sprawdzenie pliku docelowego", e)),
+            Err(e) => {
+                return Err(sftp_err(
+                    lang::pick("checking the target file", "sprawdzenie pliku docelowego"),
+                    e,
+                ));
+            }
         };
         if let Some(m) = &existing {
             if m.is_dir() {
-                return Err(Error::Sftp(format!(
+                return Err(Error::Sftp(lang::tr!(
+                    "the target directory contains a directory named {name}",
                     "w katalogu docelowym jest katalog o nazwie {name}"
                 )));
             }
@@ -356,11 +388,16 @@ impl Sftp {
                     // próbujemy z inną nazwą.
                     last = Some(SftpErr::Status(s));
                 }
-                Err(e) => return Err(sftp_err("utworzenie pliku", e)),
+                Err(e) => {
+                    return Err(sftp_err(
+                        lang::pick("creating the file", "utworzenie pliku"),
+                        e,
+                    ));
+                }
             }
         }
         Err(sftp_err(
-            "utworzenie pliku",
+            lang::pick("creating the file", "utworzenie pliku"),
             last.expect("co najmniej jedna próba"),
         ))
     }
@@ -393,13 +430,12 @@ impl Upload {
     /// Dopisuje kolejną porcję danych. Zapisy idą potokowo: błąd wcześniejszej porcji może wyjść
     /// dopiero przy kolejnej albo przy `finish`.
     pub async fn write(&mut self, data: &[u8]) -> Result<()> {
-        let file = self
-            .file
-            .as_mut()
-            .ok_or_else(|| Error::Sftp("plik jest już zamknięty".into()))?;
+        let file = self.file.as_mut().ok_or_else(|| {
+            Error::Sftp(lang::pick("the file is already closed", "plik jest już zamknięty").into())
+        })?;
         file.write_all(data)
             .await
-            .map_err(|e| Error::Sftp(format!("zapis: {e}")))?;
+            .map_err(|e| Error::Sftp(lang::tr!("write: {e}", "zapis: {e}")))?;
         self.written += data.len() as u64;
         Ok(())
     }
@@ -418,7 +454,7 @@ impl Upload {
         if let Some(mut file) = self.file.take() {
             file.shutdown()
                 .await
-                .map_err(|e| Error::Sftp(format!("zapis: {e}")))?;
+                .map_err(|e| Error::Sftp(lang::tr!("write: {e}", "zapis: {e}")))?;
         }
         if let Some(mode) = self.keep_mode {
             let attrs = FileAttributes {
@@ -436,12 +472,17 @@ impl Upload {
             match self.sftp.posix_rename(temp, target).await {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
-                Err(e) => return Err(sftp_err("zmiana nazwy", e)),
+                Err(e) => return Err(sftp_err(lang::pick("renaming", "zmiana nazwy"), e)),
             }
             match self.sftp.remove_file(target).await {
                 Ok(()) => {}
                 Err(e) if is_no_such_file(&e) => {}
-                Err(e) => return Err(sftp_err("zastąpienie pliku", e)),
+                Err(e) => {
+                    return Err(sftp_err(
+                        lang::pick("replacing the file", "zastąpienie pliku"),
+                        e,
+                    ));
+                }
             }
         }
         // Zwykła zmiana nazwy w SFTP nie zastępuje istniejącego pliku, więc plik, który pojawił się
@@ -452,7 +493,7 @@ impl Upload {
                 if !self.overwrite && self.sftp.symlink_metadata(target).await.is_ok() {
                     Err(Error::FileExists(self.name.clone()))
                 } else {
-                    Err(sftp_err("zmiana nazwy", e))
+                    Err(sftp_err(lang::pick("renaming", "zmiana nazwy"), e))
                 }
             }
         }

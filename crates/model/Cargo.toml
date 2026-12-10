@@ -9,6 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+lang = { path = "../lang" }
 serde = { version = "1.0.230", features = ["derive"] }
 # Stałe identyfikatory hostów z listy CSV; ta sama wersja co w `sync`, więc bez nowych pakietów.
 sha2 = "0.11.3"

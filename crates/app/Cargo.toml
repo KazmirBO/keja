@@ -22,6 +22,7 @@ tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 tauri = { version = "2.13.0", features = ["tray-icon", "image-png"] }
+lang = { path = "../lang" }
 model = { path = "../model" }
 vault = { path = "../vault" }
 ssh = { path = "../ssh" }

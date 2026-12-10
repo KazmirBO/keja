@@ -384,7 +384,7 @@ async fn server_dropping_after_rejected_keys_gives_auth_failure() {
         "{err:?}"
     );
     assert!(
-        err.to_string().contains("zerwał połączenie"),
+        err.to_string().contains("dropped the connection"),
         "{}",
         err.to_string()
     );
