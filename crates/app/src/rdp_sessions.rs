@@ -1,7 +1,7 @@
-//! Sesje RDP: proces pomocniczy `rdp-worker`, obraz do frontendu przez `ipc::Channel`.
+//! RDP sessions: the `rdp-worker` helper process, the image to the frontend through `ipc::Channel`.
 //!
-//! Do frontendu płyną dwa rodzaje wiadomości: JSON ze zdarzeniami sterującymi oraz surowe bajty
-//! obrazu (`x,y,w,h` jako `u16 LE`, potem RGBA).
+//! Two kinds of messages flow to the frontend: JSON with control events and raw image bytes
+//! (`x,y,w,h` as `u16 LE`, then RGBA).
 
 use model::{Id, Protocol};
 use rdp::{
@@ -22,14 +22,15 @@ use crate::flow::{Flow, RDP_WINDOW};
 use crate::sessions::ask_trust;
 use crate::state::AppState;
 
-/// Podstawowy i największy odstęp między sprawdzeniami lokalnego schowka.
+/// The basic and the largest interval between checks of the local clipboard.
 const CLIP_POLL: Duration = Duration::from_secs(1);
 const CLIP_POLL_MAX: Duration = Duration::from_secs(10);
 
-/// Odstęp do następnego sprawdzenia lokalnego schowka. Sprawdzenie czyta i haszuje całą zawartość,
-/// a przy dużym obrazie trwa setki milisekund, więc odstęp rośnie z kosztem ostatniego odczytu tak,
-/// żeby sprawdzanie zajmowało najwyżej ok. 5% czasu. Powrót fokusu do sesji sprawdza schowek od razu
-/// (`rdp_clipboard_focus`), więc dłuższy odstęp opóźnia tylko zmiany zrobione w tle.
+/// Interval until the next check of the local clipboard. A check reads and hashes the whole
+/// contents, and with a big image takes hundreds of milliseconds, so the interval grows with the
+/// cost of the last read so that checking takes at most about 5% of the time. The return of focus
+/// to the session checks the clipboard right away (`rdp_clipboard_focus`), so a longer interval
+/// delays only changes made in the background.
 fn clip_poll_delay(cost: Duration) -> Duration {
     cost.saturating_mul(20).clamp(CLIP_POLL, CLIP_POLL_MAX)
 }
@@ -44,8 +45,8 @@ pub async fn connect_rdp(
     password: Option<String>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
-    // Licznik przeładowań musi być odczytany przed pierwszym `await`, inaczej przeładowanie
-    // w czasie czekania na blokadę dokumentu uszłoby uwadze kontroli po wstawieniu sesji.
+    // The reload counter must be read before the first `await`, otherwise a reload while waiting
+    // for the document lock would escape the check done after the session is inserted.
     let reloads = state.reloads.load(Ordering::SeqCst);
     let params = state
         .read(|doc| {
@@ -60,7 +61,7 @@ pub async fn connect_rdp(
                     host.name
                 )
             })?;
-            // Hasło podane przy łączeniu ma pierwszeństwo i nie jest zapisywane.
+            // A password given when connecting takes priority and is not saved.
             let password = password
                 .clone()
                 .filter(|p| !p.is_empty())
@@ -99,7 +100,7 @@ pub async fn connect_rdp(
         state.log(format!("RDP: {host}:{port}: {msg}"));
         msg.to_string()
     })?;
-    // Ścieżka procesu w dzienniku pozwala od razu zobaczyć, która binarka obsługuje sesję.
+    // The process path in the log shows right away which binary serves the session.
     state.log(format!("RDP: process {}", worker.display()));
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params, tx).map_err(|e| {
@@ -131,9 +132,9 @@ pub async fn connect_rdp(
         .lock()
         .expect("flow")
         .insert(id, flow.clone());
-    // Blokada pliku najpierw ustawia `inner` na `None`, a potem opróżnia mapy sesji (jak przy SSH).
-    // Klient wstawiony po blokadzie trzeba zamknąć tutaj, zanim zostanie zwrócony do interfejsu.
-    // To samo po przeładowaniu interfejsu w trakcie łączenia (`reset_after_reload`).
+    // A file lock first sets `inner` to `None`, and then empties the session maps (as with SSH). A
+    // client inserted after the lock has to be closed here, before it is returned to the interface.
+    // The same after an interface reload during connecting (`reset_after_reload`).
     let locked = state.inner.lock().await.is_none();
     if locked || state.reloads.load(Ordering::SeqCst) != reloads {
         state.rdp_clip.lock().expect("clip").remove(&id);
@@ -145,7 +146,8 @@ pub async fn connect_rdp(
         return Err(crate::sessions::interrupted_message(locked).into());
     }
 
-    // Sprawdzanie lokalnego schowka, gdy okno sesji ma fokus: zmiany są ogłaszane serwerowi.
+    // Checking the local clipboard while the session window has focus: changes are announced to the
+    // server.
     {
         let (app, sync, client) = (app.clone(), sync.clone(), client.clone());
         tokio::spawn(async move {
@@ -177,7 +179,8 @@ pub async fn connect_rdp(
         });
     }
 
-    // Koniec pętli zdarzeń (sesja zamknięta albo proces padł) anuluje otwarte pytanie o certyfikat.
+    // The end of the event loop (session closed or the process died) cancels the open certificate
+    // question.
     let (session_end, _) = tokio::sync::broadcast::channel::<()>(1);
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
@@ -188,15 +191,16 @@ pub async fn connect_rdp(
                         body.extend_from_slice(&v.to_le_bytes());
                     }
                     body.extend_from_slice(&img.rgba);
-                    // Liczymy przed wysłaniem: potwierdzenie z interfejsu może przyjść, zanim ta
-                    // pętla wróci do pracy, a odjęte od licznika bez tej ramki zostałoby obcięte
-                    // do zera i jej bajty zalegałyby w oknie na stałe.
+                    // We count before sending: an acknowledgment from the interface may arrive
+                    // before this loop gets back to work, and subtracted from the counter without
+                    // this frame it would be clipped to zero and the frame's bytes would stay in
+                    // the window for good.
                     flow.sent(body.len() as u64);
                     if on_event.send(InvokeResponseBody::Raw(body)).is_err() {
                         break;
                     }
-                    // Po przekroczeniu okna czekamy na potwierdzenia z interfejsu; koniec sesji
-                    // (zamknięcie karty, blokada pliku) przerywa czekanie.
+                    // After the window is exceeded we wait for acknowledgments from the interface;
+                    // the end of the session (closing the tab, a file lock) interrupts the wait.
                     let alive = || {
                         app.state::<AppState>()
                             .rdp
@@ -208,15 +212,17 @@ pub async fn connect_rdp(
                         break;
                     }
                 }
-                // Wskaźnik myszy to komunikat sterujący: interfejs go nie potwierdza, więc nie liczy się w `Flow`.
+                // The mouse pointer is a control message: the interface does not acknowledge it, so
+                // it does not count in `Flow`.
                 Event::Pointer(p) => {
                     let msg = pointer_message(&p);
                     if on_event.send(InvokeResponseBody::Json(msg)).is_err() {
                         break;
                     }
                 }
-                // Pytanie o certyfikat w osobnym zadaniu: pętla dalej odbiera zdarzenia (np. śmierć
-                // procesu), a koniec sesji zamyka okno zaufania zamiast zostawiać je na 120 s.
+                // The certificate question in a separate task: the loop keeps receiving events
+                // (e.g. the death of the process), and the end of the session closes the trust
+                // dialog instead of leaving it for 120 s.
                 Event::Worker(FromWorker::Cert { fingerprint, .. }) => {
                     let (app, host, client) = (app.clone(), host.clone(), client.clone());
                     let mut ended = session_end.subscribe();
@@ -237,12 +243,14 @@ pub async fn connect_rdp(
                         let _ = client.send(&ToWorker::Trust { accept });
                     });
                 }
-                // Wpisy diagnostyczne procesu zostają w dzienniku aplikacji, frontend ich nie dostaje.
+                // Diagnostic entries of the process stay in the application's log, the frontend
+                // does not get them.
                 Event::Worker(FromWorker::Log { message }) => {
                     app.state::<AppState>()
                         .log(format!("RDP {host}: {message}"));
                 }
-                // Schowek obsługujemy po stronie backendu, frontend widzi tylko powiadomienia.
+                // We handle the clipboard on the backend side, the frontend sees only
+                // notifications.
                 Event::Worker(
                     FromWorker::ClipRemote { .. }
                     | FromWorker::ClipFiles { .. }
@@ -250,15 +258,16 @@ pub async fn connect_rdp(
                 )
                 | Event::Clip { .. }
                     if !clipboard_enabled(&app) => {}
-                // Serwer prosi o dane, a schowek jest wyłączony: odpowiadamy brakiem danych.
+                // The server asks for data and the clipboard is turned off: we answer with no data.
                 Event::Worker(FromWorker::ClipRequest { kind }) if !clipboard_enabled(&app) => {
                     let _ = client.send(&ToWorker::ClipData {
                         kind,
                         data: Vec::new(),
                     });
                 }
-                // Bez fokusu zmiana zdalnego schowka czeka na powrót do sesji, żeby karta w tle
-                // nie podmieniała schowka, z którego użytkownik korzysta w innym programie.
+                // Without focus a change of the remote clipboard waits for the return to the
+                // session, so that a tab in the background does not replace the clipboard the user
+                // is using in another program.
                 Event::Worker(FromWorker::ClipRemote { kinds, files }) => {
                     if let Some(f) = sync.on_remote(kinds, files) {
                         let _ = client.send(&f.command());
@@ -267,7 +276,7 @@ pub async fn connect_rdp(
                 Event::Clip { kind, data } => {
                     let outcome = sync.remote.lock().expect("clip").on_blob(kind, data);
                     match outcome {
-                        // Bez fokusu dane czekają na jego powrót (patrz `ClipSync::arrived`).
+                        // Without focus the data waits for it to return (see `ClipSync::arrived`).
                         Outcome::Set(item) => clip.arrived(Ready::Item(item)),
                         Outcome::Fetch(kind) => {
                             let _ = client.send(&ToWorker::ClipFetch { kind });
@@ -287,8 +296,8 @@ pub async fn connect_rdp(
                     clip.arrived(Ready::Files(paths.into_iter().map(PathBuf::from).collect()));
                 }
                 Event::Worker(FromWorker::ClipRequest { kind }) => {
-                    // Proces przekazuje najwyżej jedną prośbę naraz, a zadanie sprawdza, czy sesja
-                    // jeszcze trwa, zanim przeliczy dane (obraz do DIB).
+                    // The process passes at most one request at a time, and the task checks whether
+                    // the session is still alive before it converts the data (image to DIB).
                     let (sync, client, app) = (sync.clone(), client.clone(), app.clone());
                     tauri::async_runtime::spawn_blocking(move || {
                         let alive = app
@@ -326,14 +335,14 @@ pub async fn connect_rdp(
         if let Some(c) = st.rdp.lock().expect("rdp").remove(&id) {
             c.close();
         }
-        // Przechwytywanie klawiszy należy do sesji: razem z nią się kończy.
+        // The key capture belongs to the session: it ends together with it.
         st.keys.release_for(id);
     });
     Ok(id)
 }
 
-/// Schowek sesji: stan synchronizacji oraz droga do dziennika diagnostycznego i do powiadomień w
-/// widoku sesji (potrzebna także komendzie fokusu, która wstawia dane odłożone bez fokusu).
+/// Session clipboard: the sync state and the way to the diagnostic log and to the notifications in
+/// the session view (needed also by the focus command, which sets data deferred without focus).
 #[derive(Clone)]
 pub struct SessionClip {
     pub sync: Arc<ClipSync>,
@@ -356,8 +365,9 @@ impl SessionClip {
             .send(InvokeResponseBody::Json(msg.to_string()));
     }
 
-    /// Dane ze zdalnego schowka przyszły: z fokusem trafiają do schowka lokalnego (w tle), bez fokusu
-    /// czekają gotowe na jego powrót, a użytkownik dostaje o tym powiadomienie.
+    /// Data from the remote clipboard arrived: with focus it goes to the local clipboard (in the
+    /// background), without focus it waits ready for focus to return, and the user gets a
+    /// notification about it.
     fn arrived(&self, ready: Ready) {
         let files = match &ready {
             Ready::Files(paths) => Some(paths.len()),
@@ -379,7 +389,7 @@ impl SessionClip {
         }
     }
 
-    /// Wstawia gotowe dane do schowka lokalnego (blokujące, woła się z `spawn_blocking`).
+    /// Puts ready data on the local clipboard (blocking, called from `spawn_blocking`).
     fn put(&self, ready: Ready) {
         match ready {
             Ready::Item(item) => {
@@ -387,8 +397,8 @@ impl SessionClip {
                     self.log(&e);
                 }
             }
-            // Powiadomienie dopiero po wstawieniu: wcześniej szło także wtedy, gdy schowek
-            // systemowy odmówił, a w schowku zostawała stara zawartość.
+            // The notification only after setting: earlier it also went out when the system
+            // clipboard refused, and the old contents stayed on the clipboard.
             Ready::Files(paths) => {
                 let count = paths.len();
                 let message = match self.sync.apply_files(paths) {
@@ -411,7 +421,7 @@ impl SessionClip {
     }
 }
 
-/// Przekierowanie czytników kart: wyłączone, dopóki żaden poziom go nie ustawi.
+/// Card reader redirection: off until some level sets it.
 fn card_redirect(resolved: Option<model::CardRedirect>) -> CardRedirect {
     match resolved.unwrap_or_default() {
         model::CardRedirect::Off => CardRedirect::Off,
@@ -420,7 +430,8 @@ fn card_redirect(resolved: Option<model::CardRedirect>) -> CardRedirect {
     }
 }
 
-/// Profil łącza sesji: wartość rozwiązana dla hosta, a gdy żaden poziom jej nie ustawia, domyślna z ustawień.
+/// Link profile of the session: the value resolved for the host, and when no level sets it, the
+/// default from the settings.
 fn link_profile(resolved: Option<model::LinkProfile>, default: model::LinkProfile) -> LinkProfile {
     match resolved.unwrap_or(default) {
         model::LinkProfile::Fast => LinkProfile::Fast,
@@ -428,11 +439,11 @@ fn link_profile(resolved: Option<model::LinkProfile>, default: model::LinkProfil
     }
 }
 
-/// Największy bok kursora CSS, który przyjmują przeglądarki (większy bywa ignorowany).
+/// The largest side of a CSS cursor that browsers accept (a bigger one is sometimes ignored).
 const CURSOR_MAX_SIDE: u16 = 128;
 
-/// Komunikat JSON dla frontendu z bitmapą wskaźnika. Bitmapa niepoprawna albo większa niż limit
-/// kursora CSS zamienia się na wskaźnik domyślny (lokalna strzałka).
+/// JSON message for the frontend with the pointer bitmap. A bitmap that is invalid or bigger than
+/// the CSS cursor limit turns into the default pointer (the local arrow).
 fn pointer_message(p: &Pointer) -> String {
     #[derive(serde::Serialize)]
     struct Msg<'a> {
@@ -477,14 +488,14 @@ fn client(state: &AppState, id: Uuid) -> Result<RdpClient, String> {
         })
 }
 
-/// Wejście z klawiatury i myszy. Frontend może wysłać tylko wejście, Ctrl+Alt+Del i zmianę
-/// rozmiaru: polecenia sterujące procesem i schowkiem (ścieżki plików, katalog pobierania) wysyła
-/// wyłącznie backend.
+/// Keyboard and mouse input. The frontend can send only input, Ctrl+Alt+Del and a resize: commands
+/// controlling the process and the clipboard (file paths, the download directory) are sent only by
+/// the backend.
 ///
-/// Komenda jest celowo synchroniczna: Tauri wykonuje takie komendy po kolei, w kolejności wywołań,
-/// a komendy `async` uruchamia jako osobne zadania, które mogły się wyprzedzać (puszczenie klawisza
-/// przed jego wciśnięciem, kliknięcie w starym miejscu). Zapis do stdin procesu nie blokuje, bo proces
-/// czyta stdin w osobnym wątku do nieograniczonej kolejki.
+/// The command is synchronous on purpose: Tauri runs such commands one after another, in call
+/// order, and runs `async` commands as separate tasks, which could overtake each other (a key
+/// release before its press, a click in the old place). Writing to the process's stdin does not
+/// block, because the process reads stdin in a separate thread into an unbounded queue.
 #[tauri::command]
 pub fn rdp_send(state: State<'_, AppState>, id: Uuid, cmd: ToWorker) -> Result<(), String> {
     if !frontend_allowed(&cmd) {
@@ -497,7 +508,7 @@ pub fn rdp_send(state: State<'_, AppState>, id: Uuid, cmd: ToWorker) -> Result<(
     client(&state, id)?.send(&cmd).map_err(|e| e.to_string())
 }
 
-/// Potwierdzenie z interfejsu: tyle bajtów obrazu zostało odebranych (patrz `Flow`).
+/// Acknowledgment from the interface: this many image bytes were received (see `Flow`).
 #[tauri::command]
 pub fn rdp_ack(state: State<'_, AppState>, id: Uuid, bytes: u64) {
     let flow = state.rdp_flow.lock().expect("flow").get(&id).cloned();
@@ -516,12 +527,12 @@ pub async fn rdp_close(state: State<'_, AppState>, id: Uuid) -> Result<(), Strin
     Ok(())
 }
 
-/// Fokus okna sesji włącza (albo wyłącza) ogłaszanie zmian lokalnego schowka serwerowi.
+/// Focus of the session window turns on (or off) announcing local clipboard changes to the server.
 ///
-/// Komenda jest celowo synchroniczna (jak `rdp_send`): Tauri wykonuje takie komendy po kolei, a
-/// komendy `async` jako osobne zadania, więc szybkie focus i blur mogłyby się zamienić miejscami i
-/// zostawić `watching` włączone bez fokusu (wtedy serwer dostawałby zmiany schowka z innych
-/// programów). Odczyt schowka idzie w tle.
+/// The command is synchronous on purpose (like `rdp_send`): Tauri runs such commands one after
+/// another, and `async` commands as separate tasks, so a quick focus and blur could swap places and
+/// leave `watching` on without focus (the server would then get clipboard changes from other
+/// programs). The clipboard read goes in the background.
 #[tauri::command]
 pub fn rdp_clipboard_focus(
     state: State<'_, AppState>,
@@ -541,11 +552,12 @@ pub fn rdp_clipboard_focus(
         ))?;
     clip.sync.watching.store(focused, Ordering::Relaxed);
     if focused && state.config.lock().expect("config").rdp_clipboard {
-        // Zmiana lokalna z czasu bez fokusu jest ogłaszana i wygrywa z odłożoną zdalną; jeśli jej nie
-        // ma, wstawiamy dane pobrane bez fokusu albo pobieramy odłożoną zmianę zdalną. Ogłoszenie nie
-        // jest wymuszane, żeby nie nadpisać zdalnego schowka starą lokalną zawartością.
+        // A local change from the time without focus is announced and wins over the deferred remote
+        // one; if there is none, we set the data fetched without focus or fetch the deferred remote
+        // change. The announcement is not forced, so as not to overwrite the remote clipboard with
+        // old local contents.
         tauri::async_runtime::spawn_blocking(move || {
-            // Fokus mógł zniknąć, zanim zadanie ruszyło.
+            // Focus may have gone before the task started.
             if !clip.sync.watching.load(Ordering::Relaxed) {
                 return;
             }
@@ -565,7 +577,7 @@ pub fn rdp_clipboard_focus(
     Ok(())
 }
 
-/// Polecenia, które frontend może wysłać do procesu RDP.
+/// Commands the frontend may send to the RDP process.
 fn frontend_allowed(cmd: &ToWorker) -> bool {
     matches!(
         cmd,
@@ -578,7 +590,7 @@ fn frontend_allowed(cmd: &ToWorker) -> bool {
     )
 }
 
-/// Wyłączenie schowka: serwer przestaje dostawać dane i pliki ogłoszone wcześniej.
+/// Turning the clipboard off: the server stops getting the data and files announced earlier.
 pub fn clipboard_disabled(state: &AppState) {
     let clips: Vec<_> = state
         .rdp_clip
@@ -623,9 +635,9 @@ mod tests {
             (Some(3), Some(4))
         );
         assert_eq!(v["rgba"], serde_json::json!([7, 7, 7, 7, 7, 7, 7, 7]));
-        // Dokładnie na granicy limitu kursora CSS.
+        // Exactly at the CSS cursor limit.
         assert!(pointer_message(&pointer(128, 128)).contains(r#""t":"pointer""#));
-        // Ponad limit, zerowy bok i niezgodny bufor dają wskaźnik domyślny.
+        // Over the limit, a zero side and a mismatched buffer give the default pointer.
         let default = r#"{"t":"pointer_default"}"#;
         assert_eq!(pointer_message(&pointer(129, 1)), default);
         assert_eq!(pointer_message(&pointer(1, 129)), default);
@@ -633,7 +645,7 @@ mod tests {
         let mut bad = pointer(2, 2);
         bad.rgba.pop();
         assert_eq!(pointer_message(&bad), default);
-        // Pozostałe komunikaty wskaźnika idą istniejącą gałęzią JSON procesu.
+        // The other pointer messages go through the existing JSON branch of the process.
         assert_eq!(
             serde_json::to_string(&FromWorker::PointerHidden).unwrap(),
             r#"{"t":"pointer_hidden"}"#

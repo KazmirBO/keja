@@ -1,5 +1,5 @@
-//! Odczyt stanu serwera dla panelu plików: bieżący katalog powłoki (osobny kanał exec ze stałym
-//! poleceniem) i zawartość katalogu przez SFTP.
+//! Reading the state of the server for the files panel: the current directory of the shell (a
+//! separate exec channel with a fixed command) and the content of a directory over SFTP.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -10,24 +10,26 @@ use russh_sftp::protocol::FileType;
 use crate::sftp::{Sftp, describe, is_no_such_file, join};
 use crate::{Error, Result, Session};
 
-/// Najwięcej pozycji katalogu zwracanych do interfejsu; reszta jest tylko liczona.
+/// Maximum number of directory entries returned to the interface; the rest is only counted.
 pub const MAX_ENTRIES: usize = 5000;
-/// Najwięcej pozycji katalogu czytanych z serwera (zwracanych i liczonych); dalej odczyt się kończy.
+/// Maximum number of directory entries read from the server (returned and counted); the read ends
+/// after that.
 const MAX_LIST_SCAN: usize = 100_000;
-/// Najwięcej dowiązań symbolicznych w jednym katalogu, dla których sprawdzamy, czy wskazują katalog
-/// (każde to osobne zapytanie do serwera).
+/// Maximum number of symbolic links in one directory for which we check whether they point to a
+/// directory (each is a separate request to the server).
 const MAX_LINK_CHECKS: usize = 200;
-/// Limit czasu i wielkości wyjścia polecenia odczytu katalogu powłoki.
+/// Limit of the time and of the output size of the command that reads the directory of the shell.
 const CWD_TIMEOUT: Duration = Duration::from_secs(10);
 const CWD_OUTPUT: usize = 8192;
 
-/// Skrypt POSIX sh szukający katalogu powłoki tej sesji. Każda karta ma własne połączenie, więc pod
-/// procesem `sshd` tego połączenia jedynym procesem z terminalem jest powłoka karty (kanał exec
-/// terminala nie ma). Zwraca katalog procesu na pierwszym planie terminala (np. podpowłoki), a gdy
-/// ten jest nieczytelny (inny użytkownik po `sudo`), katalog samej powłoki. Rodzicem skryptu bywa
-/// `sshd` albo powłoka użytkownika uruchamiająca polecenie (np. fish), stąd dwa poziomy.
-/// Działa tylko na Linuksie (`/proc`). Skrypt jest w jednym wierszu, bez apostrofów, ukośników
-/// wstecznych i wykrzykników, bo przechodzi najpierw przez powłokę użytkownika (bash, zsh, fish, tcsh).
+/// POSIX sh script that looks for the directory of the shell of this session. Every tab has its own
+/// connection, so under the `sshd` process of this connection the only process with a terminal is
+/// the shell of the tab (the exec channel has no terminal). It returns the directory of the process
+/// in the foreground of the terminal (e.g. a subshell), and when that is unreadable (another user
+/// after `sudo`), the directory of the shell itself. The parent of the script is either `sshd` or
+/// the shell of the user that runs the command (e.g. fish), hence two levels. It works only on
+/// Linux (`/proc`). The script is in one line, without apostrophes, backslashes and exclamation
+/// marks, because it first passes through the shell of the user (bash, zsh, fish, tcsh).
 const CWD_SCRIPT: &str = "st() { s=$(cat /proc/$1/stat 2>/dev/null) || return 1; echo ${s##*)}; }; \
 pp=$(set -- $(st $PPID); echo $2); \
 for parent in $PPID $pp; do for d in /proc/[0-9]*; do p=${d#/proc/}; set -- $(st $p); \
@@ -35,14 +37,14 @@ for parent in $PPID $pp; do for d in /proc/[0-9]*; do p=${d#/proc/}; set -- $(st
 for c in $6 $p; do w=$(readlink /proc/$c/cwd 2>/dev/null) && [ -n \"$w\" ] && { printf %s \"$w\"; exit 0; }; done; \
 done; done; exit 1";
 
-/// Rodzaj pozycji katalogu.
+/// Kind of a directory entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     Dir,
     File,
-    /// Dowiązanie symboliczne do katalogu (da się je rozwinąć).
+    /// Symbolic link to a directory (it can be expanded).
     LinkDir,
-    /// Dowiązanie do pliku, wiszące albo niesprawdzone.
+    /// Link to a file, dangling or not checked.
     Link,
     Other,
 }
@@ -54,7 +56,8 @@ pub struct Entry {
     pub size: Option<u64>,
 }
 
-/// Zawartość katalogu: pełna ścieżka, pozycje (najwyżej `MAX_ENTRIES`) i liczba pominiętych.
+/// Content of a directory: the full path, the entries (at most `MAX_ENTRIES`) and the number of
+/// skipped ones.
 #[derive(Debug, Clone)]
 pub struct Listing {
     pub path: String,
@@ -63,15 +66,16 @@ pub struct Listing {
 }
 
 impl Session {
-    /// Uruchamia `command` w osobnym kanale celu i zwraca jego wyjście (najwyżej `limit` bajtów) oraz
-    /// kod wyjścia. Po `timeout` kanał jest zamykany, a wynik to `Error::Timeout`.
+    /// Runs `command` in a separate channel of the target and returns its output (at most `limit`
+    /// bytes) and the exit code. After `timeout` the channel is closed and the result is
+    /// `Error::Timeout`.
     pub async fn exec_capture(
         &self,
         command: &str,
         limit: usize,
         timeout: Duration,
     ) -> Result<(Vec<u8>, Option<u32>)> {
-        let target = self.handles.last().expect("co najmniej jeden przystanek");
+        let target = self.handles.last().expect("at least one hop");
         let mut channel = target.channel_open_session().await?;
         channel.exec(true, command).await?;
         let run = async {
@@ -110,8 +114,8 @@ impl Session {
         }
     }
 
-    /// Bieżący katalog powłoki tej sesji (tylko serwery z Linuksem). `None`, gdy nie da się go
-    /// ustalić; błąd tylko przy problemie z połączeniem.
+    /// Current directory of the shell of this session (Linux servers only). `None` when it cannot
+    /// be determined; an error only on a problem with the connection.
     pub async fn shell_cwd(&self) -> Result<Option<String>> {
         let command = format!("sh -c '{CWD_SCRIPT}'");
         let (out, code) = self.exec_capture(&command, CWD_OUTPUT, CWD_TIMEOUT).await?;
@@ -134,11 +138,11 @@ fn kind_of(t: FileType) -> EntryKind {
 }
 
 impl Sftp {
-    /// Zawartość katalogu `path` (ścieżka jak w `remote_dir`, rozwiązywana przez serwer).
-    /// Dowiązania do katalogów są rozpoznawane (do `MAX_LINK_CHECKS` na katalog). Nazwy, których
-    /// nie da się pokazać jako osobnej pozycji (pusta, z `/`, powtórzona, np. dwie nazwy spoza UTF-8
-    /// zamienione na ten sam tekst), są pomijane i liczone w `more`. Czytanie kończy się po
-    /// `MAX_LIST_SCAN` pozycjach, więc przy bardzo dużym katalogu `more` jest dolną granicą.
+    /// Content of the directory `path` (a path as in `remote_dir`, resolved by the server). Links
+    /// to directories are recognised (up to `MAX_LINK_CHECKS` per directory). Names that cannot be
+    /// shown as a separate entry (empty, with `/`, repeated, e.g. two names outside UTF-8 turned
+    /// into the same text) are skipped and counted in `more`. Reading ends after `MAX_LIST_SCAN`
+    /// entries, so for a very large directory `more` is a lower bound.
     pub async fn list(&self, path: &str) -> Result<Listing> {
         let requested =
             crate::sftp::remote_dir(path).ok_or(Error::NotADirectory(path.trim().to_string()))?;
@@ -153,8 +157,8 @@ impl Sftp {
                 )));
             }
         };
-        // OpenSSH rozwiązuje także ścieżkę do nieistniejącego katalogu, więc jego brak wychodzi
-        // dopiero tutaj.
+        // OpenSSH also resolves a path to a directory that does not exist, so its absence shows up
+        // only here.
         let read = match self
             .read_dir_limited(path.as_str(), MAX_ENTRIES, MAX_LIST_SCAN)
             .await

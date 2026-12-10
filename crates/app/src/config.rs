@@ -1,4 +1,4 @@
-//! Konfiguracja lokalna dla tej maszyny (poza zaszyfrowanym plikiem, który się synchronizuje).
+//! Local configuration for this machine (outside the encrypted file, which is synchronized).
 
 use std::path::{Path, PathBuf};
 
@@ -6,40 +6,42 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Config {
-    /// Folder synchronizacji pliku z hostami.
+    /// Sync folder of the hosts file.
     #[serde(default)]
     pub sync_folder: Option<PathBuf>,
-    /// Skrót pliku z ostatniej udanej synchronizacji.
+    /// Hash of the file from the last successful sync.
     #[serde(default)]
     pub sync_base: Option<String>,
-    /// Udostępnia schowek sesjom RDP (w obie strony). Domyślnie włączone.
+    /// Shares the clipboard with RDP sessions (both ways). Enabled by default.
     #[serde(default = "default_true")]
     pub rdp_clipboard: bool,
-    /// Zapisuje wyjście sesji SSH do plików w katalogu danych (`logs/`).
+    /// Writes the output of SSH sessions to files in the data directory (`logs/`).
     #[serde(default)]
     pub log_sessions: bool,
-    /// Liczba kopii zapasowych pliku z hostami (`.bak1..N`) na tej maszynie.
+    /// Number of backup copies of the hosts file (`.bak1..N`) on this machine.
     #[serde(default = "default_backup_count")]
     pub backup_count: usize,
-    /// Interfejs po uruchomieniu pyta GitHuba o najnowsze wydanie. Domyślnie włączone.
+    /// After start the interface asks GitHub for the latest release. Enabled by default.
     #[serde(default = "default_true")]
     pub check_updates: bool,
-    /// Sprawdzanie wersji zgłasza także wydania wstępne (rc), choć używana wersja jest stabilna.
-    /// Kto używa wydania wstępnego, i tak dostaje informację o kolejnych. Domyślnie wyłączone.
+    /// The version check also reports pre-releases (rc), even though the version in use is stable.
+    /// Whoever uses a pre-release is told about the next ones anyway. Disabled by default.
     #[serde(default)]
     pub prerelease_updates: bool,
-    /// Język interfejsu wybrany na tej maszynie (`en` albo `pl`). Brak wyboru (`None`, także plik
-    /// sprzed wyboru języka) oznacza język systemu, a gdy nie jest nim polski, angielski; rozstrzyga
-    /// to interfejs. Leży tutaj, a nie w zaszyfrowanym pliku, bo ekran odblokowania musi go znać
-    /// przed otwarciem pliku, a plik bywa wspólny dla kilku osób.
+    /// Interface language chosen on this machine (`en` or `pl`). No choice (`None`, also a file
+    /// from before the language choice) means the system language, and English when that is not
+    /// Polish; the interface decides. It lives here and not in the encrypted file, because the
+    /// unlock screen must know it before the file is opened, and the file may be shared by several
+    /// people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
 }
 
-/// Największa liczba kopii zapasowych `.bakN`: tyle numerów widzi i przywraca okno kopii.
+/// The largest number of `.bakN` backup copies: the backup window sees and restores this many
+/// numbers.
 pub const MAX_BACKUPS: usize = 20;
 
-/// Języki interfejsu, które zna program. Angielski jest językiem głównym.
+/// Interface languages the program knows. English is the main language.
 pub const LANGUAGES: [&str; 2] = ["en", "pl"];
 
 fn default_backup_count() -> usize {
@@ -66,12 +68,12 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Wczytuje konfigurację. Brak pliku daje wartości domyślne. Plik, który istnieje, ale nie da się
-    /// go użyć (zły JSON, niepoprawny UTF-8, błąd odczytu), jest odkładany jako `config.json.bad`,
-    /// żeby pierwszy zapis nie zatarł np. folderu synchronizacji, a drugi element wyniku opisuje
-    /// problem do dziennika diagnostycznego.
+    /// Loads the configuration. A missing file gives the defaults. A file that exists but cannot be
+    /// used (bad JSON, invalid UTF-8, a read error) is set aside as `config.json.bad`, so that the
+    /// first save does not wipe out e.g. the sync folder, and the second element of the result
+    /// describes the problem for the diagnostic log.
     pub fn load(path: &Path) -> (Self, Option<String>) {
-        // Odczyt bajtów, a nie tekstu: niepoprawny UTF-8 ma trafić do tej samej ścieżki co zły JSON.
+        // Reading bytes, not text: invalid UTF-8 should go down the same path as bad JSON.
         let problem = match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice::<Self>(&bytes) {
                 Ok(mut c) => {
@@ -83,7 +85,8 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
             Err(e) => format!("cannot read the configuration ({e})"),
         };
-        // Wolna nazwa (.bad, .bad-2, ...): kolejne uszkodzenie nie może zatrzeć wcześniej odłożonego pliku.
+        // A free name (.bad, .bad-2, ...): another damaged file must not wipe out the one set aside
+        // earlier.
         let with_suffix = |suffix: &str| {
             let mut s = path.as_os_str().to_owned();
             s.push(suffix);
@@ -106,13 +109,14 @@ impl Config {
         )
     }
 
-    /// Poprawia wartości, których komendy ustawień nie dopuszczają, a które mógł wpisać ktoś ręcznie
-    /// w pliku. Zwraca opis zmian do dziennika diagnostycznego (bez ścieżek). Pliku nie zapisuje:
-    /// poprawione wartości trafią do niego przy najbliższej zmianie ustawień.
+    /// Fixes values that the settings commands do not allow but that someone could have typed into
+    /// the file by hand. Returns a description of the changes for the diagnostic log (without
+    /// paths). Does not save the file: the fixed values will get there with the next settings
+    /// change.
     fn sanitize(&mut self) -> Option<String> {
         let mut notes = Vec::new();
-        // Ścieżka względna zależałaby od katalogu, z którego uruchomiono program, więc wskazywałaby
-        // raz ten, raz inny folder.
+        // A relative path would depend on the directory the program was started from, so it would
+        // point at one folder one time and at another the next.
         if self.sync_folder.as_ref().is_some_and(|f| !f.is_absolute()) {
             self.sync_folder = None;
             self.sync_base = None;
@@ -153,7 +157,7 @@ mod tests {
         let p = dir.join("config.json");
         assert_eq!(Config::load(&p), (Config::default(), None));
         let c = Config {
-            // Ścieżka bezwzględna na każdym systemie: na Windows `/x` jest względna i `load` ją pomija.
+            // An absolute path on every system: on Windows `/x` is relative and `load` skips it.
             sync_folder: Some(dir.join("folder")),
             sync_base: Some("abc".into()),
             rdp_clipboard: false,
@@ -165,17 +169,17 @@ mod tests {
         };
         assert!(
             Config::default().rdp_clipboard,
-            "schowek jest domyślnie włączony"
+            "the clipboard is on by default"
         );
         c.save(&p).unwrap();
         assert_eq!(Config::load(&p), (c, None));
-        std::fs::write(&p, b"{nie json").unwrap();
+        std::fs::write(&p, b"{not json").unwrap();
         let (loaded, warning) = Config::load(&p);
         assert_eq!(loaded, Config::default());
         assert!(warning.unwrap().contains("config.json.bad"));
         assert_eq!(
             std::fs::read(dir.join("config.json.bad")).unwrap(),
-            b"{nie json"
+            b"{not json"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -185,11 +189,13 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"log_sessions":true}"#).unwrap();
         assert_eq!(c.backup_count, 5);
         assert_eq!(c.backup_count, vault::DEFAULT_BACKUPS);
-        // Plik sprzed wyboru języka: wyboru nie ma, więc interfejs bierze język systemu.
+        // A file from before the language choice: there is no choice, so the interface takes the
+        // system language.
         assert_eq!(c.language, None);
         let pl: Config = serde_json::from_str(r#"{"language":"pl"}"#).unwrap();
         assert_eq!(pl.language.as_deref(), Some("pl"));
-        // Brak wyboru nie trafia do pliku, więc zapis innego ustawienia nie utrwala języka.
+        // No choice is not written to the file, so saving another setting does not fix the
+        // language.
         assert!(!serde_json::to_string(&c).unwrap().contains("language"));
     }
 
@@ -210,10 +216,10 @@ mod tests {
         let warning = warning.unwrap();
         assert!(warning.contains("number of backups"));
         assert!(warning.contains("relative path"));
-        assert!(!warning.contains("Sync"), "bez ścieżek w dzienniku");
+        assert!(!warning.contains("Sync"), "no paths in the log");
         std::fs::write(&p, br#"{"backup_count":0}"#).unwrap();
         assert_eq!(Config::load(&p).0.backup_count, 1);
-        // Poprawne wartości nie dają ostrzeżenia.
+        // Valid values give no warning.
         let abs = std::env::temp_dir().join("folder");
         let good = Config {
             sync_folder: Some(abs.clone()),
@@ -230,18 +236,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mrm-cfg-twice-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("config.json");
-        std::fs::write(&p, b"{pierwszy").unwrap();
+        std::fs::write(&p, b"{first").unwrap();
         let _ = Config::load(&p);
-        std::fs::write(&p, b"{drugi").unwrap();
+        std::fs::write(&p, b"{second").unwrap();
         let (_, warning) = Config::load(&p);
         assert!(warning.unwrap().contains("config.json.bad-2"));
         assert_eq!(
             std::fs::read(dir.join("config.json.bad")).unwrap(),
-            b"{pierwszy"
+            b"{first"
         );
         assert_eq!(
             std::fs::read(dir.join("config.json.bad-2")).unwrap(),
-            b"{drugi"
+            b"{second"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -257,7 +263,7 @@ mod tests {
         assert_eq!(loaded, Config::default());
         assert!(warning.unwrap().contains("config.json.bad"));
         assert_eq!(std::fs::read(dir.join("config.json.bad")).unwrap(), broken);
-        // Zapis wartości domyślnych nie rusza odłożonego pliku.
+        // Saving the defaults does not touch the file set aside.
         loaded.save(&p).unwrap();
         assert_eq!(std::fs::read(dir.join("config.json.bad")).unwrap(), broken);
         let _ = std::fs::remove_dir_all(dir);

@@ -1,9 +1,9 @@
-//! Czyste funkcje formatów schowka RDP: obraz DIB <-> RGBA, nagłówek CF_HTML i bezpieczne ścieżki
-//! plików przysłanych przez serwer. Dane z serwera są niezaufane, więc każde parsowanie jest ograniczone.
+//! Pure functions for the RDP clipboard formats: DIB image <-> RGBA, the CF_HTML header and safe
+//! paths of files sent by the server. Data from the server is untrusted, so every parse is bounded.
 
 use std::path::PathBuf;
 
-/// Największy obraz, jaki przyjmujemy (szerokość lub wysokość).
+/// Largest image we accept (width or height).
 pub const MAX_IMAGE_SIDE: u32 = 16_384;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +23,8 @@ fn i32_at(b: &[u8], o: usize) -> Option<i32> {
     Some(i32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
-/// Dekoduje bitmapę DIB (nagłówek BITMAPINFOHEADER albo nowszy, 24 lub 32 bity, bez kompresji).
+/// Decodes a DIB bitmap (a BITMAPINFOHEADER header or a newer one, 24 or 32 bits, without
+/// compression).
 pub fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
     let header = u32_at(dib, 0)? as usize;
     if header < 40 || header > dib.len() {
@@ -34,11 +35,11 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
     let bits = u16_at(dib, 14)?;
     let compression = u32_at(dib, 16)?;
     let colors_used = u32_at(dib, 32)? as usize;
-    // Tablica kolorów jest dla 24 i 32 bitów opcjonalna (optymalizacja palety); przeskakujemy ją.
+    // The color table is optional for 24 and 32 bits (palette optimization); we skip over it.
     if width <= 0 || raw_height == 0 || !(bits == 24 || bits == 32) || colors_used > 256 {
         return None;
     }
-    // 0 = BI_RGB, 3 = BI_BITFIELDS (przyjmujemy standardowy układ BGRA).
+    // 0 = BI_RGB, 3 = BI_BITFIELDS (we assume the standard BGRA layout).
     if compression != 0 && compression != 3 {
         return None;
     }
@@ -49,7 +50,7 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
     let top_down = raw_height < 0;
     let mut offset = header;
     if compression == 3 && header == 40 {
-        offset += 12; // trzy maski kolorów
+        offset += 12; // three color masks
     }
     offset += colors_used * 4;
     let bytes_pp = usize::from(bits / 8);
@@ -67,7 +68,7 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
             rgba.extend_from_slice(&[px[2], px[1], px[0], alpha]);
         }
     }
-    // Wiele aplikacji zapisuje 32 bity z zerowym kanałem alfa: wtedy obraz ma być nieprzezroczysty.
+    // Many applications write 32 bits with a zero alpha channel: the image is to be opaque then.
     if bytes_pp == 4 && rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
         rgba.as_chunks_mut::<4>()
             .0
@@ -81,7 +82,7 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
     })
 }
 
-/// Koduje RGBA jako DIB 32 bity (BITMAPINFOHEADER, od dołu do góry).
+/// Encodes RGBA as a 32-bit DIB (BITMAPINFOHEADER, bottom-up).
 pub fn rgba_to_dib(img: &Rgba) -> Option<Vec<u8>> {
     let (w, h) = (img.width, img.height);
     if w == 0
@@ -101,7 +102,7 @@ pub fn rgba_to_dib(img: &Rgba) -> Option<Vec<u8>> {
     out.extend_from_slice(&32u16.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
     out.extend_from_slice(&(data_len as u32).to_le_bytes());
-    out.extend_from_slice(&[0u8; 16]); // rozdzielczość i palety
+    out.extend_from_slice(&[0u8; 16]); // resolution and palettes
     for row in (0..h as usize).rev() {
         for px in img.rgba[row * w as usize * 4..][..w as usize * 4]
             .as_chunks::<4>()
@@ -113,7 +114,7 @@ pub fn rgba_to_dib(img: &Rgba) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Opakowuje fragment HTML w nagłówek CF_HTML ("HTML Format").
+/// Wraps an HTML fragment in the CF_HTML header ("HTML Format").
 pub fn html_to_cf_html(fragment: &str) -> Vec<u8> {
     const PREFIX: &str = "<html><body>\r\n<!--StartFragment-->";
     const SUFFIX: &str = "<!--EndFragment-->\r\n</body></html>";
@@ -134,7 +135,7 @@ pub fn html_to_cf_html(fragment: &str) -> Vec<u8> {
     out
 }
 
-/// Wyciąga fragment HTML z danych CF_HTML. Odporny na brakujące albo błędne przesunięcia.
+/// Extracts the HTML fragment from CF_HTML data. Resistant to missing or wrong offsets.
 pub fn cf_html_to_html(data: &[u8]) -> Option<String> {
     let data = match data.iter().position(|&b| b == 0) {
         Some(n) => &data[..n],
@@ -152,7 +153,8 @@ pub fn cf_html_to_html(data: &[u8]) -> Option<String> {
     {
         return Some(frag.to_owned());
     }
-    // Bez poprawnych przesunięć: szukamy znaczników, a w ostateczności bierzemy całość po nagłówku.
+    // Without correct offsets: we look for the markers, and as a last resort take everything after
+    // the header.
     let (a, b) = (
         text.find("<!--StartFragment-->"),
         text.find("<!--EndFragment-->"),
@@ -167,8 +169,8 @@ pub fn cf_html_to_html(data: &[u8]) -> Option<String> {
     Some(text[html..].to_owned())
 }
 
-/// Nazwy urządzeń Windows (z rozszerzeniem lub bez); `COM¹`-`COM³` i `LPT¹`-`LPT³` to cyfry
-/// w indeksie górnym, które Windows też traktuje jak urządzenia.
+/// Windows device names (with an extension or without); `COM¹`-`COM³` and `LPT¹`-`LPT³` are
+/// superscript digits, which Windows treats as devices too.
 const RESERVED: [&str; 32] = [
     "CON",
     "PRN",
@@ -217,7 +219,7 @@ fn safe_component(c: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    // Windows pomija spacje na końcu nazwy urządzenia, więc "CON .txt" to też konsola.
+    // Windows skips the spaces at the end of a device name, so "CON .txt" is the console too.
     let stem = trimmed
         .split('.')
         .next()
@@ -230,8 +232,9 @@ fn safe_component(c: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// Bezpieczna ścieżka względna dla elementu listy plików z serwera (separator `\` albo `/`).
-/// Zwraca `None` dla ścieżek bezwzględnych, z `..`, dyskami, znakami sterującymi i nazwami zastrzeżonymi.
+/// Safe relative path for an item of the file list from the server (the separator `\` or `/`).
+/// Returns `None` for absolute paths, paths with `..`, drives, control characters and reserved
+/// names.
 pub fn safe_relative_path(relative_dir: Option<&str>, name: &str) -> Option<PathBuf> {
     const MAX_DEPTH: usize = 32;
     let mut out = PathBuf::new();
@@ -263,8 +266,8 @@ mod tests {
             width: 3,
             height: 2,
             rgba: vec![
-                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, // górny wiersz
-                10, 20, 30, 128, 40, 50, 60, 255, 70, 80, 90, 0, // dolny wiersz
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, // top row
+                10, 20, 30, 128, 40, 50, 60, 255, 70, 80, 90, 0, // bottom row
             ],
         };
         let dib = rgba_to_dib(&img).unwrap();
@@ -273,7 +276,7 @@ mod tests {
 
     #[test]
     fn dib_24_bit_with_padding_and_top_down() {
-        // 1x2, 24 bity, wiersze dopełnione do 4 bajtów, od góry do dołu (wysokość ujemna).
+        // 1x2, 24 bits, rows padded to 4 bytes, top-down (negative height).
         let mut dib = Vec::new();
         dib.extend_from_slice(&40u32.to_le_bytes());
         dib.extend_from_slice(&1i32.to_le_bytes());
@@ -281,7 +284,7 @@ mod tests {
         dib.extend_from_slice(&1u16.to_le_bytes());
         dib.extend_from_slice(&24u16.to_le_bytes());
         dib.extend_from_slice(&[0u8; 24]);
-        dib.extend_from_slice(&[1, 2, 3, 0]); // BGR + dopełnienie
+        dib.extend_from_slice(&[1, 2, 3, 0]); // BGR + padding
         dib.extend_from_slice(&[4, 5, 6, 0]);
         let img = dib_to_rgba(&dib).unwrap();
         assert_eq!(img.rgba, vec![3, 2, 1, 255, 6, 5, 4, 255]);
@@ -289,17 +292,17 @@ mod tests {
 
     #[test]
     fn optional_color_table_in_24_bit_dib_is_skipped() {
-        // 1x1, 24 bity, dwa wpisy tablicy kolorów (biClrUsed = 2) przed pikselami.
+        // 1x1, 24 bits, two entries of the color table (biClrUsed = 2) before the pixels.
         let mut dib = Vec::new();
         dib.extend_from_slice(&40u32.to_le_bytes());
         dib.extend_from_slice(&1i32.to_le_bytes());
         dib.extend_from_slice(&1i32.to_le_bytes());
         dib.extend_from_slice(&1u16.to_le_bytes());
         dib.extend_from_slice(&24u16.to_le_bytes());
-        dib.extend_from_slice(&[0u8; 16]); // kompresja, rozmiar, rozdzielczość
+        dib.extend_from_slice(&[0u8; 16]); // compression, size, resolution
         dib.extend_from_slice(&2u32.to_le_bytes()); // biClrUsed
         dib.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
-        dib.extend_from_slice(&[0xAA; 8]); // tablica kolorów
+        dib.extend_from_slice(&[0xAA; 8]); // color table
         dib.extend_from_slice(&[1, 2, 3, 0]);
         let img = dib_to_rgba(&dib).unwrap();
         assert_eq!(img.rgba, vec![3, 2, 1, 255]);
@@ -320,7 +323,7 @@ mod tests {
     fn hostile_dibs_are_rejected_without_panics() {
         assert!(dib_to_rgba(&[]).is_none());
         assert!(dib_to_rgba(&[0u8; 39]).is_none());
-        // Ogromne wymiary.
+        // Huge dimensions.
         let mut big = rgba_to_dib(&Rgba {
             width: 1,
             height: 1,
@@ -329,7 +332,7 @@ mod tests {
         .unwrap();
         big[4..8].copy_from_slice(&i32::MAX.to_le_bytes());
         assert!(dib_to_rgba(&big).is_none());
-        // Obcięte dane pikseli.
+        // Truncated pixel data.
         let ok = rgba_to_dib(&Rgba {
             width: 4,
             height: 4,
@@ -337,11 +340,11 @@ mod tests {
         })
         .unwrap();
         assert!(dib_to_rgba(&ok[..ok.len() - 1]).is_none());
-        // Paleta (8 bitów) nie jest obsługiwana.
+        // A palette (8 bits) is not supported.
         let mut pal = ok.clone();
         pal[14..16].copy_from_slice(&8u16.to_le_bytes());
         assert!(dib_to_rgba(&pal).is_none());
-        // Nagłówek dłuższy niż dane.
+        // A header longer than the data.
         let mut hdr = ok;
         hdr[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(dib_to_rgba(&hdr).is_none());
@@ -376,14 +379,14 @@ mod tests {
             cf_html_to_html(b"<p>goly</p>").as_deref(),
             Some("<p>goly</p>")
         );
-        assert_eq!(cf_html_to_html(b"bez znacznikow"), None);
+        assert_eq!(cf_html_to_html(b"no markers"), None);
     }
 
     #[test]
     fn safe_paths_accept_normal_and_reject_traversal() {
         assert_eq!(
-            safe_relative_path(None, "plik.txt"),
-            Some(Path::new("plik.txt").into())
+            safe_relative_path(None, "file.txt"),
+            Some(Path::new("file.txt").into())
         );
         assert_eq!(
             safe_relative_path(Some("temp\\sub"), "a.txt"),
@@ -418,7 +421,7 @@ mod tests {
         ] {
             assert_eq!(safe_relative_path(dir, name), None, "{dir:?} {name:?}");
         }
-        // Końcowe kropki i spacje są przycinane (jak w Windows), a nie przepuszczane.
+        // Trailing dots and spaces are trimmed (as in Windows), not let through.
         assert_eq!(
             safe_relative_path(None, "kropki..."),
             Some(Path::new("kropki").into())

@@ -1,18 +1,18 @@
-//! Gniazdo sesji RDP pod TLS: odpytywanie bez limitu czasu odczytu.
+//! Socket of an RDP session under TLS: polling without a read time limit.
 //!
-//! Pętla sesji sprawdza sieć co `POLL`. Wcześniej robił to limit czasu odczytu (`SO_RCVTIMEO`)
-//! 5 ms, ale według dokumentacji Winsock po upływie tego limitu połączenie jest "w stanie
-//! nieokreślonym i powinno zostać zamknięte". Przy ok. 200 takich zdarzeniach na sekundę sesja
-//! po kilkudziesięciu minutach kończyła się błędem rustls "cannot decrypt peer's message"
-//! (uszkodzony rekord TLS); wcześniej widać było też kod 997 przy odczycie. W trybie odpytywania
-//! gniazdo jest nieblokujące: odczyt bez danych zwraca od razu `WouldBlock` i niczego nie zabiera.
-//! Zapis czeka wtedy sam, do `write_timeout`, bo rustls i IronRDP zakładają zapis blokujący.
+//! The session loop checks the network every `POLL`. Earlier a read time limit (`SO_RCVTIMEO`) of 5
+//! ms did this, but according to the Winsock documentation after this limit is up the connection is
+//! "in an indeterminate state and should be closed". With about 200 such events per second a
+//! session ended after some tens of minutes with the rustls error "cannot decrypt peer's message"
+//! (a corrupted TLS record); earlier code 997 on read was seen too. In polling mode the socket is
+//! non-blocking: a read without data returns `WouldBlock` right away and takes nothing. A write
+//! then waits by itself, up to `write_timeout`, because rustls and IronRDP assume a blocking write.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-/// Przerwa między próbami zapisu, gdy bufor nadawczy jest pełny.
+/// Pause between write attempts when the send buffer is full.
 const WRITE_RETRY: Duration = Duration::from_millis(1);
 
 #[derive(Debug)]
@@ -31,14 +31,15 @@ impl Sock {
         }
     }
 
-    /// Tryb odpytywania: odczyt bez danych od razu zwraca `WouldBlock`.
+    /// Polling mode: a read without data returns `WouldBlock` right away.
     pub(crate) fn set_polling(&mut self) -> io::Result<()> {
         self.tcp.set_nonblocking(true)?;
         self.nonblocking = true;
         Ok(())
     }
 
-    /// Odczyt blokujący z limitem czasu (połączenie i reaktywacja, gdzie limit kończy etap błędem).
+    /// A blocking read with a time limit (connecting and reactivation, where the limit ends the
+    /// stage with an error).
     pub(crate) fn set_blocking(&mut self, read_timeout: Duration) -> io::Result<()> {
         self.tcp.set_nonblocking(false)?;
         self.nonblocking = false;
@@ -123,7 +124,7 @@ mod tests {
         sock.set_polling().unwrap();
         let total = 32 * 1024 * 1024;
         let reader = std::thread::spawn(move || {
-            // Odbiorca zaczyna czytać z opóźnieniem, żeby bufor nadawczy się zapełnił.
+            // The receiver starts reading with a delay, so that the send buffer fills up.
             std::thread::sleep(Duration::from_millis(200));
             let mut n = 0usize;
             let mut buf = vec![0u8; 64 * 1024];

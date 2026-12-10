@@ -1,7 +1,7 @@
-//! Test integracyjny na lokalnym serwerze `freerdp-shadow-cli` z NLA (NTLM).
-//! Wymaga zbudowanego procesu (`cargo build --manifest-path tools/rdp/Cargo.toml`), `freerdp-shadow-cli`,
-//! `openssl` z providerem legacy (MD4) i wyświetlacza X11. Bez nich test kończy się bez błędu.
-//! Serwer udostępnia tylko prostokąt 200x200 px, a obrazy zostają w pamięci testu.
+//! Integration test on a local `freerdp-shadow-cli` server with NLA (NTLM). It requires a built
+//! process (`cargo build --manifest-path tools/rdp/Cargo.toml`), `freerdp-shadow-cli`, `openssl`
+//! with the legacy provider (MD4) and an X11 display. Without them the test ends without an error.
+//! The server shares only a 200x200 px rectangle, and the images stay in the memory of the test.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ impl Drop for Server {
             let log = std::fs::read_to_string(self.dir.join("server.log")).unwrap_or_default();
             let tail: Vec<&str> = log.lines().rev().take(12).collect();
             eprintln!(
-                "--- log serwera (koniec) ---\n{}",
+                "--- server log (end) ---\n{}",
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             );
         }
@@ -51,7 +51,7 @@ fn start_server() -> Option<Server> {
     let shadow = which("freerdp-shadow-cli")?;
     which("openssl")?;
     std::env::var_os("DISPLAY")?;
-    // Testy działają równolegle w jednym procesie, więc katalog musi być unikalny dla każdego serwera.
+    // The tests run in parallel in one process, so the directory must be unique for every server.
     static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("mrm-rdp-test-{}-{n}", std::process::id()));
@@ -82,7 +82,8 @@ fn start_server() -> Option<Server> {
     if !ok {
         return None;
     }
-    // Hasło jednorazowe z /dev/urandom; skrót NT liczy openssl (MD4 z providera legacy).
+    // One-time password from /dev/urandom; openssl computes the NT hash (MD4 from the legacy
+    // provider).
     let mut raw = [0u8; 9];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").ok()?, &mut raw).ok()?;
     let password: String = raw.iter().map(|b| format!("{b:02x}")).collect();
@@ -149,8 +150,8 @@ fn start_server() -> Option<Server> {
     None
 }
 
-/// Pośrednik przed serwerem testowym, który w TLS zna tylko stare zestawy szyfrów
-/// (`legacy_tls_proxy.py`). Wymaga `python3`.
+/// Proxy in front of the test server that knows only old cipher suites in TLS
+/// (`legacy_tls_proxy.py`). It requires `python3`.
 struct LegacyProxy {
     child: Child,
     port: u16,
@@ -211,26 +212,24 @@ async fn next(rx: &mut Receiver<Event>) -> Event {
     tokio::time::timeout(Duration::from_secs(30), rx.recv())
         .await
         .expect("limit czasu")
-        .expect("kanał zamknięty")
+        .expect("channel closed")
 }
 
 #[tokio::test]
 async fn nla_login_delivers_frames_and_accepts_input() {
     let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!(
-            "pominięto: brak procesu rdp-worker, freerdp-shadow-cli, openssl albo DISPLAY"
-        );
+        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
 
     let Event::Worker(FromWorker::Cert { fingerprint, .. }) = next(&mut rx).await else {
-        panic!("oczekiwano Cert")
+        panic!("expected Cert")
     };
     assert_eq!(
         fingerprint.split(':').count(),
         32,
-        "SHA-256 w hex z dwukropkami: {fingerprint}"
+        "SHA-256 in hex with colons: {fingerprint}"
     );
     client.send(&ToWorker::Trust { accept: true }).unwrap();
 
@@ -242,7 +241,7 @@ async fn nla_login_delivers_frames_and_accepts_input() {
                 assert!(width > 0 && height > 0);
                 connected = true;
             }
-            Event::Worker(FromWorker::Error { message }) => panic!("błąd procesu: {message}"),
+            Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
             Event::Image(img) => pixels += img.rgba.len(),
             Event::Worker(_) | Event::Clip { .. } | Event::Pointer(_) => {}
         }
@@ -262,7 +261,8 @@ async fn nla_login_delivers_frames_and_accepts_input() {
             down: false,
         })
         .unwrap();
-    // Prośba o zmianę rozmiaru nie może zepsuć sesji, nawet gdy serwer nie obsługuje Display Control.
+    // A resize request must not break the session, even when the server does not support Display
+    // Control.
     client
         .send(&ToWorker::Resize {
             width: 320,
@@ -274,7 +274,7 @@ async fn nla_login_delivers_frames_and_accepts_input() {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Closed { .. }) => break,
             Event::Worker(FromWorker::Error { message }) => {
-                panic!("błąd przy zamykaniu: {message}")
+                panic!("error while closing: {message}")
             }
             _ => {}
         }
@@ -284,12 +284,10 @@ async fn nla_login_delivers_frames_and_accepts_input() {
 #[tokio::test]
 async fn wrong_password_is_reported_as_error() {
     let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!(
-            "pominięto: brak procesu rdp-worker, freerdp-shadow-cli, openssl albo DISPLAY"
-        );
+        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
-    let client = RdpClient::spawn(&worker, params(&server, "zle-haslo"), tx).unwrap();
+    let client = RdpClient::spawn(&worker, params(&server, "wrong-pass"), tx).unwrap();
     assert!(matches!(
         next(&mut rx).await,
         Event::Worker(FromWorker::Cert { .. })
@@ -303,12 +301,14 @@ async fn wrong_password_is_reported_as_error() {
                     "{message}"
                 );
                 assert!(
-                    !message.contains("zle-haslo"),
-                    "komunikat nie może zawierać hasła"
+                    !message.contains("wrong-pass"),
+                    "the message must not contain the password"
                 );
                 break;
             }
-            Event::Worker(FromWorker::Connected { .. }) => panic!("zalogowano złym hasłem"),
+            Event::Worker(FromWorker::Connected { .. }) => {
+                panic!("logged in with a wrong password")
+            }
             _ => {}
         }
     }
@@ -317,9 +317,7 @@ async fn wrong_password_is_reported_as_error() {
 #[tokio::test]
 async fn rejected_certificate_stops_before_credentials() {
     let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!(
-            "pominięto: brak procesu rdp-worker, freerdp-shadow-cli, openssl albo DISPLAY"
-        );
+        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
@@ -329,7 +327,7 @@ async fn rejected_certificate_stops_before_credentials() {
     ));
     client.send(&ToWorker::Trust { accept: false }).unwrap();
     let Event::Worker(FromWorker::Error { message }) = next(&mut rx).await else {
-        panic!("oczekiwano Error")
+        panic!("expected Error")
     };
     assert!(message.contains("odrzucony"), "{message}");
 }
@@ -337,9 +335,7 @@ async fn rejected_certificate_stops_before_credentials() {
 #[tokio::test]
 async fn resize_request_is_answered_and_never_silent() {
     let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!(
-            "pominięto: brak procesu rdp-worker, freerdp-shadow-cli, openssl albo DISPLAY"
-        );
+        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
@@ -351,7 +347,7 @@ async fn resize_request_is_answered_and_never_silent() {
     loop {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Connected { .. }) => break,
-            Event::Worker(FromWorker::Error { message }) => panic!("błąd procesu: {message}"),
+            Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
             _ => {}
         }
     }
@@ -361,35 +357,34 @@ async fn resize_request_is_answered_and_never_silent() {
             height: 240,
         })
         .unwrap();
-    // Serwer albo zmienia rozdzielczość (`Resized`), albo proces zgłasza, że serwer tego nie
-    // obsługuje (`Notice`). Cisza zostawiałaby użytkownika bez wyjaśnienia.
+    // The server either changes the resolution (`Resized`) or the process reports that the server
+    // does not support it (`Notice`). Silence would leave the user without an explanation.
     let answer = loop {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Resized { width, height }) => {
-                break format!("serwer zmienił rozdzielczość na {width}x{height}");
+                break format!("the server changed the resolution to {width}x{height}");
             }
             Event::Worker(FromWorker::Notice { message }) => {
                 assert!(message.contains("resolution"), "{message}");
                 break message;
             }
-            // Wpisy diagnostyczne procesu (np. etapy inicjalizacji schowka) są tylko wypisywane.
-            Event::Worker(FromWorker::Log { message }) => eprintln!("dziennik: {message}"),
-            Event::Worker(FromWorker::Error { message }) => panic!("błąd procesu: {message}"),
+            // The diagnostic entries of the process (e.g. the stages of the clipboard
+            // initialization) are only printed.
+            Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
+            Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
             _ => {}
         }
     };
-    eprintln!("odpowiedź na prośbę o zmianę rozdzielczości: {answer}");
+    eprintln!("answer to the resolution change request: {answer}");
     client.close();
 }
 
-/// Profil wolnego łącza: sesja łączy się i dostarcza obraz, a komunikaty wskaźnika (jeśli serwer je
-/// przysyła) mają poprawne wymiary.
+/// Slow link profile: the session connects and delivers the image, and the pointer messages (if the
+/// server sends them) have correct dimensions.
 #[tokio::test]
 async fn slow_profile_connects_and_delivers_frames() {
     let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!(
-            "pominięto: brak procesu rdp-worker, freerdp-shadow-cli, openssl albo DISPLAY"
-        );
+        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(
@@ -404,7 +399,7 @@ async fn slow_profile_connects_and_delivers_frames() {
     ));
     client.send(&ToWorker::Trust { accept: true }).unwrap();
     let (mut connected, mut pixels) = (false, 0usize);
-    // Wskaźnik: kształty, domyślny i ukryty (serwer testowy może nie przysyłać żadnego).
+    // Pointer: shapes, the default and the hidden one (the test server may send none).
     let (mut shapes, mut defaults, mut hidden) = (0, 0, 0);
     while !(connected && pixels > 0) {
         match next(&mut rx).await {
@@ -412,7 +407,7 @@ async fn slow_profile_connects_and_delivers_frames() {
                 assert!(width > 0 && height > 0);
                 connected = true;
             }
-            Event::Worker(FromWorker::Error { message }) => panic!("błąd procesu: {message}"),
+            Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
             Event::Worker(FromWorker::PointerDefault) => defaults += 1,
             Event::Worker(FromWorker::PointerHidden) => hidden += 1,
             Event::Pointer(p) => {
@@ -423,7 +418,8 @@ async fn slow_profile_connects_and_delivers_frames() {
             Event::Worker(_) | Event::Clip { .. } => {}
         }
     }
-    // Ruch myszy bywa potrzebny, żeby serwer zaczął przysyłać kształty; obserwujemy 1,5 s.
+    // A mouse movement is sometimes needed for the server to start sending shapes; we watch for 1.5
+    // s.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
     for step in 0..10u16 {
         client
@@ -441,38 +437,34 @@ async fn slow_profile_connects_and_delivers_frames() {
                     assert!(p.is_valid(), "{p:?}");
                     shapes += 1;
                 }
-                Event::Worker(FromWorker::Error { message }) => panic!("błąd procesu: {message}"),
+                Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
                 _ => {}
             }
         }
     }
-    eprintln!(
-        "wskaźnik od serwera testowego: kształty {shapes}, domyślny {defaults}, ukryty {hidden}"
-    );
+    eprintln!("pointer from the test server: shapes {shapes}, default {defaults}, hidden {hidden}");
     client.send(&ToWorker::Close).unwrap();
     loop {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Closed { .. }) => break,
             Event::Worker(FromWorker::Error { message }) => {
-                panic!("błąd przy zamykaniu: {message}")
+                panic!("error while closing: {message}")
             }
             _ => {}
         }
     }
 }
 
-/// Serwer bez zestawów szyfrów znanych rustls (jak Windows Server 2012 R2): pierwsze uzgadnianie
-/// TLS się nie udaje, proces łączy się drugi raz i uzgadnia TLS biblioteką systemową, a logowanie
-/// NLA i obraz działają dalej bez zmian.
+/// A server without cipher suites known to rustls (like Windows Server 2012 R2): the first TLS
+/// handshake fails, the process connects a second time and negotiates TLS with the system library,
+/// and the NLA login and the image work on unchanged.
 #[tokio::test]
 async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
     let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!(
-            "pominięto: brak procesu rdp-worker, freerdp-shadow-cli, openssl albo DISPLAY"
-        );
+        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
     };
     let Some(proxy) = start_legacy_proxy(&server) else {
-        return eprintln!("pominięto: brak python3 dla pośrednika ze starymi szyframi");
+        return eprintln!("skipped: no python3 for the proxy with old ciphers");
     };
     let mut p = params(&server, &server.password);
     p.port = proxy.port;
@@ -485,19 +477,19 @@ async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
             Event::Worker(FromWorker::Log { message }) => logs.push(message),
             Event::Worker(FromWorker::Cert { .. }) => break,
             Event::Worker(FromWorker::Error { message }) => {
-                panic!("błąd procesu: {message}; dziennik: {logs:?}")
+                panic!("process error: {message}; log: {logs:?}")
             }
             _ => {}
         }
     }
     assert!(
-        logs.iter().any(|l| l.contains("druga próba przez")),
-        "brak wpisu o drugiej próbie: {logs:?}"
+        logs.iter().any(|l| l.contains("second attempt through")),
+        "no entry about the second attempt: {logs:?}"
     );
     assert!(
         logs.iter()
-            .any(|l| l.contains("połączono biblioteką systemową")),
-        "brak wpisu o bibliotece systemowej: {logs:?}"
+            .any(|l| l.contains("connected with the system library")),
+        "no entry about the system library: {logs:?}"
     );
     client.send(&ToWorker::Trust { accept: true }).unwrap();
 
@@ -506,7 +498,7 @@ async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
     while !(connected && pixels > 0) {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Connected { .. }) => connected = true,
-            Event::Worker(FromWorker::Error { message }) => panic!("błąd procesu: {message}"),
+            Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
             Event::Image(img) => pixels += img.rgba.len(),
             Event::Worker(_) | Event::Clip { .. } | Event::Pointer(_) => {}
         }
@@ -517,7 +509,7 @@ async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Closed { .. }) => break,
             Event::Worker(FromWorker::Error { message }) => {
-                panic!("błąd przy zamykaniu: {message}")
+                panic!("error while closing: {message}")
             }
             _ => {}
         }

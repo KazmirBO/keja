@@ -1,20 +1,23 @@
-//! Cienka warstwa WinAPI: założenie i zdjęcie haka `WH_KEYBOARD_LL`, funkcja haka, odczyt okna
-//! na pierwszym planie. Decyzje podejmuje `logic`. To jedyny moduł crate'a z `unsafe`.
+//! Thin WinAPI layer: installing and removing the `WH_KEYBOARD_LL` hook, the hook function, reading
+//! the foreground window. The decisions are made by `logic`. This is the only module of the crate
+//! with `unsafe`.
 //!
-//! Hak żyje we własnym wątku z własną pętlą komunikatów. System woła funkcję haka w wątku, który
-//! hak założył, i po cichu usuwa hak, gdy ta nie odpowie w limicie czasu (`LowLevelHooksTimeout`).
-//! W wątku głównym aplikacji (okno i WebView2) wystarczyłoby do tego jedno przycięcie interfejsu;
-//! klawisze systemowe wracają wtedy do systemu, a okno wysyła je do sesji zwykłą drogą, więc
-//! działają po obu stronach naraz. Wątek haka nie robi nic poza odbieraniem komunikatów.
+//! The hook lives on its own thread with its own message loop. The system calls the hook function
+//! on the thread that installed the hook, and silently removes the hook when the function does not
+//! answer within the time limit (`LowLevelHooksTimeout`). On the main thread of the application
+//! (the window and WebView2) a single stutter of the interface would be enough for that; the system
+//! keys then go back to the system, and the window sends them to the session the ordinary way, so
+//! they work on both sides at once. The hook thread does nothing besides receiving messages.
 //!
-//! Stan jest w jednym `static` za `Mutex`. Funkcja haka bierze go przez `try_lock` i gdy
-//! blokada jest zajęta (a trzyma ją tylko `start` albo `stop`, przez chwilę), przepuszcza
-//! zdarzenie do systemu, więc nigdy na nic nie czeka. `stop` kończy wątek haka i czeka na niego,
-//! dopiero potem usuwa stan, więc po jego powrocie `sink` nie zostanie więcej wołany.
+//! The state is in one `static` behind a `Mutex`. The hook function takes it with `try_lock`, and
+//! when the lock is taken (only `start` or `stop` holds it, for a moment) it lets the event through
+//! to the system, so it never waits for anything. `stop` ends the hook thread and waits for it, and
+//! only then removes the state, so after it returns `sink` will not be called any more.
 //!
-//! Usunięcia haka przez system WinAPI nie zgłasza, więc `Released::HookLost` nie jest emitowane.
-//! Gdyby mimo osobnego wątku do tego doszło, klawisze wracają do okna aplikacji i frontend wysyła
-//! je do sesji zwykłą drogą; ponowne włączenie trybu (`start` po `stop`) zakłada hak od nowa.
+//! WinAPI does not report the removal of a hook by the system, so `Released::HookLost` is not
+//! emitted. If it happened despite the separate thread, the keys go back to the application window
+//! and the frontend sends them to the session the ordinary way; turning the mode on again (`start`
+//! after `stop`) installs the hook anew.
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -40,18 +43,18 @@ use crate::{Combo, Error, Event, Sink, Stats};
 struct Hooked {
     logic: Logic,
     sink: Sink,
-    /// Okno najwyższego poziomu (HWND jako liczba, żeby stan był `Send`).
+    /// Top-level window (the HWND as a number, so that the state is `Send`).
     window: isize,
     stats: Stats,
 }
 
 static STATE: Mutex<Option<Hooked>> = Mutex::new(None);
-/// Uchwyt haka (HHOOK); osobno od `STATE`, żeby `CallNextHookEx` nie wymagało blokady.
+/// Hook handle (HHOOK); separate from `STATE`, so that `CallNextHookEx` does not need the lock.
 static HOOK: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-/// Odbicie `Logic::capturing` dla `active()`, czytane bez blokady.
+/// Mirror of `Logic::capturing` for `active()`, read without the lock.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// Wątek haka: identyfikator dla `PostThreadMessageW` i uchwyt do czekania na koniec. Ta blokada
-/// porządkuje `start` i `stop`; funkcja haka jej nie dotyka.
+/// Hook thread: the identifier for `PostThreadMessageW` and the handle for waiting for its end.
+/// This lock orders `start` and `stop`; the hook function does not touch it.
 static THREAD: Mutex<Option<(u32, JoinHandle<()>)>> = Mutex::new(None);
 
 pub fn active() -> bool {
@@ -63,15 +66,16 @@ pub fn start(window: isize, release: Option<Combo>, sink: Sink) -> Result<(), Er
     if thread.is_some() {
         return Err(Error::AlreadyActive);
     }
-    // SAFETY: GetAncestor przyjmuje dowolną wartość HWND i dla nieprawidłowego uchwytu zwraca
-    // NULL, nie ma żadnych wymagań wobec pamięci.
+    // SAFETY: GetAncestor accepts any HWND value and returns NULL for an invalid handle, it has no
+    // requirements on memory.
     let root = unsafe { GetAncestor(window as HWND, GA_ROOT) };
     let window = if root.is_null() {
         window
     } else {
         root as isize
     };
-    // Stan musi istnieć przed założeniem haka, bo hak może zadziałać zaraz po jego założeniu.
+    // The state must exist before the hook is installed, because the hook may fire right after it
+    // is installed.
     *STATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Hooked {
         logic: Logic::new(release),
         sink,
@@ -83,7 +87,8 @@ pub fn start(window: isize, release: Option<Combo>, sink: Sink) -> Result<(), Er
         .name("keygrab".into())
         .spawn(move || hook_thread(ready_tx))
     {
-        // Wątek zgłasza wynik założenia haka; czekamy na niego, żeby błąd wrócił do wywołującego.
+        // The thread reports the result of installing the hook; we wait for it so that an error
+        // goes back to the caller.
         Ok(handle) => match ready_rx.recv() {
             Ok(Ok(id)) => Ok((id, handle)),
             Ok(Err(e)) => {
@@ -114,42 +119,45 @@ pub fn stop() -> Option<Stats> {
     let mut thread = THREAD.lock().unwrap_or_else(PoisonError::into_inner);
     ACTIVE.store(false, Ordering::Release);
     if let Some((id, handle)) = thread.take() {
-        // Wątek, który już się skończył (błąd pętli komunikatów), nie dostaje komunikatu: jego
-        // identyfikator mógł przejść na inny wątek.
-        // SAFETY: PostThreadMessageW nie ma wymagań wobec pamięci; kolejka komunikatów wątku
-        // istnieje, bo wątek tworzy ją przed zgłoszeniem gotowości.
+        // A thread that has already ended (an error of the message loop) gets no message: its
+        // identifier may have passed to another thread.
+        // SAFETY: PostThreadMessageW has no requirements on memory; the message queue of the thread
+        // exists, because the thread creates it before reporting that it is ready.
         if handle.is_finished() || unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) } != 0 {
-            // Wątek zdejmuje hak sam, wychodząc z pętli; czekanie kończy się po co najwyżej
-            // jednym trwającym wywołaniu haka.
+            // The thread removes the hook itself on leaving the loop; the wait ends after at most
+            // one hook call in progress.
             let _ = handle.join();
         }
-        // Komunikat nie doszedł (pełna kolejka): wątek zostaje, a hak zdejmujemy niżej.
+        // The message did not arrive (a full queue): the thread stays, and we remove the hook
+        // below.
     }
     unhook();
     drop(thread);
     clear_state()
 }
 
-/// Zdejmuje hak, jeśli jeszcze istnieje.
+/// Removes the hook if it still exists.
 fn unhook() {
     let hook = HOOK.swap(null_mut(), Ordering::AcqRel);
     if !hook.is_null() {
-        // SAFETY: `hook` to uchwyt zwrócony przez SetWindowsHookExW i zdjęty z `HOOK` dokładnie
-        // raz (swap), więc nie zdejmujemy go dwa razy. Gdy system usunął hak sam, funkcja
-        // zwraca błąd, który tu świadomie ignorujemy (stop ma być idempotentne).
+        // SAFETY: `hook` is the handle returned by SetWindowsHookExW and taken out of `HOOK`
+        // exactly once (swap), so we do not remove it twice. When the system removed the hook
+        // itself, the function returns an error, which we deliberately ignore here (stop is to be
+        // idempotent).
         let _ = unsafe { UnhookWindowsHookEx(hook) };
     }
 }
 
-/// Usuwa stan i zwraca jego liczniki; odbiorca jest zwalniany poza blokadą. Klawisze, które hak
-/// przekazał jako wciśnięte, dostają przedtem zwolnienia przez `sink` (`Logic::release_keys`):
-/// bez tego zatrzymanie z zewnątrz (utrata fokusu kanwy, okno modalne, inna sesja) zostawiało je
-/// wciśnięte w zdalnej sesji. Hak jest już zdjęty, więc `sink` nie jest tu wołany z funkcji haka.
+/// Removes the state and returns its counters; the receiver is dropped outside the lock. The keys
+/// that the hook passed on as pressed first get their releases through `sink`
+/// (`Logic::release_keys`): without that a stop from outside (the canvas losing focus, a modal
+/// window, another session) left them pressed in the remote session. The hook is already removed,
+/// so `sink` is not called here from the hook function.
 fn clear_state() -> Option<Stats> {
     let taken = STATE.lock().unwrap_or_else(PoisonError::into_inner).take();
     taken.map(|mut hooked| {
         let Hooked { logic, sink, .. } = &mut hooked;
-        // Panika w odbiorcy nie może przerwać zatrzymania.
+        // A panic in the receiver must not interrupt the stop.
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let mut emit = |e: Event| sink(e);
             logic.release_keys(&mut emit);
@@ -158,20 +166,22 @@ fn clear_state() -> Option<Stats> {
     })
 }
 
-/// Wątek haka: zakłada hak, zgłasza wynik przez `ready` i odbiera komunikaty do `WM_QUIT`.
-/// System woła `hook_proc` z wnętrza `GetMessageW`, więc pętla nie musi niczego rozsyłać.
+/// Hook thread: installs the hook, reports the result through `ready` and receives messages until
+/// `WM_QUIT`. The system calls `hook_proc` from inside `GetMessageW`, so the loop does not have to
+/// dispatch anything.
 fn hook_thread(ready: SyncSender<Result<u32, Error>>) {
     let mut msg = MSG::default();
-    // SAFETY: `msg` to ważna, wyłączna struktura MSG. Wywołanie niczego nie zdejmuje z kolejki;
-    // służy temu, żeby system utworzył kolejkę komunikatów wątku przed zgłoszeniem gotowości
-    // (bez niej PostThreadMessageW z `stop` by się nie powiodło).
+    // SAFETY: `msg` is a valid, exclusive MSG structure. The call removes nothing from the queue;
+    // it makes the system create the message queue of the thread before readiness is reported
+    // (without it PostThreadMessageW from `stop` would fail).
     unsafe { PeekMessageW(&mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE) };
-    // SAFETY: NULL jako nazwa modułu oznacza plik wykonywalny procesu; funkcja nie czyta
-    // żadnej pamięci wywołującego i nie zmienia liczników odwołań modułu.
+    // SAFETY: NULL as the module name means the executable of the process; the function reads no
+    // memory of the caller and does not change the reference counts of the module.
     let module = unsafe { GetModuleHandleW(null()) };
-    // SAFETY: `hook_proc` ma sygnaturę HOOKPROC (`extern "system"`, trzy argumenty, LRESULT) i
-    // żyje przez cały czas działania procesu; `module` to uchwyt modułu procesu, a dla haka
-    // WH_KEYBOARD_LL parametr wątku musi być 0 (hak globalny, wołany w tym wątku).
+    // SAFETY: `hook_proc` has the HOOKPROC signature (`extern "system"`, three arguments, LRESULT)
+    // and lives for the whole run of the process; `module` is the handle of the process module, and
+    // for a WH_KEYBOARD_LL hook the thread parameter must be 0 (a global hook, called on this
+    // thread).
     let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module, 0) };
     if hook.is_null() {
         let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
@@ -179,36 +189,38 @@ fn hook_thread(ready: SyncSender<Result<u32, Error>>) {
         return;
     }
     HOOK.store(hook, Ordering::Release);
-    // SAFETY: funkcja bez argumentów i bez wymagań.
+    // SAFETY: a function without arguments and without requirements.
     let id = unsafe { GetCurrentThreadId() };
     if ready.send(Ok(id)).is_ok() {
-        // SAFETY: `msg` to ważna, wyłączna struktura MSG; NULL jako okno oznacza wszystkie
-        // komunikaty wątku. Wynik 0 to WM_QUIT, a -1 błąd: oba kończą pętlę.
+        // SAFETY: `msg` is a valid, exclusive MSG structure; NULL as the window means all messages
+        // of the thread. A result of 0 is WM_QUIT, and -1 an error: both end the loop.
         while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {}
     }
     unhook();
 }
 
-/// Funkcja haka. Musi wracać natychmiast: bez blokowania, bez alokacji, bez czekania na blokadę.
+/// Hook function. It must return immediately: no blocking, no allocation, no waiting for a lock.
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Przy `code < 0` system wymaga przekazania dalej bez przetwarzania.
-    // SAFETY: dla `code == HC_ACTION` system przekazuje w `lparam` wskaźnik na ważną strukturę
-    // KBDLLHOOKSTRUCT (wywołanie `handle` spełnia jej wymóg); NULL odrzuca warunek.
+    // With `code < 0` the system requires passing the event on without processing.
+    // SAFETY: for `code == HC_ACTION` the system passes in `lparam` a pointer to a valid
+    // KBDLLHOOKSTRUCT structure (the call of `handle` meets its requirement); the condition rejects
+    // NULL.
     if code == HC_ACTION as i32 && lparam != 0 && unsafe { handle(lparam) } {
         return 1;
     }
-    // SAFETY: argumenty są dokładnie tymi, które dostaliśmy od systemu; uchwyt haka bywa NULL
-    // (po `stop`), a dokumentacja mówi, że CallNextHookEx go ignoruje.
+    // SAFETY: the arguments are exactly the ones we got from the system; the hook handle may be
+    // NULL (after `stop`), and the documentation says that CallNextHookEx ignores it.
     unsafe { CallNextHookEx(HOOK.load(Ordering::Acquire), code, wparam, lparam) }
 }
 
-/// Zwraca true, gdy zdarzenie ma zostać zatrzymane.
+/// Returns true when the event is to be held back.
 ///
 /// # Safety
-/// `lparam` musi być wskaźnikiem na ważną strukturę `KBDLLHOOKSTRUCT`, żyjącą przez czas wywołania.
+/// `lparam` must be a pointer to a valid `KBDLLHOOKSTRUCT` structure that lives for the duration of
+/// the call.
 unsafe fn handle(lparam: LPARAM) -> bool {
-    // SAFETY: wymóg przejęty od wywołującego (patrz `# Safety`); kopiujemy z struktury pola i nie
-    // trzymamy referencji dłużej.
+    // SAFETY: the requirement is taken over from the caller (see `# Safety`); we copy the fields
+    // out of the structure and do not keep a reference any longer.
     let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
     let mut raw = RawKey {
         vk: info.vkCode,
@@ -218,7 +230,7 @@ unsafe fn handle(lparam: LPARAM) -> bool {
     let mut guard = match STATE.try_lock() {
         Ok(g) => g,
         Err(TryLockError::Poisoned(p)) => p.into_inner(),
-        // `start` albo `stop` właśnie trwa: nie czekamy.
+        // `start` or `stop` is in progress right now: we do not wait.
         Err(TryLockError::WouldBlock) => return false,
     };
     let Some(hooked) = guard.as_mut() else {
@@ -235,14 +247,14 @@ unsafe fn handle(lparam: LPARAM) -> bool {
         hooked.stats.extended += 1;
     }
     if raw.scancode == 0 {
-        // Zdarzenie wstrzyknięte samym kodem wirtualnym: scancode bierzemy z układu klawiatury,
-        // inaczej klawisz szedłby do systemu zamiast do sesji.
+        // An event injected with the virtual code alone: we take the scancode from the keyboard
+        // layout, otherwise the key would go to the system instead of the session.
         hooked.stats.no_scancode += 1;
-        // SAFETY: MapVirtualKeyW przyjmuje dowolne liczby i nie ma wymagań wobec pamięci.
+        // SAFETY: MapVirtualKeyW accepts any numbers and has no requirements on memory.
         raw = raw.with_mapped_scancode(unsafe { MapVirtualKeyW(raw.vk, MAPVK_VK_TO_VSC_EX) });
     }
-    // SAFETY: GetForegroundWindow nie ma argumentów ani wymagań; wynik porównujemy tylko jako
-    // liczbę (okno mogło zniknąć, ale nie dereferencjujemy uchwytu).
+    // SAFETY: GetForegroundWindow has no arguments or requirements; we compare the result only as a
+    // number (the window may have disappeared, but we do not dereference the handle).
     let foreground = unsafe { GetForegroundWindow() } as isize == hooked.window;
     let Hooked {
         logic, sink, stats, ..
@@ -254,7 +266,7 @@ unsafe fn handle(lparam: LPARAM) -> bool {
     let action = match outcome {
         Ok(a) => a,
         Err(_) => {
-            // Panika w odbiorcy nie może przejść przez granicę `extern "system"`.
+            // A panic in the receiver must not cross the `extern "system"` boundary.
             logic.disarm();
             Action::Pass
         }
@@ -282,11 +294,11 @@ mod tests {
     use super::*;
     use crate::Key;
 
-    /// Scancode klawisza F13 (zestaw 1): na maszynie testowej nic na niego nie reaguje.
+    /// Scancode of the F13 key (set 1): nothing reacts to it on the test machine.
     const F13: u8 = 0x64;
 
-    /// Wstrzykuje jedno zdarzenie klawisza. Zwraca false, gdy system go nie przyjął (sesja bez
-    /// pulpitu interaktywnego).
+    /// Injects one key event. Returns false when the system did not accept it (a session without an
+    /// interactive desktop).
     fn inject(vk: u16, scan: u16, flags: u32) -> bool {
         let input = INPUT {
             r#type: INPUT_KEYBOARD,
@@ -300,25 +312,25 @@ mod tests {
                 },
             },
         };
-        // SAFETY: wskaźnik wskazuje jedną ważną strukturę INPUT, a rozmiar jest jej rozmiarem.
+        // SAFETY: the pointer points to one valid INPUT structure, and the size is its size.
         unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) == 1 }
     }
 
-    /// Wypisuje wynik prosto na stderr, z pominięciem przechwytywania wyjścia testów: z samego
-    /// "ok" nie widać, czy hak został sprawdzony, czy test się pominął.
+    /// Prints the result straight to stderr, bypassing the capture of test output: "ok" alone does
+    /// not show whether the hook was checked or the test skipped itself.
     fn report(text: &str) {
         use std::io::Write;
         let _ = writeln!(std::io::stderr(), "keygrab: {text}");
     }
 
-    /// Hak na prawdziwym systemie: wstrzyknięte klawisze mają zostać zatrzymane i trafić do
-    /// odbiorcy, także te bez scancodu (sam kod wirtualny).
+    /// The hook on a real system: injected keys are to be held back and reach the receiver, also
+    /// those without a scancode (the virtual code alone).
     #[test]
     fn injected_keys_are_swallowed_and_forwarded() {
         let (tx, rx) = channel();
-        // Okno na pierwszym planie w chwili testu; bez żadnego okna po obu stronach porównania
-        // jest NULL.
-        // SAFETY: funkcja bez argumentów i bez wymagań.
+        // The window in the foreground at the moment of the test; without any window there is NULL
+        // on both sides of the comparison.
+        // SAFETY: a function without arguments and without requirements.
         let window = unsafe { GetForegroundWindow() } as isize;
         start(
             window,
@@ -330,7 +342,7 @@ mod tests {
         .expect("hak klawiatury");
         if !inject(0, u16::from(F13), KEYEVENTF_SCANCODE) {
             stop();
-            report("test haka pominięty: system nie przyjął wstrzykniętego klawisza");
+            report("hook test skipped: the system did not accept the injected key");
             return;
         }
         let wait = Duration::from_secs(5);
@@ -348,7 +360,7 @@ mod tests {
             KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP
         ));
         assert_eq!(rx.recv_timeout(wait).ok(), key(false));
-        // Sam kod wirtualny, bez scancodu.
+        // The virtual code alone, without a scancode.
         assert!(inject(VK_F13, 0, 0));
         assert_eq!(rx.recv_timeout(wait).ok(), key(true));
         assert!(inject(VK_F13, 0, KEYEVENTF_KEYUP));
@@ -359,8 +371,9 @@ mod tests {
         assert!(stats.injected >= 4, "{stats:?}");
         report(&format!("hak sprawdzony na prawdziwym systemie: {stats:?}"));
 
-        // Prawy Shift: system oznacza go jako klawisz rozszerzony, a do sesji ma trafić bez tego
-        // znacznika. Osobne założenie haka, żeby liczniki dotyczyły tylko tego klawisza.
+        // Right Shift: the system marks it as an extended key, and it is to reach the session
+        // without that marker. A separate installation of the hook, so that the counters concern
+        // only this key.
         let (tx, rx) = channel();
         start(
             window,

@@ -1,11 +1,12 @@
-//! Klucz FIDO2 przez systemowe API WebAuthn (`webauthn.dll`). Jedyny moduł tego crate'a
-//! z `unsafe`: wywołania API i odczyt struktur, które API zwraca.
+//! FIDO2 key through the system WebAuthn API (`webauthn.dll`). The only module of this crate with
+//! `unsafe`: the API calls and the reading of the structures that the API returns.
 //!
-//! System sam pokazuje okno z prośbą o PIN i dotknięcie klucza, więc program PIN-u nie widzi.
-//! Wersje struktur są dobrane do najstarszego API, które zna potrzebne pola (nagłówek
-//! `webauthn.h`): opcje rejestracji w wersji 3 (API 1, rozszerzenie hmac-secret jako `BOOL`),
-//! opcje odczytu w wersji 6 i wynik w wersji 3 (API 4, sole i sekret hmac-secret). System
-//! starszy niż API 4 nie umie zwrócić sekretu, więc `WinKey::new` zwraca wtedy `None`.
+//! The system itself shows the window asking for the PIN and a touch of the key, so the program
+//! does not see the PIN. The structure versions are matched to the oldest API that knows the needed
+//! fields (the `webauthn.h` header): registration options in version 3 (API 1, the hmac-secret
+//! extension as `BOOL`), read options in version 6 and the result in version 3 (API 4, the salts
+//! and the hmac-secret secret). A system older than API 4 cannot return the secret, so
+//! `WinKey::new` returns `None` then.
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -29,34 +30,35 @@ use windows_sys::Win32::Networking::WindowsWebServices::{
 use windows_sys::core::{BOOL, HRESULT, PCWSTR};
 use zeroize::Zeroizing;
 
-use crate::{Authenticator, Error, PinEntry, RP_ID, RP_NAME, SECRET_LEN, Secret};
+use crate::{Authenticator, Error, PinEntry, RP_ID, SECRET_LEN, Secret, rp_name};
 
-/// Najstarsza wersja API, która przyjmuje sole hmac-secret i zwraca sekret.
+/// Oldest API version that accepts hmac-secret salts and returns the secret.
 const MIN_API: u32 = 4;
-/// Wersje struktur odpowiadające polom, których używamy.
+/// Structure versions that correspond to the fields we use.
 const MAKE_OPTIONS_VERSION: u32 = 3;
 const GET_OPTIONS_VERSION: u32 = 6;
 const ASSERTION_WITH_HMAC_SECRET: u32 = 3;
 const ATTESTATION_WITH_EXTENSIONS: u32 = 2;
-/// `WEBAUTHN_ATTESTATION_CONVEYANCE_PREFERENCE_NONE`: poświadczenia producenta nie sprawdzamy.
+/// `WEBAUTHN_ATTESTATION_CONVEYANCE_PREFERENCE_NONE`: we do not check the attestation of the
+/// manufacturer.
 const ATTESTATION_NONE: u32 = 1;
-/// Czas na PIN i dotknięcie klucza.
+/// Time for the PIN and the touch of the key.
 const TIMEOUT_MS: u32 = 120_000;
-/// `HRESULT_FROM_WIN32(ERROR_CANCELLED)` i `HRESULT_FROM_WIN32(ERROR_TIMEOUT)`.
+/// `HRESULT_FROM_WIN32(ERROR_CANCELLED)` and `HRESULT_FROM_WIN32(ERROR_TIMEOUT)`.
 const E_CANCELLED: HRESULT = 0x800704C7_u32 as HRESULT;
 const E_TIMEOUT: HRESULT = 0x800705B4_u32 as HRESULT;
-/// Bit "użytkownik sprawdzony" w danych uwierzytelniacza (bajt flag po skrócie RP ID).
+/// The "user verified" bit in the authenticator data (the flags byte after the RP ID hash).
 const FLAG_UV: u8 = 0x04;
 
 pub struct WinKey {
-    /// `HWND` głównego okna jako liczba, żeby typ był `Send + Sync`.
+    /// `HWND` of the main window as a number, so that the type is `Send + Sync`.
     hwnd: isize,
 }
 
 impl WinKey {
     pub fn new(window: Option<isize>) -> Option<Self> {
         let hwnd = window.filter(|h| *h != 0)?;
-        // SAFETY: funkcja bez argumentów, zwraca numer wersji API.
+        // SAFETY: a function without arguments, returns the API version number.
         let api = unsafe { WebAuthNGetApiVersionNumber() };
         (api >= MIN_API).then_some(Self { hwnd })
     }
@@ -70,8 +72,8 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Dane klienta, których skrót podpisuje klucz. Podpisu nie sprawdzamy, więc wystarczy
-/// poprawny kształt z losowym wyzwaniem.
+/// Client data whose hash the key signs. We do not check the signature, so a correct shape with a
+/// random challenge is enough.
 fn client_data(kind: &str) -> Result<Vec<u8>, Error> {
     let challenge: String = crate::challenge()?
         .iter()
@@ -102,8 +104,8 @@ fn map_hr(hr: HRESULT) -> Error {
     }
 }
 
-/// Lista poświadczeń w postaci, której oczekuje API. Zwrócone struktury wskazują na bufory
-/// z `ids`, więc `ids` musi żyć do końca wywołania API.
+/// List of credentials in the form the API expects. The returned structures point to the buffers in
+/// `ids`, so `ids` must live until the end of the API call.
 fn credential_list(ids: &mut [Vec<u8>]) -> Vec<WEBAUTHN_CREDENTIAL> {
     ids.iter_mut()
         .map(|id| WEBAUTHN_CREDENTIAL {
@@ -115,41 +117,41 @@ fn credential_list(ids: &mut [Vec<u8>]) -> Vec<WEBAUTHN_CREDENTIAL> {
         .collect()
 }
 
-/// Kopiuje bufor zwrócony przez API.
+/// Copies a buffer returned by the API.
 ///
 /// # Safety
-/// `ptr` musi wskazywać na `len` czytelnych bajtów albo być pusty.
+/// `ptr` must point to `len` readable bytes or be empty.
 unsafe fn copy(ptr: *const u8, len: u32) -> Vec<u8> {
     if ptr.is_null() || len == 0 {
         return Vec::new();
     }
-    // SAFETY: warunek z opisu funkcji.
+    // SAFETY: the condition from the description of the function.
     unsafe { std::slice::from_raw_parts(ptr, len as usize) }.to_vec()
 }
 
-/// Czy wynik rejestracji potwierdza poświadczenie z hmac-secret.
+/// Whether the result of a registration confirms a credential with hmac-secret.
 ///
 /// # Safety
-/// `extensions` musi pochodzić z wyniku API, który nie został jeszcze zwolniony.
+/// `extensions` must come from an API result that has not been freed yet.
 unsafe fn hmac_secret_enabled(extensions: &WEBAUTHN_EXTENSIONS) -> bool {
     if extensions.pExtensions.is_null() {
         return false;
     }
     let wanted = wide("hmac-secret");
     for i in 0..extensions.cExtensions as usize {
-        // SAFETY: API zwraca tablicę `cExtensions` elementów.
+        // SAFETY: the API returns an array of `cExtensions` elements.
         let ext = unsafe { &*extensions.pExtensions.add(i) };
         if ext.pwszExtensionIdentifier.is_null() || ext.pvExtension.is_null() {
             continue;
         }
-        // SAFETY: identyfikator to napis zakończony zerem; czytamy najwyżej tyle znaków,
-        // ile ma wzorzec, i przerywamy na pierwszej różnicy (także na zerze końcowym).
+        // SAFETY: the identifier is a zero-terminated string; we read at most as many characters as
+        // the pattern has and stop at the first difference (also at the terminating zero).
         let same = wanted
             .iter()
             .enumerate()
             .all(|(n, w)| unsafe { *ext.pwszExtensionIdentifier.add(n) } == *w);
         if same && ext.cbExtension as usize >= size_of::<BOOL>() {
-            // SAFETY: dla hmac-secret wynik to `BOOL` (opis w `webauthn.h`).
+            // SAFETY: for hmac-secret the result is a `BOOL` (the description in `webauthn.h`).
             return unsafe { *(ext.pvExtension as *const BOOL) } != 0;
         }
     }
@@ -163,14 +165,14 @@ impl Authenticator for WinKey {
 
     fn register(&self, _pin: Option<&str>, exclude: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
         let rp_id = wide(RP_ID);
-        let rp_name = wide(RP_NAME);
+        let rp_name = wide(rp_name());
         let rp = WEBAUTHN_RP_ENTITY_INFORMATION {
             dwVersion: 1,
             pwszId: rp_id.as_ptr(),
             pwszName: rp_name.as_ptr(),
             pwszIcon: null(),
         };
-        // Identyfikator użytkownika nic nie znaczy: protokół wymaga, żeby był.
+        // The user identifier means nothing: the protocol requires it to be there.
         let mut user_id = crate::challenge()?;
         let user = WEBAUTHN_USER_ENTITY_INFORMATION {
             dwVersion: 1,
@@ -204,12 +206,13 @@ impl Authenticator for WinKey {
         };
         let mut exclude_ids = exclude.to_vec();
         let mut excluded = credential_list(&mut exclude_ids);
-        // SAFETY: struktura z samych liczb i wskaźników; zera to poprawne wartości "brak".
+        // SAFETY: a structure of numbers and pointers only; zeros are valid "none" values.
         let mut options: WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS =
             unsafe { std::mem::zeroed() };
         options.dwVersion = MAKE_OPTIONS_VERSION;
         options.dwTimeoutMilliseconds = TIMEOUT_MS;
-        // W rejestracji ta lista to poświadczenia wykluczone: klucz, który ma jedno z nich, odmawia.
+        // In a registration this list is the excluded credentials: a key that has one of them
+        // refuses.
         options.CredentialList = WEBAUTHN_CREDENTIALS {
             cCredentials: excluded.len() as u32,
             pCredentials: if excluded.is_empty() {
@@ -228,8 +231,8 @@ impl Authenticator for WinKey {
         options.dwAttestationConveyancePreference = ATTESTATION_NONE;
 
         let mut out: *mut WEBAUTHN_CREDENTIAL_ATTESTATION = null_mut();
-        // SAFETY: wszystkie wskaźniki wskazują na zmienne lokalne żyjące do końca wywołania,
-        // a `dwVersion` opisuje, które pola struktury opcji system może czytać.
+        // SAFETY: all the pointers point to local variables that live until the end of the call,
+        // and `dwVersion` describes which fields of the options structure the system may read.
         let hr = unsafe {
             WebAuthNAuthenticatorMakeCredential(
                 self.hwnd(),
@@ -253,8 +256,8 @@ impl Authenticator for WinKey {
                 .into(),
             ));
         }
-        // SAFETY: po sukcesie `out` wskazuje na strukturę przydzieloną przez API; czytamy
-        // tylko pola obecne w jej wersji i zwalniamy ją dokładnie raz.
+        // SAFETY: after a success `out` points to a structure allocated by the API; we read only
+        // the fields present in its version and free it exactly once.
         let (id, enabled) = unsafe {
             let att = &*out;
             let id = copy(att.pbCredentialId, att.cbCredentialId);
@@ -303,8 +306,9 @@ impl Authenticator for WinKey {
         };
         let mut allowed_ids = credentials.to_vec();
         let mut allowed = credential_list(&mut allowed_ids);
-        // Sól idzie bez przekształcenia: bez flagi `WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG`
-        // system sam stosuje przekształcenie PRF, to samo co `crate::prf_salt`.
+        // The salt goes without the transformation: without the
+        // `WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG` flag the system applies the PRF
+        // transformation itself, the same as `crate::prf_salt`.
         let mut salt_in = *salt;
         let mut hmac_salt = WEBAUTHN_HMAC_SECRET_SALT {
             cbFirst: SECRET_LEN as u32,
@@ -317,7 +321,7 @@ impl Authenticator for WinKey {
             cCredWithHmacSecretSaltList: 0,
             pCredWithHmacSecretSaltList: null_mut(),
         };
-        // SAFETY: struktura z samych liczb i wskaźników; zera to poprawne wartości "brak".
+        // SAFETY: a structure of numbers and pointers only; zeros are valid "none" values.
         let mut options: WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS =
             unsafe { std::mem::zeroed() };
         options.dwVersion = GET_OPTIONS_VERSION;
@@ -332,8 +336,8 @@ impl Authenticator for WinKey {
 
         let mut out: *mut WEBAUTHN_ASSERTION = null_mut();
         let rp: PCWSTR = rp_id.as_ptr();
-        // SAFETY: wszystkie wskaźniki wskazują na zmienne lokalne żyjące do końca wywołania,
-        // a `dwVersion` opisuje, które pola struktury opcji system może czytać.
+        // SAFETY: all the pointers point to local variables that live until the end of the call,
+        // and `dwVersion` describes which fields of the options structure the system may read.
         let hr = unsafe {
             WebAuthNAuthenticatorGetAssertion(self.hwnd(), rp, &client, &options, &mut out)
         };
@@ -349,8 +353,8 @@ impl Authenticator for WinKey {
                 .into(),
             ));
         }
-        // SAFETY: po sukcesie `out` wskazuje na strukturę przydzieloną przez API; czytamy
-        // tylko pola obecne w jej wersji, kopiujemy dane i zwalniamy ją dokładnie raz.
+        // SAFETY: after a success `out` points to a structure allocated by the API; we read only
+        // the fields present in its version, copy the data and free it exactly once.
         let (credential, auth_data, secret) = unsafe {
             let a = &*out;
             let credential = copy(a.Credential.pbId, a.Credential.cbId);
@@ -376,7 +380,8 @@ impl Authenticator for WinKey {
                 .into(),
             )
         })?;
-        // Sekret z operacji bez sprawdzenia użytkownika jest inny niż z PIN-em.
+        // The secret from an operation without user verification is different from the one with the
+        // PIN.
         if auth_data.get(32).is_none_or(|flags| flags & FLAG_UV == 0) {
             return Err(Error::Other(
                 lang::pick(

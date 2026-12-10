@@ -1,30 +1,31 @@
-//! Limit pamięci procesu. Biblioteki IronRDP składają fragmenty kanałów statycznych i dynamicznych
-//! bez górnej granicy, więc złośliwy serwer mógłby dowolnie zwiększać pamięć procesu. Globalny
-//! alokator liczy bieżącą sumę przydzielonych bajtów: po przekroczeniu progu twardego alokacja
-//! zwraca null (proces kończy się standardową ścieżką błędu alokacji), a próg miękki sprawdza
-//! pętla główna (`check_soft`), żeby zakończyć sesję czytelnym błędem. To jedyny moduł z `unsafe`
-//! (wymaga go `GlobalAlloc`).
+//! Memory limit of the process. The IronRDP libraries assemble fragments of static and dynamic
+//! channels without an upper bound, so a malicious server could grow the process's memory at will.
+//! The global allocator counts the current sum of allocated bytes: once the hard threshold is
+//! exceeded an allocation returns null (the process ends through the standard allocation error
+//! path), and the soft threshold is checked by the main loop (`check_soft`), to end the session
+//! with a readable error. This is the only module with `unsafe` (`GlobalAlloc` requires it).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Twardy próg: powyżej niego alokacja się nie udaje.
+/// Hard threshold: above it an allocation fails.
 pub const HARD_LIMIT: usize = 2 << 30;
-/// Miękki próg: powyżej niego pętla główna kończy sesję błędem. Bufor składany z fragmentów
-/// rośnie przez podwajanie, więc z rozmiaru tuż pod progiem miękkim skacze do dwukrotności;
-/// ta musi zmieścić się pod progiem twardym razem z resztą pamięci procesu (`HEADROOM`),
-/// inaczej proces kończyłby się błędem alokacji, zanim pętla zdąży zgłosić czytelny błąd.
+/// Soft threshold: above it the main loop ends the session with an error. A buffer assembled from
+/// fragments grows by doubling, so from a size just under the soft threshold it jumps to twice
+/// that; this must fit under the hard threshold together with the rest of the process's memory
+/// (`HEADROOM`), otherwise the process would end with an allocation error before the loop manages
+/// to report a readable error.
 pub const SOFT_LIMIT: usize = 896 << 20;
-/// Zapas na pozostałą pamięć procesu przy podwojeniu największego bufora.
+/// Margin for the rest of the process's memory when the biggest buffer doubles.
 const HEADROOM: usize = 256 << 20;
 const _: () = assert!(2 * SOFT_LIMIT + HEADROOM <= HARD_LIMIT);
 
-/// Czy do bieżącej sumy `current` można dołożyć `request` bajtów bez przekroczenia `limit`.
+/// Whether `request` bytes can be added to the current sum `current` without exceeding `limit`.
 pub fn admit(current: usize, request: usize, limit: usize) -> bool {
     current.checked_add(request).is_some_and(|t| t <= limit)
 }
 
-/// Alokator zliczający bajty nad alokatorem `A`.
+/// An allocator counting bytes on top of the allocator `A`.
 pub struct Counting<A> {
     inner: A,
     used: AtomicUsize,
@@ -40,15 +41,15 @@ impl<A> Counting<A> {
         }
     }
 
-    /// Bieżąca suma przydzielonych bajtów.
+    /// Current sum of allocated bytes.
     pub fn used(&self) -> usize {
         self.used.load(Ordering::Relaxed)
     }
 
-    /// Rezerwuje `n` bajtów w liczniku; false, gdy przekroczyłoby to twardy próg.
+    /// Reserves `n` bytes in the counter; false when that would exceed the hard threshold.
     fn reserve(&self, n: usize) -> bool {
-        // Pętla `compare_exchange` zamiast `fetch_update`: działa na każdej wersji kompilatora
-        // (`fetch_update` jest przestarzałe od Rust 1.100, a jego następcy nie ma w starszych).
+        // A `compare_exchange` loop instead of `fetch_update`: works on every compiler version
+        // (`fetch_update` is deprecated since Rust 1.100, and older ones lack its successor).
         let mut current = self.used.load(Ordering::Relaxed);
         loop {
             if !admit(current, n, self.limit) {
@@ -71,14 +72,14 @@ impl<A> Counting<A> {
     }
 }
 
-// SAFETY: każda metoda deleguje do `A` z niezmienionym układem pamięci, a licznik nie wpływa na
-// poprawność zwracanych bloków; przy odmowie zwracany jest null, co `GlobalAlloc` dopuszcza.
+// SAFETY: every method delegates to `A` with an unchanged layout, and the counter does not affect
+// the validity of the returned blocks; on refusal null is returned, which `GlobalAlloc` allows.
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if !self.reserve(layout.size()) {
             return std::ptr::null_mut();
         }
-        // SAFETY: `layout` pochodzi od wywołującego i spełnia kontrakt `GlobalAlloc::alloc`.
+        // SAFETY: `layout` comes from the caller and meets the contract of `GlobalAlloc::alloc`.
         let p = unsafe { self.inner.alloc(layout) };
         if p.is_null() {
             self.release(layout.size());
@@ -90,7 +91,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
         if !self.reserve(layout.size()) {
             return std::ptr::null_mut();
         }
-        // SAFETY: `layout` pochodzi od wywołującego i spełnia kontrakt `alloc_zeroed`.
+        // SAFETY: `layout` comes from the caller and meets the contract of `alloc_zeroed`.
         let p = unsafe { self.inner.alloc_zeroed(layout) };
         if p.is_null() {
             self.release(layout.size());
@@ -99,7 +100,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` i `layout` pochodzą z wcześniejszej alokacji tego alokatora (kontrakt `dealloc`).
+        // SAFETY: `ptr` and `layout` come from an earlier allocation of this allocator (the
+        // `dealloc` contract).
         unsafe { self.inner.dealloc(ptr, layout) };
         self.release(layout.size());
     }
@@ -109,10 +111,11 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
         if new_size > old && !self.reserve(new_size - old) {
             return std::ptr::null_mut();
         }
-        // SAFETY: `ptr` i `layout` pochodzą z tego alokatora, a `new_size` spełnia kontrakt `realloc`.
+        // SAFETY: `ptr` and `layout` come from this allocator, and `new_size` meets the `realloc`
+        // contract.
         let p = unsafe { self.inner.realloc(ptr, layout, new_size) };
         if p.is_null() {
-            // Stary blok pozostaje ważny, więc cofamy tylko rezerwację dodatkowych bajtów.
+            // The old block stays valid, so we roll back only the reservation of the extra bytes.
             if new_size > old {
                 self.release(new_size - old);
             }
@@ -126,7 +129,7 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
 #[global_allocator]
 static ALLOC: Counting<System> = Counting::new(System, HARD_LIMIT);
 
-/// Błąd, gdy proces przekroczył miękki próg pamięci (sprawdzane w pętli głównej).
+/// Error when the process exceeded the soft memory threshold (checked in the main loop).
 pub fn check_soft() -> anyhow::Result<()> {
     soft_check(ALLOC.used(), SOFT_LIMIT)
 }
@@ -166,9 +169,9 @@ mod tests {
         assert!(e.to_string().contains("too much memory"));
     }
 
-    /// Bufor rosnący przez podwajanie (jak `Vec` składany z fragmentów kanału) zawsze trafia
-    /// w próg miękki, zanim kolejne podwojenie przekroczy próg twardy, niezależnie od rozmiaru
-    /// fragmentu. Między podwojeniami pętla główna wraca do `check_soft`.
+    /// A buffer growing by doubling (like a `Vec` assembled from channel fragments) always hits the
+    /// soft threshold before the next doubling exceeds the hard threshold, regardless of the
+    /// fragment size. Between doublings the main loop gets back to `check_soft`.
     #[test]
     fn doubling_buffer_hits_soft_limit_before_hard() {
         for chunk in [1usize, 100, 1024, 1200, 1592, 2048, 4096, 65000, 1 << 20] {
@@ -179,10 +182,10 @@ mod tests {
                     break;
                 }
                 let next = cap * 2;
-                // `realloc` rezerwuje w liczniku tylko przyrost, więc liczy się nowa pojemność.
+                // `realloc` reserves only the growth in the counter, so the new capacity counts.
                 assert!(
                     admit(other + cap, next - cap, HARD_LIMIT),
-                    "fragment {chunk} B: podwojenie z {cap} B przekracza próg twardy przed miękkim"
+                    "fragment {chunk} B: doubling from {cap} B exceeds the hard threshold before the soft one"
                 );
                 cap = next;
             }
@@ -193,7 +196,8 @@ mod tests {
     fn counter_tracks_alloc_zeroed_realloc_and_dealloc() {
         let a = Counting::new(System, 1000);
         let l = |n| Layout::from_size_align(n, 8).unwrap();
-        // SAFETY: układy są poprawne, a każdy wskaźnik jest zwalniany z układem o aktualnym rozmiarze.
+        // SAFETY: the layouts are valid, and every pointer is freed with a layout of the current
+        // size.
         unsafe {
             let p = a.alloc(l(100));
             assert!(!p.is_null());
@@ -218,7 +222,7 @@ mod tests {
     fn hard_limit_returns_null_without_changing_counter() {
         let a = Counting::new(System, 1000);
         let l = |n| Layout::from_size_align(n, 8).unwrap();
-        // SAFETY: układy są poprawne; nieudane wywołania nie zwracają pamięci do zwolnienia.
+        // SAFETY: the layouts are valid; failed calls return no memory to free.
         unsafe {
             let p = a.alloc(l(600));
             assert!(!p.is_null());

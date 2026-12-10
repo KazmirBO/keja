@@ -1,7 +1,7 @@
-//! Wrogie albo nietypowe serwery SFTP: katalog, który nigdy się nie kończy, powtórzone i niemożliwe
-//! nazwy, plik większy niż podany w atrybutach i odczyt, na który serwer nie odpowiada. Serwer to
-//! `russh::server` z `russh_sftp::server` w tym samym procesie; klucz hosta tworzy `ssh-keygen`
-//! (bez niego testy się pomijają).
+//! Hostile or unusual SFTP servers: a directory that never ends, repeated and impossible names, a
+//! file bigger than its attributes say and a read the server does not answer. The server is
+//! `russh::server` with `russh_sftp::server` in the same process; the host key is made by
+//! `ssh-keygen` (without it the tests are skipped).
 #![cfg(unix)]
 
 use std::collections::HashMap;
@@ -20,16 +20,16 @@ use russh_sftp::protocol::{
 use ssh::{Auth, Hop, HostKeyVerifier, Session};
 use zeroize::Zeroizing;
 
-/// Zachowanie serwera SFTP.
+/// Behavior of the SFTP server.
 #[derive(Clone, Copy, PartialEq)]
 enum Fs {
-    /// Każde READDIR dostaje 1000 nowych nazw, końca katalogu nie ma.
+    /// Every READDIR gets 1000 new names, the directory has no end.
     EndlessDir,
-    /// Katalog z powtórzoną nazwą, nazwą pustą i nazwą z `/`.
+    /// A directory with a repeated name, an empty name and a name with `/`.
     OddNames,
-    /// Plik `/f` ma w atrybutach 10 bajtów, a odczyt nigdy się nie kończy.
+    /// The file `/f` has 10 bytes in its attributes, and the read never ends.
     EndlessFile,
-    /// Serwer nie odpowiada na odczyt pliku.
+    /// The server does not answer a file read.
     SilentRead,
 }
 
@@ -206,7 +206,7 @@ impl Handler for Srv {
     }
 }
 
-/// Katalog z kluczem usuwany po teście.
+/// Directory with the key, removed after the test.
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -221,7 +221,7 @@ fn temp_dir(tag: &str) -> Dir {
     Dir(d)
 }
 
-/// Klucz Ed25519 bez hasła (tekst OpenSSH); `None` bez `ssh-keygen`.
+/// An Ed25519 key without a passphrase (OpenSSH text); `None` without `ssh-keygen`.
 fn keygen(dir: &Dir) -> Option<String> {
     let path = dir.0.join("host");
     let ok = Command::new("ssh-keygen")
@@ -234,7 +234,8 @@ fn keygen(dir: &Dir) -> Option<String> {
     ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
 }
 
-/// Uruchamia serwer i łączy się z nim; zwraca sesję SFTP (i sesję SSH, która musi żyć).
+/// Starts the server and connects to it; returns the SFTP session (and the SSH session, which must
+/// stay alive).
 async fn connect(dir: &Dir, fs: Fs) -> Option<(Session, ssh::Sftp)> {
     let host = russh::keys::decode_secret_key(&keygen(dir)?, None).ok()?;
     let config = Arc::new(Config {
@@ -276,19 +277,20 @@ async fn connect(dir: &Dir, fs: Fs) -> Option<(Session, ssh::Sftp)> {
 async fn endless_directory_is_read_with_a_limit() {
     let dir = temp_dir("endless");
     let Some((session, sftp)) = connect(&dir, Fs::EndlessDir).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
-    // Panel: pierwsze pozycje i dolna granica reszty, zamiast zbierania katalogu bez końca.
+    // Panel: the first entries and a lower bound of the rest, instead of collecting a directory
+    // without end.
     let list = tokio::time::timeout(Duration::from_secs(60), sftp.list("/d"))
         .await
-        .expect("odczyt katalogu bez końca musi się zakończyć")
+        .expect("reading a directory without end must finish")
         .unwrap();
     assert_eq!(list.entries.len(), ssh::MAX_ENTRIES);
     assert!(list.more > 0);
-    // Pobieranie: błąd zamiast przeglądu bez końca.
+    // Download: an error instead of a scan without end.
     let err = tokio::time::timeout(Duration::from_secs(60), sftp.scan("/d"))
         .await
-        .expect("przegląd katalogu bez końca musi się zakończyć")
+        .expect("scanning a directory without end must finish")
         .unwrap_err();
     assert!(err.to_string().contains("more than"), "{err}");
     session.disconnect().await;
@@ -298,12 +300,12 @@ async fn endless_directory_is_read_with_a_limit() {
 async fn repeated_and_impossible_names_are_skipped() {
     let dir = temp_dir("odd");
     let Some((session, sftp)) = connect(&dir, Fs::OddNames).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let list = sftp.list("/d").await.unwrap();
     let names: Vec<&str> = list.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["a", "b"]);
-    // Powtórzone "a", pusta nazwa i "x/y" (bez "." i "..").
+    // A repeated "a", an empty name and "x/y" (without "." and "..").
     assert_eq!(list.more, 3);
     let tree = sftp.scan("/d").await.unwrap();
     let rels: Vec<String> = tree.items.iter().map(|i| i.rel.join("/")).collect();
@@ -316,17 +318,17 @@ async fn repeated_and_impossible_names_are_skipped() {
 async fn file_larger_than_announced_does_not_fill_the_disk() {
     let dir = temp_dir("big");
     let Some((session, sftp)) = connect(&dir, Fs::EndlessFile).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let tree = sftp.scan("/f").await.unwrap();
     assert_eq!((tree.kind, tree.size), (ssh::TreeKind::File, 10));
     let never = AtomicBool::new(false);
-    let target = dir.0.join("plik");
+    let target = dir.0.join("file");
     let err = ssh::fetch_to(&sftp, &tree, &target, &never, &|_, _| {}, false)
         .await
         .unwrap_err();
     assert!(err.message.contains("much larger"), "{}", err.message);
-    // Do dziennika trafia sam etap, bez ścieżki.
+    // Only the stage goes to the log, without the path.
     assert!(!err.log.contains(&*dir.0.to_string_lossy()), "{}", err.log);
     assert!(!target.exists());
     let left: Vec<_> = std::fs::read_dir(&dir.0)
@@ -342,7 +344,7 @@ async fn file_larger_than_announced_does_not_fill_the_disk() {
 async fn cancel_does_not_wait_for_a_silent_server() {
     let dir = temp_dir("silent");
     let Some((session, sftp)) = connect(&dir, Fs::SilentRead).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let tree = sftp.scan("/f").await.unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -351,7 +353,7 @@ async fn cancel_does_not_wait_for_a_silent_server() {
         tokio::time::sleep(Duration::from_millis(500)).await;
         c2.store(true, Ordering::SeqCst);
     });
-    let target = dir.0.join("plik");
+    let target = dir.0.join("file");
     let started = Instant::now();
     let done = ssh::fetch_to(&sftp, &tree, &target, &cancel, &|_, _| {}, false)
         .await

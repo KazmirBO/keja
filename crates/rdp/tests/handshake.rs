@@ -1,5 +1,6 @@
-//! Powitanie procesu RDP: proces bez zgodnej wersji protokołu (np. stara kopia binarki obok
-//! aplikacji) ma dać czytelny błąd, a nie sesję, która po cichu pomija nowsze polecenia.
+//! Greeting of the RDP process: a process without a matching protocol version (e.g. an old copy of
+//! the binary next to the application) is to give a clear error, not a session that silently skips
+//! newer commands.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -9,7 +10,8 @@ use std::time::Duration;
 use rdp::{ConnectParams, Event, FromWorker, LinkProfile, Pointer, RdpClient};
 use tokio::sync::mpsc::channel;
 
-/// Atrapa procesu razem z katalogiem tymczasowym, który znika po teście (także po panice).
+/// Stand-in process together with a temporary directory that disappears after the test (also after
+/// a panic).
 struct Worker {
     dir: PathBuf,
     script: PathBuf,
@@ -21,23 +23,23 @@ impl Drop for Worker {
     }
 }
 
-/// Atrapa procesu: skrypt, który wypisuje przygotowaną ramkę i czeka.
+/// Stand-in process: a script that prints a prepared frame and waits.
 fn fake_worker(name: &str, first: &FromWorker) -> Worker {
     let mut frame = Vec::new();
     rdp_proto::write_json(&mut frame, first).unwrap();
     fake_worker_bytes(name, &frame)
 }
 
-/// Atrapa procesu wypisująca dokładnie podane bajty (także uszkodzone ramki).
+/// Stand-in process that prints exactly the given bytes (damaged frames too).
 fn fake_worker_bytes(name: &str, bytes: &[u8]) -> Worker {
     let dir = std::env::temp_dir().join(format!("mrm-hello-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("ramka"), bytes).unwrap();
+    std::fs::write(dir.join("frame"), bytes).unwrap();
     let script = dir.join("rdp-worker");
     std::fs::write(
         &script,
-        "#!/bin/sh\ncat \"$(dirname \"$0\")/ramka\"\nsleep 5\n",
+        "#!/bin/sh\ncat \"$(dirname \"$0\")/frame\"\nsleep 5\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -65,11 +67,11 @@ async fn first_event(worker: &Worker) -> Event {
     events(worker, 1).await.remove(0)
 }
 
-/// Pierwsze `n` zdarzeń z atrapy procesu.
+/// The first `n` events from the stand-in process.
 async fn events(worker: &Worker, n: usize) -> Vec<Event> {
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
-    // Świeżo zapisany skrypt bywa chwilowo "zajęty" (ETXTBSY), gdy inny test równolegle forkuje
-    // proces z jeszcze otwartym deskryptorem zapisu; wtedy ponawiamy.
+    // A freshly written script is sometimes "busy" for a moment (ETXTBSY) when another test forks a
+    // process in parallel with the write descriptor still open; we retry then.
     let mut attempts = 0;
     let client = loop {
         match RdpClient::spawn(&worker.script, params(), tx.clone()) {
@@ -78,7 +80,7 @@ async fn events(worker: &Worker, n: usize) -> Vec<Event> {
                 attempts += 1;
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(e) => panic!("nie udało się uruchomić atrapy: {e}"),
+            Err(e) => panic!("could not start the stand-in: {e}"),
         }
     };
     drop(tx);
@@ -86,8 +88,8 @@ async fn events(worker: &Worker, n: usize) -> Vec<Event> {
     for _ in 0..n {
         let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
-            .expect("brak zdarzenia")
-            .expect("kanał zamknięty");
+            .expect("no event")
+            .expect("channel closed");
         out.push(ev);
     }
     client.close();
@@ -96,16 +98,16 @@ async fn events(worker: &Worker, n: usize) -> Vec<Event> {
 
 #[tokio::test]
 async fn worker_without_greeting_is_rejected_with_a_clear_error() {
-    // Tak zaczynał stary proces: od certyfikatu, bez powitania.
+    // This is how the old process started: with the certificate, without a greeting.
     let worker = fake_worker(
-        "stary",
+        "old",
         &FromWorker::Cert {
             fingerprint: "aa".into(),
             subject: String::new(),
         },
     );
     let Event::Worker(FromWorker::Error { message }) = first_event(&worker).await else {
-        panic!("oczekiwano błędu wersji")
+        panic!("expected a version error")
     };
     assert!(message.contains("a different version"), "{message}");
     assert!(
@@ -117,18 +119,18 @@ async fn worker_without_greeting_is_rejected_with_a_clear_error() {
 #[tokio::test]
 async fn worker_with_other_protocol_version_is_rejected() {
     let worker = fake_worker(
-        "inna-wersja",
+        "other-version",
         &FromWorker::Hello {
             protocol: rdp_proto::PROTOCOL + 1,
         },
     );
     let Event::Worker(FromWorker::Error { message }) = first_event(&worker).await else {
-        panic!("oczekiwano błędu wersji")
+        panic!("expected a version error")
     };
     assert!(message.contains("a different version"), "{message}");
 }
 
-/// Poprawne powitanie jako bajty ramki.
+/// A correct greeting as the bytes of a frame.
 fn hello_frame() -> Vec<u8> {
     let mut frame = Vec::new();
     rdp_proto::write_json(
@@ -141,7 +143,7 @@ fn hello_frame() -> Vec<u8> {
     frame
 }
 
-/// Surowa ramka: `u32 długość | rodzaj | treść` (długość obejmuje bajt rodzaju).
+/// Raw frame: `u32 length | kind | content` (the length includes the kind byte).
 fn raw_frame(kind: u8, body: &[u8]) -> Vec<u8> {
     let mut f = u32::try_from(body.len() + 1)
         .unwrap()
@@ -152,44 +154,46 @@ fn raw_frame(kind: u8, body: &[u8]) -> Vec<u8> {
     f
 }
 
-/// Po uszkodzonej ramce sesja kończy się czytelnym błędem (a nie zawieszeniem ani paniką wątku
-/// czytającego). Atrapa żyje dalej (`sleep`), więc klient musi sam zabić proces po krótkiej zwłoce.
+/// After a damaged frame the session ends with a clear error (not with a hang or a panic of the
+/// reading thread). The stand-in lives on (`sleep`), so the client must kill the process itself
+/// after a short delay.
 async fn assert_corrupt_frame_ends_session(name: &str, corrupt: &[u8]) {
     let mut bytes = hello_frame();
     bytes.extend_from_slice(corrupt);
     let Event::Worker(FromWorker::Error { message }) =
         first_event(&fake_worker_bytes(name, &bytes)).await
     else {
-        panic!("oczekiwano błędu po uszkodzonej ramce")
+        panic!("expected an error after a damaged frame")
     };
     assert!(message.contains("ended unexpectedly"), "{message}");
 }
 
 #[tokio::test]
 async fn unknown_frame_kind_after_greeting_ends_the_session_with_an_error() {
-    assert_corrupt_frame_ends_session("rodzaj", &raw_frame(99, b"cokolwiek")).await;
+    assert_corrupt_frame_ends_session("kind", &raw_frame(99, b"anything")).await;
 }
 
 #[tokio::test]
 async fn invalid_frame_length_after_greeting_ends_the_session_with_an_error() {
-    // Długość zero jest niepoprawna.
+    // A length of zero is invalid.
     assert_corrupt_frame_ends_session("dlugosc0", &0u32.to_le_bytes()).await;
 }
 
 #[tokio::test]
 async fn truncated_image_frame_after_greeting_ends_the_session_with_an_error() {
-    // Rodzaj obrazu (2) z nagłówkiem krótszym niż 8 bajtów.
-    assert_corrupt_frame_ends_session("obraz", &raw_frame(2, &[1, 2, 3])).await;
+    // The image kind (2) with a header shorter than 8 bytes.
+    assert_corrupt_frame_ends_session("image", &raw_frame(2, &[1, 2, 3])).await;
 }
 
 #[tokio::test]
 async fn unknown_control_message_is_skipped_and_the_session_goes_on() {
-    // Nieznany wariant JSON po powitaniu nie kończy sesji (nowszy proces mógłby go wysyłać), ale
-    // zostawia ślad w dzienniku diagnostycznym, bez treści ramki.
-    // Ramka, która w ogóle nie jest JSON-em, też. Po obu sesja trwa i kolejna wiadomość dociera.
+    // An unknown JSON variant after the greeting does not end the session (a newer process could
+    // send it), but it leaves a trace in the diagnostic log, without the content of the frame. So
+    // does a frame that is not JSON at all. After both the session goes on and the next message
+    // arrives.
     let mut bytes = hello_frame();
     bytes.extend(raw_frame(1, br#"{"t":"wariant_z_przyszlosci","x":1}"#));
-    bytes.extend(raw_frame(1, b"to nie jest json"));
+    bytes.extend(raw_frame(1, b"this is not json"));
     rdp_proto::write_json(
         &mut bytes,
         &FromWorker::Notice {
@@ -197,17 +201,17 @@ async fn unknown_control_message_is_skipped_and_the_session_goes_on() {
         },
     )
     .unwrap();
-    let got = events(&fake_worker_bytes("nieznany", &bytes), 3).await;
+    let got = events(&fake_worker_bytes("unknown", &bytes), 3).await;
     for ev in &got[..2] {
         let Event::Worker(FromWorker::Log { message }) = ev else {
-            panic!("oczekiwano wpisu do dziennika, jest {ev:?}")
+            panic!("expected a log entry, got {ev:?}")
         };
         assert!(!message.contains("wariant_z_przyszlosci"), "{message}");
-        assert!(!message.contains("to nie jest json"), "{message}");
+        assert!(!message.contains("this is not json"), "{message}");
     }
     let Event::Worker(FromWorker::Notice { message }) = &got[2] else {
         panic!(
-            "oczekiwano wiadomości po pominiętych ramkach, jest {:?}",
+            "expected a message after the skipped frames, got {:?}",
             got[2]
         )
     };
@@ -228,7 +232,7 @@ async fn repeated_hello_is_skipped() {
     let Event::Worker(FromWorker::Notice { message }) =
         first_event(&fake_worker_bytes("hello2", &bytes)).await
     else {
-        panic!("oczekiwano wiadomości po powtórnym powitaniu")
+        panic!("expected a message after the repeated greeting")
     };
     assert_eq!(message, "dalej");
 }
@@ -245,7 +249,7 @@ async fn pointer_frame_arrives_as_pointer_event() {
     let mut bytes = hello_frame();
     rdp_proto::write_pointer(&mut bytes, &pointer).unwrap();
     let Event::Pointer(got) = first_event(&fake_worker_bytes("wskaznik", &bytes)).await else {
-        panic!("oczekiwano wskaźnika")
+        panic!("expected a pointer")
     };
     assert_eq!(got, pointer);
 }
@@ -257,18 +261,18 @@ async fn pointer_default_and_hidden_arrive_in_order() {
     let Event::Worker(FromWorker::PointerHidden) =
         first_event(&fake_worker_bytes("ukryty", &bytes)).await
     else {
-        panic!("oczekiwano ukrytego wskaźnika")
+        panic!("expected a hidden pointer")
     };
     let mut bytes = hello_frame();
     rdp_proto::write_json(&mut bytes, &FromWorker::PointerDefault).unwrap();
     let Event::Worker(FromWorker::PointerDefault) =
         first_event(&fake_worker_bytes("domyslny", &bytes)).await
     else {
-        panic!("oczekiwano wskaźnika domyślnego")
+        panic!("expected the default pointer")
     };
 }
 
-/// Ramka wskaźnika (rodzaj 4) o podanych wymiarach i długości danych.
+/// Pointer frame (kind 4) with the given dimensions and data length.
 fn pointer_frame_raw(w: u16, h: u16, data_len: usize) -> Vec<u8> {
     let mut body = Vec::new();
     for v in [w, h, 0, 0] {
@@ -280,8 +284,9 @@ fn pointer_frame_raw(w: u16, h: u16, data_len: usize) -> Vec<u8> {
 
 #[tokio::test]
 async fn pointer_frame_with_bad_dimensions_ends_the_session_with_an_error() {
-    // Bok zero, bok ponad limit (dane zgodne z wymiarami) i długość danych niezgodna z wymiarami.
+    // A side of zero, a side above the limit (data matching the dimensions) and a data length that
+    // does not match the dimensions.
     assert_corrupt_frame_ends_session("wsk-zero", &pointer_frame_raw(0, 4, 0)).await;
-    assert_corrupt_frame_ends_session("wsk-duzy", &pointer_frame_raw(385, 1, 385 * 4)).await;
+    assert_corrupt_frame_ends_session("ptr-big", &pointer_frame_raw(385, 1, 385 * 4)).await;
     assert_corrupt_frame_ends_session("wsk-dlugosc", &pointer_frame_raw(4, 4, 63)).await;
 }

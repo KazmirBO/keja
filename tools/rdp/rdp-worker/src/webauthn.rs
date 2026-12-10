@@ -1,15 +1,16 @@
-//! Przekierowanie kluczy bezpieczeństwa do sesji RDP (WebAuthn, [MS-RDPEWA]): kanał dynamiczny
-//! `WebAuthN_Channel`, przez który zdalny pulpit prosi o operację na kluczu podłączonym do tego
-//! komputera (np. YubiKey) i dostaje jej wynik.
+//! Redirection of security keys to an RDP session (WebAuthn, [MS-RDPEWA]): the `WebAuthN_Channel`
+//! dynamic channel, through which the remote desktop asks for an operation on a key connected to
+//! this computer (e.g. a YubiKey) and gets its result.
 //!
-//! Protokół kanału i wykonanie operacji przez systemowe API Windows pochodzą z crate'ów
-//! `ironrdp-rdpewa` i `ironrdp-rdpewa-native`. Ten moduł opakowuje klienta kanału z dwóch powodów:
-//! błąd dekodowania żądania nie może kończyć sesji, a odpowiedź gotowa po czasie (użytkownik
-//! potwierdza operację w oknie systemu) musi wrócić przez pętlę sesji. Kanał jest rejestrowany
-//! tylko dla hostów z włączonym ustawieniem; bez niego sesja działa dokładnie jak dotąd.
+//! The channel protocol and performing the operations through the Windows system API come from the
+//! `ironrdp-rdpewa` and `ironrdp-rdpewa-native` crates. This module wraps the channel client for
+//! two reasons: a request decoding error must not end the session, and a response ready after a
+//! while (the user confirms the operation in the system window) must come back through the session
+//! loop. The channel is registered only for hosts with the setting enabled; without it the session
+//! works exactly as before.
 //!
-//! Serwer jest niezaufany: błędne żądanie jest pomijane z wpisem w dzienniku i nie kończy sesji,
-//! a każdą operację na kluczu użytkownik potwierdza w oknie systemu.
+//! The server is untrusted: an invalid request is skipped with a log entry and does not end the
+//! session, and the user confirms every key operation in the system window.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -23,18 +24,19 @@ use ironrdp_pdu::PduResult;
 use ironrdp_rdpewa::{CHANNEL_NAME, RdpewaClient, RdpewaClientHandler, RdpewaResponseSender};
 use ironrdp_svc::{ChannelFlags, SvcMessage};
 
-/// Odpowiedź gotowa po czasie: użytkownik potwierdził albo odrzucił operację w oknie systemu.
-/// Pętla sesji wysyła ją kanałem o podanym identyfikatorze (`encode_reply`).
+/// A response ready after a while: the user confirmed or rejected the operation in the system
+/// window. The session loop sends it through the channel with the given identifier
+/// (`encode_reply`).
 pub(crate) struct Reply {
     pub channel_id: u32,
     pub data: Vec<u8>,
 }
 
-/// Tworzy wykonawcę operacji dla nowo otwartego kanału.
+/// Creates the executor of operations for a newly opened channel.
 pub(crate) type HandlerFactory = Box<dyn FnMut() -> Box<dyn RdpewaClientHandler> + Send>;
 
-/// Nasłuch kanału. Windows otwiera i zamyka `WebAuthN_Channel` przy każdej operacji, więc każde
-/// otwarcie dostaje świeżego klienta.
+/// Channel listener. Windows opens and closes `WebAuthN_Channel` for every operation, so every
+/// opening gets a fresh client.
 pub(crate) struct Listener {
     replies: Sender<Reply>,
     handler: HandlerFactory,
@@ -59,10 +61,10 @@ impl DvcChannelListener for Listener {
     }
 }
 
-/// Jeden otwarty kanał: klient kanału WebAuthn, którego błędy nie kończą sesji.
+/// One open channel: a WebAuthn channel client whose errors do not end the session.
 struct Channel {
     client: RdpewaClient,
-    /// Identyfikator kanału, znany od `start`; potrzebny odpowiedziom wysyłanym po czasie.
+    /// Channel identifier, known since `start`; needed by responses sent after a while.
     id: Arc<AtomicU32>,
 }
 
@@ -73,7 +75,7 @@ impl Channel {
         let client = RdpewaClient::new(handler).with_response_sender_factory(move || {
             let (id, replies) = (Arc::clone(&reply_id), replies.clone());
             RdpewaResponseSender::new(move |data| {
-                // Sesja mogła się skończyć, zanim użytkownik odpowiedział: odpowiedź przepada.
+                // The session may have ended before the user answered: the response is dropped.
                 let _ = replies.send(Reply {
                     channel_id: id.load(Ordering::Acquire),
                     data,
@@ -107,8 +109,8 @@ impl DvcProcessor for Channel {
 
 impl DvcClientProcessor for Channel {}
 
-/// Błąd klienta (żądanie serwera, którego nie dało się zdekodować) nie kończy sesji: trafia do
-/// dziennika, bez treści żądania.
+/// A client error (a server request that could not be decoded) does not end the session: it goes to
+/// the log, without the request content.
 fn convert<E: std::fmt::Display>(result: Result<Vec<DvcMessage>, E>) -> Vec<DvcMessage> {
     result.unwrap_or_else(|e| {
         crate::log(format!("WebAuthn: skipped a server request: {e}"));
@@ -116,7 +118,7 @@ fn convert<E: std::fmt::Display>(result: Result<Vec<DvcMessage>, E>) -> Vec<DvcM
     })
 }
 
-/// Odpowiedź wysłana po czasie jako komunikaty kanału dynamicznego.
+/// A response sent after a while as dynamic channel messages.
 pub(crate) fn encode_reply(reply: Reply) -> EncodeResult<Vec<SvcMessage>> {
     ironrdp_dvc::encode_dvc_messages(
         reply.channel_id,
@@ -125,7 +127,7 @@ pub(crate) fn encode_reply(reply: Reply) -> EncodeResult<Vec<SvcMessage>> {
     )
 }
 
-/// Gotowe bajty komunikatu kanału.
+/// Ready bytes of a channel message.
 struct Raw(Vec<u8>);
 
 impl Encode for Raw {
@@ -175,7 +177,7 @@ mod tests {
     fn channel_answers_api_version() {
         let mut listener = listener();
         assert_eq!(listener.channel_name(), "WebAuthN_Channel");
-        let mut channel = listener.create(5).expect("kanał");
+        let mut channel = listener.create(5).expect("channel");
         assert!(channel.start(5).expect("start").is_empty());
 
         let request = RdpewaRequest {
@@ -190,21 +192,21 @@ mod tests {
             raw: Default::default(),
         }
         .encode()
-        .expect("żądanie");
-        let out = channel.process(5, &request).expect("odpowiedź");
+        .expect("request");
+        let out = channel.process(5, &request).expect("response");
         assert_eq!(out.len(), 1);
         let response = RdpewaResponse::decode(&bytes(&out[0])).expect("dekodowanie");
         assert_eq!(response.hresult, S_OK);
-        assert_eq!(response.payload_u32().expect("wersja"), 7);
+        assert_eq!(response.payload_u32().expect("version"), 7);
     }
 
     #[test]
     fn malformed_request_is_skipped_without_ending_the_session() {
         let mut listener = listener();
-        let mut channel = listener.create(1).expect("kanał");
+        let mut channel = listener.create(1).expect("channel");
         let out = channel
             .process(1, &[0xFF, 0x00, 0x13])
-            .expect("bez błędu sesji");
+            .expect("without a session error");
         assert!(out.is_empty());
     }
 

@@ -1,7 +1,7 @@
-//! Klient procesu `rdp-worker`: uruchamia go, tłumaczy polecenia i zdarzenia.
+//! Client of the `rdp-worker` process: starts it and translates commands and events.
 //!
-//! IronRDP działa w osobnym procesie, bo jego zależności nie mieszczą się w jednym `Cargo.lock`
-//! z `russh`. Hasło trafia do procesu przez stdin, nie przez argumenty.
+//! IronRDP runs in a separate process, because its dependencies do not fit in one `Cargo.lock` with
+//! `russh`. The password goes to the process through stdin, not through arguments.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,13 +15,14 @@ pub use rdp_proto::{
     ToWorker, clipfmt,
 };
 
-/// Pojemność kolejki zdarzeń między wątkiem czytającym stdout procesu a odbiorcą. Kolejka jest
-/// ograniczona celowo: gdy odbiorca nie nadąża (np. interfejs wolno rysuje obraz), wątek czeka,
-/// potok się zapełnia, proces przestaje czytać z sieci i serwer RDP zwalnia, zamiast żeby ramki
-/// obrazu (do 16 MiB każda) rosły w pamięci bez limitu.
+/// Capacity of the event queue between the thread that reads the stdout of the process and the
+/// receiver. The queue is bounded on purpose: when the receiver does not keep up (e.g. the
+/// interface draws the image slowly), the thread waits, the pipe fills up, the process stops
+/// reading from the network and the RDP server slows down, instead of image frames (up to 16 MiB
+/// each) growing in memory without a limit.
 pub const EVENT_QUEUE: usize = 8;
 
-/// Nazwa pliku wykonywalnego procesu obok aplikacji.
+/// Name of the executable of the process next to the application.
 const WORKER_NAME: &str = if cfg!(windows) {
     "keja-rdp-worker.exe"
 } else {
@@ -32,18 +33,19 @@ const WORKER_NAME: &str = if cfg!(windows) {
 pub enum Event {
     Worker(FromWorker),
     Image(Image),
-    /// Bitmapa wskaźnika myszy z serwera (lokalny kursor); wskaźnik domyślny i ukryty przychodzą
-    /// jako `Worker(PointerDefault)` i `Worker(PointerHidden)`.
+    /// Bitmap of the mouse pointer from the server (a local cursor); the default and the hidden
+    /// pointer come as `Worker(PointerDefault)` and `Worker(PointerHidden)`.
     Pointer(Pointer),
-    /// Dane zdalnego schowka (odpowiedź na `ClipFetch`).
+    /// Data of the remote clipboard (the answer to `ClipFetch`).
     Clip {
         kind: rdp_proto::ClipKind,
         data: Vec<u8>,
     },
 }
 
-/// Szuka procesu: zmienna `MRM_RDP_WORKER`, potem plik obok aplikacji albo (w wersji deweloperskiej)
-/// świeżo zbudowany proces z workspace `tools/rdp`; kolejność tych dwóch ustala `pick_worker`.
+/// Looks for the process: the `MRM_RDP_WORKER` variable, then the file next to the application or
+/// (in a development build) the freshly built process from the `tools/rdp` workspace; `pick_worker`
+/// sets the order of these two.
 pub fn find_worker() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("MRM_RDP_WORKER").map(PathBuf::from)
         && p.is_file()
@@ -53,7 +55,8 @@ pub fn find_worker() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     let sibling = Some(dir.join(WORKER_NAME)).filter(|p| p.is_file());
-    // Tryb deweloperski: aplikacja w `target/<profil>/`, proces w osobnym workspace `tools/rdp`.
+    // Development mode: the application in `target/<profile>/`, the process in the separate
+    // `tools/rdp` workspace.
     let dev = (|| {
         let name = if cfg!(windows) {
             "rdp-worker.exe"
@@ -71,15 +74,16 @@ pub fn find_worker() -> Option<PathBuf> {
     pick_worker(sibling, dev, cfg!(debug_assertions))
 }
 
-/// Wybór procesu spośród kandydatów. W wersji deweloperskiej pierwszeństwo ma proces zbudowany
-/// w `tools/rdp/target`: plik obok aplikacji jest tam kopią sidecara z `crates/app/binaries`, którą
-/// budowa aplikacji przenosi bez odświeżania, więc po zmianach procesu zostawała stara wersja
-/// i aplikacja po cichu działała bez nowszych funkcji. W wydaniu liczy się tylko plik obok aplikacji.
+/// Choice of the process among the candidates. In a development build the process built in
+/// `tools/rdp/target` comes first: the file next to the application is there a copy of the sidecar
+/// from `crates/app/binaries`, which the application build carries over without refreshing, so
+/// after changes to the process the old version stayed and the application silently ran without the
+/// newer features. In a release only the file next to the application counts.
 fn pick_worker(sibling: Option<PathBuf>, dev: Option<PathBuf>, debug: bool) -> Option<PathBuf> {
     if debug { dev.or(sibling) } else { sibling }
 }
 
-/// Czy pierwsza wiadomość procesu to powitanie ze zgodną wersją protokołu.
+/// Whether the first message of the process is a greeting with a matching protocol version.
 fn greeting_ok(first: &FromWorker) -> bool {
     matches!(first, FromWorker::Hello { protocol } if *protocol == rdp_proto::PROTOCOL)
 }
@@ -97,25 +101,26 @@ struct Inner {
     child: Mutex<Child>,
 }
 
-/// Uchwyt do działającego procesu RDP. Zamknięcie ostatniego klona kończy proces.
+/// Handle to a running RDP process. Dropping the last clone ends the process.
 #[derive(Clone)]
 pub struct RdpClient {
     inner: Arc<Inner>,
 }
 
 impl RdpClient {
-    /// Uruchamia proces i wysyła `Connect`. Zdarzenia trafiają do `events` aż do końca procesu.
-    /// Kolejka `events` powinna mieć pojemność `EVENT_QUEUE`; zapełniona wstrzymuje odczyt z procesu.
+    /// Starts the process and sends `Connect`. The events go to `events` until the end of the
+    /// process. The `events` queue should have the capacity `EVENT_QUEUE`; when full it pauses
+    /// reading from the process.
     pub fn spawn(worker: &Path, params: ConnectParams, events: Sender<Event>) -> io::Result<Self> {
         let mut cmd = Command::new(worker);
-        // Komunikaty procesu (błędy, powiadomienia, powód zamknięcia) są w języku z chwili
-        // uruchomienia sesji; dziennik procesu jest zawsze po angielsku.
+        // The messages of the process (errors, notices, the close reason) are in the language from
+        // the moment the session was started; the log of the process is always in English.
         cmd.arg(format!("--lang={}", lang::current().code()));
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        // Proces jest aplikacją konsolową: bez tej flagi Windows otwierałby okno konsoli przy każdej
-        // sesji, a jego zamknięcie kończyłoby sesję.
+        // The process is a console application: without this flag Windows would open a console
+        // window for every session, and closing it would end the session.
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -141,13 +146,15 @@ impl RdpClient {
         };
         client.send(&ToWorker::Connect(params))?;
 
-        // Wątek trzyma tylko słabą referencję, żeby zwolnienie ostatniego `RdpClient` kończyło proces.
+        // The thread holds only a weak reference, so that dropping the last `RdpClient` ends the
+        // process.
         let inner = Arc::downgrade(&inner);
         let worker = worker.to_owned();
         std::thread::spawn(move || {
             let mut finished = false;
-            // Pierwsza wiadomość musi być powitaniem ze zgodną wersją protokołu; inaczej sesja kończy
-            // się czytelnym błędem, zanim niezgodny proces zacznie po cichu pomijać polecenia.
+            // The first message must be a greeting with a matching protocol version; otherwise the
+            // session ends with a clear error before an incompatible process starts silently
+            // skipping commands.
             let mut greeted = false;
             loop {
                 match rdp_proto::read_message(&mut stdout) {
@@ -163,7 +170,7 @@ impl RdpClient {
                                 events.blocking_send(Event::Worker(FromWorker::Error { message }));
                             break;
                         }
-                        // Powtórne powitanie nie niesie nic nowego.
+                        // A repeated greeting carries nothing new.
                         Ok(FromWorker::Hello { .. }) => continue,
                         Ok(ev) => {
                             finished |=
@@ -172,7 +179,8 @@ impl RdpClient {
                                 break;
                             }
                         }
-                        // Nieznany albo uszkodzony komunikat: ślad w dzienniku, bez treści ramki.
+                        // An unknown or damaged message: a trace in the log, without the content of
+                        // the frame.
                         Err(_) => {
                             let message = "unknown message from the RDP process".to_string();
                             if events
@@ -238,10 +246,11 @@ impl RdpClient {
         }
     }
 
-    /// Prosi proces o zamknięcie, a gdyby nie zdążył, kończy go po krótkiej zwłoce.
+    /// Asks the process to close and, should it not make it in time, ends it after a short delay.
     pub fn close(&self) {
-        // Zabicie uzbrajamy przed wysłaniem `Close`: `send` pisze pod blokadą stdin i przy
-        // zapełnionym potoku (proces stoi) blokuje się, a dopiero zabicie procesu przerywa zapis.
+        // We arm the kill before sending `Close`: `send` writes under the stdin lock and blocks
+        // when the pipe is full (the process is stuck), and only killing the process interrupts the
+        // write.
         let inner = self.inner.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(3));
@@ -257,8 +266,9 @@ impl RdpClient {
     }
 }
 
-/// Czeka chwilę na koniec procesu (bez trzymania blokady, żeby `close` mógł działać), a potem go
-/// kończy. Bez tego uszkodzona ramka przy żywym procesie zawieszała wątek w `wait()` na zawsze.
+/// Waits a moment for the end of the process (without holding the lock, so that `close` can work)
+/// and then ends it. Without this a damaged frame with a live process hung the thread in `wait()`
+/// forever.
 fn reap(inner: &Inner) -> Option<i32> {
     for _ in 0..20 {
         if let Ok(mut c) = inner.child.lock()
@@ -292,7 +302,7 @@ mod tests {
         let dev = || Some(PathBuf::from("tools/rdp/target/debug/rdp-worker"));
         assert_eq!(pick_worker(sibling(), dev(), true), dev());
         assert_eq!(pick_worker(sibling(), None, true), sibling());
-        // Wydanie: tylko plik obok aplikacji, nigdy katalog deweloperski.
+        // Release: only the file next to the application, never the development directory.
         assert_eq!(pick_worker(sibling(), dev(), false), sibling());
         assert_eq!(pick_worker(None, dev(), false), None);
     }
@@ -305,7 +315,7 @@ mod tests {
         assert!(!greeting_ok(&FromWorker::Hello {
             protocol: rdp_proto::PROTOCOL + 1
         }));
-        // Stary proces zaczynał od certyfikatu, bez powitania.
+        // The old process started with the certificate, without a greeting.
         assert!(!greeting_ok(&FromWorker::Cert {
             fingerprint: "aa".into(),
             subject: String::new(),
@@ -313,8 +323,8 @@ mod tests {
         assert!(mismatch_message(Path::new("/x/rdp-worker")).contains("/x/rdp-worker"));
     }
 
-    /// Proces, który nie czyta stdin, a potok jest zapełniony: `close` nie może się zawiesić,
-    /// a proces ma zostać zabity po zwłoce.
+    /// A process that does not read stdin while the pipe is full: `close` must not hang, and the
+    /// process is to be killed after the delay.
     #[cfg(unix)]
     #[test]
     fn close_kills_worker_even_when_stdin_pipe_is_full() {
@@ -343,7 +353,8 @@ mod tests {
             smartcard: CardRedirect::Off,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(EVENT_QUEUE);
-        // Świeżo zapisany skrypt bywa chwilowo "zajęty" (ETXTBSY), gdy inny test forkuje proces.
+        // A freshly written script is sometimes "busy" for a moment (ETXTBSY) when another test
+        // forks a process.
         let mut attempts = 0;
         let client = loop {
             match RdpClient::spawn(&script, params.clone(), tx.clone()) {
@@ -355,7 +366,7 @@ mod tests {
                 Err(e) => panic!("{e}"),
             }
         };
-        // Zapełnia potok: zapis blokuje się z trzymaną blokadą stdin.
+        // Fills the pipe: the write blocks with the stdin lock held.
         let writer = client.clone();
         let filler =
             std::thread::spawn(
@@ -379,7 +390,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        assert!(exited, "proces powinien zostać zabity po zwłoce");
+        assert!(exited, "the process should be killed after the delay");
         closer.join().unwrap();
         filler.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

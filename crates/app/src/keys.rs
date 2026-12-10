@@ -1,15 +1,16 @@
-//! Przechwytywanie klawiszy systemowych (Win, Alt+Tab itp.) przez sesję RDP.
+//! Capturing system keys (Win, Alt+Tab etc.) by an RDP session.
 //!
-//! Linux: przejęcie klawiatury przez GDK na głównym oknie, tylko na Waylandzie, gdzie wstrzymuje to
-//! skróty kompozytora i jest związane z fokusem powierzchni. Na X11 przejęcie zostaje aktywne po
-//! kliknięciu innego okna, a GDK nie zgłasza wtedy utraty fokusu, więc tekst wpisywany w innym
-//! programie (np. hasło) trafiałby do zdalnej sesji; tam komenda zwraca `system: false`. Windows: niskopoziomowy hak klawiatury z crate'a `keygrab`. Inne platformy tego
-//! nie potrafią: komenda kończy się wtedy sukcesem z `system: false`, a frontend i tak przechwytuje
-//! skróty aplikacji.
+//! Linux: a keyboard grab through GDK on the main window, only on Wayland, where it inhibits the
+//! compositor's shortcuts and is tied to the surface's focus. On X11 the grab stays active after
+//! another window is clicked, and GDK does not report the loss of focus then, so text typed in
+//! another program (e.g. a password) would go to the remote session; there the command returns
+//! `system: false`. Windows: a low-level keyboard hook from the `keygrab` crate. Other platforms
+//! cannot do this: the command then succeeds with `system: false`, and the frontend captures the
+//! application's shortcuts anyway.
 //!
-//! Przechwytywanie należy do jednej sesji i kończy się razem z nią (`release_for`), a także przy
-//! blokadzie pliku i przeładowaniu interfejsu (`release_all` w `close_all_sessions`), niezależnie
-//! od tego, czy interfejs zdąży je wyłączyć.
+//! The capture belongs to one session and ends together with it (`release_for`), and also on a file
+//! lock and an interface reload (`release_all` in `close_all_sessions`), regardless of whether the
+//! interface manages to turn it off.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,10 +21,10 @@ use uuid::Uuid;
 
 use crate::state::AppState;
 
-/// Zwolnienie przechwytywania. Nie blokuje: platforma wykonuje właściwą pracę w wątku głównym.
+/// Release of the capture. It does not block: the platform does the actual work in the main thread.
 pub type Release = Box<dyn FnOnce() + Send>;
 
-/// Skrót zwalniający przechwytywanie, jak go wysyła frontend (scancody zestawu 1).
+/// The shortcut that releases the capture, as the frontend sends it (set 1 scancodes).
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct ReleaseCombo {
     scancode: u8,
@@ -47,7 +48,7 @@ impl ReleaseCombo {
     }
 }
 
-/// Wynik włączenia: czy przejęto klawisze systemowe.
+/// Result of enabling: whether the system keys were taken over.
 #[derive(Debug, Serialize)]
 pub struct GrabResult {
     pub system: bool,
@@ -55,25 +56,25 @@ pub struct GrabResult {
 
 struct Holder {
     session: Uuid,
-    /// Numer nadany przy `set`: pozwala zwolnić tylko własne przechwytywanie (`release_generation`).
+    /// Number given at `set`: it allows releasing only one's own capture (`release_generation`).
     #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     generation: u64,
     release: Release,
 }
 
-/// Kto przechwytuje klawisze (najwyżej jedna sesja) i jak to przechwytywanie zwolnić.
+/// Who captures the keys (at most one session) and how to release that capture.
 #[derive(Default)]
 pub struct Grabs {
-    /// Serializuje włączanie i wyłączanie (praca w wątku głównym trwa między krokami).
+    /// Serializes enabling and disabling (the work in the main thread lasts between the steps).
     gate: tokio::sync::Mutex<()>,
     holder: Mutex<Option<Holder>>,
-    /// Licznik generacji przechwytywań (rośnie przy każdym `set`).
+    /// Capture generation counter (grows with every `set`).
     next_generation: AtomicU64,
 }
 
 impl Grabs {
-    /// Zapamiętuje przechwytywanie sesji; poprzednie (jeśli jest) zostaje najpierw zwolnione.
-    /// Zwraca numer generacji tego przechwytywania.
+    /// Remembers the session's capture; the previous one (if any) is released first. Returns the
+    /// generation number of this capture.
     pub fn set(&self, session: Uuid, release: Release) -> u64 {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let old = self.holder.lock().expect("keys").replace(Holder {
@@ -87,8 +88,8 @@ impl Grabs {
         generation
     }
 
-    /// Zwalnia przechwytywanie tylko wtedy, gdy nadal należy do tej sesji i ma tę generację. Spóźnione
-    /// zdarzenie starego wątku przekazującego nie zwolni nowego przechwytywania tej samej sesji.
+    /// Releases the capture only when it still belongs to this session and has this generation. A
+    /// late event of an old forwarding thread will not release a new capture of the same session.
     #[cfg(any(windows, test))]
     pub fn release_generation(&self, session: Uuid, generation: u64) -> bool {
         let mut guard = self.holder.lock().expect("keys");
@@ -106,7 +107,7 @@ impl Grabs {
         false
     }
 
-    /// Zwalnia przechwytywanie, jeśli należy do tej sesji. Zwraca, czy coś zwolniono.
+    /// Releases the capture if it belongs to this session. Returns whether anything was released.
     pub fn release_for(&self, session: Uuid) -> bool {
         let mut guard = self.holder.lock().expect("keys");
         if guard.as_ref().is_some_and(|h| h.session == session) {
@@ -120,7 +121,7 @@ impl Grabs {
         false
     }
 
-    /// Zwalnia przechwytywanie bez względu na sesję. Zwraca, czy coś zwolniono.
+    /// Releases the capture regardless of the session. Returns whether anything was released.
     pub fn release_all(&self) -> bool {
         let holder = self.holder.lock().expect("keys").take();
         match holder {
@@ -133,7 +134,7 @@ impl Grabs {
     }
 }
 
-/// Nazwa powodu zwolnienia w zdarzeniu `rdp-keys-released`.
+/// Name of the release reason in the `rdp-keys-released` event.
 #[cfg(any(windows, test))]
 fn reason_name(reason: keygrab::Released) -> &'static str {
     match reason {
@@ -143,8 +144,8 @@ fn reason_name(reason: keygrab::Released) -> &'static str {
     }
 }
 
-/// Przekazuje zdarzenia haka: klawisze do `send_key`, a po `Released` woła `on_released` i kończy.
-/// Pętla kończy się też, gdy źródło zdarzeń się skończy (hak zdjęty).
+/// Forwards the hook's events: keys to `send_key`, and after `Released` calls `on_released` and
+/// ends. The loop also ends when the event source ends (hook removed).
 #[cfg(any(windows, test))]
 fn forward_events(
     events: impl IntoIterator<Item = keygrab::Event>,
@@ -162,7 +163,7 @@ fn forward_events(
     }
 }
 
-/// Ładunek zdarzenia `rdp-keys-released`.
+/// Payload of the `rdp-keys-released` event.
 #[cfg(windows)]
 #[derive(Serialize, Clone)]
 struct ReleasedPayload {
@@ -170,9 +171,9 @@ struct ReleasedPayload {
     reason: &'static str,
 }
 
-/// Linux: przejęcie klawiatury przez GDK. Możliwości muszą być dokładnie `KEYBOARD`: GDK na
-/// Waylandzie wstrzymuje skróty kompozytora tylko wtedy, gdy możliwości są równe tej wartości
-/// (każda inna kombinacja, np. z wskaźnikiem, nie daje błędu, ale też nie wstrzymuje skrótów).
+/// Linux: a keyboard grab through GDK. The capabilities must be exactly `KEYBOARD`: GDK on Wayland
+/// inhibits the compositor's shortcuts only when the capabilities equal this value (any other
+/// combination, e.g. with the pointer, gives no error but does not inhibit the shortcuts either).
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
@@ -182,7 +183,7 @@ mod platform {
     use gtk::prelude::WidgetExt;
     use tauri::Manager;
 
-    /// Okno GDK głównego okna i domyślne gniazdo wejścia. Tylko w wątku głównym.
+    /// GDK window of the main window and the default input seat. Only in the main thread.
     fn seat_and_window(app: &AppHandle) -> Option<(gtk::gdk::Seat, gtk::gdk::Window)> {
         let window = app
             .get_webview_window("main")?
@@ -193,8 +194,8 @@ mod platform {
         Some((seat, window))
     }
 
-    /// Czy okno działa na Waylandzie. Nazwa typu wyświetlacza jak w `DisplayExtManual::backend`
-    /// (gdk 0.19), ale bez paniki dla nieznanego zaplecza.
+    /// Whether the window runs on Wayland. Display type name as in `DisplayExtManual::backend` (gdk
+    /// 0.19), but without a panic for an unknown backend.
     fn is_wayland(window: &gtk::gdk::Window) -> bool {
         window.display().type_().name() == "GdkWaylandDisplay"
     }
@@ -203,7 +204,8 @@ mod platform {
         let Some((seat, window)) = seat_and_window(app) else {
             return false;
         };
-        // X11: przejęcie przetrwałoby zmianę fokusu bez wiedzy okna (patrz opis modułu).
+        // X11: the grab would survive a focus change without the window knowing (see the module
+        // description).
         if !is_wayland(&window) {
             return false;
         }
@@ -217,7 +219,7 @@ mod platform {
         }
     }
 
-    /// Przejmuje klawiaturę i rejestruje zwolnienie. Zwraca `true` tylko dla `GrabStatus::Success`.
+    /// Grabs the keyboard and registers the release. Returns `true` only for `GrabStatus::Success`.
     pub async fn engage(app: &AppHandle, session: Uuid, _release: Option<keygrab::Combo>) -> bool {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let a = app.clone();
@@ -244,11 +246,12 @@ mod platform {
     }
 }
 
-/// Windows: hak `WH_KEYBOARD_LL` z crate'a `keygrab`, który trzyma go we własnym wątku z pętlą
-/// komunikatów (hak w wątku głównym system może zdjąć po cichu przy przycięciu interfejsu). Hak
-/// działa tylko dlatego, że `main.rs` wyłącza rejestrację surowego wejścia klawiatury
-/// (`device_event_filter`): z nią system nie woła haka własnego procesu przy aktywnym oknie. Etapy
-/// trafiają do dziennika diagnostycznego jako `RDP: klawisze systemowe: ...`, bez treści klawiszy.
+/// Windows: the `WH_KEYBOARD_LL` hook from the `keygrab` crate, which keeps it in its own thread
+/// with a message loop (a hook in the main thread can be removed silently by the system when the
+/// interface stutters). The hook works only because `main.rs` turns off the registration of raw
+/// keyboard input (`device_event_filter`): with it the system does not call the process's own hook
+/// while the window is active. The stages go to the diagnostic log as `RDP: system keys: ...`,
+/// without the keys themselves.
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -268,7 +271,8 @@ mod platform {
             state.log("RDP: system keys: main window not found");
             return false;
         };
-        // `sink` jest wołany z funkcji haka: tylko wkłada zdarzenie do kolejki, bez blokowania.
+        // `sink` is called from the hook function: it only puts the event into the queue, without
+        // blocking.
         let (events_tx, events_rx) = std::sync::mpsc::channel::<keygrab::Event>();
         let sink: keygrab::Sink = Box::new(move |e| {
             let _ = events_tx.send(e);
@@ -294,8 +298,8 @@ mod platform {
         let release_fn: Release = Box::new(move || {
             let b = a.clone();
             let _ = a.run_on_main_thread(move || {
-                // Liczniki odróżniają hak, którego system nie woła (zero wywołań), od haka, który
-                // przepuszcza zdarzenia do systemu.
+                // The counters tell a hook the system does not call (zero calls) from a hook that
+                // lets events through to the system.
                 if let Some(s) = keygrab::stop() {
                     b.state::<AppState>().log(format!(
                         "RDP: system keys: hook counters: calls {}, swallowed {}, passed {}, without scancode {}, injected {}",
@@ -304,19 +308,19 @@ mod platform {
                 }
             });
         });
-        // Zwolnienie musi być zarejestrowane, zanim ruszy pętla przekazująca zdarzenia.
+        // The release must be registered before the loop forwarding the events starts.
         let generation = state.keys.set(session, release_fn);
         let app = app.clone();
         std::thread::spawn(move || {
-            // Liczba przekazanych zdarzeń idzie do dziennika: zero przy zwolnieniu oznacza hak,
-            // który zwolnił się na pierwszym klawiszu.
+            // The number of forwarded events goes to the log: zero at release means a hook that
+            // released on the first key.
             let sent = std::cell::Cell::new(0u64);
             let released = std::cell::Cell::new(false);
             forward_events(
                 events_rx,
                 |k| {
                     sent.set(sent.get() + 1);
-                    // Klawisze z haka nie docierają do okna, więc aktywność zgłaszamy tutaj.
+                    // Keys from the hook do not reach the window, so we report activity here.
                     app.state::<AppState>().touch_activity();
                     let _ = client.send(&ToWorker::Key {
                         scancode: k.scancode,
@@ -331,8 +335,9 @@ mod platform {
                         reason_name(reason),
                         sent.get()
                     ));
-                    // Zdarzenie tylko wtedy, gdy przechwytywanie nadal jest tym samym (sesja i
-                    // generacja); zwolnione z zewnątrz albo zastąpione nowszym nie zgłasza powodu.
+                    // The event only when the capture is still the same one (session and
+                    // generation); one released from outside or replaced by a newer one reports no
+                    // reason.
                     if app
                         .state::<AppState>()
                         .keys
@@ -359,7 +364,7 @@ mod platform {
     }
 }
 
-/// Pozostałe platformy: bez przejęcia klawiszy systemowych.
+/// Other platforms: no takeover of system keys.
 #[cfg(not(any(target_os = "linux", windows)))]
 mod platform {
     use super::*;
@@ -373,8 +378,8 @@ mod platform {
     }
 }
 
-/// Włącza albo wyłącza przechwytywanie klawiszy systemowych dla sesji RDP. Włączenie zwalnia
-/// przechwytywanie poprzedniej sesji. `system` mówi, czy klawisze systemowe zostały przejęte.
+/// Enables or disables the capture of system keys for an RDP session. Enabling releases the capture
+/// of the previous session. `system` says whether the system keys were taken over.
 #[tauri::command]
 pub async fn rdp_grab_keys(
     app: AppHandle,
@@ -391,11 +396,11 @@ pub async fn rdp_grab_keys(
     if !state.rdp.lock().expect("rdp").contains_key(&id) {
         return Err(lang::pick("The session no longer exists.", "Sesja już nie istnieje.").into());
     }
-    // Ponowne włączenie (np. ze zmienionym skrótem) zaczyna od zwolnienia poprzedniego.
+    // Enabling again (e.g. with a changed shortcut) starts by releasing the previous one.
     state.keys.release_all();
     let system = platform::engage(&app, id, release.map(ReleaseCombo::into_combo)).await;
-    // Sesja mogła się skończyć w trakcie włączania, a jej sprzątanie nie zdążyło zwolnić tego,
-    // czego jeszcze nie zarejestrowano.
+    // The session may have ended during enabling, and its cleanup could not release what was not
+    // registered yet.
     if system && !state.rdp.lock().expect("rdp").contains_key(&id) {
         state.keys.release_for(id);
         return Ok(GrabResult { system: false });
@@ -427,15 +432,15 @@ mod tests {
         assert!(!grabs.release_for(a) && !grabs.release_all());
         let (na, ra) = counting();
         grabs.set(a, ra);
-        // Cudza sesja nie zwalnia.
+        // Someone else's session does not release.
         assert!(!grabs.release_for(b));
         assert_eq!(na.load(Ordering::SeqCst), 0);
-        // Włączenie dla innej sesji najpierw zwalnia poprzednią.
+        // Enabling for another session releases the previous one first.
         let (nb, rb) = counting();
         grabs.set(b, rb);
         assert_eq!(na.load(Ordering::SeqCst), 1);
         assert!(grabs.release_for(b));
-        assert!(!grabs.release_for(b), "drugi raz nie zwalnia");
+        assert!(!grabs.release_for(b), "the second time does not release");
         assert_eq!(nb.load(Ordering::SeqCst), 1);
         let (nc, rc) = counting();
         grabs.set(a, rc);
@@ -450,12 +455,12 @@ mod tests {
         let a = Uuid::new_v4();
         let (n1, r1) = counting();
         let g1 = grabs.set(a, r1);
-        // Ponowne włączenie tej samej sesji zwalnia stare i nadaje nową generację.
+        // Enabling the same session again releases the old one and gives a new generation.
         let (n2, r2) = counting();
         let g2 = grabs.set(a, r2);
         assert_ne!(g1, g2);
         assert_eq!(n1.load(Ordering::SeqCst), 1);
-        // Spóźnione zwolnienie ze starego wątku nic nie robi.
+        // A late release from the old thread does nothing.
         assert!(!grabs.release_generation(a, g1));
         assert_eq!(n2.load(Ordering::SeqCst), 0);
         assert!(!grabs.release_generation(Uuid::new_v4(), g2));
@@ -481,7 +486,7 @@ mod tests {
                 meta: false,
             }
         );
-        // `null` od frontendu to brak skrótu; poza zakresem scancode jest błędem.
+        // `null` from the frontend is no shortcut; a scancode out of range is an error.
         assert!(
             serde_json::from_str::<Option<ReleaseCombo>>("null")
                 .unwrap()
@@ -507,7 +512,7 @@ mod tests {
             Event::Key(key(0x1e, true)),
             Event::Key(key(0x1e, false)),
             Event::Released(Released::Combo),
-            // Po zwolnieniu nic już nie jest przekazywane.
+            // After the release nothing is forwarded anymore.
             Event::Key(key(0x30, true)),
         ];
         let mut sent = Vec::new();
@@ -515,7 +520,8 @@ mod tests {
         forward_events(events, |k| sent.push(k), |r| reason = Some(r));
         assert_eq!(sent, vec![key(0x1e, true), key(0x1e, false)]);
         assert_eq!(reason, Some(Released::Combo));
-        // Koniec źródła bez `Released` (hak zdjęty z zewnątrz) nie woła zwolnienia.
+        // The end of the source without `Released` (hook removed from outside) does not call the
+        // release.
         let mut called = false;
         forward_events(vec![Event::Key(key(1, true))], |_| {}, |_| called = true);
         assert!(!called);

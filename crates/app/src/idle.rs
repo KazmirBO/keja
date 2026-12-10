@@ -1,5 +1,5 @@
-//! Automatyczna blokada pliku z hostami po bezczynności. Licznik jest w backendzie: przeżywa
-//! przeładowanie interfejsu i widzi klawisze z haka Windows, które nie docierają do okna.
+//! Automatic lock of the hosts file after inactivity. The counter is in the backend: it survives an
+//! interface reload and sees the keys from the Windows hook, which do not reach the window.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -20,8 +20,8 @@ impl Activity {
         }
     }
 
-    /// Dłuższy z czasów według zegara monotonicznego i ściennego (monotoniczny na Linuksie stoi
-    /// w czasie uśpienia); cofnięty zegar ścienny liczy się jako 0.
+    /// The longer of the times by the monotonic and the wall clock (on Linux the monotonic one
+    /// stands still during suspend); a wall clock set back counts as 0.
     pub fn idle_for(&self) -> Duration {
         let mono = self.mono.elapsed();
         let wall = SystemTime::now()
@@ -31,22 +31,22 @@ impl Activity {
     }
 }
 
-/// Czy po `idle` bezczynności przy ustawieniu `minutes` trzeba zablokować plik.
+/// Whether after `idle` of inactivity with the `minutes` setting the file has to be locked.
 pub fn should_lock(minutes: u16, idle: Duration) -> bool {
     minutes > 0 && idle >= Duration::from_secs(u64::from(minutes) * 60)
 }
 
-/// Zadanie sprawdzające co 5 s, czy minął czas bezczynności.
+/// Task checking every 5 s whether the idle time has passed.
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tick.tick().await;
             let state = app.state::<AppState>();
-            // Porzucone kroki odblokowania wygasają także przy zablokowanym pliku.
+            // Abandoned unlock steps expire also with the file locked.
             crate::mfa::expire(&state);
             crate::hwkey::expire(&state);
-            // Zajęta blokada: pomijamy ten obrót. Brak dokumentu: plik już jest zablokowany.
+            // Lock taken: we skip this round. No document: the file is already locked.
             let minutes = match state.inner.try_lock() {
                 Ok(g) => g.as_ref().map(|u| u.doc.settings.auto_lock_minutes),
                 Err(_) => continue,
@@ -60,7 +60,7 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
-/// Interfejs zgłasza aktywność (klawiatura, mysz w oknie programu).
+/// The interface reports activity (keyboard, mouse in the program window).
 #[tauri::command]
 pub fn user_activity(state: State<'_, AppState>) {
     state.touch_activity();

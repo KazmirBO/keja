@@ -1,9 +1,10 @@
-// Na Windows (MSVC) proces łączy środowisko VC++ (vcruntime) statycznie, a Universal CRT dynamicznie,
-// tak samo jak aplikacja (tauri-build robi to przez `static_vcruntime::metabuild`, domyślne
-// `build.windows.staticVCRuntime`). Bez tego proces wymagałby VCRUNTIME140.dll, którego czysty
-// Windows nie ma, a każde połączenie RDP kończyłoby się błędem uruchomienia procesu. UCRT jest częścią
-// Windows 10 i 11. Lista bibliotek pochodzi z `static_vcruntime` 3.0 (MIT OR Apache-2.0); osobna
-// zależność nie jest potrzebna dla kilku wierszy. Wynik sprawdza krok workflow `wydanie`.
+// On Windows (MSVC) the process links the VC++ runtime (vcruntime) statically and the Universal CRT
+// dynamically, the same way as the application (tauri-build does it through
+// `static_vcruntime::metabuild`, the default `build.windows.staticVCRuntime`). Without this the
+// process would require VCRUNTIME140.dll, which a clean Windows does not have, and every RDP
+// connection would end with a process start error. UCRT is part of Windows 10 and 11. The list of
+// libraries comes from `static_vcruntime` 3.0 (MIT OR Apache-2.0); a separate dependency is not
+// needed for a few lines. The result is checked by a step of the `wydanie` workflow.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {

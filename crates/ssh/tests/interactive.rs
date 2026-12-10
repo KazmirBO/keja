@@ -1,6 +1,6 @@
-//! Pytania serwera w keyboard-interactive, na które program nie zna odpowiedzi (kod jednorazowy),
-//! i logowanie łańcuchowe (klucz, potem pytania). Serwer to `russh::server` w tym samym procesie;
-//! klucze tworzy `ssh-keygen` (bez niego testy się pomijają).
+//! Server questions in keyboard-interactive that the program has no answer for (a one-time code),
+//! and chained login (a key, then questions). The server is `russh::server` in the same process;
+//! keys are made by `ssh-keygen` (without it the tests are skipped).
 #![cfg(unix)]
 
 use std::borrow::Cow;
@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 const USER: &str = "admin";
 const CODE: &str = "492 817";
 
-/// Hasło serwera testowego, losowe przy każdym uruchomieniu (patrz `password_server.rs`).
+/// Password of the test server, random on every run (see `password_server.rs`).
 fn test_password() -> &'static str {
     static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     P.get_or_init(|| {
@@ -34,17 +34,18 @@ fn test_password() -> &'static str {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    /// Tylko keyboard-interactive: runda z hasłem, potem runda z kodem (oba pola ukryte).
+    /// Keyboard-interactive only: a round with the password, then a round with the code (both
+    /// fields hidden).
     PasswordThenCode,
-    /// Klucz daje częściowy sukces, potem keyboard-interactive z samym kodem.
+    /// The key gives a partial success, then keyboard-interactive with the code alone.
     KeyThenCode,
-    /// Pytanie z większą liczbą pól, niż program pokazuje.
+    /// A question with more fields than the program shows.
     TooManyFields,
 }
 
 struct Srv {
     mode: Mode,
-    /// Numer rundy keyboard-interactive.
+    /// Number of the keyboard-interactive round.
     round: usize,
     password_ok: bool,
     key_ok: bool,
@@ -53,7 +54,7 @@ struct Srv {
 fn ask(name: &'static str, fields: Vec<&'static str>) -> ServerAuth {
     ServerAuth::Partial {
         name: Cow::Borrowed(name),
-        instructions: Cow::Borrowed("Podaj dane logowania"),
+        instructions: Cow::Borrowed("Enter the login data"),
         prompts: Cow::Owned(
             fields
                 .into_iter()
@@ -101,18 +102,18 @@ impl Handler for Srv {
             (Mode::PasswordThenCode, 1) => ask("", vec!["Password: "]),
             (Mode::PasswordThenCode, 2) => {
                 self.password_ok = answered(test_password());
-                ask("Kod", vec!["Verification code: "])
+                ask("Code", vec!["Verification code: "])
             }
             (Mode::PasswordThenCode, _) => {
                 self.round = 0;
                 done(self.password_ok && answered(CODE))
             }
-            (Mode::KeyThenCode, 1) if self.key_ok => ask("Kod", vec!["Verification code: "]),
+            (Mode::KeyThenCode, 1) if self.key_ok => ask("Code", vec!["Verification code: "]),
             (Mode::KeyThenCode, _) => {
                 self.round = 0;
                 done(self.key_ok && answered(CODE))
             }
-            (Mode::TooManyFields, 1) => ask("", vec!["pole"; ssh::MAX_KBD_FIELDS + 1]),
+            (Mode::TooManyFields, 1) => ask("", vec!["field"; ssh::MAX_KBD_FIELDS + 1]),
             (Mode::TooManyFields, _) => {
                 self.round = 0;
                 ServerAuth::reject()
@@ -121,7 +122,7 @@ impl Handler for Srv {
     }
 }
 
-/// Katalog z kluczami usuwany po teście.
+/// Directory with keys, removed after the test.
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -136,7 +137,7 @@ fn temp_dir(tag: &str) -> Dir {
     Dir(d)
 }
 
-/// Klucz Ed25519 bez hasła (tekst OpenSSH); `None` bez `ssh-keygen`.
+/// An Ed25519 key without a passphrase (OpenSSH text); `None` without `ssh-keygen`.
 fn keygen(dir: &Dir, name: &str) -> Option<String> {
     let path = dir.0.join(name);
     let ok = Command::new("ssh-keygen")
@@ -149,7 +150,7 @@ fn keygen(dir: &Dir, name: &str) -> Option<String> {
     ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
 }
 
-/// Uruchamia serwer w danym trybie; zwraca port.
+/// Starts the server in the given mode; returns the port.
 async fn server(dir: &Dir, mode: Mode) -> Option<u16> {
     let host = russh::keys::decode_secret_key(&keygen(dir, "host")?, None).ok()?;
     let methods: &[MethodKind] = match mode {
@@ -206,7 +207,8 @@ fn password(p: &str) -> Auth {
 
 type Seen = Arc<Mutex<Vec<KbdQuestion>>>;
 
-/// Odpowiada na pytania funkcją `answer` (po jednej odpowiedzi na pole) i zapisuje pytania.
+/// Answers the questions with the `answer` function (one answer per field) and records the
+/// questions.
 fn responder(
     seen: &Seen,
     answer: impl Fn(&KbdField) -> Option<&'static str> + Send + Sync + 'static,
@@ -234,11 +236,11 @@ fn code_field() -> KbdField {
 async fn stored_password_answers_first_round_and_user_gets_the_code_question() {
     let dir = temp_dir("pw-code");
     let Some(port) = server(&dir, Mode::PasswordThenCode).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let hops = [hop(port, vec![password(test_password())])];
 
-    // Bez pytania użytkownika logowanie się nie udaje (jak dotąd), a pytanie o hasło ma sens.
+    // Without asking the user the login fails (as before), and asking for the password makes sense.
     let err = Session::connect(&hops, accept_all()).await.err().unwrap();
     assert!(matches!(err, Error::AuthFailed { .. }), "{err:?}");
     assert!(err.password_may_help());
@@ -250,12 +252,12 @@ async fn stored_password_answers_first_round_and_user_gets_the_code_question() {
             .unwrap();
     assert!(matches!(session.auth_used(), [AuthUsed::Password]));
     session.disconnect().await;
-    // Hasło poszło samo, użytkownik dostał tylko pytanie o kod z danymi przystanku.
+    // The password went by itself, the user only got the question about the code with the hop data.
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].fields, [code_field()]);
-    assert_eq!(seen[0].name, "Kod");
-    assert_eq!(seen[0].instructions, "Podaj dane logowania");
+    assert_eq!(seen[0].name, "Code");
+    assert_eq!(seen[0].instructions, "Enter the login data");
     assert_eq!(
         (
             seen[0].host.as_str(),
@@ -270,9 +272,9 @@ async fn stored_password_answers_first_round_and_user_gets_the_code_question() {
 async fn without_a_password_every_question_goes_to_the_user() {
     let dir = temp_dir("all");
     let Some(port) = server(&dir, Mode::PasswordThenCode).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
-    // Agent nie jest próbowany, bo serwer nie przyjmuje kluczy.
+    // The agent is not tried, because the server does not accept keys.
     let hops = [hop(port, vec![Auth::Agent])];
     let seen = Seen::default();
     let answers = responder(&seen, |f| {
@@ -289,8 +291,8 @@ async fn without_a_password_every_question_goes_to_the_user() {
     session.disconnect().await;
     assert_eq!(seen.lock().unwrap().len(), 2);
 
-    // Zły kod: nieudane logowanie bez pytania o hasło (użytkownik już odpowiadał serwerowi),
-    // a odpowiedzi nie trafiają do komunikatu.
+    // Wrong code: failed login without asking for the password (the user has already answered the
+    // server), and the answers do not end up in the message.
     let wrong = responder(&Seen::default(), |f| {
         Some(if f.prompt.starts_with("Password") {
             test_password()
@@ -316,15 +318,16 @@ async fn without_a_password_every_question_goes_to_the_user() {
 async fn key_then_code_asks_the_user_and_skips_the_stored_password() {
     let dir = temp_dir("key-code");
     let Some(port) = server(&dir, Mode::KeyThenCode).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let key = Auth::Key {
-        key: ssh::parse_key(&keygen(&dir, "klient").unwrap(), None).unwrap(),
+        key: ssh::parse_key(&keygen(&dir, "client").unwrap(), None).unwrap(),
         origin: KeyOrigin::Stored,
     };
-    // Zapisane hasło nie może trafić w pole kodu: po częściowym sukcesie pyta się użytkownika.
-    // Wartość powstaje w trakcie testu, bo skanery sekretów biorą dosłowne hasła za prawdziwe.
-    let stored = format!("{}-zapisane", test_password());
+    // The saved password must not land in the code field: after a partial success the user is
+    // asked. The value is created during the test, because secret scanners take literal passwords
+    // for real ones.
+    let stored = format!("{}-saved", test_password());
     let hops = [hop(port, vec![key, password(&stored)])];
 
     let err = Session::connect(&hops, accept_all()).await.err().unwrap();
@@ -346,7 +349,7 @@ async fn key_then_code_asks_the_user_and_skips_the_stored_password() {
 async fn cancelled_question_ends_the_login_without_a_password_prompt() {
     let dir = temp_dir("cancel");
     let Some(port) = server(&dir, Mode::PasswordThenCode).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let hops = [hop(port, vec![password(test_password())])];
     let seen = Seen::default();
@@ -363,7 +366,7 @@ async fn cancelled_question_ends_the_login_without_a_password_prompt() {
 async fn question_with_too_many_fields_is_not_shown() {
     let dir = temp_dir("fields");
     let Some(port) = server(&dir, Mode::TooManyFields).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let seen = Seen::default();
     let err = Session::connect_interactive(

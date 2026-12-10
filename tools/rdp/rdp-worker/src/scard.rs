@@ -1,25 +1,27 @@
-//! Przekierowanie czytników kart inteligentnych do sesji RDP ([MS-RDPESC] w kanale `rdpdr`).
-//! Zdalny system widzi czytniki podłączone do tego komputera, więc programy na zdalnym pulpicie
-//! mogą rozmawiać z kartą albo kluczem sprzętowym (certyfikaty PIV, KeePassXC z kluczem YubiKey).
+//! Redirection of smart card readers to an RDP session ([MS-RDPESC] in the `rdpdr` channel). The
+//! remote system sees the readers connected to this computer, so programs on the remote desktop can
+//! talk to a card or a hardware key (PIV certificates, KeePassXC with a YubiKey).
 //!
-//! Biblioteka IronRDP dekoduje wywołania serwera i koduje odpowiedzi, ale samych operacji nie
-//! wykonuje. Robi to ten moduł:
+//! The IronRDP library decodes the server's calls and encodes the responses, but does not perform
+//! the operations themselves. This module does:
 //!
-//! - `Engine` przyjmuje wywołania w pętli sesji i niczego w niej nie blokuje: operacje na czytniku
-//!   idą do wątków. Kontekst ma wątek operacji (lista czytników, łączenie) i osobny wątek czekania
-//!   na zmianę stanu czytników, a każda połączona karta własny wątek (polecenia, stan, transakcje).
-//!   Czekanie na kartę albo na dotyk klucza trwa dowolnie długo, a obraz i klawiatura sesji działają.
-//! - Wyniki wracają kanałem jako `Reply`; pętla sesji zamienia je na komunikaty (`encode`).
-//! - Dostęp do czytników jest za cechami `Service`, `Ctx` i `CardDev`: prawdziwa implementacja
-//!   (usługa kart Windows) jest w `scard_pcsc`, a testy używają atrapy.
-//! - `Names` opcjonalnie pokazuje serwerowi czytniki pod neutralnymi nazwami. KeePassXC pomija
-//!   czytniki z "yubikey" w nazwie, więc klucza podłączonego po USB inaczej by nie zobaczył.
+//! - `Engine` takes the calls in the session loop and blocks nothing in it: reader operations go to
+//!   threads. A context has an operations thread (reader list, connecting) and a separate thread
+//!   for waiting for a reader state change, and every connected card has its own thread (commands,
+//!   state, transactions). Waiting for a card or for a key touch lasts arbitrarily long, and the
+//!   image and the keyboard of the session keep working.
+//! - Results come back through a channel as `Reply`; the session loop turns them into messages
+//!   (`encode`).
+//! - Access to the readers is behind the `Service`, `Ctx` and `CardDev` traits: the real
+//!   implementation (the Windows card service) is in `scard_pcsc`, and tests use a stand-in.
+//! - `Names` optionally shows the readers to the server under neutral names. KeePassXC skips
+//!   readers with "yubikey" in the name, so otherwise it would not see a key connected over USB.
 //!
-//! Serwer jest niezaufany: liczba kontekstów, kart, stanów czytników i rozmiary buforów są
-//! ograniczone, nieznany identyfikator daje kod błędu, a komunikat, którego biblioteka nie umie
-//! zdekodować, jest pomijany i nie kończy sesji (`Channel`, `Sound`). Treść poleceń karty nigdy nie
-//! trafia do dziennika. Serwer z włączonym przekierowaniem może jednak wysłać do karty dowolne
-//! polecenie, dlatego funkcja jest domyślnie wyłączona.
+//! The server is untrusted: the number of contexts, cards, reader states and the buffer sizes are
+//! limited, an unknown identifier gives an error code, and a message the library cannot decode is
+//! skipped and does not end the session (`Channel`, `Sound`). The content of card commands never
+//! goes to the log. A server with redirection enabled can, however, send any command to the card,
+//! which is why the feature is off by default.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -47,7 +49,7 @@ use ironrdp_rdpdr::{Rdpdr, RdpdrBackend};
 use ironrdp_rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
 use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
 
-/// Kod zwrotny interfejsu kart (wartości `SCARD_*` z WinSCard); zero oznacza powodzenie.
+/// Return code of the card interface (`SCARD_*` values from WinSCard); zero means success.
 pub(crate) type Code = u32;
 
 pub(crate) const OK: Code = 0;
@@ -65,35 +67,39 @@ pub(crate) const W_CACHE_ITEM_NOT_FOUND: Code = 0x8010_0070;
 pub(crate) const W_CACHE_ITEM_STALE: Code = 0x8010_0071;
 pub(crate) const W_CACHE_ITEM_TOO_BIG: Code = 0x8010_0072;
 
-/// Sposób zakończenia transakcji i rozłączenia, który zostawia kartę w spokoju (`SCARD_LEAVE_CARD`).
+/// The way of ending a transaction and disconnecting that leaves the card alone
+/// (`SCARD_LEAVE_CARD`).
 pub(crate) const LEAVE_CARD: u32 = 0;
-/// Czekanie na zmianę stanu bez limitu czasu (`INFINITE`).
+/// Waiting for a state change without a time limit (`INFINITE`).
 pub(crate) const INFINITE: u32 = u32::MAX;
 
-/// Typ czytnika zgłaszany serwerowi (`SCARD_READER_TYPE_USB`); usługa kart go nie udostępnia.
+/// Reader type reported to the server (`SCARD_READER_TYPE_USB`); the card service does not provide
+/// it.
 const READER_TYPE_USB: u32 = 0x20;
 
 const MAX_CONTEXTS: usize = 64;
 const MAX_CARDS: usize = 32;
 const MAX_READER_STATES: usize = 16;
-/// Największe polecenie karty i największa odpowiedź (rozszerzone APDU: 65535 bajtów danych i dodatki).
+/// The biggest card command and the biggest response (extended APDU: 65535 bytes of data plus
+/// extras).
 const MAX_SEND: usize = 66 * 1024;
 const MAX_RECV: usize = 66 * 1024;
 const MAX_CACHE_ITEMS: usize = 256;
 const MAX_CACHE_ITEM: usize = 64 * 1024;
-/// Najdłuższa nazwa wpisu pamięci podręcznej (w bajtach): serwer nie ogranicza jej sam.
+/// The longest name of a cache entry (in bytes): the server does not limit it itself.
 const MAX_CACHE_NAME: usize = 256;
-/// Tyle czytników dostaje neutralną nazwę i tyle nazw trafia do jednej odpowiedzi.
+/// This many readers get a neutral name and this many names go into one response.
 const MAX_READERS: usize = 32;
-/// Tyle razy trafia do dziennika wywołanie, którego biblioteka nie obsługuje (serwer bywa natarczywy).
+/// This many times a call the library does not support goes to the log (the server can be
+/// insistent).
 const MAX_UNSUPPORTED_LOGGED: u32 = 20;
-/// Czekanie na zmianę stanu czytników idzie odcinkami tej długości, żeby wątek zauważył zwolnienie
-/// kontekstu także wtedy, gdy anulowanie rozminęło się z początkiem czekania.
+/// Waiting for a reader state change goes in slices of this length, so that the thread notices the
+/// release of the context also when the cancellation missed the start of the wait.
 const WAIT_SLICE_MS: u32 = 1000;
 
 const NEUTRAL_PREFIX: &str = "Smart Card Reader ";
 
-/// Stan jednego czytnika w wywołaniu "czekaj na zmianę stanu": wejście (`current`) i wynik.
+/// State of one reader in the "wait for a state change" call: the input (`current`) and the result.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StateIo {
     pub reader: String,
@@ -102,33 +108,34 @@ pub(crate) struct StateIo {
     pub atr: Vec<u8>,
 }
 
-/// Stan połączonej karty.
+/// State of a connected card.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CardInfo {
     pub readers: Vec<String>,
-    /// Stan karty w numeracji protokołu (0 nieznany ... 6 tryb wybrany).
+    /// Card state in the protocol's numbering (0 unknown ... 6 specific mode).
     pub state: u32,
-    /// Aktywny protokół w numeracji WinSCard (T=0 to 1, T=1 to 2, surowy to 0x10000).
+    /// Active protocol in WinSCard numbering (T=0 is 1, T=1 is 2, raw is 0x10000).
     pub protocol: u32,
     pub atr: Vec<u8>,
 }
 
-/// Usługa kart systemu.
+/// The system's card service.
 pub(crate) trait Service: Send + 'static {
     type Ctx: Ctx;
     fn establish(&self) -> Result<Self::Ctx, Code>;
 }
 
-/// Kontekst usługi kart. Metody wołają jednocześnie różne wątki: `cancel` i `is_valid` pętla
-/// sesji, a `connect` wątek operacji, gdy wątek czekania stoi w `status_change`.
+/// A context of the card service. Different threads call the methods at the same time: `cancel` and
+/// `is_valid` the session loop, and `connect` the operations thread while the waiting thread sits
+/// in `status_change`.
 pub(crate) trait Ctx: Send + Sync + 'static {
     type Card: CardDev;
     fn list_readers(&self) -> Result<Vec<String>, Code>;
-    /// Czeka na zmianę stanu czytników najwyżej `timeout_ms` i wpisuje wynik do `states`.
+    /// Waits for a reader state change at most `timeout_ms` and writes the result into `states`.
     fn status_change(&self, timeout_ms: u32, states: &mut [StateIo]) -> Result<(), Code>;
     fn cancel(&self) -> Result<(), Code>;
     fn is_valid(&self) -> Result<(), Code>;
-    /// Łączy z kartą w czytniku; zwraca kartę i aktywny protokół.
+    /// Connects to the card in a reader; returns the card and the active protocol.
     fn connect(
         &self,
         reader: &str,
@@ -137,13 +144,14 @@ pub(crate) trait Ctx: Send + Sync + 'static {
     ) -> Result<(Self::Card, u32), Code>;
 }
 
-/// Operacje dostępne na karcie, także w trakcie transakcji.
+/// Operations available on a card, also during a transaction.
 pub(crate) trait CardOps {
     fn transmit(&self, send: &[u8], max_recv: usize) -> Result<Vec<u8>, Code>;
     fn status(&self) -> Result<CardInfo, Code>;
 }
 
-/// Połączona karta. Transakcja pożycza kartę, więc żyje na stosie wątku karty (`in_transaction`).
+/// A connected card. A transaction borrows the card, so it lives on the stack of the card thread
+/// (`in_transaction`).
 pub(crate) trait CardDev: CardOps + Send + 'static {
     type Tx<'a>: CardOps
     where
@@ -157,13 +165,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Nazwy czytników pokazywane serwerowi. W trybie neutralnym czytnik dostaje nazwę
-/// "Smart Card Reader N", stałą do końca sesji; inaczej nazwy przechodzą bez zmian.
+/// Reader names shown to the server. In neutral mode a reader gets the name "Smart Card Reader N",
+/// fixed until the end of the session; otherwise names pass unchanged.
 pub(crate) struct Names {
     neutral: bool,
-    /// Prawdziwe nazwy w kolejności nadawania numerów.
+    /// Real names in the order the numbers were given.
     real: Mutex<Vec<String>>,
-    /// Ostatnia lista zapisana w dzienniku, żeby odpytywanie w kółko go nie zalewało.
+    /// The last list written to the log, so that polling in a loop does not flood it.
     logged: Mutex<Option<String>>,
 }
 
@@ -176,7 +184,7 @@ impl Names {
         }
     }
 
-    /// Nazwa czytnika dla serwera.
+    /// Reader name for the server.
     fn remote(&self, real: &str) -> String {
         if !self.neutral {
             return real.to_owned();
@@ -184,7 +192,7 @@ impl Names {
         let mut list = lock(&self.real);
         let index = match list.iter().position(|name| name == real) {
             Some(index) => index,
-            // Ponad limit czytnik zostaje pod własną nazwą.
+            // Over the limit a reader stays under its own name.
             None if list.len() >= MAX_READERS => return real.to_owned(),
             None => {
                 list.push(real.to_owned());
@@ -194,8 +202,8 @@ impl Names {
         format!("{NEUTRAL_PREFIX}{}", index + 1)
     }
 
-    /// Nazwa czytnika w tym systemie. Nazwa, której nie nadaliśmy (np. pseudoczytnik powiadomień
-    /// Windows o podłączeniu czytnika), przechodzi bez zmian.
+    /// Reader name in this system. A name we did not give (e.g. the Windows pseudo-reader for
+    /// notifications about a reader being plugged in) passes unchanged.
     fn local(&self, remote: &str) -> String {
         if !self.neutral {
             return remote.to_owned();
@@ -208,7 +216,7 @@ impl Names {
             .unwrap_or_else(|| remote.to_owned())
     }
 
-    /// Zapisuje w dzienniku wynik listowania czytników, jeśli różni się od poprzedniego.
+    /// Writes the result of listing the readers to the log if it differs from the previous one.
     fn log_listing(&self, listing: String) {
         let mut logged = lock(&self.logged);
         if logged.as_deref() != Some(listing.as_str()) {
@@ -220,7 +228,7 @@ impl Names {
 
 type Req = DeviceControlRequest<ScardIoCtlCode>;
 
-/// Wynik wywołania do odesłania serwerowi.
+/// Result of a call to send back to the server.
 pub(crate) struct Reply {
     req: Req,
     body: Body,
@@ -232,7 +240,7 @@ enum Body {
     Context(Code, u32),
     Readers(Code, Vec<String>),
     States(Code, Vec<StateIo>),
-    /// Kod, kontekst, uchwyt karty, aktywny protokół.
+    /// Code, context, card handle, active protocol.
     Connected(Code, u32, u32, u32),
     Transmitted(Code, Vec<u8>),
     Status(Code, Option<CardInfo>),
@@ -241,7 +249,7 @@ enum Body {
     Icon(Code),
 }
 
-/// Kod zwrotny w typie biblioteki; nieznana wartość daje błąd wewnętrzny.
+/// Return code in the library's type; an unknown value gives an internal error.
 fn return_code(code: Code) -> ReturnCode {
     const ALL: [ReturnCode; 67] = [
         ReturnCode::Success,
@@ -329,7 +337,7 @@ fn card_state(state: u32) -> CardState {
     }
 }
 
-/// ATR w buforze stałej długości, jak w strukturach protokołu; zwraca też użytą długość.
+/// ATR in a fixed-length buffer, as in the protocol's structures; also returns the length used.
 fn atr_buffer<const N: usize>(atr: &[u8]) -> ([u8; N], u32) {
     let mut out = [0u8; N];
     let len = atr.len().min(N);
@@ -337,9 +345,9 @@ fn atr_buffer<const N: usize>(atr: &[u8]) -> ([u8; N], u32) {
     (out, u32::try_from(len).unwrap_or(0))
 }
 
-/// Odpowiedź na listowanie czytników w wersji ANSI (`ListReadersA`). Biblioteka koduje listę
-/// zawsze w UTF-16, a programy wołające wersję ANSI (KeePassXC na Windows) czytają ją bajt po
-/// bajcie, więc dostawałyby pierwszą literę pierwszej nazwy.
+/// Response to listing the readers in the ANSI version (`ListReadersA`). The library always encodes
+/// the list in UTF-16, and programs calling the ANSI version (KeePassXC on Windows) read it byte by
+/// byte, so they would get the first letter of the first name.
 #[derive(Debug)]
 struct ReadersAnsi {
     code: ReturnCode,
@@ -370,7 +378,7 @@ impl rpce::HeaderlessEncode for ReadersAnsi {
     }
 }
 
-/// Zamienia wynik na komunikat kanału `rdpdr`.
+/// Turns a result into a message of the `rdpdr` channel.
 pub(crate) fn encode(reply: Reply) -> SvcMessage {
     let Reply { req, body } = reply;
     let output: Box<dyn rpce::Encode> = match body {
@@ -424,7 +432,7 @@ pub(crate) fn encode(reply: Reply) -> SvcMessage {
                 atr: Vec::new(),
             });
             let (atr, atr_length) = atr_buffer::<32>(&info.atr);
-            // Nazwy czytników wracają w tym kodowaniu, w którym serwer o nie zapytał.
+            // Reader names go back in the encoding in which the server asked for them.
             let encoding = if req.io_control_code == ScardIoCtlCode::StatusA {
                 CharacterSet::Ansi
             } else {
@@ -453,8 +461,8 @@ pub(crate) fn encode(reply: Reply) -> SvcMessage {
     )))
 }
 
-/// Wykonuje operację na czytniku tak, żeby panika w bibliotece (np. przy nieznanym kodzie błędu
-/// systemu) dała kod błędu zamiast wątku, który przestał odpowiadać.
+/// Performs a reader operation so that a panic in the library (e.g. on an unknown system error
+/// code) gives an error code instead of a thread that stopped answering.
 fn guard<T>(op: impl FnOnce() -> Result<T, Code>) -> Result<T, Code> {
     catch_unwind(AssertUnwindSafe(op)).unwrap_or(Err(E_INTERNAL))
 }
@@ -479,7 +487,7 @@ enum CtxJob {
 }
 
 impl CtxJob {
-    /// Odpowiedź z kodem błędu w kształcie właściwym dla wywołania.
+    /// A response with an error code in the shape proper for the call.
     fn fail(self, code: Code) -> Reply {
         match self {
             CtxJob::ListReaders(req) => Reply {
@@ -533,16 +541,16 @@ impl CardJob {
     }
 }
 
-/// To, co wątki kontekstu dzielą z pętlą sesji.
+/// What the context's threads share with the session loop.
 struct Shared<X> {
     ctx: X,
     names: Arc<Names>,
-    /// Kontekst został zwolniony: czekanie na zmianę stanu ma się skończyć.
+    /// The context was released: waiting for a state change should end.
     released: AtomicBool,
 }
 
-/// Czeka na zmianę stanu czytników odcinkami po `WAIT_SLICE_MS`. Ponowienie z tym samym stanem
-/// wejściowym znaczy dla usługi kart to samo co jedno dłuższe czekanie.
+/// Waits for a reader state change in slices of `WAIT_SLICE_MS`. Retrying with the same input state
+/// means the same to the card service as one longer wait.
 fn wait_for_change<X: Ctx>(shared: &Shared<X>, timeout_ms: u32, states: &mut [StateIo]) -> Code {
     let deadline = (timeout_ms != INFINITE)
         .then(|| Instant::now() + Duration::from_millis(u64::from(timeout_ms)));
@@ -551,7 +559,7 @@ fn wait_for_change<X: Ctx>(shared: &Shared<X>, timeout_ms: u32, states: &mut [St
             return E_CANCELLED;
         }
         let left = deadline.map(|deadline| {
-            // W górę do pełnej milisekundy, żeby nie skończyć przed czasem.
+            // Up to a full millisecond, so as not to finish early.
             let left = deadline
                 .saturating_duration_since(Instant::now())
                 .as_micros()
@@ -566,8 +574,8 @@ fn wait_for_change<X: Ctx>(shared: &Shared<X>, timeout_ms: u32, states: &mut [St
     }
 }
 
-/// Wątek kontekstu. Kontekst ma takie dwa: jeden na operacje, drugi na czekanie na zmianę stanu,
-/// żeby czekanie bez limitu czasu nie wstrzymywało łączenia z kartą.
+/// A context thread. A context has two of these: one for operations, the other for waiting for a
+/// state change, so that a wait without a time limit does not hold up connecting to a card.
 fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender<Reply>) {
     for job in jobs {
         let reply = match job {
@@ -579,7 +587,7 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                         .map(|name| shared.names.remote(name))
                         .collect();
                     shared.names.log_listing(if readers.is_empty() {
-                        "pusta".to_owned()
+                        "empty".to_owned()
                     } else {
                         readers.join(", ")
                     });
@@ -701,17 +709,17 @@ fn status_reply(card: &impl CardOps, req: Req, names: &Names) -> Reply {
     }
 }
 
-/// Jak skończyła się transakcja.
+/// How the transaction ended.
 enum TxEnd {
     Ended,
-    /// Serwer rozłączył kartę w trakcie transakcji.
+    /// The server disconnected the card during the transaction.
     Disconnect(Req, u32),
-    /// Sesja albo kontekst już nie istnieje.
+    /// The session or the context no longer exists.
     Closed,
 }
 
-/// Obsługuje polecenia karty, dopóki trwa transakcja. Transakcja pożycza kartę, więc musi żyć tutaj,
-/// na stosie wątku karty, a nie w tablicy uchwytów.
+/// Serves card commands as long as the transaction lasts. A transaction borrows the card, so it
+/// must live here, on the stack of the card thread, not in the handle table.
 fn in_transaction<C: CardDev>(
     tx: C::Tx<'_>,
     jobs: &Receiver<CardJob>,
@@ -719,7 +727,7 @@ fn in_transaction<C: CardDev>(
     names: &Names,
     commands: &mut u64,
 ) -> TxEnd {
-    // Zagnieżdżone rozpoczęcia liczymy sami: prawdziwa transakcja kończy się z ostatnim zakończeniem.
+    // We count nested begins ourselves: the real transaction ends with the last end.
     let mut nested = 0u32;
     loop {
         let Ok(job) = jobs.recv() else {
@@ -767,7 +775,7 @@ fn in_transaction<C: CardDev>(
     }
 }
 
-/// Wątek karty: polecenia, stan, transakcje i rozłączenie, po kolei.
+/// Card thread: commands, state, transactions and disconnect, one after another.
 fn card_loop<C: CardDev>(
     mut card: C,
     jobs: &Receiver<CardJob>,
@@ -775,7 +783,8 @@ fn card_loop<C: CardDev>(
     names: &Names,
     alive: &AtomicBool,
 ) {
-    // Liczba poleceń trafia do dziennika przy rozłączeniu: widać, czy program w ogóle rozmawiał z kartą.
+    // The number of commands goes to the log on disconnect: it shows whether the program talked to
+    // the card at all.
     let mut commands = 0u64;
     let disconnect = loop {
         let Ok(job) = jobs.recv() else {
@@ -833,8 +842,9 @@ fn card_loop<C: CardDev>(
                 body: Body::Long(code),
             });
         }
-        // Serwer porzucił kartę bez rozłączenia (zwolnił kontekst albo sesja się kończy): zostawiamy
-        // ją w spokoju. Samo porzucenie uchwytu w bibliotece PC/SC resetowałoby kartę.
+        // The server abandoned the card without disconnecting (released the context or the session
+        // is ending): we leave it alone. Merely dropping the handle in the PC/SC library would
+        // reset the card.
         None => {
             let _ = guard(move || card.disconnect(LEAVE_CARD));
         }
@@ -844,7 +854,7 @@ fn card_loop<C: CardDev>(
 struct ContextEntry<X> {
     shared: Arc<Shared<X>>,
     jobs: Sender<CtxJob>,
-    /// Wątek czekania na zmianę stanu powstaje przy pierwszym takim wywołaniu.
+    /// The thread waiting for a state change is created on the first such call.
     waits: Option<Sender<CtxJob>>,
 }
 
@@ -854,8 +864,9 @@ struct CardEntry {
     alive: Arc<AtomicBool>,
 }
 
-/// Rozdziela wywołania serwera między wątki i pilnuje tablic identyfikatorów. Działa w pętli sesji,
-/// więc niczego nie wykonuje na czytniku poza szybkim otwarciem i unieważnieniem kontekstu.
+/// Distributes the server's calls among the threads and guards the identifier tables. It runs in
+/// the session loop, so it does nothing on a reader apart from quickly opening and invalidating a
+/// context.
 pub(crate) struct Engine<S: Service> {
     service: S,
     out: Sender<Reply>,
@@ -863,8 +874,8 @@ pub(crate) struct Engine<S: Service> {
     contexts: HashMap<u32, ContextEntry<S::Ctx>>,
     cards: HashMap<u32, CardEntry>,
     next_id: u32,
-    /// Pamięć podręczna danych kart, o którą prosi system zdalny: klucz to identyfikator karty
-    /// i nazwa wpisu, wartość to licznik świeżości i dane.
+    /// Cache of card data that the remote system asks for: the key is the card identifier and the
+    /// entry name, the value is the freshness counter and the data.
     cache: HashMap<(Vec<u8>, String), (u32, Vec<u8>)>,
     unsupported_logged: u32,
     establish_failed_logged: bool,
@@ -886,7 +897,7 @@ impl<S: Service> Engine<S> {
         }
     }
 
-    /// Nowy identyfikator kontekstu albo karty; nigdy zero i nigdy używany.
+    /// A new context or card identifier; never zero and never one in use.
     fn allocate(&mut self) -> u32 {
         loop {
             self.next_id = self.next_id.wrapping_add(1);
@@ -898,7 +909,7 @@ impl<S: Service> Engine<S> {
     }
 
     fn reply(&self, req: Req, body: Body) {
-        // Brak odbiorcy oznacza koniec sesji.
+        // No receiver means the end of the session.
         let _ = self.out.send(Reply { req, body });
     }
 
@@ -913,7 +924,7 @@ impl<S: Service> Engine<S> {
         let _ = self.out.send(reply);
     }
 
-    /// Czekanie na zmianę stanu idzie do osobnego wątku kontekstu.
+    /// Waiting for a state change goes to the context's separate thread.
     fn send_to_waiter(&mut self, context: u32, job: CtxJob) {
         let reply = match self.contexts.get_mut(&context) {
             Some(entry) => {
@@ -944,7 +955,8 @@ impl<S: Service> Engine<S> {
         let _ = self.out.send(reply);
     }
 
-    /// Obsługuje jedno wywołanie serwera; odpowiedź przychodzi kanałem `Reply`, od razu albo później.
+    /// Handles one call from the server; the response comes through the `Reply` channel, right away
+    /// or later.
     pub(crate) fn handle(&mut self, req: Req, call: ScardCall) {
         match call {
             ScardCall::AccessStartedEventCall(_) => self.reply(req, Body::Long(OK)),
@@ -993,7 +1005,8 @@ impl<S: Service> Engine<S> {
                     }
                     ScardIoCtlCode::Disconnect => {
                         self.send_to_card(handle, CardJob::Disconnect(req, call.disposition));
-                        // Wątek karty dokończy rozłączenie; uchwyt przestaje istnieć od razu.
+                        // The card thread will finish the disconnect; the handle ceases to exist
+                        // right away.
                         self.cards.remove(&handle);
                     }
                     _ => self.reply(req, Body::Long(E_UNSUPPORTED_FEATURE)),
@@ -1056,8 +1069,8 @@ impl<S: Service> Engine<S> {
                 self.reply(req, Body::Long(code));
             }
             ScardCall::GetReaderIconCall(_) => self.reply(req, Body::Icon(E_UNSUPPORTED_FEATURE)),
-            // Wywołania, które biblioteka od wersji 0.9 dekoduje, a których nie obsługujemy: odpowiedź
-            // jak dotąd, gdy trafiały tu jako `Unsupported`.
+            // Calls that the library decodes since version 0.9 and that we do not support: the
+            // response as before, when they came here as `Unsupported`.
             ScardCall::ListReaderGroupsCall(_)
             | ScardCall::LocateCardsCall(_)
             | ScardCall::LocateCardsByAtrCall(_)
@@ -1118,12 +1131,12 @@ impl<S: Service> Engine<S> {
         self.reply(req, Body::Context(OK, id));
     }
 
-    /// Zwolnienie, sprawdzenie i anulowanie kontekstu: rozróżnia je kod wywołania.
+    /// Releasing, checking and cancelling a context: the call code tells them apart.
     fn context_call(&mut self, req: Req, context: u32) {
         let code = match req.io_control_code {
             ScardIoCtlCode::ReleaseContext => match self.contexts.remove(&context) {
                 Some(entry) => {
-                    // Przerywa czekanie na zmianę stanu, żeby wątki kontekstu mogły się skończyć.
+                    // Interrupts waiting for a state change, so that the context's threads can end.
                     entry.shared.released.store(true, Ordering::Release);
                     let _ = guard(|| entry.shared.ctx.cancel());
                     self.cards.retain(|_, card| card.context != context);
@@ -1145,7 +1158,7 @@ impl<S: Service> Engine<S> {
     }
 
     fn connect(&mut self, req: Req, context: u32, reader: String, share_mode: u32, protocols: u32) {
-        // Uchwyty kart, których wątek już się skończył, zwalniają miejsce.
+        // Card handles whose thread has already ended free their slots.
         self.cards
             .retain(|_, card| card.alive.load(Ordering::Acquire));
         if !self.contexts.contains_key(&context) {
@@ -1183,7 +1196,7 @@ impl<S: Service> Engine<S> {
     }
 }
 
-/// Zaplecze kanału `rdpdr`: przekazuje wywołania kart do `Engine`. Dysków nie przekierowujemy.
+/// Backend of the `rdpdr` channel: passes card calls to `Engine`. We do not redirect drives.
 pub(crate) struct Backend {
     handler: Box<dyn FnMut(Req, ScardCall) + Send>,
 }
@@ -1217,7 +1230,8 @@ impl RdpdrBackend for Backend {
     }
 
     fn handle_scard_call(&mut self, req: Req, call: ScardCall) -> PduResult<Vec<SvcMessage>> {
-        // Odpowiedzi idą później kanałem `Reply` (wywołania kart bywają długie), nigdy od razu.
+        // Responses go later through the `Reply` channel (card calls can be long), never right
+        // away.
         (self.handler)(req, call);
         Ok(Vec::new())
     }
@@ -1230,8 +1244,8 @@ impl RdpdrBackend for Backend {
     }
 }
 
-/// Wynik kanału z biblioteki: komunikat serwera, którego biblioteka nie umie zdekodować, jest
-/// pomijany z wpisem w dzienniku zamiast kończyć całą sesję.
+/// Result of the channel from the library: a server message the library cannot decode is skipped
+/// with a log entry instead of ending the whole session.
 fn tolerant(channel: &str, result: PduResult<Vec<SvcMessage>>) -> PduResult<Vec<SvcMessage>> {
     Ok(result.unwrap_or_else(|e| {
         crate::log(format!(
@@ -1241,7 +1255,7 @@ fn tolerant(channel: &str, result: PduResult<Vec<SvcMessage>>) -> PduResult<Vec<
     }))
 }
 
-/// Kanał `rdpdr` biblioteki zgłaszający serwerowi jedno urządzenie: czytniki kart.
+/// The library's `rdpdr` channel reporting one device to the server: card readers.
 #[derive(Debug)]
 pub(crate) struct Channel(Rdpdr);
 
@@ -1273,8 +1287,8 @@ impl SvcProcessor for Channel {
 
 impl SvcClientProcessor for Channel {}
 
-/// Kanał dźwięku, którego serwer Windows wymaga obok `rdpdr` ([MS-RDPEFS], dodatek A, uwaga 1).
-/// Nie zgłasza żadnego formatu dźwięku, więc serwer niczego nie odtwarza po stronie klienta.
+/// The sound channel that a Windows server requires next to `rdpdr` ([MS-RDPEFS], appendix A, note
+/// 1). It reports no sound format, so the server plays nothing on the client side.
 #[derive(Debug)]
 pub(crate) struct Sound(Rdpsnd);
 
@@ -1325,7 +1339,7 @@ mod tests {
     const YUBI: &str = "Yubico YubiKey OTP+FIDO+CCID 0";
     const ATR: [u8; 4] = [0x3b, 0xfd, 0x13, 0x00];
 
-    /// Atrapa usługi kart: zapisuje, co się z nią działo, i daje sterować czekaniem.
+    /// Stand-in card service: records what happened to it and lets the wait be controlled.
     #[derive(Default)]
     struct World {
         readers: Vec<String>,
@@ -1365,7 +1379,7 @@ mod tests {
         type Card = MockCard;
 
         fn list_readers(&self) -> Result<Vec<String>, Code> {
-            assert!(!self.0.panic_on_list, "atrapa: panika w bibliotece");
+            assert!(!self.0.panic_on_list, "stand-in: panic in the library");
             Ok(self.0.readers.clone())
         }
 
@@ -1373,7 +1387,7 @@ mod tests {
             for state in states.iter() {
                 self.0.note(format!("wait {} {timeout_ms}", state.reader));
             }
-            // Stan "nieznany" (zero) dostaje odpowiedź od razu, jak w prawdziwej usłudze.
+            // The "unknown" state (zero) gets a response right away, as in the real service.
             if states.iter().any(|state| state.current == 0) {
                 for state in states.iter_mut() {
                     state.event = 0x22;
@@ -1504,7 +1518,7 @@ mod tests {
             )
         }
 
-        /// Wysyła wywołanie i zwraca numer, po którym przyjdzie odpowiedź.
+        /// Sends a call and returns the number under which the response will come.
         fn send(&mut self, code: ScardIoCtlCode, call: ScardCall) -> u32 {
             self.next += 1;
             let req = DeviceControlRequest {
@@ -1524,14 +1538,14 @@ mod tests {
         }
 
         fn recv(&self) -> (u32, Body) {
-            let reply = self.replies.recv_timeout(WAIT).expect("brak odpowiedzi");
+            let reply = self.replies.recv_timeout(WAIT).expect("no response");
             (reply.req.header.completion_id, reply.body)
         }
 
         fn call(&mut self, code: ScardIoCtlCode, call: ScardCall) -> Body {
             let id = self.send(code, call);
             let (got, body) = self.recv();
-            assert_eq!(got, id, "odpowiedź na inne wywołanie");
+            assert_eq!(got, id, "a response to another call");
             body
         }
 
@@ -1563,7 +1577,7 @@ mod tests {
                     assert_eq!(got_context, context);
                     handle
                 }
-                other => panic!("połączenie: {other:?}"),
+                other => panic!("connection: {other:?}"),
             }
         }
 
@@ -1578,7 +1592,7 @@ mod tests {
         fn wait_for_event(&self, event: &str) {
             let deadline = Instant::now() + WAIT;
             while !self.world.events().iter().any(|e| e == event) {
-                assert!(Instant::now() < deadline, "brak zdarzenia {event}");
+                assert!(Instant::now() < deadline, "no event {event}");
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -1675,14 +1689,14 @@ mod tests {
         let context = rig.establish();
         let neutral = "Smart Card Reader 1".to_owned();
         assert_eq!(rig.list(context), Body::Readers(OK, vec![neutral.clone()]));
-        // Serwer łączy się po nazwie neutralnej, usługa kart dostaje prawdziwą.
+        // The server connects by the neutral name, the card service gets the real one.
         let handle = rig.connected(context, &neutral);
         assert!(rig.world.events().contains(&format!("connect {YUBI} 2 3")));
         match rig.call(ScardIoCtlCode::StatusA, status_call(context, handle)) {
             Body::Status(OK, Some(info)) => assert_eq!(info.readers, vec![neutral.clone()]),
             other => panic!("stan: {other:?}"),
         }
-        // Czekanie na zmianę stanu też tłumaczy nazwę, a nazwa obca przechodzi bez zmian.
+        // Waiting for a state change translates the name too, and a foreign name passes unchanged.
         let body = rig.call(
             ScardIoCtlCode::GetStatusChangeA,
             wait_call(context, 0, &neutral, 0),
@@ -1703,7 +1717,7 @@ mod tests {
             wait_call(context, 0, pnp, 0),
         );
         assert!(rig.world.events().contains(&format!("wait {pnp} 0")));
-        // Nazwa neutralna spoza listy nie wskazuje żadnego czytnika.
+        // A neutral name outside the list points at no reader.
         assert_eq!(
             rig.connect(context, "Smart Card Reader 7"),
             Body::Connected(E_UNKNOWN_READER, context, 0, 0)
@@ -1740,7 +1754,7 @@ mod tests {
             ),
             Body::Transmitted(OK, vec![3, 2, 1, 0x90, 0x00])
         );
-        // Zakończenie bez rozpoczęcia nie dociera do karty.
+        // An end without a begin does not reach the card.
         assert_eq!(
             rig.call(
                 ScardIoCtlCode::EndTransaction,
@@ -1772,7 +1786,7 @@ mod tests {
             rig.call(ScardIoCtlCode::StatusW, status_call(context, handle)),
             Body::Status(OK, Some(_))
         ));
-        // Dwa zakończenia: pierwsze zamyka zagnieżdżone rozpoczęcie, drugie prawdziwą transakcję.
+        // Two ends: the first closes the nested begin, the second the real transaction.
         for _ in 0..2 {
             assert_eq!(
                 rig.call(
@@ -1797,7 +1811,7 @@ mod tests {
                 "disconnect 0".to_owned(),
             ]
         );
-        // Po rozłączeniu uchwyt nie istnieje.
+        // After the disconnect the handle does not exist.
         assert_eq!(
             rig.call(
                 ScardIoCtlCode::Transmit,
@@ -1827,17 +1841,17 @@ mod tests {
     fn waiting_does_not_block_connect_and_cancel_ends_it() {
         let mut rig = Rig::with_key(false);
         let context = rig.establish();
-        // Stan wejściowy różny od zera: atrapa czeka do anulowania.
+        // An input state other than zero: the stand-in waits until cancelled.
         let waiting = rig.send(
             ScardIoCtlCode::GetStatusChangeA,
             wait_call(context, INFINITE, YUBI, 0x10),
         );
         rig.wait_for_event(&format!("wait {YUBI} {WAIT_SLICE_MS}"));
-        // W trakcie czekania ten sam kontekst łączy się z kartą i listuje czytniki.
+        // During the wait the same context connects to the card and lists the readers.
         let handle = rig.connected(context, YUBI);
         assert_eq!(rig.list(context), Body::Readers(OK, vec![YUBI.to_owned()]));
-        // Anulowanie budzi wątek czekania, zanim pętla sesji odeśle własną odpowiedź, więc obie
-        // odpowiedzi przychodzą w dowolnej kolejności; serwer i tak rozróżnia je po numerze.
+        // The cancellation wakes the waiting thread before the session loop sends its own response,
+        // so both responses come in any order; the server tells them apart by number anyway.
         let cancel = rig.send(ScardIoCtlCode::Cancel, context_call(context));
         let mut seen = Vec::new();
         for _ in 0..2 {
@@ -1898,11 +1912,11 @@ mod tests {
         }
         seen.sort_unstable();
         assert_eq!(seen, [waiting, released]);
-        // Porzucona karta kończy transakcję i rozłącza się bez resetu.
+        // An abandoned card ends the transaction and disconnects without a reset.
         rig.wait_for_event("disconnect 0");
         let events = rig.world.events();
         assert!(events.contains(&"end 0".to_owned()), "{events:?}");
-        // Kontekst i karta przestały istnieć.
+        // The context and the card ceased to exist.
         assert_eq!(rig.release(context), Body::Long(E_INVALID_HANDLE));
         assert_eq!(
             rig.list(context),
@@ -1950,7 +1964,7 @@ mod tests {
             Body::Long(OK)
         );
         assert_eq!(
-            rig.connect(context, "nie ma takiego"),
+            rig.connect(context, "no such reader"),
             Body::Connected(E_UNKNOWN_READER, context, 0, 0)
         );
         let handle = rig.connected(context, YUBI);
@@ -2004,10 +2018,10 @@ mod tests {
             rig.connect(context, YUBI),
             Body::Connected(E_NO_MEMORY, context, 0, 0)
         );
-        // Rozłączona karta zwalnia miejsce.
+        // A disconnected card frees its slot.
         rig.call(ScardIoCtlCode::Disconnect, card_call(context, cards[0], 0));
         rig.connected(context, YUBI);
-        // Identyfikatory się nie powtarzają.
+        // Identifiers do not repeat.
         let mut ids: Vec<u32> = contexts.iter().chain(&cards).copied().collect();
         ids.sort_unstable();
         ids.dedup();
@@ -2041,7 +2055,7 @@ mod tests {
             panicking.list(context),
             Body::Readers(E_INTERNAL, Vec::new())
         );
-        // Wątek kontekstu przeżył panikę i odpowiada dalej.
+        // The context thread survived a panic and keeps answering.
         assert_eq!(
             panicking.list(context),
             Body::Readers(E_INTERNAL, Vec::new())
@@ -2141,15 +2155,16 @@ mod tests {
             readers: vec!["Ab".to_owned(), "C".to_owned()],
         });
         let bytes = ironrdp_core::encode_vec(&pdu).unwrap();
-        // 16 bajtów nagłówków RPCE, potem kod, długość, wskaźnik, długość i nazwy z zerami.
+        // 16 bytes of RPCE headers, then the code, the length, the pointer, the length and the
+        // names with zeros.
         assert_eq!(bytes.len() % 8, 0);
         assert_eq!(
             bytes[16..34],
             [
-                0, 0, 0, 0, // kod zwrotny
+                0, 0, 0, 0, // return code
                 6, 0, 0, 0, // cBytes
-                0, 0, 2, 0, // wskaźnik
-                6, 0, 0, 0, // liczba elementów
+                0, 0, 2, 0, // pointer
+                6, 0, 0, 0, // number of elements
                 b'A', b'b',
             ]
         );
@@ -2179,9 +2194,9 @@ mod tests {
         ];
         for (code, call) in calls {
             let id = rig.send(code, call);
-            let reply = rig.replies.recv_timeout(WAIT).expect("brak odpowiedzi");
+            let reply = rig.replies.recv_timeout(WAIT).expect("no response");
             assert_eq!(reply.req.header.completion_id, id);
-            // Kodowanie nie może się wyłożyć na żadnym kształcie odpowiedzi.
+            // The encoding must not fall over on any response shape.
             let _message = encode(reply);
         }
         assert!(matches!(
