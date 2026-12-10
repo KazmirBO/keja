@@ -1,6 +1,6 @@
-// Teksty obszaru "shell" po polsku. Klucze zaczynają się od `shell.`.
+// Texts of the "shell" area, in Polish. Keys and parameters must be the same as in `en/shell.ts`.
 export const shell = {
-  // Wspólne dla okien i widoków sesji
+  // Shared by windows and session views
   'shell.connect': 'Połącz',
   'shell.reconnect': 'Połącz ponownie',
   'shell.close_tab': 'Zamknij kartę',
@@ -8,7 +8,7 @@ export const shell = {
   'shell.quick_connect': 'Szybkie łączenie',
   'shell.notifications': 'Powiadomienia',
 
-  // Główne okno
+  // Main window
   'shell.app.loading': 'Ładowanie...',
   'shell.app.link_waiting': 'Link czeka na odblokowanie pliku.',
   'shell.app.link_after_dialog': 'Link otworzy się po zamknięciu bieżącego okna.',
@@ -38,7 +38,7 @@ export const shell = {
   'shell.app.tab_close_others': 'Zamknij pozostałe',
   'shell.app.tab_close_all': 'Zamknij wszystkie',
 
-  // Podział ekranu
+  // Screen split
   'shell.split.right': 'Podziel w prawo',
   'shell.split.down': 'Podziel w dół',
   'shell.split.remove': 'Usuń z podziału',
@@ -54,7 +54,7 @@ export const shell = {
   'shell.split.unavailable': 'Tej karty nie da się tu pokazać.',
   'shell.split.no_tab': 'Brak innej karty do pokazania w nowym panelu.',
 
-  // Pasek boczny
+  // Sidebar
   'shell.sidebar.hosts': 'Hosty',
   'shell.sidebar.new_host': 'Nowy host',
   'shell.sidebar.new_folder': 'Nowy katalog',
@@ -100,18 +100,18 @@ export const shell = {
     other: 'Usunąć katalog {name} wraz z podkatalogami i {n} hostami? Tej operacji nie można cofnąć.',
   },
 
-  // Zakładki w oknach
+  // Tabs in windows
   'shell.tabs.invalid': 'Zawiera błąd',
   'shell.tabs.invalid_named': '{label}, zawiera błąd',
 
-  // Szybkie łączenie
+  // Quick connect
   'shell.quick.placeholder': 'Szukaj hosta albo wklej link ssh:// lub rdp://',
   'shell.quick.search_label': 'Szukaj hosta',
   'shell.quick.open_link': 'Otwórz link',
   'shell.quick.no_results': 'Brak wyników.',
   'shell.quick.recent': 'Ostatnio używany',
 
-  // Hasło na jedną sesję
+  // Password for one session
   'shell.password.title': 'Hasło dla {subject}',
   'shell.password.label': 'Hasło (tylko na tę sesję, nie jest zapisywane)',
   'shell.trusted.title': 'Zaufane klucze i certyfikaty',
@@ -130,7 +130,7 @@ export const shell = {
   'shell.trusted.selected': { one: '{n} zaznaczony', few: '{n} zaznaczone', many: '{n} zaznaczonych', other: '{n} zaznaczonych' },
   'shell.trusted.removed': { one: 'Usunięto {n} wpis.', few: 'Usunięto {n} wpisy.', many: 'Usunięto {n} wpisów.', other: 'Usunięto {n} wpisów.' },
 
-  // Zaufanie do klucza hosta i certyfikatu
+  // Trust in the host key and certificate
   'shell.trust.title_rdp_changed': 'Certyfikat serwera się zmienił',
   'shell.trust.title_rdp_new': 'Nowy certyfikat serwera',
   'shell.trust.title_ssh_changed': 'Klucz hosta się zmienił',
@@ -154,10 +154,10 @@ export const shell = {
   'shell.prompt.note': 'Treść pytania pochodzi z serwera. Odpowiedzi idą tylko do niego i nie są zapisywane.',
   'shell.prompt.send': 'Wyślij odpowiedź',
 
-  // Powiadomienia
+  // Notifications
   'shell.notices.empty': 'Brak powiadomień w tej sesji.',
 
-  // O programie
+  // About
   'shell.about.title': 'O programie',
   'shell.about.version': 'Wersja {version}',
   'shell.about.update': 'Dostępna jest nowa wersja {version}.',
@@ -165,7 +165,7 @@ export const shell = {
   'shell.about.summary': 'Klient SSH i RDP z drzewem hostów, zaszyfrowanym plikiem i synchronizacją przez folder.',
   'shell.about.license': 'Licencja MIT lub Apache-2.0. Hasła i klucze prywatne są zapisane tylko w pliku zaszyfrowanym hasłem głównym; poza tę maszynę trafiają wyłącznie do folderu synchronizacji, jeśli go ustawisz.',
 
-  // Kopie zapasowe
+  // Backups
   'shell.backups.title': 'Kopie zapasowe',
   'shell.backups.note': 'Przy każdym zapisie poprzednia wersja pliku trafia do kopii (liczbę kopii ustawisz w kategorii Bezpieczeństwo). Przywrócenie zastępuje obecną zawartość, a obecna wersja sama staje się kopią.',
   'shell.backups.loading': 'Wczytywanie...',
@@ -176,7 +176,7 @@ export const shell = {
   'shell.backups.restore_n': 'Przywróć kopię {n}',
   'shell.backups.restored': 'Przywrócono kopię zapasową.',
 
-  // Dziennik diagnostyczny
+  // Diagnostic log
   'shell.diag.title': 'Dziennik diagnostyczny',
   'shell.diag.note': 'Dziennik nie zawiera haseł ani kluczy: tylko zdarzenia (połączenia, błędy, synchronizacja). Żyje w pamięci do zamknięcia aplikacji.',
   'shell.diag.entries': 'Wpisy dziennika',
@@ -185,7 +185,7 @@ export const shell = {
   'shell.diag.copied': 'Skopiowano dziennik.',
   'shell.diag.copy_failed': 'Nie udało się skopiować.',
 
-  // Sesje (terminal i pulpit)
+  // Sessions (terminal and desktop)
   'shell.session.connecting': 'Łączenie...',
   'shell.session.cancelled': 'Anulowano łączenie.',
   'shell.session.subject_host': 'hosta {name}',
@@ -195,7 +195,7 @@ export const shell = {
   'shell.session.closed': 'Połączenie zostało zamknięte.',
   'shell.session.ended': 'Sesja zakończona: {reason}',
 
-  // Wysyłanie plików przez SFTP
+  // File upload over SFTP
   'shell.upload.menu': 'Wyślij pliki...',
   'shell.upload.title': 'Wyślij pliki na {host}',
   'shell.upload.files': { one: '{n} plik, {size}', few: '{n} pliki, {size}', many: '{n} plików, {size}', other: '{n} plików, {size}' },
@@ -222,7 +222,7 @@ export const shell = {
   'shell.upload.drop': 'Upuść pliki, aby wysłać je na {host}',
   'shell.upload.folders_skipped': 'Katalogów nie da się jeszcze wysłać, pominięto: {n}.',
 
-  // Panel plików na serwerze
+  // Panel of files on the server
   'shell.files.title': 'Pliki na serwerze',
   'shell.files.open': 'Pokaż pliki na serwerze',
   'shell.files.close': 'Zamknij panel plików',
@@ -252,7 +252,7 @@ export const shell = {
   'shell.term.link_copied': 'Skopiowano adres.',
   'shell.term.link_control': 'Adres zawiera niewidoczne znaki sterujące, więc nie został skopiowany.',
 
-  // Pobieranie z serwera
+  // Download from the server
   'shell.download.menu': 'Pobierz...',
   'shell.download.title': 'Pobierz z {host}',
   'shell.download.scanning': 'Przeglądanie {name}...',
@@ -276,7 +276,7 @@ export const shell = {
   'shell.download.failed': 'Nie pobrano {name}: {error}',
   'shell.download.busy': 'W tej sesji trwa już pobieranie.',
 
-  // Pulpit zdalny
+  // Remote desktop
   'shell.rdp.desktop': 'Zdalny pulpit',
   'shell.rdp.grip': 'Przeciągnij, aby przesunąć panel. Dwukrotne kliknięcie przywraca miejsce domyślne.',
   'shell.rdp.exit_fullscreen': 'Wyjdź z pełnego ekranu',
@@ -288,6 +288,6 @@ export const shell = {
   'shell.rdp.system_keys_local': 'Klawisze systemowe (Windows, Alt+Tab) zostają lokalne. Pozostałe skróty trafiają do zdalnego pulpitu.',
   'shell.rdp.hook_lost': 'System przerwał przechwytywanie klawiszy. Włącz je ponownie przyciskiem na pasku sesji.',
 
-  // Sprawdzanie wersji
+  // Version check
   'shell.update.available': 'Dostępna jest nowa wersja {version} (masz {current}). Szczegóły: Ustawienia, Narzędzia, O programie.',
 };

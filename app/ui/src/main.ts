@@ -9,7 +9,7 @@ import { mount } from 'svelte';
 import App from './App.svelte';
 import { installDropGuard } from './lib/dropGuard';
 
-// Upuszczenie pliku albo linku poza obsługiwanymi miejscami nie może przenieść okna na inną stronę.
+// Dropping a file or link outside the handled places must not take the window to another page.
 installDropGuard(window);
 
 mount(App, { target: document.getElementById('app')! });

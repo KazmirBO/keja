@@ -1,19 +1,20 @@
 <script lang="ts">
-  // Warstwy podziału ekranu nad widokami sesji: obramowanie panelu z fokusem, uchwyty granic
-  // i strefy upuszczania przeciąganej karty. Logika położenia jest w `split.ts`, stan w `store.svelte.ts`.
+  // Layers of the screen split above the session views: the outline of the focused pane, boundary
+  // handles and drop zones of a dragged tab. The position logic is in `split.ts`, the state in
+  // `store.svelte.ts`.
   import { RATIO_STEP, dividerStyle, dropResult, handleSides, handles, paneAt, paneStyle, pointerRatio, ratioRange, rectStyle, rects, zoneAt, zonePreview, type Handle, type Rect, type Size, type SplitError, type Zone } from './split';
   import { dropTab, notify, resizeSplit, splitErrorText, ui } from './store.svelte';
   import { t } from './i18n/index.svelte';
 
   let { stage, stageSize, dragTab, zones, onDropped }: {
-    /** Obszar sesji, względem którego liczone są położenia wskaźnika. */
+    /** Session area that pointer positions are measured against. */
     stage: HTMLElement | undefined;
     stageSize: Size;
-    /** Przeciągana karta z paska kart albo `null`. */
+    /** Tab dragged from the tab bar, or `null`. */
     dragTab: string | null;
-    /** Warstwa stref jest pokazana (tylko w czasie przeciągania karty). */
+    /** The zone layer is shown (only while a tab is dragged). */
     zones: boolean;
-    /** Upuszczenie na strefę zakończyło przeciąganie karty. */
+    /** A drop on a zone ended the tab drag. */
     onDropped: () => void;
   } = $props();
 
@@ -21,7 +22,7 @@
   const splitHandles = $derived(ui.layout && !ui.zoomed ? handles(ui.layout) : []);
   const focusRect = $derived(ui.layout && !ui.zoomed && ui.activeTab ? paneRects.get(ui.activeTab) ?? null : null);
 
-  /** Punkt wskaźnika w ułamkach obszaru sesji i prostokąt obszaru w pikselach. */
+  /** Pointer point in fractions of the session area and the rectangle of the area in pixels. */
   function pointer(e: MouseEvent): { x: number; y: number; box: DOMRect } | null {
     if (!stage) return null;
     const box = stage.getBoundingClientRect();
@@ -29,8 +30,9 @@
     return { x: (e.clientX - box.left) / box.width, y: (e.clientY - box.top) / box.height, box };
   }
 
-  // Przeciąganie granicy myszą. Proporcja zmienia się dopiero po puszczeniu przycisku (do tego czasu
-  // widać tylko linię podglądu), żeby terminale nie wysyłały serwerom zmiany rozmiaru w każdej klatce.
+  // Dragging a boundary with the mouse. The ratio changes only after the button is released (until
+  // then only the preview line is visible), so that terminals do not send a resize to the servers
+  // in every frame.
   let resizing = $state<{ path: string; pointer: number; ratio: number } | null>(null);
 
   function dividerDown(e: PointerEvent, h: Handle) {
@@ -53,7 +55,7 @@
     resizing = null;
   }
 
-  /** Strzałki na uchwycie przesuwają granicę o `RATIO_STEP`. */
+  /** Arrow keys on the handle move the boundary by `RATIO_STEP`. */
   function dividerKey(e: KeyboardEvent, h: Handle) {
     const keys = h.dir === 'row' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
     const k = keys.indexOf(e.key);
@@ -62,28 +64,29 @@
     resizeSplit(h.path, h.ratio + (k === 0 ? -RATIO_STEP : RATIO_STEP), stageSize);
   }
 
-  /** Zakres proporcji uchwytu w procentach (atrybuty ARIA). */
+  /** Range of the handle ratio in percent (ARIA attributes). */
   function dividerRange(h: Handle): { lo: number; hi: number } {
     const r = ui.layout ? ratioRange(ui.layout, h.path, stageSize) : null;
     return { lo: Math.round((r?.lo ?? 0) * 100), hi: Math.round((r?.hi ?? 1) * 100) };
   }
 
-  /** Opis uchwytu: numery paneli po obu stronach, żeby czytnik ekranu rozróżnił kilka granic. */
+  /** Handle description: pane numbers on both sides, so that a screen reader can tell several
+   *  boundaries apart. */
   function dividerLabel(h: Handle): string {
     const s = ui.layout ? handleSides(ui.layout, h) : null;
     return t('shell.split.border', { a: s?.a ?? '', b: s?.b ?? '' });
   }
 
-  // Przeciąganie karty na obszar sesji: warstwa stref pojawia się tylko w czasie przeciągania karty
-  // i przyjmuje upuszczenie zamiast terminala albo kanwy RDP. Pliki przeciągane z systemu tej warstwy
-  // nie włączają, więc wysyłanie plików przeciągnięciem na terminal działa jak dotąd.
+  // Dragging a tab onto the session area: the zone layer appears only while a tab is dragged and
+  // takes the drop instead of the terminal or the RDP canvas. Files dragged from the system do not
+  // turn this layer on, so uploading files by dragging onto the terminal works as before.
   let dropHint = $state<{ rect: Rect; error: SplitError | null; zone: Zone } | null>(null);
 
   $effect(() => {
     if (!zones) dropHint = null;
   });
 
-  /** Panel pod wskaźnikiem i strefa w nim; przy powiększeniu jedynym celem jest panel z fokusem. */
+  /** Pane under the pointer and the zone in it; when zoomed the only target is the focused pane. */
   function dropTarget(e: DragEvent): { target: string; rect: Rect; zone: Zone } | null {
     const at = pointer(e);
     const hit = at && paneAt(ui.layout, ui.zoomed, ui.activeTab, at.x, at.y, paneRects);
@@ -96,13 +99,13 @@
 
   function zonesOver(e: DragEvent) {
     if (!dragTab) return;
-    // Obsłużone tutaj, więc ochrona upuszczeń w oknie (`dropGuard.ts`) zdarzenia nie rusza.
+    // Handled here, so the drop guard of the window (`dropGuard.ts`) does not touch the event.
     e.preventDefault();
     e.stopPropagation();
     const at = dropTarget(e);
     const r = at ? dropResult(ui.layout, ui.activeTab, at.target, at.zone, dragTab, stageSize) : null;
     const error = r && 'error' in r ? r.error : null;
-    // Karta nad własnym panelem: bez podglądu, upuszczenie nic nie robi.
+    // Tab over its own pane: no preview, a drop does nothing.
     dropHint = at && r && error !== 'same' && error !== 'missing' ? { rect: zonePreview(at.rect, at.zone), error, zone: at.zone } : null;
     if (e.dataTransfer) e.dataTransfer.dropEffect = dropHint && !error ? 'move' : 'none';
   }
@@ -126,14 +129,16 @@
 </script>
 
 {#if focusRect}
-  <!-- Panel z fokusem: obramowanie w dwóch jasnościach (akcent i tło), więc widać je nad jasnym
-    i nad ciemnym pulpitem RDP w obu motywach (jasność i grubość, nie kolor). -->
+  <!-- Focused pane: an outline in two lightness levels (accent and background), so it is visible
+    over a light and over a dark RDP desktop in both themes (lightness and thickness, not
+    color). -->
   <div class="pane-focus" style={paneStyle(focusRect)} aria-hidden="true"></div>
 {/if}
 {#each splitHandles as h (h.path)}
   {@const range = dividerRange(h)}
   {@const ratio = resizing?.path === h.path ? resizing.ratio : h.ratio}
-  <!-- Uchwyt z fokusem to w ARIA kontrolka (separator z wartością), Svelte uznaje go za element statyczny. -->
+  <!-- A focused handle is a control in ARIA (a separator with a value), Svelte considers it a static
+       element. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="divider {h.dir}" class:moving={resizing?.path === h.path} role="separator" tabindex="0"
     aria-orientation={h.dir === 'row' ? 'vertical' : 'horizontal'} aria-label={dividerLabel(h)}
@@ -155,16 +160,18 @@
 {/if}
 
 <style>
-  /* Warstwy podziału nad widokami sesji, ale pod oknami modalnymi (z-index 50) i powiadomieniami.
-     Widoki (`.wrap`) nie mają własnego z-index, więc te warstwy leżą nad ich zawartością. */
-  /* Pierścień 2 px w kolorze akcentu i pod nim 2 px w kolorze tła: jedna z dwóch jasności zawsze
-     odcina się od treści panelu, także od zdalnego pulpitu, którego jasności nie znamy. */
+  /* Split layers above the session views, but below modal windows (z-index 50) and
+     notifications. The views (`.wrap`) have no z-index of their own, so these layers lie above
+     their contents. */
+  /* A 2 px ring in the accent color and under it 2 px in the background color: one of the two
+     lightness levels always stands out from the pane contents, also from a remote desktop whose
+     lightness we do not know. */
   .pane-focus { position: absolute; z-index: 4; pointer-events: none; box-shadow: inset 0 0 0 2px var(--accent), inset 0 0 0 4px var(--bg); }
   .divider { position: absolute; z-index: 5; touch-action: none; }
   .divider.row { cursor: col-resize; }
   .divider.column { cursor: row-resize; }
-  /* Linia granicy w środku pasa uchwytu (pas leży w szczelinie między panelami); w trakcie
-     przeciągania i z fokusem jest grubsza i jaśniejsza. */
+  /* Boundary line in the middle of the handle strip (the strip lies in the gap between panes);
+     while dragging and with focus it is thicker and lighter. */
   .divider::after { content: ''; position: absolute; background: var(--border-strong); }
   .divider.row::after { top: 0; bottom: 0; left: 3px; width: 2px; }
   .divider.column::after { left: 0; right: 0; top: 3px; height: 2px; }
@@ -173,7 +180,8 @@
   .divider.column:focus-visible::after, .divider.column.moving::after { top: 2px; height: 4px; }
   .divider:focus { outline: none; }
   .drop-zones { position: absolute; inset: 0; z-index: 6; }
-  /* Podgląd miejsca karty: obrys ciągły i przyciemnienie, a strefa niedostępna obrys przerywany i opis. */
+  /* Preview of the tab position: a solid outline and dimming, and an unavailable zone a dashed outline
+     and a description. */
   .drop-hint { position: absolute; pointer-events: none; display: grid; place-items: center; box-sizing: border-box; border: 2px solid var(--text); border-radius: var(--radius-control); background: color-mix(in srgb, var(--panel) 55%, transparent); }
   .drop-hint.blocked { border-style: dashed; border-color: var(--text-muted); background: color-mix(in srgb, var(--terminal) 40%, transparent); }
   .drop-hint span { padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--panel); }

@@ -3,7 +3,7 @@ import { t } from './i18n/index.svelte';
 
 export type HostTab = 'general' | 'login' | 'connection' | 'terminal' | 'redirects';
 
-// Etykiety jako gettery, żeby zmiana języka była widoczna bez ponownego ładowania modułu.
+// Labels as getters, so that a language change is visible without reloading the module.
 export const TAB_LABELS: Record<HostTab, string> = {
   get general() { return t('hosts.tab.general'); },
   get login() { return t('hosts.tab.login'); },
@@ -12,16 +12,16 @@ export const TAB_LABELS: Record<HostTab, string> = {
   get redirects() { return t('hosts.tab.redirects'); },
 };
 
-/** ssh: general, login, connection, terminal; rdp: general, login, connection, redirects; null (katalog): wszystkie. */
+/** ssh: general, login, connection, terminal; rdp: general, login, connection, redirects; null (folder): all. */
 export function visibleTabs(protocol: Protocol | null): HostTab[] {
   if (protocol === 'ssh') return ['general', 'login', 'connection', 'terminal'];
   if (protocol === 'rdp') return ['general', 'login', 'connection', 'redirects'];
   return ['general', 'login', 'connection', 'terminal', 'redirects'];
 }
 
-// Komunikaty backendu przychodzą w języku interfejsu, więc reguły mają oba warianty. Zawierają nazwy
-// hosta albo bastionu, więc dopasowanie idzie po początku tekstu (reguły `exact`), a podciąg wolno
-// sprawdzać tylko w stałych fragmentach bez danych użytkownika.
+// Backend messages arrive in the interface language, so the rules have both variants. They contain
+// host or bastion names, so matching goes by the start of the text (`exact` rules), and a substring
+// may only be checked in fixed fragments without user data.
 const RULES: [HostTab, string[]][] = [
   ['connection', [
     'The change breaks the bastion chain', 'Zmiana psuje łańcuch bastionów',
@@ -41,7 +41,7 @@ const RULES: [HostTab, string[]][] = [
   ]],
 ];
 
-/** Zakładka pola, którego dotyczy błąd zapisu; null, gdy nie da się jej wskazać. */
+/** Tab of the field the save error concerns; null when it cannot be determined. */
 export function errorTab(message: string): HostTab | null {
   for (const [tab, parts] of RULES) {
     if (parts.some((p) => message.startsWith(p))) return tab;

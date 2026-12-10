@@ -1,16 +1,16 @@
-// Wysyłanie plików do sesji SSH przez SFTP: kolejka plików, porcje, pytanie o nadpisanie,
-// anulowanie. Logika jest oddzielona od widoku (`UploadFiles.svelte`) i od backendu (`deps`), żeby
-// dało się ją sprawdzić testami.
+// Uploading files to an SSH session over SFTP: file queue, chunks, the overwrite question,
+// cancelling. The logic is separated from the view (`UploadFiles.svelte`) and from the backend
+// (`deps`), so that it can be checked with tests.
 
 import type { Id } from './api';
 
-/** Rozmiar porcji wysyłanej jednym wywołaniem backendu. */
+/** Size of a chunk sent with one backend call. */
 export const CHUNK = 1024 * 1024;
 
-/** Przedrostek błędu backendu, gdy plik o tej nazwie już istnieje (`upload::EXISTS`). */
+/** Prefix of the backend error when a file with this name already exists (`upload::EXISTS`). */
 const EXISTS = 'EXISTS:';
 
-/** Źródło danych jednego pliku (w programie `File` z wyboru albo z przeciągnięcia). */
+/** Data source of one file (in the program a `File` from the picker or from a drag). */
 export interface Source {
   name: string;
   size: number;
@@ -25,15 +25,15 @@ export function fileSource(file: File): Source {
   };
 }
 
-/** Odpowiedź na pytanie, co zrobić z plikiem, który już istnieje. */
+/** Answer to the question what to do with a file that already exists. */
 export type Conflict = 'replace' | 'replace_all' | 'skip' | 'cancel';
 
 export interface Progress {
-  /** Numer bieżącego pliku od 1. */
+  /** Number of the current file from 1. */
   index: number;
   count: number;
   name: string;
-  /** Bajty bieżącego pliku i wszystkich plików. */
+  /** Bytes of the current file and of all files. */
   sent: number;
   size: number;
   totalSent: number;
@@ -41,14 +41,15 @@ export interface Progress {
 }
 
 export interface UploadDeps {
-  /** Zaczyna wysyłkę i zwraca jej identyfikator; błąd z przedrostkiem `EXISTS:`, gdy plik istnieje. */
+  /** Starts an upload and returns its identifier; an error with the `EXISTS:` prefix when the file
+   *  exists. */
   start(name: string, size: number, overwrite: boolean): Promise<string>;
   chunk(upload: string, data: Uint8Array): Promise<void>;
   finish(upload: string): Promise<void>;
   cancel(upload: string): Promise<void>;
   askConflict(name: string): Promise<Conflict>;
   progress(p: Progress): void;
-  /** Prośba o przerwanie (sprawdzana między porcjami). */
+  /** Request to abort (checked between chunks). */
   cancelled(): boolean;
 }
 
@@ -56,17 +57,17 @@ export interface UploadResult {
   sent: number;
   skipped: number;
   cancelled: boolean;
-  /** Pierwszy błąd; wysyłka kończy się na nim (kolejne pliki trafiłyby zwykle na ten sam problem). */
+  /** First error; the upload ends on it (further files would usually hit the same problem). */
   error: { name: string; message: string } | null;
 }
 
-/** Nazwa istniejącego pliku z błędu backendu albo `null` dla innego błędu. */
+/** Name of the existing file from the backend error, or `null` for another error. */
 export function existingName(error: unknown): string | null {
   const text = String(error);
   return text.startsWith(EXISTS) ? text.slice(EXISTS.length) : null;
 }
 
-/** Wysyła pliki po kolei. Nie rzuca wyjątków: wynik opisuje, co się udało. */
+/** Uploads files one after another. Does not throw: the result describes what succeeded. */
 export async function runUploads(files: Source[], deps: UploadDeps): Promise<UploadResult> {
   const result: UploadResult = { sent: 0, skipped: 0, cancelled: false, error: null };
   const total = files.reduce((n, f) => n + f.size, 0);
@@ -115,7 +116,8 @@ export async function runUploads(files: Source[], deps: UploadDeps): Promise<Upl
           return result;
         }
         const data = await file.read(offset, Math.min(CHUNK, file.size - offset));
-        // Plik skrócony w trakcie: backend i tak odrzuci wysyłkę przy `finish`, więc kończymy od razu.
+        // File shortened along the way: the backend will reject the upload at `finish` anyway, so
+        // we end right away.
         if (data.length === 0) break;
         await deps.chunk(upload, data);
         offset += data.length;
@@ -123,8 +125,8 @@ export async function runUploads(files: Source[], deps: UploadDeps): Promise<Upl
       }
       await deps.finish(upload);
     } catch (e) {
-      // Backend przerywa wysyłkę sam przy błędzie porcji; `cancel` sprząta, gdy błąd był po stronie
-      // odczytu pliku (np. plik usunięty z dysku w trakcie).
+      // The backend aborts the upload by itself on a chunk error; `cancel` cleans up when the error
+      // was on the file reading side (e.g. the file was deleted from disk along the way).
       await deps.cancel(upload).catch(() => {});
       result.error = { name: file.name, message: String(e) };
       return result;
@@ -135,7 +137,7 @@ export async function runUploads(files: Source[], deps: UploadDeps): Promise<Upl
   return result;
 }
 
-/** Rozmiar w jednostkach dwójkowych z jednym miejscem po przecinku (B bez części ułamkowej). */
+/** Size in binary units with one decimal place (B without a fractional part). */
 export function formatSize(bytes: number, locale: string): string {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   let value = bytes;
@@ -149,7 +151,7 @@ export function formatSize(bytes: number, locale: string): string {
   return `${text} ${units[unit]}`;
 }
 
-/** Pliki do wysłania z przeciągnięcia. Katalogi (jeszcze nieobsługiwane) są liczone osobno. */
+/** Files to upload from a drag. Directories (not supported yet) are counted separately. */
 export function droppedFiles(data: DataTransfer): { files: File[]; folders: number } {
   const files: File[] = [];
   let folders = 0;
@@ -169,12 +171,13 @@ export function droppedFiles(data: DataTransfer): { files: File[]; folders: numb
   return { files: [...data.files], folders };
 }
 
-/** Czy przeciągane dane zawierają pliki (a nie np. kartę albo hosta). */
+/** Whether the dragged data contains files (and not e.g. a tab or a host). */
 export function hasFiles(data: DataTransfer | null): boolean {
   return !!data && [...data.types].includes('Files');
 }
 
-// Ostatni katalog docelowy dla hosta, na czas działania programu (czyszczony przy blokadzie pliku).
+// Last target directory for a host, for the time the program runs (cleared when the file is
+// locked).
 const lastDirs = new Map<Id, string>();
 
 export function lastDir(host: Id): string | null {

@@ -1,12 +1,12 @@
-// Składanie ścieżek z wyniku systemowego okna wyboru (`api.pickPath`). Okno zwraca ścieżkę
-// systemu, na którym działa program, więc separator bierzemy z niej samej.
+// Building paths from the result of the system picker (`api.pickPath`). The picker returns a path
+// of the system the program runs on, so we take the separator from the path itself.
 
-/** Separator ścieżki: `\` dla ścieżek Windows (litera dysku albo udział sieciowy), inaczej `/`. */
+/** Path separator: `\` for Windows paths (drive letter or network share), otherwise `/`. */
 function separator(path: string): '/' | '\\' {
   return /^[A-Za-z]:|^\\\\/.test(path.trim()) ? '\\' : '/';
 }
 
-/** Ostatni człon ścieżki (nazwa pliku); pusty, gdy ścieżka jest pusta albo kończy się separatorem. */
+/** Last part of the path (file name); empty when the path is empty or ends with a separator. */
 export function lastSegment(path: string): string {
   const text = path.trim();
   const cut = separator(text) === '\\' ? Math.max(text.lastIndexOf('\\'), text.lastIndexOf('/')) : text.lastIndexOf('/');
@@ -14,8 +14,8 @@ export function lastSegment(path: string): string {
 }
 
 /**
- * Ścieżka pliku w folderze wskazanym w oknie wyboru: nazwa zostaje ta z pola (`current`), a gdy
- * pole jej nie ma, `fallback`.
+ * Path of a file in the folder picked in the picker: the name stays the one from the field
+ * (`current`), and when the field has none, `fallback`.
  */
 export function inFolder(folder: string, current: string, fallback = ''): string {
   const sep = separator(folder);

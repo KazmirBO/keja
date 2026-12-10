@@ -9,22 +9,22 @@
   import { droppedFiles, formatSize, hasFiles } from './upload';
   import { hasControl } from './paste';
 
-  // Panel plików na serwerze: drzewo od `/` rozwinięte do bieżącego katalogu terminala. Katalogi
-  // wczytują się dopiero przy rozwinięciu (SFTP). Panel tylko czyta; upuszczenie plików na katalog
-  // albo "Wyślij pliki tutaj..." przekazuje wysyłkę do `UploadFiles` przez `onupload` i `onpick`.
-  // SFTP nie zgłasza zmian w katalogach, więc lista odświeża się na przycisk z nagłówka oraz sama po
-  // zdarzeniach terminala, po których zwykle coś się zmienia: po wysłanym Enterze (gdy wyjście
-  // ucichnie) i po nowym znaku zachęty zgłoszonym sekwencją OSC 7.
+  // Panel of files on the server: a tree from `/` expanded to the current directory of the
+  // terminal. Directories load only when expanded (SFTP). The panel only reads; dropping files on a
+  // directory or "Upload files here..." hands the upload to `UploadFiles` through `onupload` and
+  // `onpick`. SFTP does not report changes in directories, so the list refreshes on the header
+  // button and by itself after terminal events that are usually followed by a change: after a sent
+  // Enter (when the output goes quiet) and after a new prompt reported with the OSC 7 sequence.
   let {
     sessionId, cwdHint, onclose, onupload, onpick, ondownload,
   }: {
     sessionId: string | null;
-    /** Katalog zgłoszony przez powłokę sekwencją OSC 7 (gdy powłoka to robi). */
+    /** Directory reported by the shell with the OSC 7 sequence (when the shell does that). */
     cwdHint: string | null;
     onclose: () => void;
     onupload: (files: File[], dir: string) => void;
     onpick: (dir: string) => void;
-    /** Pobranie pliku albo katalogu na dysk lokalny. */
+    /** Download of a file or directory to the local disk. */
     ondownload: (path: string) => void;
   } = $props();
 
@@ -35,15 +35,16 @@
   let focused = $state<string>(ROOT);
   let locating = $state(false);
   let refreshing = $state(false);
-  /** Po Enterze: odświeżenie czeka, aż wyjście terminala ucichnie. */
+  /** After Enter: the refresh waits until the terminal output goes quiet. */
   let awaitingQuiet = false;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Najwyżej tyle katalogów czyta przebieg automatyczny; przycisk odświeża wszystkie widoczne. */
+  /** An automatic pass reads at most this many directories; the button refreshes all visible
+   *  ones. */
   const AUTO_DIRS = 12;
-  /** Cisza w wyjściu terminala po Enterze, po której polecenie uznajemy za zakończone. */
+  /** Silence in the terminal output after Enter after which we consider the command finished. */
   const QUIET_MS = 1000;
-  /** Odstęp po znaku zachęty z OSC 7 (powłoka wypisuje go tuż po zakończeniu polecenia). */
+  /** Delay after a prompt from OSC 7 (the shell prints it right after the command ends). */
   const PROMPT_MS = 300;
   let dropTarget = $state<string | null>(null);
   let menu = $state<{ x: number; y: number; path: string; dir: boolean; kind: EntryKind } | null>(null);
@@ -58,8 +59,8 @@
     if (!id) return;
     const known = dirs.get(path);
     if (!force && known && known.status !== 'error') return;
-    // Ponowny odczyt wczytanego katalogu zostawia starą listę do odpowiedzi serwera, żeby drzewo
-    // nie migało wierszem "Wczytywanie".
+    // Re-reading a loaded directory keeps the old list until the server replies, so that the tree
+    // does not flicker with a "Loading" row.
     if (known?.status !== 'ok') dirs.set(path, { status: 'loading' });
     try {
       const r = await api.remoteList(id, path);
@@ -67,19 +68,20 @@
       if (shown?.status === 'ok' && sameListing(shown, r)) return;
       dirs.set(path, { status: 'ok', entries: r.entries, more: r.more });
     } catch (e) {
-      // Sesja, która zakończyła się w trakcie odczytu, nie zamienia wczytanej listy na błąd.
+      // A session that ended during a read does not turn a loaded list into an error.
       if (id !== sessionId && known?.status === 'ok') return;
       dirs.set(path, { status: 'error', error: String(e) });
     }
   }
 
-  /** Czyta ponownie widoczne rozwinięte katalogi, rodzica przed dziećmi, jeden po drugim. */
+  /** Re-reads the visible expanded directories, parent before children, one after another. */
   async function refreshAll(limit = Infinity) {
     if (!sessionId || refreshing) return;
     refreshing = true;
     try {
       for (const p of refreshOrder(openDirs(list), current, limit)) {
-        // Odświeżony rodzic mógł już nie mieć tego katalogu, a pierwszy odczyt może jeszcze trwać.
+        // The refreshed parent may no longer have this directory, and the first read may still be
+        // running.
         if (!openDirs(rows(dirs, expanded, showHidden)).includes(p) || dirs.get(p)?.status === 'loading') continue;
         await load(p, true);
       }
@@ -91,35 +93,37 @@
   function refreshIn(delay: number) {
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
-      // Trwający przebieg mógł już minąć zmieniony katalog: następny rusza po nim.
+      // A running pass may already have gone past the changed directory: the next one starts after
+      // it.
       if (refreshing) return refreshIn(delay);
       awaitingQuiet = false;
       void refreshAll(AUTO_DIRS);
     }, delay);
   }
 
-  /** Terminal wysłał Enter: lista odświeży się, gdy wyjście terminala ucichnie. */
+  /** The terminal sent Enter: the list refreshes when the terminal output goes quiet. */
   export function commandSent() {
     awaitingQuiet = true;
     refreshIn(QUIET_MS);
   }
 
-  /** Terminal dostał dane z serwera: polecenie po Enterze jeszcze pisze, więc czekamy dalej. */
+  /** The terminal got data from the server: the command after Enter is still writing, so we keep
+   *  waiting. */
   export function outputSeen() {
     if (awaitingQuiet) refreshIn(QUIET_MS);
   }
 
-  /** Powłoka zgłosiła znak zachęty (OSC 7), czyli polecenie się skończyło. */
+  /** The shell reported a prompt (OSC 7), that is the command has ended. */
   export function promptSeen() {
     refreshIn(PROMPT_MS);
   }
 
-  /** Odświeża katalog, jeśli jest wczytany (np. po wysłaniu do niego plików). */
+  /** Refreshes a directory if it is loaded (e.g. after uploading files to it). */
   export function refresh(path: string) {
     if (dirs.has(path)) void load(path, true);
   }
 
-  /** Ustala bieżący katalog terminala i rozwija drzewo do niego. */
+  /** Determines the current directory of the terminal and expands the tree to it. */
   async function locate() {
     const id = sessionId;
     if (!id || locating) return;
@@ -187,8 +191,8 @@
   }
 
   function copyPath(path: string) {
-    // Nazwy z serwera mogą mieć znaki sterujące (koniec wiersza, ESC), których nie widać w panelu,
-    // a po wklejeniu do terminala wykonałyby polecenie.
+    // Names from the server may contain control characters (end of line, ESC) that are not visible
+    // in the panel and after pasting into the terminal would run a command.
     if (hasControl(path)) {
       notify(t('shell.files.copy_control'), true);
       return;
@@ -196,8 +200,9 @@
     navigator.clipboard?.writeText(path).then(() => notify(t('shell.files.copied')), () => {});
   }
 
-  // Upuszczenie plików na wiersz wysyła je do tego katalogu (na plik: do katalogu pliku), a na tło
-  // panelu do bieżącego katalogu terminala. Zdarzenia nie idą dalej do terminala.
+  // Dropping files on a row uploads them to that directory (on a file: to the file's directory),
+  // and on the panel background to the current directory of the terminal. The events do not go on
+  // to the terminal.
   function dragOver(e: DragEvent, target: string | null) {
     if (!hasFiles(e.dataTransfer)) return;
     e.preventDefault();
@@ -310,7 +315,7 @@
   }
   header { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--border); }
   .title { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* Długa ścieżka przycina się z lewej: ważniejszy jest jej koniec. */
+  /* A long path is cut from the left: its end matters more. */
   .cwd { padding: 6px 12px; border-bottom: 1px solid var(--border); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--text-muted); }
   .cwd span { direction: ltr; unicode-bidi: plaintext; }
   .tree { flex: 1; overflow: auto; padding: 4px; }

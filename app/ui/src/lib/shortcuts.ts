@@ -2,16 +2,19 @@ import type { Settings } from './api';
 import { t } from './i18n/index.svelte';
 import { SCANCODES } from './scancodes';
 
-/** `default` pusty oznacza akcję bez skrótu domyślnego: działa dopiero po przypisaniu kombinacji. */
+/**
+ * An empty `default` means an action without a default shortcut: it works only after a combination
+ * is assigned.
+ */
 export interface ActionDef { id: string; label: string; default: string }
 
-/** Wartość zapisana dla akcji, której skrót użytkownik wyłączył (pusta wartość oznacza "domyślny"). */
+/** Value saved for an action whose shortcut the user turned off (an empty value means "default"). */
 export const OFF = 'off';
 
-/** Skróty domyślne nie mogą być samym Ctrl+litera: terminal i sesja RDP oddają aplikacji każdy klawisz
- * pasujący do skrótu, a Ctrl+litera to klawisze sterujące powłoki (Ctrl+K wycina linię w bashu i nano).
- * Z tego samego powodu nowe akcje nie dostają skrótów domyślnych: każdy przypisany skrót przestaje
- * docierać do zdalnej powłoki i pulpitu, więc o tym decyduje użytkownik. */
+/** Default shortcuts must not be a bare Ctrl+letter: the terminal and the RDP session hand every key
+ * matching a shortcut to the application, and Ctrl+letter are the shell's control keys (Ctrl+K cuts
+ * the line in bash and nano). For the same reason new actions get no default shortcuts: every
+ * assigned shortcut stops reaching the remote shell and desktop, so the user decides about it. */
 export const ACTIONS: ActionDef[] = [
   { id: 'quick_connect', get label() { return t('settings.action.quick_connect'); }, default: 'Ctrl+Shift+K' },
   { id: 'close_tab', get label() { return t('settings.action.close_tab'); }, default: 'Ctrl+Shift+W' },
@@ -20,19 +23,20 @@ export const ACTIONS: ActionDef[] = [
   { id: 'prev_tab', get label() { return t('settings.action.prev_tab'); }, default: 'Ctrl+PageUp' },
   { id: 'lock', get label() { return t('settings.action.lock'); }, default: 'Ctrl+Shift+L' },
   { id: 'settings', get label() { return t('settings.action.settings'); }, default: 'Ctrl+,' },
-  // Działa tylko w sesji RDP w trybie przechwytywania klawiszy (patrz `rdpKeys.ts`); poza nim nic nie robi.
+  // Works only in an RDP session in key capture mode (see `rdpKeys.ts`); does nothing outside it.
   { id: 'release_keys', get label() { return t('settings.action.release_keys'); }, default: 'Ctrl+Shift+F12' },
-  // Działa tylko w terminalu SSH (samo Ctrl+C przerywa polecenie w powłoce); poza nim nic nie robi.
+  // Works only in an SSH terminal (plain Ctrl+C interrupts the command in the shell); does nothing
+  // outside it.
   { id: 'copy_terminal', get label() { return t('settings.action.copy_terminal'); }, default: 'Ctrl+Shift+C' },
   { id: 'reconnect_tab', get label() { return t('settings.action.reconnect_tab'); }, default: '' },
   { id: 'duplicate_tab', get label() { return t('settings.action.duplicate_tab'); }, default: '' },
   { id: 'move_tab_left', get label() { return t('settings.action.move_tab_left'); }, default: '' },
   { id: 'move_tab_right', get label() { return t('settings.action.move_tab_right'); }, default: '' },
   { id: 'focus_search', get label() { return t('settings.action.focus_search'); }, default: '' },
-  // Działa tylko w aktywnej karcie SSH.
+  // Works only in an active SSH tab.
   { id: 'toggle_files', get label() { return t('settings.action.toggle_files'); }, default: '' },
   { id: 'find_terminal', get label() { return t('settings.action.find_terminal'); }, default: '' },
-  // Podział ekranu (`split.ts`).
+  // Screen split (`split.ts`).
   { id: 'split_right', get label() { return t('settings.action.split_right'); }, default: '' },
   { id: 'split_down', get label() { return t('settings.action.split_down'); }, default: '' },
   { id: 'next_pane', get label() { return t('settings.action.next_pane'); }, default: '' },
@@ -42,7 +46,7 @@ export const ACTIONS: ActionDef[] = [
   ...Array.from({ length: 9 }, (_, i) => ({ id: `tab_${i + 1}`, get label() { return t('settings.action.goto_tab', { n: i + 1 }); }, default: '' })),
 ];
 
-/** Numer karty (od 1) dla akcji `tab_N`; `null` dla pozostałych. */
+/** Tab number (from 1) for the `tab_N` actions; `null` for the others. */
 export function tabNumber(action: string): number | null {
   const m = /^tab_([1-9])$/.exec(action);
   return m ? Number(m[1]) : null;
@@ -63,7 +67,7 @@ export function keyName(code: string): string | null {
   return punct[code] ?? code;
 }
 
-/** Kombinacja w postaci kanonicznej, np. "Ctrl+Shift+W"; `null`, gdy naciśnięto sam modyfikator. */
+/** Combination in canonical form, e.g. "Ctrl+Shift+W"; `null` when only a modifier was pressed. */
 export function comboFromEvent(e: KeyLike): string | null {
   const key = keyName(e.code);
   if (!key) return null;
@@ -76,9 +80,9 @@ export function comboFromEvent(e: KeyLike): string | null {
   return parts.join('+');
 }
 
-/** Skrót musi mieć Ctrl, Alt albo Meta (albo być klawiszem funkcyjnym), inaczej zabrałby zwykłe pisanie.
- * Ctrl+Alt (bez Meta) jest odrzucane, bo na Windows tak wygląda AltGr: na polskiej klawiaturze
- * Ctrl+Alt+L to zwykłe "ł". */
+/** A shortcut must have Ctrl, Alt or Meta (or be a function key), otherwise it would take ordinary
+ * typing. Ctrl+Alt (without Meta) is rejected, because on Windows that is what AltGr looks like: on a
+ * Polish keyboard Ctrl+Alt+L is a plain "ł". */
 export function validCombo(combo: string): boolean {
   const parts = combo.split('+');
   const key = parts[parts.length - 1];
@@ -87,24 +91,28 @@ export function validCombo(combo: string): boolean {
   return parts.length >= 2 ? mods.some((m) => m === 'Ctrl' || m === 'Alt' || m === 'Meta') : /^F\d{1,2}$/.test(key);
 }
 
-/** Akcje kontekstowe: mają znaczenie tylko w określonej sesji (`release_keys` w sesji RDP w trybie
- * przechwytywania, `copy_terminal` w terminalu SSH). Globalna obsługa skrótów ich nie zatrzymuje,
- * więc poza swoim miejscem kombinacja idzie dalej, np. do zdalnego pulpitu. */
+/** Context actions: they have a meaning only in a particular session (`release_keys` in an RDP
+ * session in capture mode, `copy_terminal` in an SSH terminal). The global shortcut handler does
+ * not stop them, so outside their place the combination goes on, e.g. to the remote desktop. */
 export const CONTEXTUAL_ACTIONS: ReadonlySet<string> = new Set(['release_keys', 'copy_terminal']);
 
-/** Akcje, których skrótu nie da się wyłączyć: bez `release_keys` nie byłoby wyjścia klawiaturą z trybu
- * przechwytywania. */
+/** Actions whose shortcut cannot be turned off: without `release_keys` there would be no way out of
+ * capture mode with the keyboard. */
 export const REQUIRED_ACTIONS: ReadonlySet<string> = new Set(['release_keys']);
 
-/** Czy kombinacja kończy się klawiszem ze scancode (tylko taką rozpoznaje hak i da się ją wysłać do pulpitu). */
+/**
+ * Whether the combination ends with a key that has a scancode (only such a one is recognized by the hook and
+ * can be sent to the desktop).
+ */
 export function hasScancode(combo: string): boolean {
   const key = combo.split('+').pop();
   return !!key && Object.keys(SCANCODES).some((c) => keyName(c) === key);
 }
 
-/** Skrót obowiązujący dla akcji; pusty tekst, gdy akcja nie ma skrótu (wyłączony albo bez domyślnego).
- * Zapisana wartość `release_keys` bez scancode (stary plik, ręczna edycja, także wyłączenie) jest
- * ignorowana na rzecz domyślnej: inaczej na Windows nie dałoby się wyjść z trybu klawiaturą. */
+/** Shortcut in force for an action; empty text when the action has no shortcut (turned off or
+ * without a default). A saved value of `release_keys` without a scancode (old file, manual edit,
+ * also turning it off) is ignored in favor of the default: otherwise on Windows there would be no
+ * way out of the mode with the keyboard. */
 export function binding(settings: Settings | undefined, id: string): string {
   const def = ACTIONS.find((a) => a.id === id)!.default;
   const custom = settings?.shortcuts?.[id];
@@ -113,28 +121,33 @@ export function binding(settings: Settings | undefined, id: string): string {
   return custom === OFF ? '' : custom;
 }
 
-/** Akcja przypisana do zdarzenia klawiatury albo `null`. */
+/** Action assigned to the keyboard event, or `null`. */
 export function matchAction(settings: Settings | undefined, e: KeyLike): string | null {
-  // AltGr wpisuje znaki (ą, ę, ł...), nawet jeśli przeglądarka zgłasza je jako Ctrl+Alt.
+  // AltGr types characters (Polish letters with diacritics and others), even if the browser reports
+  // them as Ctrl+Alt.
   if (e.getModifierState?.('AltGraph')) return null;
   const combo = comboFromEvent(e);
   if (!combo) return null;
   return ACTIONS.find((a) => binding(settings, a.id) === combo)?.id ?? null;
 }
 
-/** Jak `matchAction`, ale bez akcji kontekstowych: do globalnej obsługi skrótów i terminala. */
+/**
+ * Like `matchAction`, but without context actions: for the global shortcut handler and the
+ * terminal.
+ */
 export function matchAppAction(settings: Settings | undefined, e: KeyLike): string | null {
   const a = matchAction(settings, e);
   return a && CONTEXTUAL_ACTIONS.has(a) ? null : a;
 }
 
-/** Id innej akcji, która już używa tej kombinacji. */
+/** Id of another action that already uses this combination. */
 export function findConflict(settings: Settings | undefined, id: string, combo: string): string | null {
   return ACTIONS.find((a) => a.id !== id && binding(settings, a.id) === combo)?.id ?? null;
 }
 
-/** Czy akcja działa, gdy otwarte jest okno modalne. Tylko blokada pliku, bo to akcja bezpieczeństwa.
- * Pozostałe skróty zamieniłyby okno z niezapisanym formularzem albo zmieniły karty schowane pod oknem. */
+/** Whether the action works while a modal window is open. Only the file lock, because it is a security
+ * action. The other shortcuts would replace a window with an unsaved form or change the tabs hidden
+ * under the window. */
 export function allowedWithModal(action: string): boolean {
   return action === 'lock';
 }

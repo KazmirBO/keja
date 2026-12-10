@@ -10,8 +10,9 @@
   import { formatSize } from './upload';
   import { displayName } from './remoteTree';
 
-  // Pobieranie pliku albo katalogu z serwera: przegląd, okno ze ścieżką zapisu i pasek postępu nad
-  // terminalem. Kopiuje backend (`download.rs`); tu jest tylko sterowanie i postęp.
+  // Downloading a file or directory from the server: the scan, a window with the save path and a
+  // progress bar above the terminal. The backend copies (`download.rs`); here there is only control
+  // and progress.
   let { sessionId, hostName }: { sessionId: string | null; hostName: string } = $props();
 
   let plan = $state<{
@@ -22,10 +23,11 @@
   } | null>(null);
   let seq = 0;
 
-  // Nazwa tylko do pokazania (okno, postęp, powiadomienia), z widocznymi znakami sterującymi.
+  // Name for display only (window, progress, notifications), with visible control characters.
   const lastPart = (path: string) => displayName(path.replace(/\/+$/, '').split('/').pop() || '/');
 
-  /** Zaczyna pobieranie ścieżki z serwera: najpierw przegląd, potem okno ze ścieżką zapisu. */
+  /** Starts downloading a path from the server: first the scan, then the window with the save
+   *  path. */
   export function start(path: string) {
     if (!sessionId) {
       notify(t('shell.upload.not_connected'), true);
@@ -40,7 +42,7 @@
     api
       .downloadPrepare(sessionId, path)
       .then((info) => {
-        // Okno zamknięte albo otwarte dla innej ścieżki w trakcie przeglądu.
+        // Window closed or opened for another path during the scan.
         if (mine !== seq || !plan) {
           void api.downloadCancel(info.token).catch(() => {});
           return;
@@ -136,7 +138,8 @@
               id="download-target" type="text" class="mono" spellcheck="false" autocomplete="off" value={p.target}
               oninput={(e) => (plan = { ...p, target: e.currentTarget.value, formError: '' })}
             />
-            <!-- Okno wskazuje folder, a nazwa zostaje z pola: program niczego nie nadpisuje. -->
+            <!-- The window picks the folder and the name stays from the field: the program
+                 overwrites nothing. -->
             <PathPickButton kind="folder" title={t('shell.download.target')} current={p.target} disabled={p.starting}
               onpick={(dir) => { if (plan) plan = { ...plan, target: inFolder(dir, plan.target), formError: '' }; }} />
           </div>

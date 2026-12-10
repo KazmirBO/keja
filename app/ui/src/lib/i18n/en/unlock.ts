@@ -1,4 +1,4 @@
-// Ekran odblokowania i pierwszego uruchomienia po angielsku. Klucze jak w `pl/unlock.ts`.
+// Unlock and first run screen, in English (the reference). Keys start with `unlock.`.
 export const unlock = {
   'unlock.title.create': 'First run',
   'unlock.title.key': 'Use your security key',

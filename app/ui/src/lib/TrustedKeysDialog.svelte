@@ -7,8 +7,8 @@
   import { notify, refresh } from './store.svelte';
   import { filterKeys, keepSelected, keyId } from './trustedKeys';
 
-  // Lista zaufanych kluczy hostów SSH i certyfikatów RDP z usuwaniem (plansza "Zaufane klucze").
-  // Daty dodania nie ma, bo plik z hostami jej nie zapisuje.
+  // List of trusted SSH host keys and RDP certificates with removal ("Trusted keys" board). There
+  // is no date added, because the hosts file does not store it.
   let { onclose }: { onclose: () => void } = $props();
   let keys = $state<TrustedKey[] | null>(null);
   let selected = $state(new Set<string>());
@@ -111,12 +111,12 @@
   .bar input { height: 28px; font-size: 13px; }
   .bar .btn { flex: none; display: inline-flex; align-items: center; gap: 6px; }
   .list { max-height: min(50vh, 420px); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-control); }
-  /* `separate`: przy `collapse` obramowanie przyklejonego nagłówka rozjeżdża się przy przewijaniu. */
+  /* `separate`: with `collapse` the border of the sticky header drifts apart while scrolling. */
   table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
   th { position: sticky; top: 0; background: var(--panel); text-align: left; font-weight: 600; color: var(--text-muted); border-bottom: 1px solid var(--border); }
   th, td { padding: 6px 10px; vertical-align: top; }
   tbody tr + tr td { border-top: 1px solid var(--border); }
-  /* Zaznaczony wiersz wyróżnia tło, nie kolor. */
+  /* A selected row is set apart by the background, not by color. */
   tr.on td { background: var(--hover); }
   .pick { width: 28px; padding-right: 0; }
   .host { overflow-wrap: anywhere; min-width: 210px; }

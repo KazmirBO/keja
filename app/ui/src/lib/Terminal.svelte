@@ -20,8 +20,9 @@
   import { releaseFocusInside } from './focus';
   import { t } from './i18n/index.svelte';
 
-  // `visible`: widok jest pokazany (bez podziału ekranu tylko karta z fokusem), `active`: ma fokus.
-  // `place`: położenie w podziale ekranu (styl z `split.ts`), pusty tekst to cały obszar sesji.
+  // `visible`: the view is shown (without a screen split only the focused tab), `active`: it has
+  // focus. `place`: position in the screen split (style from `split.ts`), empty text means the
+  // whole session area.
   let { tabId, hostId, cli = false, visible, active, place = '' }: { tabId: string; hostId: Id; cli?: boolean; visible: boolean; active: boolean; place?: string } = $props();
 
   let el: HTMLDivElement;
@@ -32,32 +33,35 @@
   let fit: FitAddon | undefined;
   let sessionId = $state<string | null>(null);
   let uploader = $state<ReturnType<typeof UploadFiles>>();
-  /** Nad terminalem są przeciągane pliki. */
+  /** Files are being dragged over the terminal. */
   let dropping = $state(false);
-  /** Panel plików na serwerze. */
+  /** Panel of files on the server. */
   let filesOpen = $state(false);
   let files = $state<ReturnType<typeof RemoteFiles>>();
   let downloader = $state<ReturnType<typeof DownloadFiles>>();
-  /** Katalog zgłoszony przez powłokę sekwencją OSC 7 (część powłok robi to po każdej zmianie). */
+  /** Directory reported by the shell with the OSC 7 sequence (some shells do it after every
+   *  change). */
   let oscCwd = $state<string | null>(null);
-  /** Szerokość panelu plików (o tyle zwęża się terminal): 300 px, ale w wąskim panelu podziału ekranu
-   * najwyżej szerokość widoku bez 8 px, żeby panel plików nie wychodził na sąsiedni panel. Procent
-   * w `width` i `right` liczy się od tej samej szerokości `.wrap`. */
+  /** Width of the files panel (the terminal narrows by that much): 300 px, but in a narrow pane of
+   * the screen split at most the view width minus 8 px, so that the files panel does not spill
+   * onto the neighboring pane. A percentage in `width` and `right` is taken from the same `.wrap`
+   * width. */
   const FILES_W = 'min(300px, calc(100% - 8px))';
   const hostName = $derived(hostById(hostId)?.name ?? '');
-  /** Szukanie w buforze terminala (dodatek xterm). Trafienie pokazuje zaznaczenie, bez dekoracji:
-   * te wymagają eksperymentalnego API xterm. */
+  /** Search in the terminal buffer (xterm addon). A match shows a selection, without decorations:
+   * those need the experimental xterm API. */
   let search: SearchAddon | undefined;
   let searchOpen = $state(false);
   let searchText = $state('');
   let searchCase = $state(false);
-  /** Ostatnie szukanie niczego nie znalazło. */
+  /** The last search found nothing. */
   let searchMiss = $state(false);
   let searchInput = $state<HTMLInputElement>();
-  /** Adres odnośnika pod kursorem (pasek podpowiedzi na dole terminala). */
+  /** Address of the link under the cursor (hint bar at the bottom of the terminal). */
   let linkHint = $state<string | null>(null);
   let stopOpts = () => {};
-  // Opcje zależne od ustawień, hosta i katalogów; zmiana działa też w otwartych kartach.
+  // Options that depend on the settings, the host and the folders; a change also works in open
+  // tabs.
   const opts = $derived(terminalOptions(ui.doc?.settings, hostById(hostId), ui.doc?.folders ?? []));
   const encoder = new TextEncoder();
 
@@ -67,20 +71,20 @@
     if (sessionId) void api.sshResize(sessionId, term.cols, term.rows).catch(() => {});
   }
 
-  // Po przełączeniu na kartę kontener ma niezerowy rozmiar, więc dopasowujemy terminal.
+  // After switching to the tab the container has a non-zero size, so we fit the terminal.
   $effect(() => {
     if (active) queueMicrotask(() => { refit(); if (!modalOpen()) term?.focus(); });
   });
 
-  // Panel pokazany w podziale ekranu bez fokusu: tylko dopasowanie. Bez podziału `visible` zmienia się
-  // razem z `active` i wtedy wszystko robi efekt powyżej.
+  // A pane shown in the screen split without focus: fitting only. Without a split `visible` changes
+  // together with `active` and then the effect above does everything.
   $effect(() => {
     if (visible && !untrack(() => active)) queueMicrotask(refit);
   });
 
-  // Utrata fokusu panelu: widok oddaje fokus DOM (`focus.ts`). Bez podziału zrobiłoby to ukrycie
-  // widoku, ale w podziale widok zostaje widoczny i bez tego pisanie trafiałoby do tej sesji.
-  // Pole w oknie modalnym (np. wysyłka plików) zachowuje fokus.
+  // Pane focus lost: the view gives up DOM focus (`focus.ts`). Without a split hiding the view
+  // would do that, but in a split the view stays visible and without this typing would go to this
+  // session. A field in a modal window (e.g. file upload) keeps focus.
   $effect(() => {
     if (!active) untrack(() => !modalOpen() && releaseFocusInside(wrap, document.activeElement as HTMLElement | null));
   });
@@ -103,9 +107,9 @@
     }
   });
 
-  // Przeciąganie plików na terminal wysyła je na serwer (SFTP). Zdarzenia z innymi danymi (karta,
-  // host z drzewa) są pomijane. Upuszczenia plików zatrzymujemy zawsze, także przy rozłączonej sesji:
-  // inaczej WebView otworzyłby plik zamiast interfejsu.
+  // Dragging files onto the terminal uploads them to the server (SFTP). Events with other data (a
+  // tab, a host from the tree) are ignored. File drops are always stopped, also with the session
+  // disconnected: otherwise the WebView would open the file instead of the interface.
   function dragOver(e: DragEvent) {
     if (!hasFiles(e.dataTransfer)) return;
     e.preventDefault();
@@ -140,7 +144,8 @@
     if (!filesOpen && active && !modalOpen()) queueMicrotask(() => term?.focus());
   }
 
-  // Rozłączona sesja nie ma czego pokazywać w panelu plików, a jej terminal zasłania nakładka stanu.
+  // A disconnected session has nothing to show in the files panel, and its terminal is covered by
+  // the state overlay.
   $effect(() => {
     if (status !== 'connected') {
       filesOpen = false;
@@ -149,7 +154,7 @@
     }
   });
 
-  /** Szuka od bieżącego trafienia: wstecz (starsze wiersze) albo w przód. */
+  /** Searches from the current match: backward (older rows) or forward. */
   function findStep(back: boolean) {
     if (!search || !searchText) {
       searchMiss = false;
@@ -159,8 +164,8 @@
     searchMiss = !(back ? search.findPrevious(searchText, o) : search.findNext(searchText, o));
   }
 
-  // Nowy tekst albo zmiana wielkości liter: szukanie zaczyna się od końca bufora, więc pierwsze
-  // trafienie to najnowsze wystąpienie.
+  // New text or a change of case sensitivity: the search starts from the end of the buffer, so the
+  // first match is the newest occurrence.
   function findFresh() {
     term?.clearSelection();
     findStep(true);
@@ -171,7 +176,7 @@
       notify(t('shell.upload.not_connected'), true);
       return;
     }
-    // Zaznaczony fragment jednego wiersza staje się szukanym tekstem.
+    // A selected part of a single row becomes the search text.
     const sel = term?.getSelection() ?? '';
     if (sel && sel.length <= 200 && !hasControl(sel)) searchText = sel;
     searchOpen = true;
@@ -198,9 +203,9 @@
     }
   }
 
-  // Odnośnik w terminalu pochodzi z serwera, więc program go nie otwiera (żadne polecenie systemowe
-  // nie dostaje adresu z sieci): Ctrl+klik kopiuje adres, a pasek podpowiedzi pokazuje go w całości,
-  // także wtedy, gdy odnośnik OSC 8 ma inny tekst niż adres.
+  // A link in the terminal comes from the server, so the program does not open it (no system
+  // command gets an address from the network): Ctrl+click copies the address, and the hint bar
+  // shows it in full, also when an OSC 8 link has a text different from the address.
   function copyLink(e: MouseEvent, uri: string) {
     if (!e.ctrlKey && !e.metaKey) return;
     if (hasControl(uri)) {
@@ -218,7 +223,7 @@
       find: () => (searchOpen ? closeSearch() : openSearch()),
     });
     const css = getComputedStyle(document.documentElement);
-    // Schemat: własny dla hosta, odziedziczony z katalogu albo domyślny z ustawień.
+    // Scheme: the host's own, inherited from a folder or the default from the settings.
     const h = hostById(hostId);
     const o = terminalOptions(ui.doc?.settings, h, ui.doc?.folders ?? []);
     term = new Terminal({
@@ -229,7 +234,8 @@
       scrollback: o.scrollback,
       rightClickSelectsWord: !o.pasteRightClick,
       theme: terminalTheme(o.scheme, css),
-      // Odnośniki OSC 8 (tekst inny niż adres). Bez własnej obsługi xterm pyta `confirm` i otwiera okno.
+      // OSC 8 links (text different from the address). Without our own handler xterm asks with
+      // `confirm` and opens a window.
       linkHandler: {
         activate: copyLink,
         hover: (_e, uri) => (linkHint = uri),
@@ -240,33 +246,34 @@
     term.loadAddon(fit);
     search = new SearchAddon();
     term.loadAddon(search);
-    // Adresy http i https w zwykłym tekście.
+    // http and https addresses in plain text.
     term.loadAddon(new WebLinksAddon(copyLink, { hover: (_e, uri) => (linkHint = uri), leave: () => (linkHint = null) }));
     term.open(el);
     fit.fit();
 
-    // Renderer WebGL jest szybszy od DOM. Gdy się nie uda (brak WebGL2) albo kontekst zostanie utracony,
-    // dodatek jest usuwany, a xterm wraca do renderera DOM.
+    // The WebGL renderer is faster than DOM. When it fails (no WebGL2) or the context is lost, the
+    // addon is removed and xterm goes back to the DOM renderer.
     try {
       const webgl = new WebglAddon();
       webgl.onContextLoss(() => webgl.dispose());
       term.loadAddon(webgl);
     } catch {
-      // zostaje renderer DOM
+      // the DOM renderer stays
     }
 
-    // xterm zatrzymuje zdarzenia klawiszy, które dają dane (np. Ctrl+PageDown), więc skróty aplikacji
-    // trzeba przepuścić jawnie: `false` oznacza, że xterm nie wyśle ich do serwera. Dlatego skróty
-    // domyślne omijają klawisze sterujące powłoki (patrz `ACTIONS`). Akcje kontekstowe (zwolnienie
-    // klawiszy RDP) tu nic nie znaczą i idą do powłoki.
-    // Kopiowanie zaznaczenia ma własny, edytowalny skrót (akcja `copy_terminal`, domyślnie
-    // Ctrl+Shift+C), bo samo Ctrl+C przerywa polecenie w powłoce. Kombinacja nie idzie do serwera
-    // (Ctrl+Shift+C dałoby właśnie Ctrl+C) ani do przeglądarki.
+    // xterm stops key events that produce data (e.g. Ctrl+PageDown), so application shortcuts have
+    // to be let through explicitly: `false` means xterm will not send them to the server. That is
+    // why the default shortcuts avoid the shell's control keys (see `ACTIONS`). Context actions
+    // (releasing RDP keys) mean nothing here and go to the shell. Copying the selection has its
+    // own, editable shortcut (action `copy_terminal`, Ctrl+Shift+C by default), because plain
+    // Ctrl+C interrupts the command in the shell. The combination goes neither to the server
+    // (Ctrl+Shift+C would give exactly Ctrl+C) nor to the browser.
     const isCopy = (e: KeyboardEvent) => matchAction(ui.doc?.settings, e) === 'copy_terminal';
     const copySelection = () => {
       const text = term?.getSelection();
       if (!text) return;
-      // Gdy schowek przeglądarki odmówi, zostaje polecenie dokumentu: xterm podaje w nim zaznaczenie.
+      // When the browser clipboard refuses, the document command remains: xterm supplies the
+      // selection in it.
       if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => document.execCommand('copy'));
       else document.execCommand('copy');
     };
@@ -280,23 +287,25 @@
     term.parser.registerOscHandler(7, (data) => {
       const path = decodeOsc7(data);
       if (path) oscCwd = path;
-      // Powłoka wysyła OSC 7 przy każdym znaku zachęty: otwarty panel plików odświeża wtedy listę.
+      // The shell sends OSC 7 at every prompt: an open files panel then refreshes the list.
       files?.promptSeen();
       return true;
     });
     term.onData((s) => {
       if (!sessionId) return;
       void sshWrite(sessionId, encoder.encode(s));
-      // Enter zwykle kończy polecenie, które mogło zmienić pliki: panel odświeży listę po nim.
+      // Enter usually ends a command that may have changed files: the panel refreshes the list
+      // after it.
       if (s.includes('\r') || s.includes('\n')) files?.commandSent();
     });
     term.onBinary((s) => sessionId && void sshWrite(sessionId, Uint8Array.from(s, (c) => c.charCodeAt(0))));
 
-    // Kopiowanie po zaznaczeniu: po puszczeniu przycisku myszy, gdy jest zaznaczenie.
+    // Copy on select: after the mouse button is released, when there is a selection.
     const onMouseUp = () => {
       if (opts.copyOnSelect && term?.hasSelection()) copySelection();
     };
-    // Wklejanie prawym przyciskiem: tekst czyta backend (schowek przeglądarki bywa zablokowany).
+    // Paste with the right button: the backend reads the text (the browser clipboard may be
+    // blocked).
     const onContext = (e: MouseEvent) => {
       if (!opts.pasteRightClick) return;
       e.preventDefault();
@@ -309,8 +318,8 @@
         })
         .catch((err) => notify(String(err), true));
     };
-    // Zwykłe wklejanie (skrót, środkowy przycisk) przejmujemy przed xterm, żeby oczyścić tekst
-    // ze znaków sterujących tak samo jak przy wklejaniu prawym przyciskiem.
+    // Ordinary paste (shortcut, middle button) is taken over before xterm, to clean the text of
+    // control characters the same way as with a right-button paste.
     const onPaste = (e: ClipboardEvent) => {
       if (!e.clipboardData) return;
       e.preventDefault();
@@ -337,13 +346,13 @@
         term!.rows,
         password,
         keyPassphrase,
-        // Wywołanie zwrotne potwierdza backendowi przetworzone bajty (kontrola przepływu).
+        // The callback acknowledges the processed bytes to the backend (flow control).
         (bytes, done) => {
           term?.write(bytes, done);
           files?.outputSeen();
         },
         (c) => {
-          // Po `exit` zawsze przychodzi jeszcze `closed`; komunikat z kodem wyjścia zostaje.
+          // After `exit` a `closed` always follows; the message with the exit code stays.
           if (c.t !== 'exit' && status === 'closed') return;
           status = 'closed';
           setTabLive(tabId, false);
@@ -351,14 +360,15 @@
         },
         cli,
       ).catch(async (e) => {
-        // Zaszyfrowany klucz ze ścieżki: pytamy o jego hasło (przy złym haśle backend pyta znowu).
+        // Encrypted key from the path: we ask for its passphrase (after a wrong one the backend
+        // asks again).
         const keyReason = needsKeyPassphrase(e);
         if (keyReason !== null) {
           const kp = await requestPassword(t('shell.session.subject_key', { name: h?.name ?? t('shell.session.host_word') }), keyReason, tabId);
           if (kp === null || disposed) throw t('shell.session.cancelled');
           return attempt(password, kp);
         }
-        // Brak agenta albo kluczy: pytamy o hasło tylko na tę sesję i próbujemy jeszcze raz.
+        // No agent or keys: we ask for a password for this session only and try once more.
         const reason = needsPassword(e);
         if (reason === null || password !== null) throw e;
         const pw = await requestPassword(t('shell.session.subject_host', { name: h?.name ?? '' }).trim(), reason, tabId);
@@ -374,12 +384,12 @@
         }
         sessionId = id;
         if (status === 'connecting') status = 'connected';
-        // Komunikat `closed` mógł dotrzeć przed odpowiedzią, wtedy karta nie jest już żywa.
+        // The `closed` message may have arrived before the reply, then the tab is no longer alive.
         setTabLive(tabId, status === 'connected');
         if (status !== 'connected') return;
         refit();
-        // Dialog zaufania oddaje fokus wierszowi drzewa, więc po połączeniu terminal przejmuje go z powrotem,
-        // chyba że użytkownik pisze akurat w innym oknie.
+        // The trust dialog gives focus back to the tree row, so after connecting the terminal takes
+        // it over again, unless the user is typing in another window right now.
         if (active && !modalOpen()) term?.focus();
       })
       .catch((e) => {
@@ -400,12 +410,12 @@
   });
 </script>
 
-<!-- Kliknięcie albo fokus w panelu podziału przenosi na niego fokus (`focusPane` bez podziału nic nie robi). -->
+<!-- A click or focus in a split pane moves focus to it (`focusPane` does nothing without a split). -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="wrap" class:hidden={!visible} style={place} style:--files-w={FILES_W} bind:this={wrap} ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}
   onpointerdowncapture={() => focusPane(tabId)} onfocusin={() => visible && focusPane(tabId)}>
   <div class="term" bind:this={el} style:right={filesOpen ? 'var(--files-w)' : '0'}></div>
-  <!-- Paski postępu wysyłki i pobierania, jeden nad drugim, obok panelu plików. -->
+  <!-- Progress bars of upload and download, one above the other, next to the files panel. -->
   <div class="transfers" style:right={filesOpen ? 'calc(var(--files-w) + 16px)' : '16px'}>
     <DownloadFiles bind:this={downloader} sessionId={status === 'connected' ? sessionId : null} {hostName} />
     <UploadFiles
@@ -472,21 +482,24 @@
 </div>
 
 <style>
-  /* `overflow: hidden`: treść (panel plików, nakładka) nie wychodzi na sąsiedni panel podziału ekranu.
-     Nie tworzy kontekstu warstw, więc okna modalne (`position: fixed`) nie są przez to przycinane. */
+  /* `overflow: hidden`: content (files panel, overlay) does not spill onto the neighboring pane of
+     the screen split. It does not create a stacking context, so modal windows (`position: fixed`)
+     are not clipped by it. */
   .wrap { position: absolute; inset: 0; background: var(--terminal); overflow: hidden; }
   .wrap.hidden { visibility: hidden; pointer-events: none; }
-  /* Własny kontekst warstw: xterm układa swoje warstwy przez `z-index` (kanwy renderera WebGL, pasek
-     przewijania) i bez tego lądowały one nad nakładką stanu sesji, przechwytując kliknięcia w jej przyciski. */
+  /* Own stacking context: xterm arranges its layers with `z-index` (WebGL renderer canvases, scrollbar)
+     and without this they ended up above the session state overlay, capturing clicks on its buttons. */
   .term { position: absolute; inset: 8px 0 0 8px; isolation: isolate; }
-  /* Nad pasem powiadomień (`.toast` w `App.svelte`, 40 px nad dołem okna), żeby go nie zasłaniały. */
+  /* Above the notification strip (`.toast` in `App.svelte`, 40 px above the bottom of the window),
+     so that they do not cover it. */
   .transfers { position: absolute; bottom: 64px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100% - 32px); pointer-events: none; }
   .transfers > :global(*) { pointer-events: auto; }
-  /* Przyciski w rogu terminala (panel plików, szukanie): półprzezroczyste, żeby nie zasłaniały tekstu. */
+  /* Buttons in the terminal corner (files panel, search): semi-transparent, so that they do not cover
+     text. */
   .corner-btn { position: absolute; top: 6px; z-index: 2; opacity: 0.45; background: var(--panel); border-color: var(--border); }
   .corner-btn:hover, .corner-btn:focus-visible { opacity: 1; }
   .files-btn { right: 18px; }
-  /* Pasek szukania w miejscu przycisków; w wąskim panelu podziału kurczy się pole tekstu. */
+  /* Search bar in place of the buttons; in a narrow split pane the text field shrinks. */
   .findbar {
     position: absolute; top: 6px; z-index: 2; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 26px);
     padding: 3px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--panel);
@@ -495,9 +508,10 @@
   .findbar .miss { font-size: 12px; color: var(--text-muted); white-space: nowrap; padding: 0 4px; }
   .findbar .icon-btn { flex: none; }
   .findbar .case { font-size: 12px; font-weight: 600; }
-  /* Stan włączony niesie obramowanie i tło, nie kolor. */
+  /* The on state is carried by the border and background, not by color. */
   .findbar .case[aria-pressed='true'] { border-color: var(--text); background: var(--hover); }
-  /* Adres odnośnika pod kursorem. Nie przechwytuje myszy, bo leży nad tekstem terminala. */
+  /* Address of the link under the cursor. It does not capture the mouse, because it lies above
+     the terminal text. */
   .link-hint {
     position: absolute; left: 8px; bottom: 8px; z-index: 2; pointer-events: none; padding: 3px 8px; font-size: 12px;
     border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel);
@@ -508,7 +522,7 @@
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(460px, calc(100% - 66px)); text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
   .card p { margin: 0; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-  /* Nakładka przeciągania nie przechwytuje zdarzeń: zostają przy `.wrap`, więc nie miga przy
-     przejściu kursora nad jej elementami. */
+  /* The drag overlay does not capture events: they stay with `.wrap`, so it does not flicker
+     when the cursor passes over its elements. */
   .drop { position: absolute; inset: 8px; display: grid; place-items: center; pointer-events: none; z-index: 3; border: 2px dashed var(--text); border-radius: var(--radius-window); background: color-mix(in srgb, var(--terminal) 70%, transparent); }
 </style>

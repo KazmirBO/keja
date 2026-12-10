@@ -1,16 +1,17 @@
 /**
- * Licznik potwierdzeń wyjścia SSH (kontrola przepływu backendu). Widoczny dokument potwierdza bajty
- * dopiero po przetworzeniu przez terminal (`done`), co najmniej `threshold` naraz. Ukryty dokument
- * dławi liczniki czasu, więc wywołanie zwrotne xterma mogłoby przyjść z ogromnym opóźnieniem, a backend
- * wstrzymałby całe połączenie: bajty są wtedy potwierdzane od razu po odebraniu. Każdy bajt jest
- * liczony dokładnie raz, także gdy widoczność zmienia się w trakcie przetwarzania porcji.
+ * Counter of SSH output acknowledgements (backend flow control). A visible document acknowledges bytes
+ * only after the terminal has processed them (`done`), at least `threshold` at a time. A hidden
+ * document throttles timers, so the xterm callback could arrive with a huge delay and the backend would
+ * pause the whole connection: bytes are then acknowledged right after being received. Every byte is
+ * counted exactly once, also when visibility changes while a chunk is being processed.
  */
 export interface Acker {
-  /** Rejestruje odebraną porcję; zwraca `done` do wywołania po jej przetworzeniu. */
+  /** Registers a received chunk; returns `done` to call after it is processed. */
   receive(len: number): () => void;
-  /** Dokument został ukryty: porcje czekające na przetworzenie liczą się jako potwierdzone. */
+  /** The document was hidden: chunks waiting to be processed count as acknowledged. */
   hide(): void;
-  /** Identyfikator sesji jest już znany, więc można wysyłać potwierdzenia (wcześniej bajty czekają). */
+  /** The session identifier is known now, so acknowledgements can be sent (before that the bytes
+   *  wait). */
   ready(): void;
 }
 

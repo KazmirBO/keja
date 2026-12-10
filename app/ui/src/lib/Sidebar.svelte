@@ -13,14 +13,14 @@
     onNewHost: (folder: Id | null) => void;
     onNewFolder: (parent: Id | null) => void;
     onEditHost: (h: HostView) => void;
-    /** Otwiera okno nowego hosta wypełnione danymi istniejącego. */
+    /** Opens the new host window filled with the data of an existing one. */
     onDuplicateHost: (h: HostView) => void;
     onEditFolder: (f: FolderView) => void;
     onExportFolder: (folder: Id) => void;
     onSettings: () => void;
     onSync: () => void;
     onLock: () => void;
-    /** Otwiera ustawienia na imporcie hostów (z pustego drzewa). */
+    /** Opens the settings on the hosts import (from an empty tree). */
     onImport: () => void;
   } = $props();
 
@@ -28,15 +28,16 @@
   let query = $state('');
   let searchInput = $state<HTMLInputElement>();
 
-  /** Czyści pole wyszukiwania i zostawia w nim fokus, żeby można było od razu pisać dalej. */
+  /** Clears the search field and leaves focus in it, so that typing can go on right away. */
   function clearSearch() {
     query = '';
     searchInput?.focus();
   }
   let selected = $state<Sel>(null);
 
-  // Podgląd notatki hosta: małe okienko obok wiersza po chwili najechania myszą albo od razu
-  // po przejściu na wiersz klawiaturą. Znika przy wyjściu, przewijaniu, przeciąganiu i menu.
+  // Preview of a host note: a small box next to the row after hovering for a moment or right away
+  // after moving to the row with the keyboard. It disappears on leaving, scrolling, dragging and
+  // the menu.
   const PEEK_DELAY_MS = 450;
   let peek = $state<{ host: HostView; x: number; y: number } | null>(null);
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
@@ -45,7 +46,7 @@
     if (!h.notes.trim()) { peek = null; return; }
     peekTimer = setTimeout(() => {
       const r = row.getBoundingClientRect();
-      // Na prawo od wiersza; przy prawej krawędzi okna pod wierszem.
+      // To the right of the row; at the right edge of the window below the row.
       const right = r.right + 8 + 320 <= innerWidth;
       peek = { host: h, x: right ? r.right + 8 : Math.max(8, r.left), y: right ? r.top : r.bottom + 4 };
     }, delay);
@@ -68,10 +69,11 @@
     const next = new Set(expanded);
     if (!next.delete(id)) next.add(id);
     expanded = next;
-    try { localStorage.setItem(EXPANDED_KEY, JSON.stringify([...next])); } catch { /* brak pamięci lokalnej */ }
+    try { localStorage.setItem(EXPANDED_KEY, JSON.stringify([...next])); } catch { /* no local storage */ }
   }
 
-  // Pokazanie hosta z zewnątrz (link): rozwijamy katalogi nad nim, zaznaczamy i przewijamy do niego.
+  // Showing a host from outside (a link): we expand the folders above it, select it and scroll to
+  // it.
   $effect(() => {
     const id = ui.reveal;
     if (!id) return;
@@ -88,8 +90,8 @@
     });
   });
 
-  // Poniżej 900 px pole wyszukiwania jest ukryte, więc filtr nie może zostać aktywny bez możliwości
-  // wyczyszczenia go.
+  // Below 900 px the search field is hidden, so a filter must not stay active without a way to
+  // clear it.
   $effect(() => {
     const narrow = matchMedia('(max-width: 899px)');
     const onChange = () => { if (narrow.matches) query = ''; };
@@ -99,7 +101,8 @@
   });
 
   const folders = $derived(ui.doc?.folders ?? []);
-  // Zaznaczony katalog, który jeszcze istnieje (po usunięciu albo pobraniu zdalnej wersji id bywa nieaktualne).
+  // Selected folder that still exists (after a removal or pulling the remote version the id may be
+  // stale).
   const selFolder = $derived(selected?.kind === 'folder' && folders.some((f) => f.id === selected!.id) ? selected.id : null);
   const hosts = $derived(ui.doc?.hosts ?? []);
   const tree = $derived(buildTree(folders, hosts));
@@ -142,8 +145,8 @@
     await run(() => (c.kind === 'host' ? api.deleteHost(c.id) : api.deleteFolder(c.id)));
   }
 
-  // Przeciąganie: host albo katalog na katalog (lub na tło = korzeń). Upuszczenie na host oznacza
-  // jego katalog. Katalogu nie da się upuścić na siebie ani na własnego potomka.
+  // Dragging: a host or a folder onto a folder (or onto the background = the root). A drop on a
+  // host means its folder. A folder cannot be dropped on itself or on its own descendant.
   let dragging: { kind: 'host' | 'folder'; blocked: Set<Id> } | null = null;
   function dragStart(e: DragEvent, kind: 'host' | 'folder', id: Id) {
     e.dataTransfer?.setData('text/plain', JSON.stringify({ kind, id }));
@@ -156,8 +159,8 @@
     scrollSpeed = 0;
   }
 
-  // Przewijanie listy podczas przeciągania: przeglądarka nie dostarcza wtedy zdarzeń kółka myszy, więc
-  // lista przesuwa się sama, gdy przeciągany element jest przy jej górnej albo dolnej krawędzi.
+  // Scrolling the list while dragging: the browser does not deliver mouse wheel events then, so the
+  // list moves by itself when the dragged element is at its top or bottom edge.
   let treeEl: HTMLDivElement;
   let scrollSpeed = 0;
   let scrollFrame = 0;
@@ -178,7 +181,7 @@
   function dragOver(e: DragEvent, target: Id | 'root') {
     e.stopPropagation();
     if (target !== 'root' && dragging?.blocked.has(target)) {
-      // Bez preventDefault przeglądarka pokazuje, że tu nie wolno upuścić.
+      // Without preventDefault the browser shows that dropping is not allowed here.
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
       dropTarget = null;
       return;
@@ -212,10 +215,10 @@
     zdalne_zmiany: t('shell.sidebar.sync_remote'), konflikt: t('shell.sidebar.sync_conflict'),
   });
   const syncLabel = $derived(!ui.sync?.folder ? t('shell.sidebar.sync_off') : ui.sync.error ? t('shell.sidebar.sync_error') : syncLabels()[ui.sync.status ?? ''] ?? '');
-  // Kropka (kształt, nie kolor) oznacza, że coś czeka na uwagę.
+  // A dot (shape, not color) means that something waits for attention.
   const syncPending = $derived(!!ui.sync?.folder && (!!ui.sync.error || (ui.sync.status !== null && ui.sync.status !== 'aktualny')));
 
-  // Blokada rozłącza sesje, więc podpowiedź przycisku mówi o tym, gdy jakieś są połączone.
+  // Locking disconnects sessions, so the button tooltip says so when some are connected.
   const liveSessions = $derived(ui.tabs.filter((tab) => tab.live).length);
   const lockTitle = $derived(liveSessions ? t('shell.sidebar.lock_file_sessions', { n: liveSessions }) : t('shell.sidebar.lock_file'));
 
@@ -232,7 +235,7 @@
   }
 </script>
 
-<!-- Prawy przycisk gdziekolwiek zamyka otwarte menu (faza przechwytywania), zanim element drzewa otworzy nowe. -->
+<!-- The right button anywhere closes an open menu (capture phase) before a tree element opens a new one. -->
 <svelte:window onclick={closeMenu} oncontextmenucapture={closeMenu} onkeydown={(e) => { if (e.key === 'Escape') { closeMenu(); hidePeek(); } }} />
 
 {#snippet hostRow(h: HostView, depth: number)}
@@ -312,7 +315,8 @@
     oncontextmenu={(e) => e.target === e.currentTarget && openMenu(e, null)}
   >
     {#if hosts.length === 0 && folders.length === 0}
-      <!-- W trybie wąskim zostaje ikona i przycisk bez podpisu, żeby pusty panel nie był całkiem pusty. -->
+      <!-- In narrow mode an icon and a button without a label remain, so that an empty panel is not
+           completely empty. -->
       <div class="empty">
         <span class="label"><Icon name="host" size={28} /></span>
         <p class="label">{t('shell.sidebar.no_hosts')}</p>
@@ -329,7 +333,8 @@
       </div>
     {:else}
       {#if favorites.length}
-        <!-- W trybie wąskim nagłówki znikają, więc ulubione (powtórzone niżej) też są ukryte. -->
+        <!-- In narrow mode the headings disappear, so favorites (repeated below) are hidden
+             too. -->
         <div class="fav">
           <div class="section label">{t('shell.sidebar.favorites')}</div>
           {#each favorites as h (h.id)}{@render hostRow(h, 0)}{/each}
@@ -414,7 +419,8 @@
   .tools { display: flex; gap: 2px; }
   .search { display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 0 10px; height: 32px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface); }
   .search input { border: none; background: transparent; height: 100%; padding: 0; outline: none; flex: 1; min-width: 0; }
-  /* Przycisk czyszczenia mieści się w polu: bez własnego tła i ramki, wyróżnia go jasność ikony. */
+  /* The clear button fits inside the field: without its own background and frame, the lightness
+     of the icon sets it apart. */
   .search .clear { flex: none; display: grid; place-items: center; width: 20px; height: 20px; margin-right: -4px; padding: 0; border: none; background: transparent; color: var(--text-muted); border-radius: 4px; cursor: pointer; }
   .search .clear:hover { color: var(--text); background: var(--hover); }
   .tree { flex: 1; overflow: auto; padding: 4px 6px; }
@@ -428,7 +434,7 @@
   .chev { width: 14px; display: inline-flex; flex-shrink: 0; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   .star { color: var(--text-muted); display: inline-flex; }
-  /* Podgląd notatki: jak menu (panel, obramowanie, cień), tylko do czytania; nie przechwytuje myszy. */
+  /* Note preview: like a menu (panel, border, shadow), read only; it does not capture the mouse. */
   .peek { position: fixed; z-index: 60; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
   .peek-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
   .peek-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -441,7 +447,7 @@
   .dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); border: 1px solid var(--panel); }
   .foot { display: flex; gap: 4px; padding: 8px 12px; border-top: 1px solid var(--border); }
 
-  /* Poniżej 900 px pasek boczny zwija się do ikon. */
+  /* Below 900 px the sidebar collapses to icons. */
   @media (max-width: 899px) {
     aside { width: 56px; }
     .label, .tools, .fav { display: none; }

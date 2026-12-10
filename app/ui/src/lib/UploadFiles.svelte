@@ -7,15 +7,17 @@
   import { dateLocale, t, tn } from './i18n/index.svelte';
   import { fileSource, formatSize, lastDir, rememberDir, runUploads, type Conflict, type Progress } from './upload';
 
-  // Wysyłanie plików do sesji SSH: okno katalogu docelowego, pytanie o istniejący plik i pasek
-  // postępu nad terminalem (bez okna modalnego, żeby w trakcie dało się dalej pisać).
+  // Uploading files to an SSH session: the target directory window, the question about an existing
+  // file and the progress bar above the terminal (without a modal window, so that typing can go on
+  // meanwhile).
   let { sessionId, hostId, hostName, ondone }: {
     sessionId: string | null; hostId: Id; hostName: string;
-    /** Po wysyłce, w której trafił na serwer co najmniej jeden plik (katalog jak go wpisano). */
+    /** After an upload in which at least one file reached the server (the directory as it was
+     *  typed). */
     ondone?: (dir: string) => void;
   } = $props();
 
-  /** Ile nazw plików pokazuje okno przed dopiskiem "i n innych". */
+  /** How many file names the window shows before the note "and n more". */
   const SHOWN = 5;
 
   let picker: HTMLInputElement;
@@ -26,11 +28,12 @@
   let current: string | null = null;
   let destroyed = false;
 
-  /** Katalog podany przy wyborze plików z panelu plików (zamiast ostatniego dla hosta). */
+  /** Directory given when choosing files from the files panel (instead of the last one for the
+   *  host). */
   let pickedDir: string | null = null;
 
-  /** Otwiera systemowe okno wyboru plików (musi być wywołane w obsłudze kliknięcia). `dir` ustawia
-   * katalog docelowy w oknie wysyłania. */
+  /** Opens the system file picker (must be called in a click handler). `dir` sets the target
+   * directory in the upload window. */
   export function pick(dir: string | null = null) {
     if (!ready()) return;
     pickedDir = dir;
@@ -38,8 +41,9 @@
     picker.click();
   }
 
-  /** Zaczyna wysyłanie wybranych albo upuszczonych plików: najpierw pyta o katalog docelowy
-   * (podpowiedź: `dir`, inaczej ostatni katalog dla hosta, inaczej katalog domowy). */
+  /** Starts uploading the chosen or dropped files: first asks for the target directory
+   * (suggestion: `dir`, otherwise the last directory for the host, otherwise the home
+   * directory). */
   export function start(files: File[], dir: string | null = null) {
     if (!files.length || !ready()) return;
     const remembered = dir ?? lastDir(hostId);
@@ -124,8 +128,8 @@
   }
 
   onDestroy(() => {
-    // Zamknięta karta: pętla wysyłki kończy się przy następnej porcji, a bieżąca wysyłka jest
-    // przerywana od razu (backend porzuca ją też sam razem z sesją).
+    // Closed tab: the upload loop ends at the next chunk, and the current upload is aborted right
+    // away (the backend also drops it by itself together with the session).
     destroyed = true;
     conflict?.answer('cancel');
     if (current) void api.uploadCancel(current).catch(() => {});
@@ -217,7 +221,8 @@
   .names li { display: flex; gap: 6px; align-items: center; min-width: 0; font-size: 13px; }
   .names li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .question { margin: 0; overflow-wrap: anywhere; }
-  /* Miejsce wyznacza kontener postępu w `Terminal.svelte` (wysyłka i pobieranie jeden nad drugim). */
+  /* The place is set by the progress container in `Terminal.svelte` (upload and download one above
+     the other). */
   .progress {
     width: min(360px, 100%);
     padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;

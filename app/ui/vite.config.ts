@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
-// Tauri oczekuje stałego portu; ikony czytamy z katalogu design/ poza korzeniem projektu.
+// Tauri expects a fixed port; icons are read from the design/ directory outside the project root.
 export default defineConfig({
   plugins: [svelte()],
   clearScreen: false,

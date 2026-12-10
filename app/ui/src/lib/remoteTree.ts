@@ -1,6 +1,6 @@
-// Drzewo plików na serwerze (panel boczny terminala SSH): ścieżki, kolejność pozycji, spłaszczenie
-// rozwiniętych katalogów do listy wierszy i odczyt katalogu z sekwencji OSC 7. Bez stanu: stan trzyma
-// `RemoteFiles.svelte`.
+// Tree of files on the server (side panel of the SSH terminal): paths, order of entries, flattening
+// of expanded directories into a list of rows and reading the directory from the OSC 7 sequence.
+// Stateless: the state is kept by `RemoteFiles.svelte`.
 
 import { compareText } from './tree';
 
@@ -18,7 +18,7 @@ export interface RemoteList {
   more: number;
 }
 
-/** Stan wczytania jednego katalogu (klucz: ścieżka, pod którą go rozwinięto). */
+/** Loading state of one directory (key: the path it was expanded under). */
 export type DirState =
   | { status: 'loading' }
   | { status: 'ok'; entries: RemoteEntry[]; more: number }
@@ -30,17 +30,17 @@ export type Row =
 
 export const ROOT = '/';
 
-/** Najdłuższa ścieżka z OSC 7 (jak `ssh::MAX_DIR_LEN`) i najgłębsze zagnieżdżenie. */
+/** Longest path from OSC 7 (like `ssh::MAX_DIR_LEN`) and the deepest nesting. */
 const MAX_OSC7_PATH = 4096;
 const MAX_OSC7_DEPTH = 64;
 
-/** Znaki sterujące (C0, DEL, C1) i znaki sterujące kierunkiem tekstu (bidi). */
+/** Control characters (C0, DEL, C1) and text direction control characters (bidi). */
 const HIDDEN = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 /**
- * Nazwa albo ścieżka z serwera do wyświetlenia: niewidoczne znaki sterujące i znaki zmieniające
- * kierunek tekstu (np. U+202E, który pokazałby `fakturaexe.pdf` zamiast `faktura...fdp.exe`) stają
- * się widocznym zapisem `\u202E`. Tylko do pokazania; operacje używają prawdziwej ścieżki.
+ * Name or path from the server for display: invisible control characters and characters that change
+ * text direction (e.g. U+202E, which would show `invoiceexe.pdf` instead of `invoice...fdp.exe`)
+ * become the visible notation `‮`. For display only; operations use the real path.
  */
 export function displayName(name: string): string {
   return name.replace(HIDDEN, (c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
@@ -50,7 +50,7 @@ export function isDir(kind: EntryKind): boolean {
   return kind === 'dir' || kind === 'link_dir';
 }
 
-/** Katalogi od korzenia do `path` włącznie: `/a/b` daje `/`, `/a`, `/a/b`. */
+/** Directories from the root to `path` inclusive: `/a/b` gives `/`, `/a`, `/a/b`. */
 export function ancestors(path: string): string[] {
   const parts = path.split('/').filter(Boolean);
   const out = [ROOT];
@@ -71,12 +71,12 @@ export function parentPath(path: string): string {
   return i <= 0 ? ROOT : path.slice(0, i);
 }
 
-/** Najpierw katalogi (także dowiązania do katalogów), potem reszta; w grupie według nazwy. */
+/** Directories first (also symlinks to directories), then the rest; by name within a group. */
 export function sortEntries(entries: RemoteEntry[]): RemoteEntry[] {
   return [...entries].sort((a, b) => Number(isDir(b.kind)) - Number(isDir(a.kind)) || compareText(a.name, b.name));
 }
 
-/** Lista wierszy do pokazania: korzeń i rozwinięte katalogi w głąb, z wierszami stanu. */
+/** List of rows to show: the root and expanded directories in depth, with state rows. */
 export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHidden: boolean): Row[] {
   const out: Row[] = [];
   const walk = (path: string, depth: number) => {
@@ -89,8 +89,9 @@ export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHid
       out.push({ type: 'error', path, depth, text: state.error });
       return;
     }
-    // Nazwa pusta, z `/` albo powtórzona dałaby wiersz o tej samej ścieżce co inny (klucz w `#each`
-    // musi być unikalny). Backend je pomija; tu tylko na wypadek innego źródła danych.
+    // A name that is empty, contains `/` or is repeated would give a row with the same path as
+    // another (the key in `#each` must be unique). The backend skips them; here only in case of
+    // another data source.
     const names = new Set<string>();
     const unique = state.entries.filter((e) => {
       if (!e.name || e.name.includes('/') || names.has(e.name)) return false;
@@ -112,12 +113,12 @@ export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHid
   return out;
 }
 
-/** Rozwinięte katalogi widoczne na liście, w kolejności wierszy (rodzic przed swoimi dziećmi). */
+/** Expanded directories visible on the list, in row order (a parent before its children). */
 export function openDirs(list: Row[]): string[] {
   return list.flatMap((r) => (r.type === 'entry' && r.expanded ? [r.path] : []));
 }
 
-/** Czy dwa odczyty katalogu pokazują to samo: te same nazwy, rodzaje i rozmiary, w dowolnej kolejności. */
+/** Whether two reads of a directory show the same: the same names, kinds and sizes, in any order. */
 export function sameListing(a: { entries: RemoteEntry[]; more: number }, b: { entries: RemoteEntry[]; more: number }): boolean {
   if (a.more !== b.more || a.entries.length !== b.entries.length) return false;
   const key = (e: RemoteEntry) => `${e.kind}\0${e.size ?? ''}\0${e.name}`;
@@ -132,8 +133,9 @@ export function sameListing(a: { entries: RemoteEntry[]; more: number }, b: { en
 }
 
 /**
- * Katalogi do odświeżenia w jednym przebiegu: wszystkie widoczne, a przy limicie najpierw droga do
- * bieżącego katalogu terminala (tam najczęściej coś się zmienia), potem reszta w kolejności wierszy.
+ * Directories to refresh in one pass: all visible ones, and at the limit first the way to the
+ * current directory of the terminal (that is where something changes most often), then the rest in
+ * row order.
  */
 export function refreshOrder(open: string[], current: string | null, limit = Infinity): string[] {
   if (open.length <= limit) return open;
@@ -142,11 +144,11 @@ export function refreshOrder(open: string[], current: string | null, limit = Inf
 }
 
 /**
- * Katalog z sekwencji OSC 7 (`file://host/ścieżka`, ścieżka zakodowana jak w adresie URL), którą
- * część powłok wysyła po każdej zmianie katalogu. `null` dla innej treści. Sekwencję może wysłać
- * każde wyjście terminala (np. `cat` pliku), a panel wczytuje każdy poziom ścieżki osobno, więc
- * ścieżka musi być bezwzględna i kanoniczna (bez `.` i `..`; powtórzone `/` są zwijane), najwyżej
- * 4096 znaków i 64 poziomy.
+ * Directory from the OSC 7 sequence (`file://host/path`, the path encoded as in a URL) that some
+ * shells send after every directory change. `null` for other content. The sequence can be sent by
+ * any terminal output (e.g. `cat` of a file), and the panel loads each level of the path
+ * separately, so the path must be absolute and canonical (without `.` and `..`; repeated `/` are
+ * collapsed), at most 4096 characters and 64 levels.
  */
 export function decodeOsc7(data: string): string | null {
   const m = /^file:\/\/[^/]*(\/.*)$/.exec(data);
@@ -157,7 +159,7 @@ export function decodeOsc7(data: string): string | null {
   } catch {
     return null;
   }
-  // Znaki sterujące w ścieżce oznaczają uszkodzoną albo podstawioną sekwencję.
+  // Control characters in the path mean a damaged or planted sequence.
   if ([...path].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return null;
   if (path.length > MAX_OSC7_PATH) return null;
   const parts = path.split('/').filter(Boolean);

@@ -13,7 +13,7 @@
   let error = $state('');
   let busy = $state(false);
 
-  // Gettery, żeby tekst zależał od bieżącego języka w chwili użycia.
+  // Getters, so that the text depends on the current language at the time of use.
   const texts: Record<SyncStatus, string> = {
     get aktualny() { return t('data.sync.status_current'); },
     get brak_pliku() { return t('data.sync.status_missing'); },
@@ -22,7 +22,8 @@
     get konflikt() { return t('data.sync.status_conflict'); },
   };
 
-  // Różnice między wersją lokalną a plikiem z folderu; lista znika po każdej operacji, bo stan się zmienia.
+  // Differences between the local version and the file from the folder; the list disappears after
+  // every operation, because the state changes.
   let diff = $state<SyncDiff | null>(null);
   const canDiff = $derived(
     !!ui.sync?.folder && !ui.sync.error
@@ -63,7 +64,7 @@
     run(async () => {
       const r = await api.syncRun(keep);
       if (r.locked) {
-        // onLocked czyści powiadomienia, więc komunikat idzie po nim.
+        // onLocked clears notifications, so the message goes after it.
         onclose();
         onLocked();
         notify(t('data.sync.downloaded'));

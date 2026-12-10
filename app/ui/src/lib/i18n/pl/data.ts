@@ -1,4 +1,4 @@
-// Teksty obszaru "data" po polsku. Klucze zaczynają się od `data.`.
+// Texts of the "data" area, in Polish. Keys and parameters must be the same as in `en/data.ts`.
 export const data = {
   'data.count.hosts': {
     one: '{n} host', few: '{n} hosty', many: '{n} hostów', other: '{n} hostów',

@@ -1,29 +1,30 @@
-// Sprawdzanie, czy na GitHubie jest nowsze wydanie programu. Tylko informacja: niczego nie pobiera.
+// Checking whether there is a newer release of the program on GitHub. Information only: it
+// downloads nothing.
 
-/** Lista wydań w API GitHuba (repozytorium jest publiczne, więc bez uwierzytelnienia). */
+/** List of releases in the GitHub API (the repository is public, so without authentication). */
 export const RELEASES_API = 'https://api.github.com/repos/KazmirBO/keja/releases?per_page=30';
-/** Strona wydań dla człowieka; ten sam adres otwiera backend (`open_releases_page`). */
+/** Releases page for a human; the backend opens the same address (`open_releases_page`). */
 export const RELEASES_URL = 'https://github.com/KazmirBO/keja/releases';
 
 export interface Release { tag_name: string; prerelease: boolean; draft: boolean }
 interface Version { core: [number, number, number]; pre: string[] }
 
-/** Rozkłada numer `1.2.3` albo `1.2.3-rc1` (także z `v` na początku); inne napisy dają null. */
+/** Parses a number `1.2.3` or `1.2.3-rc1` (also with a leading `v`); other strings give null. */
 export function parseVersion(text: string): Version | null {
   const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(text.trim());
   if (!m) return null;
   return { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split('.') : [] };
 }
 
-/** Człon w rodzaju `rc10`: tekst zakończony liczbą (prefiks nie kończy się cyfrą). */
+/** A part like `rc10`: text ending with a number (the prefix does not end with a digit). */
 const TEXT_NUMBER = /^(.*\D)(\d+)$/;
 
 /**
- * Porządek wersji jak w SemVer: liczba ujemna, gdy `a` jest starsze. Wydanie wstępne jest starsze
- * od wydania o tym samym numerze; człony przyrostka porównuje się kolejno, liczbowe jako liczby,
- * a liczbowe przed tekstowymi. Odstępstwo od SemVer: człony z tym samym tekstem i liczbą na końcu
- * porównuje się po liczbie, bo tagi wydań mają postać `rc10`, a nie `rc.10` (jako tekst `rc10` byłoby
- * starsze od `rc9`).
+ * Version order as in SemVer: a negative number when `a` is older. A pre-release is older than the
+ * release with the same number; suffix parts are compared in turn, numeric ones as numbers, and
+ * numeric before textual. Deviation from SemVer: parts with the same text and a number at the end are
+ * compared by the number, because release tags have the form `rc10`, not `rc.10` (as text `rc10`
+ * would be older than `rc9`).
  */
 export function compareVersions(a: Version, b: Version): number {
   for (let i = 0; i < 3; i++) if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
@@ -44,9 +45,9 @@ export function compareVersions(a: Version, b: Version): number {
 }
 
 /**
- * Najnowsze wydanie nowsze od używanej wersji albo null. Wydania wstępne liczą się dla kogoś, kto sam
- * używa wydania wstępnego albo włączył je w ustawieniach (`includePre`); szkice i tagi, które nie są
- * numerem wersji, są pomijane.
+ * The newest release newer than the version in use, or null. Pre-releases count for someone who uses
+ * a pre-release or turned them on in the settings (`includePre`); drafts and tags that are not a
+ * version number are skipped.
  */
 export function newerVersion(current: string, releases: Release[], includePre = false): string | null {
   const mine = parseVersion(current);
@@ -64,10 +65,15 @@ export function newerVersion(current: string, releases: Release[], includePre = 
   return best?.text ?? null;
 }
 
-/** Wynik sprawdzenia: nowsza wersja, brak nowszej albo błąd (sieć, limit zapytań, zła odpowiedź). */
+/**
+ * Result of the check: a newer version, no newer one or an error (network, rate limit, bad
+ * response).
+ */
 export type UpdateResult = { status: 'newer'; version: string } | { status: 'current' } | { status: 'error' };
 
-/** Pyta GitHuba o wydania i odróżnia brak nowszej wersji od błędu (do ręcznego sprawdzania). */
+/**
+ * Asks GitHub for releases and tells no newer version apart from an error (for the manual check).
+ */
 export async function fetchUpdate(
   current: string, includePre = false, fetchFn: typeof fetch = fetch, timeoutMs = 10_000,
 ): Promise<UpdateResult> {
@@ -87,7 +93,10 @@ export async function fetchUpdate(
   }
 }
 
-/** Pyta GitHuba o wydania i zwraca numer nowszej wersji albo null. Błąd sieci też daje null. */
+/**
+ * Asks GitHub for releases and returns the number of a newer version or null. A network error gives
+ * null too.
+ */
 export async function checkForUpdate(
   current: string, fetchFn: typeof fetch = fetch, timeoutMs = 10_000, includePre = false,
 ): Promise<string | null> {

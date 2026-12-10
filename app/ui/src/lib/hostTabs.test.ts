@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { errorTab, visibleTabs } from './hostTabs';
 
 describe('visibleTabs', () => {
-  it('ukrywa zakładki według protokołu', () => {
+  it('hides tabs by protocol', () => {
     expect(visibleTabs('ssh')).toEqual(['general', 'login', 'connection', 'terminal']);
     expect(visibleTabs('rdp')).toEqual(['general', 'login', 'connection', 'redirects']);
     expect(visibleTabs(null)).toEqual(['general', 'login', 'connection', 'terminal', 'redirects']);
@@ -10,7 +10,7 @@ describe('visibleTabs', () => {
 });
 
 describe('errorTab', () => {
-  it('wskazuje zakładkę błędu', () => {
+  it('points at the tab of the error for Polish messages', () => {
     expect(errorTab('Nazwa i adres hosta są wymagane.')).toBe('general');
     expect(errorTab('Nazwa katalogu nie może być pusta.')).toBe('general');
     expect(errorTab('przeniesienie utworzyłoby cykl katalogów')).toBe('general');
@@ -26,7 +26,7 @@ describe('errorTab', () => {
     expect(errorTab('Rozmiar czcionki terminala musi być liczbą od 9 do 32.')).toBe('terminal');
     expect(errorTab('Polecenie po zalogowaniu może mieć')).toBe('terminal');
   });
-  it('wskazuje zakładkę błędu także dla komunikatów po angielsku', () => {
+  it('points at the tab of the error for English messages', () => {
     expect(errorTab('Host name and address are required.')).toBe('general');
     expect(errorTab('The folder name cannot be empty.')).toBe('general');
     expect(errorTab('The key path must be absolute or start with ~/.')).toBe('login');
@@ -35,10 +35,10 @@ describe('errorTab', () => {
     expect(errorTab('The terminal font size must be a number from 9 to 32.')).toBe('terminal');
     expect(errorTab('The command after login can have at most 1024 characters')).toBe('terminal');
   });
-  it('nazwa hosta w komunikacie nie zmienia zakładki', () => {
+  it('a host name in the message does not change the tab', () => {
     expect(errorTab('Zmiana psuje łańcuch bastionów hosta Nazwa-jump: x.')).toBe('connection');
   });
-  it('dla nieznanego błędu zwraca null', () => {
-    expect(errorTab('Coś innego')).toBeNull();
+  it('returns null for an unknown error', () => {
+    expect(errorTab('Something else')).toBeNull();
   });
 });

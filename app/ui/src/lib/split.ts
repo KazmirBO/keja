@@ -1,44 +1,47 @@
-// Podział ekranu sesji: drzewo paneli i strefy upuszczania karty, bez stanu i bez DOM.
+// Screen split of sessions: the pane tree and the drop zones of a tab, without state and without
+// DOM.
 //
-// Układ to drzewo binarne: liść (`pane`) pokazuje jedną kartę, węzeł (`split`) dzieli swój obszar
-// na dwie części w poziomie (`row`, panele obok siebie) albo w pionie (`column`, jeden nad drugim).
-// `ratio` to udział pierwszej części (`a`, lewej albo górnej). Funkcje nie zmieniają danych
-// wejściowych i są odporne na niespójne drzewo (karta, której nie ma, duplikaty, zła proporcja).
+// The layout is a binary tree: a leaf (`pane`) shows one tab, a node (`split`) divides its area
+// into two parts horizontally (`row`, panes side by side) or vertically (`column`, one above the
+// other). `ratio` is the share of the first part (`a`, left or top). The functions do not modify
+// their input and tolerate an inconsistent tree (a tab that does not exist, duplicates, a bad
+// ratio).
 
-/** `row`: panele obok siebie (podział w prawo), `column`: jeden nad drugim (podział w dół). */
+/** `row`: panes side by side (split to the right), `column`: one above the other (split down). */
 export type Dir = 'row' | 'column';
 
 export type Layout =
   | { kind: 'pane'; tab: string }
   | { kind: 'split'; dir: Dir; ratio: number; a: Layout; b: Layout };
 
-/** Prostokąt w ułamkach obszaru sesji (0..1). */
+/** Rectangle in fractions of the session area (0..1). */
 export interface Rect { x: number; y: number; w: number; h: number }
 
 export interface Size { width: number; height: number }
 
-/** Najwięcej paneli naraz. */
+/** Most panes at once. */
 export const MAX_PANES = 4;
 
 /**
- * Najmniejszy panel w pikselach: ok. 30 kolumn i 9 wierszy terminala przy domyślnej czcionce.
- * Przy oknie 640 x 480 (minimum) z paskiem bocznym zwiniętym do ikon mieszczą się jeszcze dwa panele
- * obok siebie albo jeden nad drugim. Podział, po którym panel byłby mniejszy, jest odrzucany.
+ * Smallest pane in pixels: about 30 columns and 9 rows of the terminal with the default font. With a
+ * 640 x 480 window (the minimum) and the sidebar collapsed to icons two panes still fit side by side
+ * or one above the other. A split after which a pane would be smaller is rejected.
  */
 export const MIN_PANE: Size = { width: 240, height: 160 };
 
-/** Krok zmiany proporcji strzałką na uchwycie granicy. */
+/** Step of the ratio change with an arrow key on the boundary handle. */
 export const RATIO_STEP = 0.02;
 
 /**
- * Odstęp między sąsiednimi panelami w pikselach. Mieści pas uchwytu granicy (`dividerStyle`), więc
- * uchwyt nie zasłania brzegu terminala ani pulpitu RDP. Sprawdzenie `MIN_PANE` liczy rozmiar bez niego.
+ * Gap between neighboring panes in pixels. It holds the strip of the boundary handle (`dividerStyle`),
+ * so the handle does not cover the edge of the terminal or the RDP desktop. The `MIN_PANE` check
+ * measures the size without it.
  */
 export const PANE_GAP = 8;
 
 const FULL: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
-/** Ułamek obszaru sesji jako procent do stylu. */
+/** Fraction of the session area as a percentage for the style. */
 function pct(v: number): string {
   return `${+(v * 100).toFixed(4)}%`;
 }
@@ -47,12 +50,12 @@ export function pane(tab: string): Layout {
   return { kind: 'pane', tab };
 }
 
-/** Proporcja bez wartości nieskończonych i skrajnych: zawsze w przedziale (0, 1). */
+/** Ratio without infinite and extreme values: always in the range (0, 1). */
 function saneRatio(r: unknown): number {
   return typeof r === 'number' && Number.isFinite(r) ? Math.min(0.95, Math.max(0.05, r)) : 0.5;
 }
 
-/** Karty paneli w kolejności czytania (od lewej do prawej, z góry na dół). */
+/** Tabs of the panes in reading order (left to right, top to bottom). */
 export function panes(layout: Layout | null): string[] {
   const out: string[] = [];
   const walk = (n: Layout) => {
@@ -71,9 +74,10 @@ export function contains(layout: Layout | null, tab: string | null): boolean {
 }
 
 /**
- * Drzewo oczyszczone z niespójności: liście z kartą spoza `tabs` i powtórzone liście znikają (węzeł
- * z jednym dzieckiem zwija się do niego), proporcja wraca do zakresu, a obiekty o nieznanym kształcie
- * są pomijane. Liści ponad `MAX_PANES` też nie zostawia. Zwraca `null`, gdy nie zostaje żaden panel.
+ * Tree cleaned of inconsistencies: leaves with a tab outside `tabs` and repeated leaves disappear (a
+ * node with one child collapses to it), the ratio returns to the range, and objects of unknown shape
+ * are skipped. It does not keep leaves beyond `MAX_PANES` either. Returns `null` when no pane
+ * remains.
  */
 export function normalize(layout: unknown, tabs: Iterable<string>): Layout | null {
   const known = new Set(tabs);
@@ -98,8 +102,9 @@ export function normalize(layout: unknown, tabs: Iterable<string>): Layout | nul
 }
 
 /**
- * Usuwa panel karty; jego miejsce zajmuje sąsiednia część drzewa. `next` to karta, która przejmuje
- * fokus (pierwszy panel części, która zajęła miejsce), albo `null`, gdy karty nie było w układzie.
+ * Removes the pane of a tab; the neighboring part of the tree takes its place. `next` is the tab
+ * that takes over focus (the first pane of the part that took the place), or `null` when the tab
+ * was not in the layout.
  */
 export function removePane(layout: Layout | null, tab: string): { layout: Layout | null; next: string | null } {
   if (!layout) return { layout: null, next: null };
@@ -118,19 +123,19 @@ export function removePane(layout: Layout | null, tab: string): { layout: Layout
   return { layout: out, next };
 }
 
-/** Podmienia kartę w panelu. Karta widoczna już w innym panelu przenosi się (stary panel się zwija). */
+/** Replaces the tab in a pane. A tab already visible in another pane moves (the old pane collapses). */
 export function replacePane(layout: Layout, target: string, tab: string): Layout {
   if (target === tab || !contains(layout, target)) return layout;
   const base = contains(layout, tab) ? removePane(layout, tab).layout : layout;
-  // Nieosiągalne: `removePane` zabiera tylko liście `tab`, a liść `target` (inny niż `tab`) zostaje.
-  // Sprawdzenie zostaje dla typu (`removePane` zwraca `null` dla pustego wyniku).
+  // Unreachable: `removePane` takes only `tab` leaves, and the `target` leaf (other than `tab`)
+  // stays. The check stays for the type (`removePane` returns `null` for an empty result).
   if (!base) return layout;
   const walk = (n: Layout): Layout =>
     n.kind === 'pane' ? (n.tab === target ? pane(tab) : n) : { ...n, a: walk(n.a), b: walk(n.b) };
   return walk(base);
 }
 
-/** Prostokąty paneli w ułamkach obszaru sesji, w kolejności `panes`. */
+/** Rectangles of the panes in fractions of the session area, in the order of `panes`. */
 export function rects(layout: Layout | null): Map<string, Rect> {
   const out = new Map<string, Rect>();
   const walk = (n: Layout, r: Rect) => {
@@ -159,10 +164,10 @@ export type SplitError = 'missing' | 'same' | 'limit' | 'small';
 export type SplitResult = { layout: Layout } | { error: SplitError };
 
 /**
- * Dzieli panel karty `target` i pokazuje w nowym panelu kartę `tab`: przed nim (`before`: z lewej albo
- * u góry) albo za nim. Karta widoczna w innym panelu przenosi się. Błędy: `missing` (nie ma panelu
- * `target`), `same` (karta dzieliłaby własny panel), `limit` (więcej niż `MAX_PANES` paneli), `small`
- * (któryś z dwóch nowych paneli byłby mniejszy niż `min` przy obszarze `stage`).
+ * Splits the pane of the tab `target` and shows the tab `tab` in the new pane: before it (`before`: to
+ * the left or above) or after it. A tab visible in another pane moves. Errors: `missing` (there is no
+ * `target` pane), `same` (the tab would split its own pane), `limit` (more than `MAX_PANES` panes),
+ * `small` (one of the two new panes would be smaller than `min` with the area `stage`).
  */
 export function splitPane(
   layout: Layout, target: string, tab: string, dir: Dir, before: boolean, stage: Size, min: Size = MIN_PANE,
@@ -170,7 +175,8 @@ export function splitPane(
   if (!contains(layout, target)) return { error: 'missing' };
   if (target === tab) return { error: 'same' };
   const base = contains(layout, tab) ? removePane(layout, tab).layout : layout;
-  // Nieosiągalne, jak w `replacePane`: liść `target` zostaje po usunięciu `tab`. Sprawdzenie dla typu.
+  // Unreachable, as in `replacePane`: the `target` leaf stays after `tab` is removed. A check for
+  // the type.
   if (!base) return { error: 'missing' };
   if (panes(base).length >= MAX_PANES) return { error: 'limit' };
   const walk = (n: Layout): Layout => {
@@ -190,7 +196,7 @@ export function splitPane(
   return { layout: out };
 }
 
-/** Najmniejszy rozmiar poddrzewa w pikselach, przy którym każdy jego panel ma co najmniej `min`. */
+/** Smallest size of a subtree in pixels at which each of its panes has at least `min`. */
 function minSize(n: Layout, min: Size): Size {
   if (n.kind === 'pane') return min;
   const a = minSize(n.a, min);
@@ -200,7 +206,10 @@ function minSize(n: Layout, min: Size): Size {
     : { width: Math.max(a.width, b.width), height: a.height + b.height };
 }
 
-/** Węzeł pod ścieżką (`a`/`b` od korzenia) i jego prostokąt; `null`, gdy ścieżka nie prowadzi do węzła podziału. */
+/**
+ * Node under the path (`a`/`b` from the root) and its rectangle; `null` when the path does not lead to a
+ * split node.
+ */
 function nodeAt(layout: Layout, path: string): { node: Extract<Layout, { kind: 'split' }>; rect: Rect } | null {
   let n = layout;
   let r = FULL;
@@ -214,9 +223,9 @@ function nodeAt(layout: Layout, path: string): { node: Extract<Layout, { kind: '
 }
 
 /**
- * Zakres proporcji węzła pod `path`, przy którym panele po obu stronach mają co najmniej `min`.
- * Gdy obszar jest za mały na oba minima (np. po zmniejszeniu okna), zakres to jeden punkt: proporcja
- * minimów obu stron.
+ * Range of the ratio of the node under `path` at which the panes on both sides have at least `min`.
+ * When the area is too small for both minimums (e.g. after shrinking the window), the range is a
+ * single point: the ratio of the minimums of both sides.
  */
 export function ratioRange(layout: Layout, path: string, stage: Size, min: Size = MIN_PANE): { lo: number; hi: number } | null {
   const at = nodeAt(layout, path);
@@ -233,7 +242,10 @@ export function ratioRange(layout: Layout, path: string, stage: Size, min: Size 
   return { lo: ma / total, hi: 1 - mb / total };
 }
 
-/** Ustawia proporcję węzła pod `path`, przyciętą do `ratioRange`. Zła ścieżka zostawia układ bez zmian. */
+/**
+ * Sets the ratio of the node under `path`, clamped to `ratioRange`. A bad path leaves the layout
+ * unchanged.
+ */
 export function setRatio(layout: Layout, path: string, ratio: number, stage: Size, min: Size = MIN_PANE): Layout {
   const range = ratioRange(layout, path, stage, min);
   if (!range || !Number.isFinite(ratio)) return layout;
@@ -247,15 +259,15 @@ export function setRatio(layout: Layout, path: string, ratio: number, stage: Siz
 }
 
 export interface Handle {
-  /** Ścieżka węzła (`a`/`b` od korzenia), do `setRatio`. */
+  /** Path of the node (`a`/`b` from the root), for `setRatio`. */
   path: string;
   dir: Dir;
   ratio: number;
-  /** Obszar dzielony przez węzeł; granica leży w `ratio` jego szerokości (`row`) albo wysokości. */
+  /** Area divided by the node; the boundary lies at `ratio` of its width (`row`) or height. */
   rect: Rect;
 }
 
-/** Uchwyty granic: jeden na każdy węzeł podziału. */
+/** Boundary handles: one per split node. */
 export function handles(layout: Layout | null): Handle[] {
   const out: Handle[] = [];
   const walk = (n: Layout, r: Rect, path: string) => {
@@ -270,7 +282,7 @@ export function handles(layout: Layout | null): Handle[] {
   return out;
 }
 
-/** Następny (`1`) albo poprzedni (`-1`) panel w kolejności czytania, z zawinięciem; `null` bez podziału. */
+/** Next (`1`) or previous (`-1`) pane in reading order, wrapping around; `null` without a split. */
 export function neighborPane(layout: Layout | null, tab: string | null, delta: 1 | -1): string | null {
   const list = panes(layout);
   if (list.length < 2) return null;
@@ -279,13 +291,17 @@ export function neighborPane(layout: Layout | null, tab: string | null, delta: 1
   return list[(i + delta + list.length) % list.length];
 }
 
-/** Gdzie widok karty leży i czy jest widoczny: `rect` `null` oznacza cały obszar sesji. */
+/**
+ * Where the view of a tab lies and whether it is visible: `rect` `null` means the whole session
+ * area.
+ */
 export interface Placement { rect: Rect | null; visible: boolean }
 
 /**
- * Położenie widoku karty. Bez podziału widoczna jest tylko karta z fokusem. Przy powiększeniu panel
- * z fokusem zajmuje cały obszar, a pozostałe panele są ukryte, ale zachowują swój rozmiar (pulpit RDP
- * nie zmienia wtedy rozdzielczości). Karty spoza układu są ukryte i zajmują cały obszar, jak dziś.
+ * Position of the view of a tab. Without a split only the focused tab is visible. When zoomed the
+ * focused pane takes the whole area and the other panes are hidden but keep their size (the RDP
+ * desktop does not change resolution then). Tabs outside the layout are hidden and take the whole
+ * area, as before.
  */
 export function placement(layout: Layout | null, zoomed: boolean, active: string | null, tab: string, all = rects(layout)): Placement {
   if (!layout || !all.has(active ?? '')) return { rect: null, visible: tab === active };
@@ -294,7 +310,7 @@ export function placement(layout: Layout | null, zoomed: boolean, active: string
   return { rect, visible: rect !== null };
 }
 
-/** Styl położenia (procenty obszaru sesji) dla `rect`; pusty tekst oznacza cały obszar. */
+/** Position style (percentages of the session area) for `rect`; empty text means the whole area. */
 export function rectStyle(rect: Rect | null): string {
   if (!rect) return '';
   return `left: ${pct(rect.x)}; top: ${pct(rect.y)}; width: ${pct(rect.w)}; height: ${pct(rect.h)};`;
@@ -303,9 +319,9 @@ export function rectStyle(rect: Rect | null): string {
 const EDGE = 1e-6;
 
 /**
- * Styl panelu w podziale: jak `rectStyle`, ale krawędzie leżące wewnątrz obszaru sesji są cofnięte
- * o połowę `gap`, więc między panelami zostaje szczelina na uchwyt granicy. Krawędzie przy brzegu
- * obszaru zostają na miejscu. Pusty tekst oznacza cały obszar.
+ * Style of a pane in a split: like `rectStyle`, but edges lying inside the session area are pulled
+ * back by half of `gap`, so a gap for the boundary handle remains between panes. Edges at the
+ * border of the area stay in place. Empty text means the whole area.
  */
 export function paneStyle(rect: Rect | null, gap = PANE_GAP): string {
   if (!rect) return '';
@@ -319,7 +335,7 @@ export function paneStyle(rect: Rect | null, gap = PANE_GAP): string {
   return `left: ${at(rect.x, l)}; top: ${at(rect.y, t)}; width: ${size(rect.w, l + r)}; height: ${size(rect.h, t + b)};`;
 }
 
-/** Uchwyt granicy: pas szerokości `gap` wyśrodkowany na linii podziału, czyli dokładnie w szczelinie między panelami. */
+/** Boundary handle: a strip of width `gap` centered on the split line, that is exactly in the gap between panes. */
 export function dividerStyle(h: Handle, ratio: number, gap = PANE_GAP): string {
   const half = gap / 2;
   return h.dir === 'row'
@@ -328,8 +344,9 @@ export function dividerStyle(h: Handle, ratio: number, gap = PANE_GAP): string {
 }
 
 /**
- * Proporcja granicy `h` dla wskaźnika w punkcie `(x, y)` (ułamki obszaru sesji), przycięta do
- * `ratioRange`. `null`, gdy uchwytu nie ma w układzie albo dzielony obszar nie ma rozmiaru.
+ * Ratio of the boundary `h` for a pointer at the point `(x, y)` (fractions of the session area),
+ * clamped to `ratioRange`. `null` when the handle is not in the layout or the divided area has no
+ * size.
  */
 export function pointerRatio(layout: Layout, h: Handle, x: number, y: number, stage: Size, min: Size = MIN_PANE): number | null {
   const raw = h.dir === 'row' ? (x - h.rect.x) / h.rect.w : (y - h.rect.y) / h.rect.h;
@@ -339,8 +356,9 @@ export function pointerRatio(layout: Layout, h: Handle, x: number, y: number, st
 }
 
 /**
- * Numery paneli (od 1, w kolejności `panes`) po obu stronach granicy `h`, np. `1` i `2-3`.
- * Panele poddrzewa leżą w tej kolejności obok siebie, więc wystarcza zakres. Do opisu uchwytu.
+ * Pane numbers (from 1, in the order of `panes`) on both sides of the boundary `h`, e.g. `1` and
+ * `2-3`. The panes of a subtree lie next to each other in that order, so a range is enough. For the
+ * handle description.
  */
 export function handleSides(layout: Layout, h: Handle): { a: string; b: string } | null {
   const at = nodeAt(layout, h.path);
@@ -356,9 +374,9 @@ export function handleSides(layout: Layout, h: Handle): { a: string; b: string }
 }
 
 /**
- * Panel pod punktem `(x, y)` (ułamki obszaru sesji) i jego prostokąt. Bez podziału, przy powiększeniu
- * i przy karcie z fokusem spoza układu (tak jak w `placement`) jedynym panelem jest karta z fokusem
- * na całym obszarze. Punkt na granicy należy do pierwszego panelu w kolejności czytania.
+ * Pane under the point `(x, y)` (fractions of the session area) and its rectangle. Without a split,
+ * when zoomed and with the focused tab outside the layout (as in `placement`) the only pane is the
+ * focused tab over the whole area. A point on a boundary belongs to the first pane in reading order.
  */
 export function paneAt(
   layout: Layout | null, zoomed: boolean, active: string | null, x: number, y: number, all = rects(layout),
@@ -371,17 +389,20 @@ export function paneAt(
   return null;
 }
 
-/** Strefa upuszczenia w panelu: krawędź dzieli panel w tę stronę, środek wstawia kartę do panelu. */
+/**
+ * Drop zone in a pane: an edge splits the pane in that direction, the center puts the tab into the
+ * pane.
+ */
 export type Zone = 'left' | 'right' | 'top' | 'bottom' | 'center';
 
-/** Szerokość pasa krawędzi: ćwierć boku panelu, najwyżej 160 px. */
+/** Width of the edge strip: a quarter of the pane side, at most 160 px. */
 export function edgeBand(side: number): number {
   return Math.min(side * 0.25, 160);
 }
 
 /**
- * Strefa dla punktu `(x, y)` w panelu o prostokącie `r` (w pikselach). W rogu, gdzie pasy się
- * nakładają, wygrywa krawędź bliższa względem szerokości swojego pasa.
+ * Zone for the point `(x, y)` in a pane with the rectangle `r` (in pixels). In a corner, where the
+ * strips overlap, the edge that is closer relative to the width of its strip wins.
  */
 export function zoneAt(x: number, y: number, r: { left: number; top: number; width: number; height: number }): Zone {
   const bw = edgeBand(r.width);
@@ -403,7 +424,10 @@ export function zoneAt(x: number, y: number, r: { left: number; top: number; wid
   return best;
 }
 
-/** Podgląd w ułamkach: część prostokąta panelu `r`, którą zajmie karta po upuszczeniu w strefie. */
+/**
+ * Preview in fractions: the part of the pane rectangle `r` that the tab will take after a drop in
+ * the zone.
+ */
 export function zonePreview(r: Rect, zone: Zone): Rect {
   switch (zone) {
     case 'left': return { ...r, w: r.w / 2 };
@@ -417,9 +441,9 @@ export function zonePreview(r: Rect, zone: Zone): Rect {
 export type DropResult = { layout: Layout; focus: string } | { error: SplitError };
 
 /**
- * Wynik upuszczenia karty `tab` na strefę `zone` panelu `target`. Bez podziału (`layout` `null`)
- * jedynym panelem jest karta z fokusem `active`. Środek wstawia kartę do panelu (karta z innego panelu
- * się przenosi), krawędź dzieli panel. Upuszczenie karty na jej własny panel daje błąd `same`.
+ * Result of dropping the tab `tab` on the zone `zone` of the pane `target`. Without a split (`layout`
+ * `null`) the only pane is the focused tab `active`. The center puts the tab into the pane (a tab from
+ * another pane moves), an edge splits the pane. Dropping a tab on its own pane gives the error `same`.
  */
 export function dropResult(
   layout: Layout | null, active: string | null, target: string, zone: Zone, tab: string, stage: Size, min: Size = MIN_PANE,
@@ -433,7 +457,7 @@ export function dropResult(
   return 'error' in r ? r : { layout: r.layout, focus: tab };
 }
 
-/** Pierwsza karta po `active` (w kolejności `tabs`, z zawinięciem), której nie ma w układzie. */
+/** First tab after `active` (in the order of `tabs`, wrapping around) that is not in the layout. */
 export function nextHiddenTab(tabs: readonly string[], layout: Layout | null, active: string | null): string | null {
   const shown = new Set(layout ? panes(layout) : active !== null ? [active] : []);
   const start = active === null ? -1 : tabs.indexOf(active);

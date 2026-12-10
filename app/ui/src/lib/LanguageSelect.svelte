@@ -1,13 +1,13 @@
 <script lang="ts">
-  // Wybór języka interfejsu. Działa od razu i zapisuje wybór w konfiguracji tego komputera,
-  // także przy zablokowanym pliku (jest na ekranie odblokowania i w Ustawieniach).
+  // Choice of the interface language. It works right away and saves the choice in the configuration
+  // of this computer, also with the file locked (it is on the unlock screen and in Settings).
   import { api } from './api';
   import { LANGS, language, setLanguage, t } from './i18n/index.svelte';
   import { notify } from './store.svelte';
 
   let { id, labelled = false }: {
     id: string;
-    /** Pole ma własną etykietę `<label for>`; bez niej nazwę podaje `aria-label`. */
+    /** The field has its own `<label for>` label; without it `aria-label` gives the name. */
     labelled?: boolean;
   } = $props();
 

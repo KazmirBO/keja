@@ -2,13 +2,16 @@ import type { Settings } from './api';
 import { t } from './i18n/index.svelte';
 import type { SettingsCategory } from './settings/categories';
 
-/** Sprawdza rozmiar czcionki terminala: liczba całkowita z zakresu 9-32, inaczej komunikat błędu. */
+/** Checks the terminal font size: an integer in the range 9-32, otherwise an error message. */
 export function fontSizeError(value: unknown): string | null {
   if (typeof value === 'number' && Number.isInteger(value) && value >= 9 && value <= 32) return null;
   return t('hosts.validation.font_size');
 }
 
-/** Sprawdza zmianę hasła głównego; gdy wszystkie pola są puste, zmiany nie ma i wynik to null. */
+/**
+ * Checks the master password change; when all fields are empty there is no change and the result is
+ * null.
+ */
 export function passwordChangeError(oldPw: string, newPw: string, newPw2: string): string | null {
   if (oldPw === '' && newPw === '' && newPw2 === '') return null;
   if (oldPw === '') return t('hosts.validation.password_current');
@@ -19,12 +22,15 @@ export function passwordChangeError(oldPw: string, newPw: string, newPw2: string
 
 const intInRange = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 
-/** Sprawdza liczbę kopii zapasowych (1-20); teksty jak w backendzie. */
+/** Checks the number of backups (1-20); texts as in the backend. */
 export function backupCountError(n: unknown): string | null {
   return intInRange(n, 1, 20) ? null : t('hosts.validation.backup_count');
 }
 
-/** Sprawdza całą kopię ustawień; zwraca pierwszy błąd i kategorię, w której leży pole. */
+/**
+ * Checks the whole copy of the settings; returns the first error and the category the field lies
+ * in.
+ */
 export function settingsError(s: Settings): { category: SettingsCategory; message: string } | null {
   const fs = fontSizeError(s.terminal_font_size);
   if (fs) return { category: 'terminal', message: fs };

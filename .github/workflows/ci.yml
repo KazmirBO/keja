@@ -1,15 +1,16 @@
 name: ci
 on: [push, pull_request]
-# Token zadania tylko do odczytu: w CI działa kod setek zależności (build.rs, makra, testy, pakiety npm).
+# Read-only job token: code of hundreds of dependencies runs in CI (build.rs, macros, tests, npm
+# packages).
 permissions:
   contents: read
-# Akcje są przypięte do pełnych SHA (komentarz podaje wersję), a Rust do konkretnej wersji, żeby
-# przesunięty tag albo gałąź akcji nie podmieniły tego, co CI uruchamia. Aktualizacje SHA proponuje
-# Dependabot (.github/dependabot.yml). Te same SHA i wersja Rust są w release.yml.
+# Actions are pinned to full SHAs (the comment gives the version), and Rust to a specific version,
+# so that a moved tag or action branch does not replace what CI runs. Dependabot proposes SHA
+# updates (.github/dependabot.yml). The same SHAs and Rust version are in release.yml.
 jobs:
   rust:
     strategy:
-      # Błąd na jednym systemie nie przerywa drugiego: wynik obu jest potrzebny osobno.
+      # A failure on one system does not stop the other: the result of each is needed separately.
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -37,8 +38,9 @@ jobs:
       - run: pnpm --dir app/ui test
       - run: cargo fmt --all --check
       - run: cargo build --locked --manifest-path tools/rdp/Cargo.toml
-      # Budowa aplikacji (także clippy i testy workspace) wymaga kopii procesu RDP jako sidecara Tauri;
-      # katalog crates/app/binaries jest poza repozytorium. To samo robi scripts/build-release.sh.
+      # Building the application (also clippy and the workspace tests) needs a copy of the RDP
+      # process as a Tauri sidecar; the crates/app/binaries directory is outside the repository.
+      # scripts/build-release.sh does the same.
       - name: Kopia procesu RDP dla Tauri
         shell: bash
         run: |
@@ -51,9 +53,9 @@ jobs:
       - run: cargo test --locked --manifest-path tools/rdp/Cargo.toml
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-  # Porady bezpieczeństwa (RustSec) dla obu plików Cargo.lock. Zgłoszenia "unmaintained" i "unsound"
-  # są tylko ostrzeżeniami; błędem jest podatność. Pominięty identyfikator dotyczy `rsa`, którego
-  # wersję wyznaczają `sspi` i `picky` w `tools/rdp`.
+  # Security advisories (RustSec) for both Cargo.lock files. "unmaintained" and "unsound" reports
+  # are only warnings; a vulnerability is an error. The ignored identifier concerns `rsa`, whose
+  # version is set by `sspi` and `picky` in `tools/rdp`.
   audit:
     runs-on: ubuntu-latest
     steps:

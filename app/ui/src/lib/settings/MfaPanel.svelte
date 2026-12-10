@@ -8,9 +8,9 @@
   const enabled = $derived(ui.doc?.mfa.totp ?? false);
   const recoveryLeft = $derived(ui.doc?.mfa.recovery_left ?? 0);
 
-  // Dane z rozpoczętego włączania: sekret do przepisania i adres do wklejenia w aplikacji.
+  // Data of a started enabling: the secret to copy by hand and the address to paste into the app.
   let setup = $state<{ secret: string; uri: string } | null>(null);
-  // Kody zapasowe pokazywane raz, zaraz po włączeniu.
+  // Backup codes shown once, right after enabling.
   let recovery = $state<string[] | null>(null);
   let code = $state('');
   let error = $state('');
@@ -59,7 +59,7 @@
     }
   }
 
-  /** Enter w polu kodu nie może wysłać formularza całych ustawień. */
+  /** Enter in the code field must not submit the form of the whole settings. */
   const onEnter = (action: () => void) => (e: KeyboardEvent) => {
     if (e.key === 'Enter') { e.preventDefault(); if (looksLikeCode(code)) action(); }
   };

@@ -2,23 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { setLanguage } from './i18n/index.svelte';
 import { changeText, diffCount, diffGroups, diffIntro, diffIsEmpty, extraLines, type DiffItem, type DocDiff } from './syncDiff';
 
-// Oczekiwane teksty są tu po polsku (także polskie formy liczby), a językiem domyślnym jest angielski.
+// The expected texts here are in Polish (also the Polish plural forms), and the default language is
+// English.
 setLanguage('pl');
 
 const item = (over: Partial<DiffItem>): DiffItem => ({
-  id: 'x', name: 'db', path: 'Firma', address: '10.0.0.5', protocol: 'ssh', side: 'changed', changes: [], ...over,
+  id: 'x', name: 'db', path: 'Company', address: '10.0.0.5', protocol: 'ssh', side: 'changed', changes: [], ...over,
 });
 const empty: DocDiff = { folders: [], hosts: [], defaults: [], trusted_local_only: 0, trusted_remote_only: 0, settings_differ: false, mfa_differ: false };
 
 describe('changeText', () => {
-  it('podaje obie wartości tam, gdzie nie są sekretem', () => {
-    expect(changeText({ kind: 'name', local: 'db', remote: 'baza' })).toBe('nazwa: u Ciebie „db”, w folderze „baza”');
+  it('gives both values where they are not a secret', () => {
+    expect(changeText({ kind: 'name', local: 'db', remote: 'database' })).toBe('nazwa: u Ciebie „db”, w folderze „database”');
     expect(changeText({ kind: 'address', local: '10.0.0.5', remote: '10.0.0.50' })).toBe('adres: u Ciebie „10.0.0.5”, w folderze „10.0.0.50”');
     expect(changeText({ kind: 'protocol', local: 'ssh', remote: 'rdp' })).toBe('protokół: u Ciebie „SSH”, w folderze „RDP”');
-    expect(changeText({ kind: 'location', local: 'Firma / Produkcja', remote: '' }))
-      .toBe('położenie: u Ciebie „Firma / Produkcja”, w folderze „najwyższy poziom”');
+    expect(changeText({ kind: 'location', local: 'Company / Production', remote: '' }))
+      .toBe('położenie: u Ciebie „Company / Production”, w folderze „najwyższy poziom”');
   });
-  it('dla pól z wartościami wrażliwymi podaje tylko nazwę', () => {
+  it('gives only the name for fields with sensitive values', () => {
     expect(changeText({ kind: 'part', part: 'passwords' })).toBe('hasło');
     expect(changeText({ kind: 'part', part: 'ssh_keys' })).toBe('klucz prywatny SSH');
     expect(changeText({ kind: 'part', part: 'login_command' })).toBe('polecenie po zalogowaniu');
@@ -28,7 +29,7 @@ describe('changeText', () => {
 });
 
 describe('diffGroups', () => {
-  it('grupuje po stronie, katalogi przed hostami, bez pustych grup', () => {
+  it('groups by side, folders before hosts, without empty groups', () => {
     const d: DocDiff = {
       ...empty,
       folders: [item({ id: 'f', name: 'Test', side: 'remote_only', address: null, protocol: null })],
@@ -42,8 +43,8 @@ describe('diffGroups', () => {
   });
 });
 
-describe('podsumowania', () => {
-  it('pozostałe różnice', () => {
+describe('summaries', () => {
+  it('other differences', () => {
     expect(extraLines(empty)).toEqual([]);
     expect(extraLines({ ...empty, defaults: ['options', 'passwords'], trusted_local_only: 1, trusted_remote_only: 2, settings_differ: true })).toEqual([
       'Ustawienia domyślne drzewa: opcje połączenia, hasło.',
@@ -51,18 +52,18 @@ describe('podsumowania', () => {
       'Ustawienia programu różnią się.',
     ]);
   });
-  it('pusty wynik', () => {
+  it('empty result', () => {
     expect(diffIsEmpty(empty)).toBe(true);
     expect(diffIsEmpty({ ...empty, settings_differ: true })).toBe(false);
     expect(diffIsEmpty({ ...empty, mfa_differ: true })).toBe(false);
     expect(extraLines({ ...empty, mfa_differ: true })).toEqual(['Różni się wymóg dodatkowego składnika przy otwieraniu pliku.']);
     expect(diffIsEmpty({ ...empty, hosts: [item({})] })).toBe(false);
   });
-  it('liczba pozycji z odmianą', () => {
+  it('number of entries with plural forms', () => {
     expect(diffCount({ ...empty, hosts: [item({})], folders: [] })).toBe('1 host i 0 katalogów');
     expect(diffCount({ ...empty, hosts: [item({}), item({}), item({})], folders: [item({}), item({})] })).toBe('3 hosty i 2 katalogi');
   });
-  it('opis skutku zależy od stanu', () => {
+  it('the description of the effect depends on the state', () => {
     expect(diffIntro('zdalne_zmiany')).toMatch('pobierze wersję z folderu');
     expect(diffIntro('lokalne_zmiany')).toMatch('wyśle Twoją wersję');
     expect(diffIntro('konflikt')).toMatch('kopia konfliktu');

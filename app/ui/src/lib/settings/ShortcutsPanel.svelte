@@ -7,7 +7,8 @@
 
   let { settings = $bindable() }: { settings: Settings } = $props();
   let capturing = $state<string | null>(null);
-  /** Błąd przypisania pokazywany pod wierszem `row`; `clash` to akcja, która ma już ten skrót. */
+  /** Assignment error shown under the row `row`; `clash` is the action that already has this
+   *  shortcut. */
   let error = $state<{ row: string; text: string; clash?: string } | null>(null);
 
   const label = (id: string) => ACTIONS.find((a) => a.id === id)!.label;
@@ -22,7 +23,7 @@
       return;
     }
     const combo = comboFromEvent(e);
-    if (!combo) return; // sam modyfikator: czekamy na właściwy klawisz
+    if (!combo) return; // modifier only: we wait for the actual key
     if (!validCombo(combo)) {
       fail(capturing, t('settings.shortcuts.err_modifier'));
       return;
@@ -41,13 +42,13 @@
     capturing = null;
   }
 
-  /** Pokazuje błąd pod edytowanym wierszem i przewija do niego (lista bywa długa). */
+  /** Shows the error under the edited row and scrolls to it (the list can be long). */
   function fail(row: string, text: string, clash?: string) {
     error = { row, text, clash };
     void tick().then(() => document.getElementById(`sc-${row}`)?.scrollIntoView({ block: 'nearest' }));
   }
 
-  /** Przewija do akcji, która ma już ten skrót. */
+  /** Scrolls to the action that already has this shortcut. */
   function showClash(id: string) {
     document.getElementById(`sc-${id}`)?.scrollIntoView({ block: 'center' });
   }
@@ -56,7 +57,8 @@
     delete settings.shortcuts[id];
   }
 
-  /** Wyłącza skrót akcji. Akcja bez skrótu domyślnego wraca po prostu do stanu "brak". */
+  /** Turns off the shortcut of an action. An action without a default shortcut simply goes back
+   *  to "none". */
   function disable(id: string) {
     const def = ACTIONS.find((a) => a.id === id)!.default;
     if (def) settings.shortcuts[id] = OFF;
@@ -103,20 +105,20 @@
 
 <style>
   .note { font-size: 12px; margin: 0 0 12px; }
-  /* Lista przewija się razem z panelem kategorii. */
+  /* The list scrolls together with the category panel. */
   ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-control); }
   li { padding: 0 12px; }
   .line { display: flex; justify-content: space-between; align-items: center; min-height: 48px; gap: 12px; }
-  /* Akcja, która ma już naciśnięty skrót: wyraźne obramowanie, nie sam kolor. */
+  /* The action that already has the pressed shortcut: a clear border, not color alone. */
   li.clash { box-shadow: inset 0 0 0 2px var(--text); border-radius: var(--radius-control); }
   .clash-note { font-size: 12px; padding: 0 0 10px; }
   li + li { border-top: 1px solid var(--border); }
   .right { display: flex; align-items: center; gap: 8px; }
   kbd { font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-badge); padding: 3px 8px; background: var(--surface); min-width: 70px; text-align: center; }
   kbd.capturing { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-  /* Brak skrótu: obramowanie przerywane i przygaszony tekst, nie sam kolor. */
+  /* No shortcut: a dashed border and dimmed text, not color alone. */
   kbd.none { border-style: dashed; color: var(--text-muted); background: transparent; }
-  /* Błąd pod wierszem: ramka z ikoną, żeby był widoczny także w przewiniętej liście. */
+  /* Error under the row: a frame with an icon, so that it is visible in a scrolled list too. */
   .error { font-size: 13px; display: flex; gap: 8px; align-items: center; margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--text); border-radius: var(--radius-control); }
   .error span { flex: 1; min-width: 0; }
   .error :global(svg) { flex: none; }
