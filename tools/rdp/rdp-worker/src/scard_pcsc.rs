@@ -1,5 +1,5 @@
-//! Czytniki kart przez usługę kart systemu Windows (WinSCard, biblioteka `pcsc`). Implementuje
-//! cechy z modułu `scard`; cała logika przekierowania i jej testy są tam.
+//! Card readers through the Windows card service (WinSCard, the `pcsc` library). Implements the
+//! traits from the `scard` module; all the redirection logic and its tests are there.
 
 use std::ffi::CString;
 use std::time::Duration;
@@ -15,12 +15,12 @@ use crate::scard::{
     INFINITE, Service, StateIo,
 };
 
-/// Kod błędu usługi kart; wartości biblioteki są wartościami WinSCard.
+/// Error code of the card service; the library's values are WinSCard values.
 fn code(error: pcsc::Error) -> Code {
     error as u32
 }
 
-// Typ `DWORD` ma 32 bity na Windows, a 64 w pcsc-lite, na którym ten moduł sprawdzamy typami.
+// The `DWORD` type has 32 bits on Windows and 64 in pcsc-lite, on which we type-check this module.
 #[allow(clippy::useless_conversion)]
 fn dword(value: u32) -> DWORD {
     value.into()
@@ -40,7 +40,7 @@ fn disposition(value: u32) -> Disposition {
     }
 }
 
-/// Stan karty w numeracji protokołu (0 nieznany ... 6 tryb wybrany).
+/// Card state in the protocol's numbering (0 unknown ... 6 specific mode).
 fn state_number(status: Status) -> u32 {
     [
         (Status::SPECIFIC, 6),
@@ -56,8 +56,8 @@ fn state_number(status: Status) -> u32 {
 }
 
 fn transmit_on(card: &Card, direct: bool, send: &[u8], max_recv: usize) -> Result<Vec<u8>, Code> {
-    // Połączenie bezpośrednie z czytnikiem nie ma protokołu karty, a biblioteka przy takim wywołaniu
-    // przerywa wątek zamiast zwrócić błąd.
+    // A direct connection to the reader has no card protocol, and on such a call the library aborts
+    // the thread instead of returning an error.
     if direct {
         return Err(E_PROTO_MISMATCH);
     }
@@ -81,7 +81,7 @@ fn status_of(card: &Card) -> Result<CardInfo, Code> {
     })
 }
 
-/// Usługa kart tego komputera.
+/// The card service of this computer.
 pub(crate) struct System;
 
 impl Service for System {
@@ -109,8 +109,8 @@ impl Ctx for SystemCtx {
         let mut raw = Vec::with_capacity(states.len());
         for state in states.iter() {
             let name = CString::new(state.reader.as_str()).map_err(|_| E_UNKNOWN_READER)?;
-            // Stan idzie w całości, razem z licznikiem zdarzeń w starszym słowie: bez niego Windows
-            // zgłasza pseudoczytnik powiadomień jako zmieniony przy każdym wywołaniu.
+            // The state goes whole, together with the event counter in the high word: without it
+            // Windows reports the notification pseudo-reader as changed on every call.
             raw.push(ReaderState::new(
                 name,
                 State::from_bits_retain(dword(state.current)),
@@ -157,7 +157,8 @@ impl Ctx for SystemCtx {
                 Protocols::from_bits_truncate(dword(protocols)),
             )
             .map_err(code)?;
-        // Biblioteka nie oddaje protokołu wybranego przy łączeniu, więc pytamy o stan karty.
+        // The library does not give back the protocol chosen when connecting, so we ask for the
+        // card state.
         let protocol = card
             .status2_owned()
             .ok()
@@ -175,7 +176,8 @@ impl Ctx for SystemCtx {
 
 pub(crate) struct SystemCard {
     card: Card,
-    /// Połączenie bez protokołu karty (tryb bezpośredni albo karta bez ustalonego protokołu).
+    /// A connection without a card protocol (direct mode or a card without an established
+    /// protocol).
     direct: bool,
 }
 

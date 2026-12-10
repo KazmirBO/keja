@@ -906,7 +906,7 @@ mod tests {
         // Every category separately, and together all the fields: a change of any field is visible.
         assert_eq!(differing(&all, &Fields::default()), FieldPart::ALL.to_vec());
         let mut b = all.clone();
-        b.password = Some("inne".into());
+        b.password = Some("other-pass".into());
         b.port = Some(1);
         assert_eq!(
             differing(&all, &b),
@@ -1118,7 +1118,7 @@ mod tests {
         let pkg = export(&s.doc, Some(s.prod), Parts::default()).unwrap();
         // The recipient has this folder in another place: the update does not move it.
         let mut doc = s.doc.clone();
-        let other = doc.tree.add_folder("Inne", None).unwrap();
+        let other = doc.tree.add_folder("Other", None).unwrap();
         doc.tree.move_folder(s.prod, Some(other)).unwrap();
         import(&mut doc, &pkg, Parts::default(), Existing::Update).unwrap();
         assert_eq!(doc.tree.folder(s.prod).unwrap().parent, Some(other));
@@ -1250,10 +1250,10 @@ mod tests {
             trusted_keys: vec![
                 key("10.0.0.5", "ssh-rsa", "SHA256:obcy"),
                 key("10.0.0.5", "ssh-ed25519", "SHA256:db"),
-                key("nowy.example", "ssh-ed25519", "SHA256:n1"),
-                key("NOWY.example", "ssh-rsa", "SHA256:n2"),
-                key("nowy.example", "ssh-ed25519", "SHA256:n1"),
-                key("nowy.example", "ssh-ed25519", "SHA256:n3"),
+                key("new.example", "ssh-ed25519", "SHA256:n1"),
+                key("NEW.example", "ssh-rsa", "SHA256:n2"),
+                key("new.example", "ssh-ed25519", "SHA256:n1"),
+                key("new.example", "ssh-ed25519", "SHA256:n3"),
             ],
         };
         assert_eq!(summarize(&doc, &pkg).trusted_new, 2);
@@ -1263,7 +1263,7 @@ mod tests {
         assert_eq!(known.len(), 1);
         assert_eq!(known[0].fingerprint, "SHA256:db");
         let mut new: Vec<_> = doc
-            .trusted(Protocol::Ssh, "nowy.example", 2222)
+            .trusted(Protocol::Ssh, "new.example", 2222)
             .iter()
             .map(|k| k.fingerprint.clone())
             .collect();

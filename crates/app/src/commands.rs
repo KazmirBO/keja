@@ -958,7 +958,7 @@ mod tests {
         assert!(validate_settings(&unknown_theme).is_err());
 
         let unknown_scheme = Settings {
-            terminal_scheme: "nieznany".into(),
+            terminal_scheme: "unknown".into(),
             ..Settings::default()
         };
         assert!(validate_settings(&unknown_scheme).is_err());
@@ -1019,7 +1019,9 @@ mod tests {
         let path = dir.join("hosts.mrm");
         let state = AppState::new(path.clone());
         // Content that is not a hosts file does not reach the disk.
-        let e = adopt_in(&state, b"cos innego".to_vec()).await.unwrap_err();
+        let e = adopt_in(&state, b"something else".to_vec())
+            .await
+            .unwrap_err();
         assert!(e.contains("is not a hosts file"), "{e}");
         let e = adopt_in(&state, b"MRMX".to_vec()).await.unwrap_err();
         assert!(e.contains("hosts export file"), "{e}");
@@ -1156,14 +1158,17 @@ mod tests {
             input(
                 Some(src),
                 FieldsIo {
-                    password: Some("nowe".into()),
+                    password: Some("new-pass".into()),
                     ..FieldsIo::default()
                 },
             ),
         )
         .await
         .unwrap();
-        assert_eq!(password(&state, replaced).await.as_deref(), Some("nowe"));
+        assert_eq!(
+            password(&state, replaced).await.as_deref(),
+            Some("new-pass")
+        );
         // The source unchanged, a new host without a copy gets no one else's password, an unknown
         // source is an error.
         assert_eq!(password(&state, src).await.as_deref(), Some("hidden"));

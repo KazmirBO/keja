@@ -1847,10 +1847,7 @@ mod tests {
             !b.reserve(1, false),
             "with a full queue further writes are rejected"
         );
-        assert!(
-            b.reserve(QUEUED_COST, true),
-            "zmiana rozmiaru przechodzi zawsze"
-        );
+        assert!(b.reserve(QUEUED_COST, true), "a resize always gets through");
         b.release(MAX_WRITE_BACKLOG * 2);
         b.release(QUEUED_COST);
         // Many small writes: the overhead of an entry counts towards the limit.

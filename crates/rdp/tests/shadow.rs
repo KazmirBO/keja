@@ -224,12 +224,12 @@ async fn nla_login_delivers_frames_and_accepts_input() {
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
 
     let Event::Worker(FromWorker::Cert { fingerprint, .. }) = next(&mut rx).await else {
-        panic!("oczekiwano Cert")
+        panic!("expected Cert")
     };
     assert_eq!(
         fingerprint.split(':').count(),
         32,
-        "SHA-256 w hex z dwukropkami: {fingerprint}"
+        "SHA-256 in hex with colons: {fingerprint}"
     );
     client.send(&ToWorker::Trust { accept: true }).unwrap();
 
@@ -327,7 +327,7 @@ async fn rejected_certificate_stops_before_credentials() {
     ));
     client.send(&ToWorker::Trust { accept: false }).unwrap();
     let Event::Worker(FromWorker::Error { message }) = next(&mut rx).await else {
-        panic!("oczekiwano Error")
+        panic!("expected Error")
     };
     assert!(message.contains("odrzucony"), "{message}");
 }

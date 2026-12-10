@@ -1,16 +1,17 @@
-//! Dokończenie połączenia RDP po TLS: CredSSP i reszta sekwencji `ClientConnector`.
+//! Finishing an RDP connection after TLS: CredSSP and the rest of the `ClientConnector` sequence.
 //!
-//! Zastępuje `ironrdp_blocking::connect_finalize` (ironrdp-blocking 0.12, MIT OR Apache-2.0; część
-//! CredSSP jest przeniesiona bez zmian) jedną różnicą: od licencjonowania do końca sekwencji PDU z
-//! kanału komunikatów MCS, które nie jest żądaniem transportu UDP, nie trafia do dekodera bieżącej
-//! fazy. Klient zgłasza kanał komunikatów i `SUPPORT_NET_CHAR_AUTODETECT`, więc serwer może wysyłać
-//! żądania auto-detekcji także po fazie przewidzianej na nie przed licencją. `ironrdp-connector`
-//! (0.10 do 0.12) rozdziela kanały tylko przed pierwszym PDU licencji, a potem każde PDU dekoduje
-//! tak, jak wymaga bieżąca faza, i kończy połączenie błędem: w licencjonowaniu "decode during ...
-//! LicenseExchangeState::...", a po nim "MultitransportRequestPdu ... not enough bytes ...
-//! received 10 bytes, expected 28 bytes" (żądanie pomiaru RTT ma z nagłówkiem zabezpieczeń 10
-//! bajtów; zgłoszone 2026-12-10 ze starszym serwerem Windows). Gałąź główna IronRDP rozdziela już kanały we wszystkich tych fazach
-//! (`step_message_channel_pdu`), ale do 0.12.0 ta zmiana nie weszła.
+//! It replaces `ironrdp_blocking::connect_finalize` (ironrdp-blocking 0.12, MIT OR Apache-2.0; the
+//! CredSSP part is carried over unchanged) with one difference: from licensing to the end of the
+//! sequence a PDU from the MCS message channel that is not a UDP transport request does not go to
+//! the decoder of the current phase. The client announces the message channel and
+//! `SUPPORT_NET_CHAR_AUTODETECT`, so the server may send auto-detect requests also after the phase
+//! meant for them before licensing. `ironrdp-connector` (0.10 to 0.12) separates the channels only
+//! before the first license PDU, and then decodes every PDU the way the current phase requires, and
+//! ends the connection with an error: in licensing "decode during ... LicenseExchangeState::...",
+//! and after it "MultitransportRequestPdu ... not enough bytes ... received 10 bytes, expected 28
+//! bytes" (an RTT measurement request has 10 bytes with the security header; reported 2026-12-10
+//! with an older Windows server). The main branch of IronRDP already separates the channels in all
+//! these phases (`step_message_channel_pdu`), but this change did not make it into 0.12.0.
 
 use std::io::{Read, Write};
 
@@ -59,8 +60,8 @@ where
     let mut side_pdus = 0u32;
     loop {
         buf.clear();
-        // Transportu UDP nie zestawiamy: żądanie serwera dostaje odmowę, a połączenie zostaje na TCP
-        // (tak samo robi `ironrdp_blocking::connect_finalize`).
+        // We do not set up the UDP transport: the server's request is refused, and the connection
+        // stays on TCP (`ironrdp_blocking::connect_finalize` does the same).
         if connector.should_perform_multitransport() {
             let written = connector.skip_multitransport(&mut buf)?;
             if let Some(len) = written.size() {
@@ -80,7 +81,8 @@ where
                     written
                 }
                 None => {
-                    // `step` zabiera stan przy błędzie, więc opis ramki powstaje przed nim.
+                    // `step` takes the state on an error, so the frame description is made before
+                    // it.
                     let header = side_phase(&connector).map(|_| describe_frame(&connector, &pdu));
                     connector.step(&pdu, framed.last_read_at(), &mut buf).inspect_err(|_| {
                         if let Some(header) = &header {
@@ -105,24 +107,26 @@ where
                     "connecting: handled message channel PDUs outside the auto-detect phase: {side_pdus}"
                 ));
             }
-            // Przekierowania na inny serwer (Server Redirection) nie obsługujemy: kończy się błędem.
+            // We do not support redirection to another server (Server Redirection): it ends with an
+            // error.
             return outcome.into_connected();
         }
     }
 }
 
-/// Fazy, w których `ironrdp-connector` czeka na PDU i nie rozdziela kanałów MCS.
+/// Phases in which `ironrdp-connector` waits for a PDU and does not separate the MCS channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SidePhase {
-    /// Licencjonowanie: każde PDU idzie do dekodera licencji.
+    /// Licensing: every PDU goes to the license decoder.
     Licensing,
-    /// Po licencji: PDU kanału komunikatów musi być żądaniem transportu UDP.
+    /// After licensing: a PDU of the message channel must be a UDP transport request.
     Multitransport,
-    /// Wymiana możliwości i finalizacja: każde PDU idzie do dekodera Share Control.
+    /// Capability exchange and finalization: every PDU goes to the Share Control decoder.
     Activation,
 }
 
-/// Faza połączenia razem z kanałami I/O i użytkownika. `None` poza fazami z [`SidePhase`].
+/// Connection phase together with the I/O and user channels. `None` outside the phases from
+/// [`SidePhase`].
 fn side_phase(connector: &ClientConnector) -> Option<(SidePhase, u16, u16)> {
     match &connector.state {
         ClientConnectorState::LicensingExchange {
@@ -151,18 +155,19 @@ fn side_phase(connector: &ClientConnector) -> Option<(SidePhase, u16, u16)> {
     }
 }
 
-/// Czy nagłówek zabezpieczeń PDU kanału komunikatów ma flagę `flag`. PDU krótsze od nagłówka
-/// nie ma żadnej.
+/// Whether the security header of a message channel PDU has the flag `flag`. A PDU shorter than the
+/// header has none.
 fn security_flag(user_data: &[u8], flag: BasicSecurityHeaderFlags) -> bool {
     decode::<BasicSecurityHeader>(user_data).is_ok_and(|header| header.flags.contains(flag))
 }
 
-/// PDU z kanału komunikatów odebrane od licencjonowania do końca sekwencji połączenia. Na żądanie
-/// RTT odpowiada jak `ironrdp-connector` w fazie auto-detekcji przed licencją, inne PDU tego
-/// kanału pomija; faza połączenia zostaje bez zmian i dalej czeka na swoje PDU. Wyjątkiem jest
-/// żądanie transportu UDP (`SEC_TRANSPORT_REQ`) w fazie po licencji: to PDU, na które biblioteka
-/// tam czeka, a odmowę wysyła pętla w `connect_finalize`.
-/// `None` oznacza, że ramka należy do sekwencji bieżącej fazy (albo faza jest inna).
+/// A PDU from the message channel received between licensing and the end of the connection
+/// sequence. It answers an RTT request like `ironrdp-connector` in the auto-detect phase before
+/// licensing, and skips other PDUs of this channel; the connection phase stays unchanged and keeps
+/// waiting for its PDU. The exception is a UDP transport request (`SEC_TRANSPORT_REQ`) in the phase
+/// after licensing: this is the PDU the library waits for there, and the refusal is sent by the
+/// loop in `connect_finalize`. `None` means that the frame belongs to the sequence of the current
+/// phase (or the phase is a different one).
 fn message_channel_side_pdu(
     connector: &ClientConnector,
     pdu: &[u8],
@@ -199,8 +204,9 @@ fn message_channel_side_pdu(
     Ok(Some(Written::Nothing))
 }
 
-/// Opis nagłówków ramki do dziennika: faza, kanał MCS, flagi nagłówka zabezpieczeń, a w
-/// licencjonowaniu także preambuła licencji. Bez treści, bo ta może zawierać dane licencji.
+/// Description of the frame headers for the log: the phase, the MCS channel, the flags of the
+/// security header, and in licensing also the license preamble. Without the content, because that
+/// may contain license data.
 fn describe_frame(connector: &ClientConnector, pdu: &[u8]) -> String {
     let phase = side_phase(connector);
     let channels = match phase {
@@ -385,7 +391,7 @@ mod tests {
         })
     }
 
-    /// Faza po licencji: biblioteka czeka na żądanie transportu UDP albo Demand Active.
+    /// The phase after licensing: the library waits for a UDP transport request or Demand Active.
     fn multitransport_connector() -> ClientConnector {
         connector(ClientConnectorState::MultitransportBootstrapping {
             io_channel_id: IO,
@@ -402,13 +408,14 @@ mod tests {
         .unwrap()
     }
 
-    /// Sprawdza, że `written` to odpowiedź RTT o numerze `sequence_number` na kanale komunikatów.
+    /// Checks that `written` is an RTT response with the number `sequence_number` on the message
+    /// channel.
     fn assert_rtt_response(buf: &WriteBuf, written: Written, sequence_number: u16) {
-        let n = written.size().expect("odpowiedź RTT");
+        let n = written.size().expect("RTT response");
         let X224(McsMessage::SendDataRequest(rsp)) =
             decode::<X224<McsMessage<'_>>>(&buf[..n]).unwrap()
         else {
-            panic!("oczekiwano SendDataRequest");
+            panic!("expected SendDataRequest");
         };
         assert_eq!((rsp.initiator_id, rsp.channel_id), (USER, MSG));
         let rsp = decode::<AutoDetectRspPdu>(&rsp.user_data).unwrap();
@@ -434,9 +441,9 @@ mod tests {
         let mut buf = WriteBuf::new();
         let written = message_channel_side_pdu(&c, &indication(MSG, req), &mut buf)
             .unwrap()
-            .expect("PDU kanału komunikatów");
+            .expect("message channel PDU");
         assert_rtt_response(&buf, written, 7);
-        // Faza licencji nie została ruszona.
+        // The licensing phase was not touched.
         assert_eq!(c.state.name(), "LicensingExchange");
     }
 
@@ -447,7 +454,7 @@ mod tests {
         let skipped =
             message_channel_side_pdu(&c, &indication(MSG, vec![0x00, 0x40, 0, 0]), &mut buf)
                 .unwrap()
-                .expect("PDU kanału komunikatów");
+                .expect("message channel PDU");
         assert!(skipped.size().is_none());
         assert!(
             message_channel_side_pdu(&c, &indication(IO, vec![0x80, 0, 0, 0]), &mut buf)
@@ -473,8 +480,9 @@ mod tests {
         );
     }
 
-    /// Przypadek ze zgłoszenia z 2026-12-10: żądanie RTT (10 bajtów z nagłówkiem zabezpieczeń) po
-    /// licencji, gdzie biblioteka dekoduje kanał komunikatów tylko jako żądanie transportu UDP.
+    /// The case from the report of 2026-12-10: an RTT request (10 bytes with the security header)
+    /// after licensing, where the library decodes the message channel only as a UDP transport
+    /// request.
     #[test]
     fn rtt_request_after_licensing_is_answered_instead_of_multitransport_decode() {
         let mut c = multitransport_connector();
@@ -484,19 +492,19 @@ mod tests {
         let mut buf = WriteBuf::new();
         let written = message_channel_side_pdu(&c, &frame, &mut buf)
             .unwrap()
-            .expect("PDU kanału komunikatów");
+            .expect("message channel PDU");
         assert_rtt_response(&buf, written, 9);
         assert_eq!(c.state.name(), "MultitransportBootstrapping");
-        // Bez przechwycenia ta sama ramka kończy połączenie błędem dekodowania. Gdy po aktualizacji
-        // IronRDP ta asercja przestanie przechodzić, biblioteka rozdziela już kanały sama i
-        // przechwytywanie w tym module można usunąć.
+        // Without the interception the same frame ends the connection with a decoding error. When
+        // this assertion stops passing after an IronRDP update, the library already separates the
+        // channels itself and the interception in this module can be removed.
         assert!(c.step(&frame, None, &mut WriteBuf::new()).is_err());
     }
 
     #[test]
     fn multitransport_request_after_licensing_goes_to_connector_and_is_declined() {
         let mut c = multitransport_connector();
-        // Nagłówek zabezpieczeń z SEC_TRANSPORT_REQ, requestId 5, UDP-FEC-R, 16 bajtów ciasteczka.
+        // A security header with SEC_TRANSPORT_REQ, requestId 5, UDP-FEC-R, 16 bytes of cookie.
         let mut req = vec![0x02, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0];
         req.extend([0xAB; 16]);
         let frame = indication(MSG, req);
@@ -509,16 +517,17 @@ mod tests {
         c.step(&frame, None, &mut buf).unwrap();
         assert!(c.should_perform_multitransport());
         buf.clear();
-        // Odmowa (E_ABORT) wraca kanałem komunikatów, a faza czeka na kolejne PDU.
+        // The refusal (E_ABORT) goes back through the message channel, and the phase waits for the
+        // next PDU.
         let n = c
             .skip_multitransport(&mut buf)
             .unwrap()
             .size()
-            .expect("odmowa");
+            .expect("refusal");
         let X224(McsMessage::SendDataRequest(rsp)) =
             decode::<X224<McsMessage<'_>>>(&buf[..n]).unwrap()
         else {
-            panic!("oczekiwano SendDataRequest");
+            panic!("expected SendDataRequest");
         };
         assert_eq!((rsp.initiator_id, rsp.channel_id), (USER, MSG));
         assert_eq!(c.state.name(), "MultitransportBootstrapping");
@@ -528,14 +537,14 @@ mod tests {
     fn other_message_channel_pdu_after_licensing_is_skipped() {
         let c = multitransport_connector();
         let mut buf = WriteBuf::new();
-        // Heartbeat (SEC_HEARTBEAT) i ramka krótsza od nagłówka zabezpieczeń.
+        // A heartbeat (SEC_HEARTBEAT) and a frame shorter than the security header.
         for data in [vec![0x00, 0x40, 0, 0, 0, 1, 1, 1], vec![0x00]] {
             let skipped = message_channel_side_pdu(&c, &indication(MSG, data), &mut buf)
                 .unwrap()
-                .expect("PDU kanału komunikatów");
+                .expect("message channel PDU");
             assert!(skipped.size().is_none());
         }
-        // Demand Active na kanale I/O zostaje dla biblioteki.
+        // Demand Active on the I/O channel stays for the library.
         assert!(
             message_channel_side_pdu(&c, &indication(IO, vec![0; 8]), &mut buf)
                 .unwrap()
@@ -563,13 +572,14 @@ mod tests {
             let mut buf = WriteBuf::new();
             let written = message_channel_side_pdu(&c, &indication(MSG, rtt_request(3)), &mut buf)
                 .unwrap()
-                .expect("PDU kanału komunikatów");
+                .expect("message channel PDU");
             assert_rtt_response(&buf, written, 3);
-            // Żądanie transportu UDP poza swoją fazą jest pomijane, jak w gałęzi głównej IronRDP.
+            // A UDP transport request outside its phase is skipped, as in the main branch of
+            // IronRDP.
             let skipped =
                 message_channel_side_pdu(&c, &indication(MSG, vec![0x02, 0, 0, 0]), &mut buf)
                     .unwrap()
-                    .expect("PDU kanału komunikatów");
+                    .expect("message channel PDU");
             assert!(skipped.size().is_none());
             assert!(
                 message_channel_side_pdu(&c, &indication(IO, vec![0; 8]), &mut buf)

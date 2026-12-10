@@ -1,16 +1,17 @@
-//! Dwie drogi TLS klienta RDP: rustls i biblioteka systemowa.
+//! Two TLS ways of the RDP client: rustls and the system library.
 //!
-//! Zwykłą drogą jest rustls. W TLS 1.2 zna on tylko wymianę ECDHE z szyframi AES-GCM
-//! i ChaCha20-Poly1305, a Windows Server 2012 R2 i starsze mają dla certyfikatu RSA wyłącznie
-//! ECDHE z AES-CBC albo wymianę RSA i DHE. Taki serwer nie ma z rustls wspólnego zestawu szyfrów
-//! i zrywa połączenie w trakcie uzgadniania (na Windows błąd 10054). Wtedy proces łączy się drugi
-//! raz i uzgadnia TLS biblioteką systemową, tak jak klient Microsoftu: Schannel na Windows,
-//! OpenSSL na pozostałych systemach. Wersje TLS i szyfry tej drogi wyznacza konfiguracja systemu,
-//! proces niczego w niej nie obniża.
+//! The ordinary way is rustls. In TLS 1.2 it knows only the ECDHE exchange with the AES-GCM and
+//! ChaCha20-Poly1305 ciphers, and Windows Server 2012 R2 and older have for an RSA certificate only
+//! ECDHE with AES-CBC or the RSA and DHE exchange. Such a server has no cipher suite in common with
+//! rustls and breaks the connection during the handshake (error 10054 on Windows). Then the process
+//! connects a second time and does the TLS handshake with the system library, like Microsoft's
+//! client: Schannel on Windows, OpenSSL on the other systems. The TLS versions and ciphers of this
+//! way are set by the system configuration, the process lowers nothing in it.
 //!
-//! Zasada zaufania jest na obu drogach ta sama: łańcucha certyfikatu nie oceniamy (serwery RDP mają
-//! zwykle certyfikaty samopodpisane), o zaufaniu decyduje odcisk potwierdzony przez użytkownika,
-//! a samo uzgadnianie TLS dowodzi, że serwer ma klucz prywatny z przedstawionego certyfikatu.
+//! The trust rule is the same on both ways: we do not judge the certificate chain (RDP servers
+//! usually have self-signed certificates), trust is decided by the fingerprint confirmed by the
+//! user, and the TLS handshake itself proves that the server has the private key of the certificate
+//! presented.
 
 use std::io::{self, Read, Write};
 
@@ -20,14 +21,14 @@ use crate::sock::Sock;
 
 pub(crate) type RustlsStream = rustls::StreamOwned<rustls::ClientConnection, Sock>;
 
-/// Połączenie TLS sesji RDP.
+/// TLS connection of an RDP session.
 pub(crate) enum Tls {
     Rustls(Box<RustlsStream>),
     System(Box<system::Stream>),
 }
 
 impl Tls {
-    /// Gniazdo pod TLS (przełączanie między odpytywaniem a odczytem z limitem czasu).
+    /// The socket under TLS (switching between polling and a read with a time limit).
     pub(crate) fn sock_mut(&mut self) -> &mut Sock {
         match self {
             Tls::Rustls(s) => &mut s.sock,
@@ -61,9 +62,9 @@ impl Write for Tls {
     }
 }
 
-/// Czy nieudane uzgadnianie rustls wygląda na serwer bez wspólnej wersji TLS albo zestawu szyfrów.
-/// Tylko wtedy jest sens próbować biblioteki systemowej: błąd certyfikatu albo podpisu uzgadniania
-/// zostaje błędem, bo druga próba nie może go "naprawić".
+/// Whether a failed rustls handshake looks like a server without a common TLS version or cipher
+/// suite. Only then does it make sense to try the system library: a certificate error or a
+/// handshake signature error stays an error, because a second attempt cannot "fix" it.
 pub(crate) fn wants_system_tls(e: &io::Error) -> bool {
     if let Some(r) = e
         .get_ref()
@@ -78,7 +79,8 @@ pub(crate) fn wants_system_tls(e: &io::Error) -> bool {
             ) | rustls::Error::PeerIncompatible(_)
         );
     }
-    // Schannel bez wspólnego zestawu szyfrów nie wysyła alertu, tylko zamyka albo zrywa połączenie.
+    // Schannel without a common cipher suite sends no alert, it just closes or breaks the
+    // connection.
     matches!(
         e.kind(),
         io::ErrorKind::ConnectionReset
@@ -87,24 +89,25 @@ pub(crate) fn wants_system_tls(e: &io::Error) -> bool {
     )
 }
 
-/// Wynik uzgadniania biblioteką systemową.
+/// Result of a handshake with the system library.
 pub(crate) struct SystemTls {
     pub(crate) stream: system::Stream,
-    /// Certyfikat serwera (DER).
+    /// Server certificate (DER).
     pub(crate) cert: Vec<u8>,
-    /// Opis do dziennika: biblioteka, wersja TLS i szyfr, jeśli biblioteka je podaje.
+    /// Description for the log: the library, the TLS version and the cipher, if the library gives
+    /// them.
     pub(crate) summary: String,
 }
 
-/// Uzgadnia TLS biblioteką systemową. `host` służy tylko jako nazwa serwera (SNI).
+/// Does the TLS handshake with the system library. `host` serves only as the server name (SNI).
 pub(crate) fn connect_system(sock: Sock, host: &str) -> anyhow::Result<SystemTls> {
     system::connect(sock, host)
 }
 
-/// Nazwa biblioteki systemowej do komunikatów.
+/// Name of the system library for messages.
 pub(crate) const SYSTEM_NAME: &str = system::NAME;
 
-/// Adres IP nie jest nazwą serwera: w SNI wolno wysłać tylko nazwę DNS.
+/// An IP address is not a server name: only a DNS name may be sent in SNI.
 fn is_dns_name(host: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_err()
 }
@@ -153,10 +156,10 @@ pub(crate) mod system {
             "OpenSSL: configuration",
             "OpenSSL: konfiguracja",
         ))?;
-        // Łańcucha nie oceniamy (patrz opis modułu). Podpis wymiany kluczy i komunikat Finished
-        // OpenSSL sprawdza zawsze, niezależnie od tego ustawienia.
+        // We do not judge the chain (see the module description). OpenSSL always checks the
+        // signature of the key exchange and the Finished message, regardless of this setting.
         builder.set_verify(SslVerifyMode::NONE);
-        // CredSSP nie wspiera wznawiania sesji TLS.
+        // CredSSP does not support TLS session resumption.
         builder.set_session_cache_mode(SslSessionCacheMode::OFF);
         builder.set_options(SslOptions::NO_TICKET);
         let mut config = builder.build().configure().context(lang::pick(
@@ -252,8 +255,9 @@ pub(crate) mod system {
             .domain(host)
             .use_sni(super::is_dns_name(host))
             .accept_invalid_hostnames(true)
-            // Łańcucha nie oceniamy (patrz opis modułu): wynik oceny systemu jest pomijany, a samo
-            // uzgadnianie i tak dowodzi posiadania klucza prywatnego z certyfikatu.
+            // We do not judge the chain (see the module description): the result of the system's
+            // evaluation is ignored, and the handshake itself proves possession of the
+            // certificate's private key anyway.
             .verify_callback(|_| Ok(()));
         let stream = builder.connect(cred, sock).map_err(|e| match e {
             HandshakeError::Failure(e) => anyhow!("{e}"),
@@ -334,13 +338,13 @@ mod tests {
 
     #[test]
     fn ip_address_is_not_sent_as_server_name() {
-        assert!(is_dns_name("serwer.example"));
+        assert!(is_dns_name("server.example"));
         assert!(!is_dns_name("192.0.2.10"));
         assert!(!is_dns_name("2001:db8::1"));
     }
 
-    /// Serwer TLS jak Windows Server 2012 R2 z certyfikatem RSA: najwyżej TLS 1.2 i tylko zestawy,
-    /// których rustls nie zna (ECDHE z AES-CBC oraz wymiana RSA z AES-GCM).
+    /// A TLS server like Windows Server 2012 R2 with an RSA certificate: TLS 1.2 at most and only
+    /// suites that rustls does not know (ECDHE with AES-CBC and the RSA exchange with AES-GCM).
     #[cfg(not(windows))]
     mod legacy {
         use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -359,12 +363,13 @@ mod tests {
 
         const LEGACY_CIPHERS: &str = "ECDHE-RSA-AES256-SHA384:AES256-GCM-SHA384";
 
-        /// Uruchamia serwer, który przyjmuje `connections` połączeń; po udanym uzgodnieniu czeka
-        /// na "ping!" i odpowiada "pong!". Zwraca adres, certyfikat (DER) i wątek serwera.
+        /// Starts a server that accepts `connections` connections; after a successful handshake it
+        /// waits for "ping!" and answers "pong!". Returns the address, the certificate (DER) and
+        /// the server thread.
         fn server(connections: usize) -> (SocketAddr, Vec<u8>, JoinHandle<()>) {
             let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
             let mut name = X509NameBuilder::new().unwrap();
-            name.append_entry_by_text("CN", "stary-serwer").unwrap();
+            name.append_entry_by_text("CN", "old-server").unwrap();
             let name = name.build();
             let mut cert = X509::builder().unwrap();
             cert.set_version(2).unwrap();
@@ -399,7 +404,8 @@ mod tests {
                     };
                     let mut ping = [0u8; 5];
                     if tls.read_exact(&mut ping).is_ok() && &ping == b"ping!" {
-                        // Odpowiedź z opóźnieniem, żeby klient zdążył zobaczyć brak danych.
+                        // An answer with a delay, so that the client manages to see the lack of
+                        // data.
                         std::thread::sleep(Duration::from_millis(100));
                         let _ = tls.write_all(b"pong!");
                     }
@@ -440,7 +446,8 @@ mod tests {
             assert!(system.summary.contains("TLSv1.2"), "{}", system.summary);
             let mut tls = Tls::System(Box::new(system.stream));
 
-            // Tryb odpytywania sesji: odczyt bez danych to `WouldBlock`, a nie błąd połączenia.
+            // Polling mode of the session: a read without data is `WouldBlock`, not a connection
+            // error.
             tls.sock_mut().set_polling().unwrap();
             let mut buf = [0u8; 16];
             let err = tls.read(&mut buf).unwrap_err();
@@ -452,10 +459,10 @@ mod tests {
             let mut got = Vec::new();
             while got.len() < 5 {
                 match tls.read(&mut buf) {
-                    Ok(0) => panic!("serwer zamknął połączenie"),
+                    Ok(0) => panic!("the server closed the connection"),
                     Ok(n) => got.extend_from_slice(&buf[..n]),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < deadline, "brak odpowiedzi serwera");
+                        assert!(Instant::now() < deadline, "no response from the server");
                         std::thread::sleep(Duration::from_millis(1));
                     }
                     Err(e) => panic!("{e}"),

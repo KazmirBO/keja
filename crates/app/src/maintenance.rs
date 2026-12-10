@@ -1183,10 +1183,10 @@ mod tests {
         let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
         // A remote version encrypted with a different password (the master password changed on
         // another machine).
-        let other = remote.join("inne.mrm");
+        let other = remote.join("other.mrm");
         Vault::create(
             &other,
-            "nowe",
+            "new-pass",
             KdfParams::FAST_FOR_TESTS,
             &doc_with("Zdalny"),
         )
@@ -1368,7 +1368,7 @@ mod tests {
         assert_eq!(stripped[4], vault::FORMAT_PROTECTED);
         let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
         let local = std::fs::read(&path).unwrap();
-        for (name, data) in [("wersja 1", &before_codes), ("without codes", &stripped)] {
+        for (name, data) in [("version 1", &before_codes), ("without codes", &stripped)] {
             std::fs::write(sync::remote_path(&remote), data).unwrap();
             let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
                 .await

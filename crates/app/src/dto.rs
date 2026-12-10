@@ -450,23 +450,23 @@ mod tests {
     #[test]
     fn password_is_kept_set_or_cleared() {
         let existing = Fields {
-            password: Some("stare".into()),
+            password: Some("old-pass".into()),
             ..Default::default()
         };
         let keep = FieldsIo::default().apply(&existing, None);
-        assert_eq!(keep.password.as_deref(), Some("stare"));
+        assert_eq!(keep.password.as_deref(), Some("old-pass"));
         let empty = FieldsIo {
             password: Some(String::new()),
             ..Default::default()
         }
         .apply(&existing, None);
-        assert_eq!(empty.password.as_deref(), Some("stare"));
+        assert_eq!(empty.password.as_deref(), Some("old-pass"));
         let set = FieldsIo {
-            password: Some("nowe".into()),
+            password: Some("new-pass".into()),
             ..Default::default()
         }
         .apply(&existing, None);
-        assert_eq!(set.password.as_deref(), Some("nowe"));
+        assert_eq!(set.password.as_deref(), Some("new-pass"));
         let clear = FieldsIo {
             clear_password: true,
             password: Some("x".into()),
@@ -814,7 +814,7 @@ mod tests {
                 .starts_with("KEY_NEEDS_PASSPHRASE:")
         );
         assert!(
-            run(&enc, Some("zle"))
+            run(&enc, Some("wrong-pass"))
                 .unwrap_err()
                 .starts_with("KEY_BAD_PASSPHRASE:")
         );

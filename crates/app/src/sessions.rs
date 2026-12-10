@@ -1453,7 +1453,7 @@ mod tests {
             key_path: Some(k.to_string_lossy().into_owned()),
             ..plan()
         };
-        let e = hop4(p, true, None, Some("zle")).unwrap_err();
+        let e = hop4(p, true, None, Some("wrong-pass")).unwrap_err();
         assert!(
             e.starts_with("NEEDS_KEY_PASSPHRASE:Wrong passphrase"),
             "{e}"
@@ -1464,7 +1464,7 @@ mod tests {
     #[test]
     fn key_file_over_limit_is_rejected() {
         let d = dir("big");
-        let f = d.join("duzy");
+        let f = d.join("big");
         std::fs::write(&f, vec![b'a'; ssh::MAX_KEY_TEXT + 1]).unwrap();
         let p = HopPlan {
             key_path: Some(f.to_string_lossy().into_owned()),

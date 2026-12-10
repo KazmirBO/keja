@@ -883,7 +883,7 @@ mod tests {
             k(Protocol::Ssh, "SRV", 22, "ssh-ed25519", "a"),
             k(Protocol::Ssh, "srv", 22, "ssh-rsa", "other"),
             k(Protocol::Rdp, "srv", 22, "ssh-ed25519", "a"),
-            k(Protocol::Ssh, "nieznany", 22, "ssh-ed25519", "a"),
+            k(Protocol::Ssh, "unknown", 22, "ssh-ed25519", "a"),
         ]);
         assert_eq!(removed, 1);
         assert_eq!(d.trusted_keys.len(), 3);

@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(
             sync.on_remote(vec![ClipKind::Image], false),
             Some(Fetch::Kind(ClipKind::Image)),
-            "z fokusem pobieramy od razu"
+            "with focus we fetch right away"
         );
     }
 

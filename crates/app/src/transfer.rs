@@ -789,7 +789,7 @@ mod tests {
 
     #[tokio::test]
     async fn bad_files_are_refused_and_document_is_untouched() {
-        let d = dir("zle");
+        let d = dir("bad");
         let (doc, _, _, db) = sample();
         let state = state_with(&d, Document::default()).await;
         let good = transfer::export(&doc, None, Parts::ALL).unwrap();
@@ -893,7 +893,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_text_fields_from_file_become_unset() {
-        let d = dir("puste");
+        let d = dir("empty");
         let (doc, _, _, db) = sample();
         let state = state_with(&d, Document::default()).await;
         let mut pkg = transfer::export(&doc, None, Parts::ALL).unwrap();

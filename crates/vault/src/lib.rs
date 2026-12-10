@@ -1468,7 +1468,7 @@ mod tests {
         let p = tmp("pw");
         Vault::create(&p, "hidden", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         assert!(matches!(
-            Vault::open::<Doc>(&p, "inne"),
+            Vault::open::<Doc>(&p, "other-pass"),
             Err(Error::Decrypt)
         ));
     }
@@ -1527,23 +1527,23 @@ mod tests {
     #[test]
     fn change_password() {
         let p = tmp("chpw");
-        let mut v = Vault::create(&p, "stare", KdfParams::FAST_FOR_TESTS, &doc(2)).unwrap();
-        v.change_password("nowe", &doc(2)).unwrap();
-        assert!(Vault::open::<Doc>(&p, "stare").is_err());
-        assert_eq!(Vault::open::<Doc>(&p, "nowe").unwrap().1, doc(2));
+        let mut v = Vault::create(&p, "old-pass", KdfParams::FAST_FOR_TESTS, &doc(2)).unwrap();
+        v.change_password("new-pass", &doc(2)).unwrap();
+        assert!(Vault::open::<Doc>(&p, "old-pass").is_err());
+        assert_eq!(Vault::open::<Doc>(&p, "new-pass").unwrap().1, doc(2));
     }
 
     #[test]
     fn failed_password_change_keeps_old_password() {
         let p = tmp("chpw-fail");
-        let mut v = Vault::create(&p, "stare", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let mut v = Vault::create(&p, "old-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         let blocker = block_dir(&p);
-        assert!(v.change_password("nowe", &doc(1)).is_err());
+        assert!(v.change_password("new-pass", &doc(1)).is_err());
         unblock_dir(&p, blocker);
         // The next ordinary save still uses the old password.
         v.save(&doc(2)).unwrap();
-        assert_eq!(Vault::open::<Doc>(&p, "stare").unwrap().1, doc(2));
-        assert!(Vault::open::<Doc>(&p, "nowe").is_err());
+        assert_eq!(Vault::open::<Doc>(&p, "old-pass").unwrap().1, doc(2));
+        assert!(Vault::open::<Doc>(&p, "new-pass").is_err());
     }
 
     #[test]
@@ -1607,7 +1607,7 @@ mod tests {
         fs::write(&cut, &bad).unwrap();
         assert!(matches!(v.verify_file(&cut), Err(Error::Decrypt)));
         // A different password (a different salt): cannot be checked, but without an error.
-        let other = p.with_extension("inne");
+        let other = p.with_extension("other");
         Vault::create(&other, "y", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         assert_eq!(v.verify_file(&other).unwrap(), Verified::OtherKey);
         // A damaged structure is still an error.
@@ -1732,13 +1732,13 @@ mod tests {
         );
         // Changing the password keeps the protection, removing the protection goes back to version
         // 1.
-        v.change_password("nowe", &doc(3)).unwrap();
+        v.change_password("new-pass", &doc(3)).unwrap();
         assert_eq!(fs::read(&p).unwrap()[4], FORMAT_PROTECTED);
-        assert_eq!(Vault::open::<Doc>(&p, "nowe").unwrap().1, doc(3));
+        assert_eq!(Vault::open::<Doc>(&p, "new-pass").unwrap().1, doc(3));
         v.set_protected(false);
         v.save(&doc(4)).unwrap();
         assert_eq!(fs::read(&p).unwrap()[4], FORMAT_VERSION);
-        assert!(!Vault::open::<Doc>(&p, "nowe").unwrap().0.protected());
+        assert!(!Vault::open::<Doc>(&p, "new-pass").unwrap().0.protected());
     }
 
     #[test]
@@ -1810,11 +1810,11 @@ mod tests {
         assert!(matches!(v.read_file::<Doc>(&broken), Err(Error::Decrypt)));
         // A file with a different password (a different salt): cannot be read without the password.
         let foreign = p.dir.join("obcy.mrm");
-        Vault::create(&foreign, "inne", KdfParams::FAST_FOR_TESTS, &doc(2)).unwrap();
+        Vault::create(&foreign, "other-pass", KdfParams::FAST_FOR_TESTS, &doc(2)).unwrap();
         assert_eq!(v.read_file::<Doc>(&foreign).unwrap(), None);
         // This is not a hosts file.
         let junk = p.dir.join("smieci.mrm");
-        fs::write(&junk, b"cokolwiek").unwrap();
+        fs::write(&junk, b"anything").unwrap();
         assert!(matches!(v.read_file::<Doc>(&junk), Err(Error::BadMagic)));
         assert!(matches!(
             v.read_file::<Doc>(&p.dir.join("missing.mrm")),
@@ -1835,7 +1835,7 @@ mod tests {
         assert_ne!(sealed, again);
         // A wrong password, a damaged byte of the content and of the header.
         assert!(matches!(
-            open_export::<Doc>(&sealed, "inne"),
+            open_export::<Doc>(&sealed, "other-pass"),
             Err(Error::Decrypt)
         ));
         let mut bad = sealed.clone();
@@ -1855,7 +1855,7 @@ mod tests {
             Err(Error::Truncated)
         ));
         // A package is not a hosts file: it will not open or pass validation.
-        let path = tmp("eksport-jako-sejf");
+        let path = tmp("export-as-vault");
         fs::write(&path, &sealed).unwrap();
         assert!(matches!(validate_file(&path), Err(Error::BadMagic)));
         assert!(matches!(
@@ -1863,7 +1863,7 @@ mod tests {
             Err(Error::BadMagic)
         ));
         // And a hosts file is not a package, even with the same password.
-        let path = tmp("sejf-jako-eksport");
+        let path = tmp("vault-as-export");
         Vault::create(&path, "export-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let data = fs::read(&*path).unwrap();
         assert!(looks_like_vault(&data));
@@ -1973,7 +1973,7 @@ mod tests {
         assert!(!reopened.key_matches(b"cred-a", &device_secret(2, b"cred-a", &salt)));
         assert!(!reopened.key_matches(b"cred-x", &secret));
         assert!(reopened.check_password("main-pass").unwrap());
-        assert!(!reopened.check_password("inne").unwrap());
+        assert!(!reopened.check_password("other-pass").unwrap());
         // The challenge can be used again after a failed attempt.
         let Opened::NeedsKey(ch) = Vault::open_step::<Doc>(&p, "main-pass").unwrap() else {
             panic!("the file requires a key");
@@ -1989,7 +1989,7 @@ mod tests {
 
     #[test]
     fn second_key_password_change_and_key_removal() {
-        let p = tmp("klucze");
+        let p = tmp("keys");
         let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         let salt = Vault::new_key_salt().unwrap();
         v.add_key(
@@ -2040,15 +2040,24 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), before);
 
         // Changing the password needs no key; the old password stops working with every key.
-        v.change_password("nowe", &doc(2)).unwrap();
-        assert_eq!(open_with_key(&p, "nowe", 1, b"cred-a").unwrap().1, doc(2));
-        assert_eq!(open_with_key(&p, "nowe", 2, b"cred-b").unwrap().1, doc(2));
+        v.change_password("new-pass", &doc(2)).unwrap();
+        assert_eq!(
+            open_with_key(&p, "new-pass", 1, b"cred-a").unwrap().1,
+            doc(2)
+        );
+        assert_eq!(
+            open_with_key(&p, "new-pass", 2, b"cred-b").unwrap().1,
+            doc(2)
+        );
         assert!(matches!(
             open_with_key(&p, "main-pass", 1, b"cred-a"),
             Err(Error::Decrypt)
         ));
         v.save(&doc(3)).unwrap();
-        assert_eq!(open_with_key(&p, "nowe", 2, b"cred-b").unwrap().1, doc(3));
+        assert_eq!(
+            open_with_key(&p, "new-pass", 2, b"cred-b").unwrap().1,
+            doc(3)
+        );
 
         // Removing key A: a new salt and the secret of key B for it.
         let new_salt = Vault::new_key_salt().unwrap();
@@ -2079,28 +2088,34 @@ mod tests {
         .unwrap();
         assert_eq!(v.keys().len(), 1);
         assert_eq!(v.key_salt(), Some(new_salt));
-        assert_eq!(open_with_key(&p, "nowe", 2, b"cred-b").unwrap().1, doc(4));
+        assert_eq!(
+            open_with_key(&p, "new-pass", 2, b"cred-b").unwrap().1,
+            doc(4)
+        );
         assert!(matches!(
-            open_with_key(&p, "nowe", 1, b"cred-a"),
+            open_with_key(&p, "new-pass", 1, b"cred-a"),
             Err(Error::KeyRejected)
         ));
         // The data key changed: the removed key unwraps the old data key from the old backup, but
         // it will not decrypt the new version of the file (a new content key).
         let old_copy = tmp("keys-old-backup");
         fs::write(&old_copy, &old_file).unwrap();
-        let (old_vault, _) = open_with_key(&old_copy, "nowe", 1, b"cred-a").unwrap();
+        let (old_vault, _) = open_with_key(&old_copy, "new-pass", 1, b"cred-a").unwrap();
         assert_eq!(old_vault.verify_file(&p).unwrap(), Verified::OtherKey);
         assert_eq!(old_vault.read_file::<Doc>(&p).unwrap(), None);
         // Saving after the removal still works.
         v.save(&doc(5)).unwrap();
-        assert_eq!(open_with_key(&p, "nowe", 2, b"cred-b").unwrap().1, doc(5));
+        assert_eq!(
+            open_with_key(&p, "new-pass", 2, b"cred-b").unwrap().1,
+            doc(5)
+        );
 
         // Removing the last key: the password alone and version 1 come back.
         v.remove_key(&doc(6), b"cred-b", &Vault::new_key_salt().unwrap(), &[])
             .unwrap();
         assert!(v.keys().is_empty());
         assert_eq!(fs::read(&p).unwrap()[4], FORMAT_VERSION);
-        assert_eq!(Vault::open::<Doc>(&p, "nowe").unwrap().1, doc(6));
+        assert_eq!(Vault::open::<Doc>(&p, "new-pass").unwrap().1, doc(6));
         assert!(matches!(
             v.remove_key(&doc(6), b"cred-b", &new_salt, &[]),
             Err(Error::KeyRequest(_))
@@ -2152,7 +2167,7 @@ mod tests {
             doc(3)
         );
         assert!(matches!(
-            v.open_sibling::<Doc>(&keyed_backup, "inne"),
+            v.open_sibling::<Doc>(&keyed_backup, "other-pass"),
             Err(Error::Decrypt)
         ));
         // The same file in the sync folder: the same list of keys gives a full check.
@@ -2188,7 +2203,7 @@ mod tests {
 
     #[test]
     fn key_section_in_header_is_validated_and_authenticated() {
-        let p = tmp("klucze-naglowek");
+        let p = tmp("keys-header");
         let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
         let salt = Vault::new_key_salt().unwrap();
         v.add_key(
@@ -2358,9 +2373,9 @@ mod tests {
 
     #[test]
     fn oversized_file_is_refused_before_reading() {
-        let p = tmp("za-duzy");
+        let p = tmp("too-big");
         let v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(0)).unwrap();
-        let big = p.dir.join("duzy.mrm");
+        let big = p.dir.join("big.mrm");
         let f = fs::File::create(&big).unwrap();
         f.set_len(MAX_FILE + 1).unwrap();
         drop(f);
@@ -2400,7 +2415,7 @@ mod tests {
         assert_eq!(promote_backup(&p, 1).unwrap(), None);
         assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(1));
         // A backup without the structure of a hosts file is not restored, the main file stays.
-        fs::write(backup_file(&p, 2), b"cos innego").unwrap();
+        fs::write(backup_file(&p, 2), b"something else").unwrap();
         let before = fs::read(&*p).unwrap();
         assert!(matches!(promote_backup(&p, 2), Err(Error::BadMagic)));
         assert_eq!(fs::read(&*p).unwrap(), before);
@@ -2425,15 +2440,15 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         // It does not replace an existing file, even with correct content.
-        let other = tmp("przyjecie-inne");
+        let other = tmp("adopt-other");
         drop(Vault::create(&other, "y", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap());
         let e = adopt_bytes(&p, &fs::read(&*other).unwrap()).unwrap_err();
         assert!(matches!(e, Error::Io(ref io) if io.kind() == io::ErrorKind::AlreadyExists));
         assert_eq!(fs::read(&*p).unwrap(), data);
         // Content without the structure of a hosts file, or truncated, does not reach the disk.
-        let q = tmp("przyjecie-zle");
+        let q = tmp("adopt-bad");
         assert!(matches!(
-            adopt_bytes(&q, b"cos innego"),
+            adopt_bytes(&q, b"something else"),
             Err(Error::BadMagic)
         ));
         assert!(matches!(

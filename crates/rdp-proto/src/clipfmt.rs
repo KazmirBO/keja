@@ -379,14 +379,14 @@ mod tests {
             cf_html_to_html(b"<p>goly</p>").as_deref(),
             Some("<p>goly</p>")
         );
-        assert_eq!(cf_html_to_html(b"bez znacznikow"), None);
+        assert_eq!(cf_html_to_html(b"no markers"), None);
     }
 
     #[test]
     fn safe_paths_accept_normal_and_reject_traversal() {
         assert_eq!(
-            safe_relative_path(None, "plik.txt"),
-            Some(Path::new("plik.txt").into())
+            safe_relative_path(None, "file.txt"),
+            Some(Path::new("file.txt").into())
         );
         assert_eq!(
             safe_relative_path(Some("temp\\sub"), "a.txt"),

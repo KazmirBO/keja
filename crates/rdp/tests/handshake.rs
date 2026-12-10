@@ -170,7 +170,7 @@ async fn assert_corrupt_frame_ends_session(name: &str, corrupt: &[u8]) {
 
 #[tokio::test]
 async fn unknown_frame_kind_after_greeting_ends_the_session_with_an_error() {
-    assert_corrupt_frame_ends_session("rodzaj", &raw_frame(99, b"cokolwiek")).await;
+    assert_corrupt_frame_ends_session("kind", &raw_frame(99, b"anything")).await;
 }
 
 #[tokio::test]
@@ -201,7 +201,7 @@ async fn unknown_control_message_is_skipped_and_the_session_goes_on() {
         },
     )
     .unwrap();
-    let got = events(&fake_worker_bytes("nieznany", &bytes), 3).await;
+    let got = events(&fake_worker_bytes("unknown", &bytes), 3).await;
     for ev in &got[..2] {
         let Event::Worker(FromWorker::Log { message }) = ev else {
             panic!("expected a log entry, got {ev:?}")
@@ -287,6 +287,6 @@ async fn pointer_frame_with_bad_dimensions_ends_the_session_with_an_error() {
     // A side of zero, a side above the limit (data matching the dimensions) and a data length that
     // does not match the dimensions.
     assert_corrupt_frame_ends_session("wsk-zero", &pointer_frame_raw(0, 4, 0)).await;
-    assert_corrupt_frame_ends_session("wsk-duzy", &pointer_frame_raw(385, 1, 385 * 4)).await;
+    assert_corrupt_frame_ends_session("ptr-big", &pointer_frame_raw(385, 1, 385 * 4)).await;
     assert_corrupt_frame_ends_session("wsk-dlugosc", &pointer_frame_raw(4, 4, 63)).await;
 }

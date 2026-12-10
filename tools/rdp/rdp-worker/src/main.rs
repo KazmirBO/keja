@@ -1,5 +1,5 @@
-//! Proces pomocniczy RDP. Protokół stdio opisuje crate `rdp-proto`; stdout służy wyłącznie do
-//! protokołu, diagnostyka idzie na stderr i nigdy nie zawiera hasła.
+//! RDP helper process. The stdio protocol is described by the `rdp-proto` crate; stdout serves only
+//! the protocol, diagnostics go to stderr and never contain the password.
 
 use std::io::{self, Write as _};
 use std::net::{TcpStream, ToSocketAddrs as _};
@@ -39,7 +39,7 @@ use tokio_rustls::rustls;
 mod clip;
 mod finalize;
 mod memlimit;
-// Poza Windows nie ma usługi kart, więc tam moduł pracuje tylko w testach.
+// Outside Windows there is no card service, so there the module works only in tests.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scard;
 #[cfg(windows)]
@@ -53,35 +53,38 @@ use tls::Tls;
 type Framed = ironrdp_blocking::Framed<Tls>;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Po końcu stdin (aplikacja zamknęła sesję albo zniknęła) proces ma tyle czasu na łagodne
-/// zakończenie sesji, zanim zakończy się sam.
+/// After the end of stdin (the application closed the session or disappeared) the process has this
+/// much time to end the session gracefully before it exits by itself.
 const ORPHAN_EXIT: Duration = Duration::from_secs(5);
-/// Cisza w sieci, po której pętla główna wysyła obraz od razu, bez czekania na `FLUSH_EVERY`.
-/// Obraz idzie co `FLUSH_EVERY` przy ciągłym strumieniu, a po ciszy dłuższej niż `POLL` od razu
-/// (patrz gałąź braku danych w pętli). Limity czasu schowka i oczekiwanie na Display Control liczą
-/// się zegarem (`Instant`), nie obrotami pętli.
+/// Silence on the network after which the main loop sends the image right away, without waiting for
+/// `FLUSH_EVERY`. The image goes every `FLUSH_EVERY` with a continuous stream, and after a silence
+/// longer than `POLL` right away (see the no-data branch in the loop). The clipboard time limits
+/// and the wait for Display Control are counted by the clock (`Instant`), not by loop passes.
 const POLL: Duration = Duration::from_millis(5);
-/// Przerwa pętli głównej, gdy w gnieździe (nieblokującym, patrz `sock`) nie ma danych: tyle
-/// najdłużej czekają dane z sieci i polecenia aplikacji (mysz, klawisze, schowek). Wcześniej pętla
-/// czekała w odczycie z limitem czasu 5 ms (`SO_RCVTIMEO`), co na Windows psuło połączenie.
+/// Pause of the main loop when the socket (non-blocking, see `sock`) has no data: this is the
+/// longest that data from the network and commands from the application (mouse, keys, clipboard)
+/// wait. Earlier the loop waited in a read with a 5 ms time limit (`SO_RCVTIMEO`), which broke the
+/// connection on Windows.
 const IDLE_WAIT: Duration = Duration::from_millis(1);
 const FLUSH_EVERY: Duration = Duration::from_millis(16);
-/// Kod systemu Windows `WSA_IO_PENDING` ("pokrywająca się operacja we/wy jest w toku").
+/// The Windows system code `WSA_IO_PENDING` ("overlapped I/O operation is in progress").
 const WSA_IO_PENDING: i32 = 997;
-/// Tyle kolejnych odczytów może skończyć się `WSA_IO_PENDING`, zanim uznamy gniazdo za zepsute
-/// (z przerwą 1 ms po każdym to co najmniej 2 s bez żadnego udanego odczytu ani zwykłego limitu czasu).
+/// This many consecutive reads may end with `WSA_IO_PENDING` before we consider the socket broken
+/// (with a 1 ms pause after each that is at least 2 s without any successful read or an ordinary
+/// timeout).
 const MAX_PENDING_READS: u32 = 2000;
-/// Pierwsza sonda keepalive po tak długiej ciszy; potem co `KEEPALIVE_INTERVAL`. Bez tego pół-martwe
-/// połączenie (np. po zmianie sieci albo uśpieniu serwera) wisiałoby bez końca.
+/// The first keepalive probe after this long a silence; then every `KEEPALIVE_INTERVAL`. Without it
+/// a half-dead connection (e.g. after a network change or the server going to sleep) would hang
+/// without end.
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
-/// Najdłuższy czas jednego zapisu do gniazda; przekroczenie kończy sesję jak każdy błąd zapisu.
+/// The longest time of one write to the socket; exceeding it ends the session like any write error.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Ile czekamy, aż serwer otworzy kanał Display Control i zgłosi swoje możliwości, zanim uznamy,
-/// że zmiany rozdzielczości w trakcie sesji nie obsługuje.
+/// How long we wait for the server to open the Display Control channel and report its capabilities
+/// before we decide that it does not support resolution changes during a session.
 const RESIZE_WAIT: Duration = Duration::from_secs(5);
 
-// W testach komunikaty nie idą na stdout, tylko do listy odczytywanej przez test.
+// In tests messages do not go to stdout but to a list read by the test.
 #[cfg(test)]
 thread_local! {
     pub(crate) static EMITTED: std::cell::RefCell<Vec<FromWorker>> =
@@ -99,7 +102,8 @@ pub(crate) fn emit(ev: &FromWorker) {
     let _ = rdp_proto::write_json(&mut out, ev);
 }
 
-/// Wpis do dziennika diagnostycznego aplikacji. Nigdy z treścią schowka, hasłem ani nazwami plików.
+/// An entry for the application's diagnostic log. Never with clipboard contents, the password or
+/// file names.
 pub(crate) fn log(message: impl Into<String>) {
     emit(&FromWorker::Log {
         message: message.into(),
@@ -125,8 +129,8 @@ fn emit_pointer(p: &Pointer) {
     let _ = rdp_proto::write_pointer(&mut out, p);
 }
 
-/// Język komunikatów z argumentu `--lang=<kod>`, który podaje aplikacja; bez niego albo z nieznanym
-/// kodem zostaje angielski.
+/// Language of the messages from the `--lang=<code>` argument, which the application passes;
+/// without it or with an unknown code it stays English.
 fn language_from_args(args: impl IntoIterator<Item = String>) -> lang::Lang {
     args.into_iter()
         .find_map(|a| a.strip_prefix("--lang=").and_then(lang::Lang::from_code))
@@ -134,9 +138,11 @@ fn language_from_args(args: impl IntoIterator<Item = String>) -> lang::Lang {
 }
 
 fn main() {
-    // Język jest stały przez całą sesję: aplikacja podaje go przy uruchomieniu procesu.
+    // The language is fixed for the whole session: the application gives it when starting the
+    // process.
     lang::set(language_from_args(std::env::args().skip(1)));
-    // Pierwsza wiadomość: wersja protokołu, po której aplikacja rozpoznaje niezgodny (stary) proces.
+    // The first message: the protocol version, by which the application recognizes an incompatible
+    // (old) process.
     emit(&FromWorker::Hello {
         protocol: rdp_proto::PROTOCOL,
     });
@@ -159,10 +165,11 @@ fn main() {
                     }
                 }
                 Ok(Some(Message::Image(_) | Message::Pointer(_))) => {}
-                // Koniec strumienia albo błąd: aplikacja zniknęła, kończymy sesję. Fazy łączenia
-                // i reaktywacji nie czytają poleceń, a serwer przysyłający co chwilę bajt trzymałby je
-                // bez końca, więc po `ORPHAN_EXIT` proces kończy się sam (aplikacja mogła zakończyć
-                // się bez zamykania sesji i nikt inny go nie zabije).
+                // End of the stream or an error: the application disappeared, we end the session.
+                // The connect and reactivation phases do not read commands, and a server sending a
+                // byte every now and then would keep them going without end, so after `ORPHAN_EXIT`
+                // the process exits by itself (the application may have exited without closing the
+                // session and nobody else will kill it).
                 Ok(None) | Err(_) => {
                     let _ = tx.send(ToWorker::Close);
                     std::thread::sleep(ORPHAN_EXIT);
@@ -201,8 +208,9 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
     };
     let (clip_tx, clip_rx) = mpsc::channel::<clip::ClipEvent>();
     let mut clip = clip::ClipState::with_events(clip_tx.clone());
-    // Przekierowanie kluczy bezpieczeństwa: kanał powstaje tylko dla hostów z włączonym ustawieniem
-    // i tylko tam, gdzie jest wykonawca operacji (Windows). Bez niego sesja działa jak dotąd.
+    // Security key redirection: the channel is created only for hosts with the setting enabled and
+    // only where there is an executor of the operations (Windows). Without it the session works as
+    // before.
     let (webauthn_tx, webauthn_rx) = mpsc::channel::<webauthn::Reply>();
     let webauthn_listener = if params.webauthn {
         let handlers = webauthn_handlers();
@@ -222,8 +230,8 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
     if webauthn_listener.is_some() {
         log("WebAuthn: security key redirection enabled for this session");
     }
-    // Przekierowanie czytników kart: kanały powstają tylko dla hostów z włączonym ustawieniem i tylko
-    // tam, gdzie jest usługa kart (Windows). Bez nich sesja działa jak dotąd.
+    // Card reader redirection: the channels are created only for hosts with the setting enabled and
+    // only where there is a card service (Windows). Without them the session works as before.
     let (scard_tx, scard_rx) = mpsc::channel::<scard::Reply>();
     let smartcard = match params.smartcard {
         CardRedirect::Off => None,
@@ -281,12 +289,14 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
 
     let mut input = Database::new();
     let mut dirty = Dirty::new(w, h);
-    // Ostatni stan wskaźnika czeka tu do wysyłki obrazu (`flush_all`), a `PointerState` wysyła go
-    // najwyżej raz na `POINTER_GAP`, więc kształty nie wymagają kontroli przepływu: serwer nie
-    // wymusi więcej niż jednej ramki wskaźnika na ten odstęp, choć `flush_all` biegnie nawet co `POLL`.
+    // The last pointer state waits here for the image flush (`flush_all`), and `PointerState` sends
+    // it at most once per `POINTER_GAP`, so shapes need no flow control: the server cannot force
+    // more than one pointer frame per this gap, even though `flush_all` runs as often as every
+    // `POLL`.
     let mut pointer = PointerState::new();
-    // Czy biblioteka ma dekodować kształty wskaźnika. Po pierwszym błędzie dekodowania kształtu
-    // wyłączamy je do końca sesji (także po reaktywacji), a lokalny kursor zostaje domyślny.
+    // Whether the library should decode pointer shapes. After the first shape decoding error we
+    // turn them off until the end of the session (also after a reactivation), and the local cursor
+    // stays the default one.
     let mut pointer_shapes = result.enable_server_pointer;
     let software_pointer = result.pointer_software_rendering;
     let mut share_id = result.share_id;
@@ -295,11 +305,13 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
         suppress_output: result.suppress_output_support,
     };
     let mut last_flush = Instant::now();
-    // Chwila ostatniego odebranego PDU: obraz idzie od razu dopiero po ciszy dłuższej niż `POLL`.
+    // Moment of the last received PDU: the image goes right away only after a silence longer than
+    // `POLL`.
     let mut last_data = Instant::now();
-    // Kolejne odczyty zakończone `WSA_IO_PENDING` (patrz `is_pending_read`).
+    // Consecutive reads ended with `WSA_IO_PENDING` (see `is_pending_read`).
     let mut pending_reads = 0u32;
-    // Prośba o zmianę rozdzielczości czekająca na gotowość kanału (rozmiar i chwila zgłoszenia).
+    // A resolution change request waiting for the channel to be ready (the size and the moment it
+    // was made).
     let mut pending_resize: Option<(u32, u32, Instant)> = None;
     let mut resize_refused = false;
     loop {
@@ -319,12 +331,13 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                     );
                 }
                 Ok(ToWorker::Resize { width, height }) => {
-                    // Szerokość musi być parzysta i mieścić się w 200..=8192.
+                    // The width must be even and fit in 200..=8192.
                     let (w, h) = (
                         u32::from(width.clamp(200, 8192) & !1),
                         u32::from(height.clamp(200, 8192)),
                     );
-                    // Nowsza prośba zastępuje czekającą; wysyłka niżej, gdy kanał jest gotowy.
+                    // A newer request replaces the waiting one; it is sent below, when the channel
+                    // is ready.
                     pending_resize = Some((w, h, Instant::now()));
                 }
                 Ok(cmd) => {
@@ -342,7 +355,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             }
         }
 
-        // Odpowiedzi WebAuthn gotowe po czasie: użytkownik odpowiedział w oknie systemu.
+        // WebAuthn responses ready after a while: the user answered in the system window.
         while let Ok(reply) = webauthn_rx.try_recv() {
             match webauthn::encode_reply(reply) {
                 Ok(messages) => match stage.encode_dvc_messages(messages) {
@@ -356,8 +369,9 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             }
         }
 
-        // Odpowiedzi usługi kart gotowe po czasie (karta odpowiedziała albo ktoś dotknął klucza).
-        // Każda idzie osobno: błąd kodowania jednej trafia do dziennika i nie zabiera pozostałych.
+        // Card service responses ready after a while (the card answered or someone touched the
+        // key). Each goes separately: an encoding error of one goes to the log and does not take
+        // the others with it.
         while let Ok(reply) = scard_rx.try_recv() {
             let messages = SvcProcessorMessages::<scard::Channel>::new(vec![scard::encode(reply)]);
             match stage.process_svc_processor_messages(messages) {
@@ -387,8 +401,8 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             if sent.is_some() {
                 pending_resize = None;
             }
-            // Brak obsługi zgłaszamy raz na sesję, żeby okno nie zalewało powiadomieniami przy każdej
-            // zmianie rozmiaru.
+            // We report the lack of support once per session, so that the window does not flood
+            // with notifications on every resize.
             if sent == Some(false) && !resize_refused {
                 resize_refused = true;
                 emit(&FromWorker::Notice {
@@ -409,9 +423,10 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                 let received_at = framed.last_read_at();
                 let outs = match stage.process(&mut image, action, &payload, received_at) {
                     Ok(outs) => outs,
-                    // Wadliwy kształt wskaźnika (np. 8 bpp, maska niezgodna z wymiarami) nie może
-                    // kończyć sesji: przechodzimy na tryb bez kształtów i ponawiamy ten sam PDU raz.
-                    // Rozpoznanie po rodzaju źródła błędu, inne błędy sesji idą dalej.
+                    // A faulty pointer shape (e.g. 8 bpp, a mask that does not match the
+                    // dimensions) must not end the session: we switch to the mode without shapes
+                    // and retry the same PDU once. Recognized by the kind of the error source,
+                    // other session errors go on.
                     Err(e) if pointer_shapes && is_pointer_decode_error(&e) => {
                         pointer_shapes = false;
                         stage.set_fastpath_processor(fast_path_processor(
@@ -444,9 +459,10 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                         }
                     }
                 }
-                // Wadliwą bitmapę biblioteka odrzuca zamiast kończyć sesję i raz na aktywację zgłasza,
-                // że obraz może być nieaktualny: prosimy wtedy serwer o narysowanie pulpitu od nowa.
-                // Przy reaktywacji prośba jest zbędna, bo obraz i procesor powstają od zera.
+                // The library rejects a faulty bitmap instead of ending the session and once per
+                // activation reports that the image may be stale: we then ask the server to redraw
+                // the desktop. On reactivation the request is unnecessary, because the image and
+                // the processor are created from scratch.
                 if stage.take_bitmap_recovery_request() && !reactivate_needed {
                     request_redraw(&stage, &image, redraw, &mut framed)?;
                 }
@@ -460,8 +476,8 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                     )?;
                     share_id = new_share_id;
                     redraw = new_redraw;
-                    // Nowy procesor ma pustą pamięć kształtów, więc nie wiemy, jaki kursor
-                    // pokazuje serwer: do czasu nowego kształtu lokalny kursor jest domyślny.
+                    // A new processor has an empty shape cache, so we do not know what cursor the
+                    // server shows: until a new shape the local cursor is the default one.
                     pointer.set(PointerShape::Default);
                     dirty = Dirty::new(w, h);
                     emit(&FromWorker::Resized {
@@ -476,7 +492,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                 } else {
                     pending_reads = 0;
                 }
-                // Gniazdo jest nieblokujące, więc bez przerwy pętla czekałaby aktywnie.
+                // The socket is non-blocking, so without a pause the loop would busy-wait.
                 std::thread::sleep(IDLE_WAIT);
                 if last_data.elapsed() >= POLL {
                     flush_all(&image, &mut dirty, &mut pointer);
@@ -503,11 +519,11 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
     }
 }
 
-/// Czy serwer otworzył kanał Display Control i przysłał swoje możliwości. Prośba o zmianę rozmiaru
-/// wysłana wcześniej jest wbrew MS-RDPEDISP (klient ma czekać na możliwości serwera) i serwer może
-/// ją pominąć, a biblioteka sama tego nie sprawdza.
+/// Whether the server opened the Display Control channel and sent its capabilities. A resize
+/// request sent earlier goes against MS-RDPEDISP (the client should wait for the server's
+/// capabilities) and the server may ignore it, and the library does not check this itself.
 fn display_control_ready(stage: &mut ActiveStage) -> bool {
-    // `get_dvc` zwraca kanał dopiero po jego otwarciu przez serwer.
+    // `get_dvc` returns the channel only after the server opens it.
     stage
         .get_dvc::<DisplayControlClient>()
         .is_some_and(|dvc| dvc.processor().ready())
@@ -520,8 +536,9 @@ enum ResizeStep {
     GiveUp,
 }
 
-/// Co zrobić z czekającą prośbą o zmianę rozdzielczości: wysłać, gdy kanał jest gotowy, poczekać
-/// chwilę na serwer (kanał otwiera się krótko po połączeniu), a potem uznać, że serwer jej nie obsługuje.
+/// What to do with a waiting resolution change request: send it when the channel is ready, wait a
+/// moment for the server (the channel opens shortly after connecting), and then decide that the
+/// server does not support it.
 fn resize_step(ready: bool, waited: Duration) -> ResizeStep {
     if ready {
         ResizeStep::Send
@@ -532,17 +549,17 @@ fn resize_step(ready: bool, waited: Duration) -> ResizeStep {
     }
 }
 
-/// Największy bok pulpitu, jaki przyjmujemy od serwera (górna granica rozsądku, a nie limit
-/// Display Control 200..8192, którym ograniczamy prośby klienta).
+/// The largest desktop side we accept from the server (an upper bound of sanity, not the Display
+/// Control limit 200..8192 with which we limit the client's requests).
 const MAX_DESKTOP_SIDE: u16 = 16384;
-/// Największe pole pulpitu w pikselach (8192 x 8192, czyli 256 MiB obrazu RGBA). Przy reaktywacji
-/// i wysyłce pasów obraz bywa chwilowo w pamięci dwa albo trzy razy, a całość musi zostać pod
-/// progiem miękkim z `memlimit`.
+/// The largest desktop area in pixels (8192 x 8192, that is 256 MiB of RGBA image). During
+/// reactivation and while sending strips the image is briefly in memory two or three times, and all
+/// of it must stay under the soft threshold from `memlimit`.
 const MAX_DESKTOP_PIXELS: u32 = 8192 * 8192;
 const _: () = assert!(3 * (MAX_DESKTOP_PIXELS as usize) * 4 <= memlimit::SOFT_LIMIT);
 
-/// Rozmiar pulpitu podany przez serwer trafia do bufora obrazu, więc zero i wartości absurdalne
-/// odrzucamy przed alokacją.
+/// The desktop size given by the server goes into the image buffer, so we reject zero and absurd
+/// values before allocating.
 fn validate_desktop_size(width: u16, height: u16) -> anyhow::Result<(u16, u16)> {
     let pixels = u32::from(width) * u32::from(height);
     if width == 0
@@ -562,7 +579,8 @@ fn validate_desktop_size(width: u16, height: u16) -> anyhow::Result<(u16, u16)> 
     Ok((width, height))
 }
 
-/// Sekwencja deaktywacji i reaktywacji (MS-RDPBCGR 1.3.1.3): serwer zmienia parametry pulpitu.
+/// The deactivation and reactivation sequence (MS-RDPBCGR 1.3.1.3): the server changes the desktop
+/// parameters.
 fn reactivate(
     framed: &mut Framed,
     factory: &ConnectionActivationFactory,
@@ -618,13 +636,14 @@ fn reactivate(
                 .context(lang::pick("reactivation: write", "reaktywacja: zapis"))?;
         }
     };
-    // `server_pointer` i `software_pointer` pochodzą z konfiguracji (`build_config`): wskaźnik idzie
-    // do aplikacji, a nie do obrazu; nowy procesor zaczyna z pustą pamięcią kształtów (pętla główna
-    // przywraca wtedy kursor domyślny). Gdy sesja przeszła na tryb bez kształtów (`pointer_shapes`
-    // false), reaktywacja nie włącza ich z powrotem.
+    // `server_pointer` and `software_pointer` come from the configuration (`build_config`): the
+    // pointer goes to the application, not into the image; a new processor starts with an empty
+    // shape cache (the main loop then restores the default cursor). When the session has switched
+    // to the mode without shapes (`pointer_shapes` false), a reactivation does not turn them back
+    // on.
     let server_pointer = server_pointer && pointer_shapes;
-    // Nowy procesor fast-path, identyfikator udziału, wskaźnik i rozmiar porcji kanałów statycznych
-    // z nowej aktywacji; `false` oznacza rozmiar porcji spoza dopuszczalnego zakresu.
+    // A new fast-path processor, share identifier, pointer and static channel chunk size from the
+    // new activation; `false` means a chunk size outside the allowed range.
     if !stage.reactivate(
         factory.io_channel_id(),
         factory.user_channel_id(),
@@ -647,16 +666,16 @@ fn reactivate(
     Ok((w, h, share_id, redraw))
 }
 
-/// Które prośby o ponowne narysowanie pulpitu serwer przyjmuje (możliwości z bieżącej aktywacji).
+/// Which desktop redraw requests the server accepts (capabilities from the current activation).
 #[derive(Clone, Copy)]
 struct Redraw {
     refresh_rect: bool,
     suppress_output: bool,
 }
 
-/// Prosi serwer o narysowanie całego pulpitu od nowa po odrzuceniu wadliwej bitmapy. Biblioteka
-/// wybiera PDU dozwolone przez serwer (wstrzymanie i wznowienie obrazu albo Refresh Rect); gdy
-/// serwer nie przyjmuje żadnego, zostaje wpis w dzienniku.
+/// Asks the server to redraw the whole desktop after a faulty bitmap was rejected. The library
+/// chooses a PDU the server allows (suppressing and resuming the output, or Refresh Rect); when the
+/// server accepts none, a log entry remains.
 fn request_redraw(
     stage: &ActiveStage,
     image: &DecodedImage,
@@ -683,10 +702,11 @@ fn request_redraw(
     Ok(())
 }
 
-/// Procesor fast-path. Dekompresor należy do `ActiveStage`, a nie do procesora, więc przebudowa
-/// procesora w trakcie sesji nie gubi jego stanu (kompresji i tak nie negocjujemy, patrz
-/// `performance_flags`). Poza zwykłymi bitmapami serwer może przysyłać obraz kodekiem RemoteFX
-/// (patrz `bitmap` w `build_config`), który dekoduje ten sam procesor.
+/// Fast-path processor. The decompressor belongs to `ActiveStage`, not to the processor, so
+/// rebuilding the processor during a session does not lose its state (we do not negotiate
+/// compression anyway, see `performance_flags`). Besides ordinary bitmaps the server may send the
+/// image with the RemoteFX codec (see `bitmap` in `build_config`), which the same processor
+/// decodes.
 fn fast_path_processor(
     io_channel_id: u16,
     user_channel_id: u16,
@@ -716,7 +736,7 @@ fn handle(
     Ok(())
 }
 
-/// Zwraca powód zakończenia sesji, jeśli serwer ją zamknął.
+/// Returns the reason the session ended, if the server closed it.
 fn handle_one(
     out: ActiveStageOutput,
     framed: &mut Framed,
@@ -728,13 +748,14 @@ fn handle_one(
             .write_all(&frame)
             .context(lang::pick("writing the response", "zapis odpowiedzi"))?,
         ActiveStageOutput::GraphicsUpdate(r) => dirty.add(r.left, r.top, r.right, r.bottom),
-        // Wskaźnik tylko zapamiętujemy; do aplikacji idzie ostatni stan przy wysyłce obrazu.
+        // We only remember the pointer; the last state goes to the application with the image
+        // flush.
         ActiveStageOutput::PointerBitmap(p) => pointer.set(PointerShape::Bitmap(p)),
         ActiveStageOutput::PointerDefault => pointer.set(PointerShape::Default),
         ActiveStageOutput::PointerHidden => pointer.set(PointerShape::Hidden),
-        // Pozycji wskaźnika z serwera nie stosujemy: lokalny kursor idzie za myszą użytkownika, a
-        // serwer odsyła pozycję tylko jako echo naszych ruchów (przestawianie kursora na żądanie
-        // serwera dawałoby skoki i opóźnienie).
+        // We do not apply the pointer position from the server: the local cursor follows the user's
+        // mouse, and the server sends the position back only as an echo of our moves (moving the
+        // cursor at the server's request would give jumps and lag).
         ActiveStageOutput::PointerPosition { .. } => {}
         ActiveStageOutput::Terminate(reason) => {
             return Ok(Some(lang::tr!(
@@ -742,7 +763,8 @@ fn handle_one(
                 "serwer zakończył sesję: {reason:?}"
             )));
         }
-        // Serwer czeka teraz na rozłączenie i nowe połączenie z innym celem; tego nie obsługujemy.
+        // The server now waits for a disconnect and a new connection to another target; we do not
+        // support that.
         ActiveStageOutput::ServerRedirection(_) => {
             return Ok(Some(
                 lang::pick("the server redirected the session to another host (redirections are not supported)", "serwer przekierował sesję na inny host (przekierowania nie są obsługiwane)").into(),
@@ -753,8 +775,8 @@ fn handle_one(
     Ok(None)
 }
 
-/// Zamienia bitmapę wskaźnika z biblioteki na ramkę protokołu. Biblioteka nie sprawdza wymiarów
-/// (patrz `MAX_POINTER_SIDE`), więc kontrola jest tutaj; punkt zaczepienia ucinamy do bitmapy.
+/// Turns a pointer bitmap from the library into a protocol frame. The library does not check the
+/// dimensions (see `MAX_POINTER_SIDE`), so the check is here; we clamp the hotspot to the bitmap.
 fn pointer_frame(p: &DecodedPointer) -> Option<Pointer> {
     let frame = Pointer {
         width: p.width,
@@ -766,8 +788,8 @@ fn pointer_frame(p: &DecodedPointer) -> Option<Pointer> {
     frame.is_valid().then_some(frame)
 }
 
-/// Stan wskaźnika zgłoszony przez serwer. Kształty porównujemy po tożsamości `Arc` (kształt z
-/// pamięci podręcznej biblioteki to ten sam `Arc`), więc porównanie jest tanie.
+/// Pointer state reported by the server. We compare shapes by `Arc` identity (a shape from the
+/// library's cache is the same `Arc`), so the comparison is cheap.
 #[derive(Clone)]
 enum PointerShape {
     Default,
@@ -785,27 +807,29 @@ impl PartialEq for PointerShape {
     }
 }
 
-/// Co wysłać do aplikacji.
+/// What to send to the application.
 enum PointerOut {
     Default,
     Hidden,
     Frame(Pointer),
 }
 
-/// Najkrótszy odstęp między wysyłkami stanu wskaźnika do aplikacji (najwyżej 20 zmian na sekundę).
+/// The shortest gap between sending pointer states to the application (at most 20 changes per
+/// second).
 const POINTER_GAP: Duration = Duration::from_millis(50);
 
-/// Pamięta tylko ostatni stan wskaźnika i ostatnio wysłany. Wrogi serwer może kilkubajtowymi PDU
-/// (kształt z pamięci podręcznej, np. na przemian dwa indeksy) wymuszać duże ramki, a wskaźnik nie
-/// podlega kontroli przepływu, więc wysyłka idzie najwyżej raz na wysyłkę obrazu i najwyżej raz na
-/// `POINTER_GAP`: `flush_all` biegnie po każdej ciszy dłuższej niż `POLL`, więc sam warunek wysyłki
-/// obrazu dopuszczałby ok. 200 ramek na sekundę. Stan zmieniony w odstępie krótszym czeka na
-/// kolejną wysyłkę, a liczy się stan końcowy. Daje to też pomijanie `PointerHidden`, które
-/// biblioteka zgłasza tuż przed kształtem z pamięci podręcznej (krok pośredni): kursor nie mruga.
+/// Remembers only the last pointer state and the last one sent. A hostile server can force big
+/// frames with PDUs of a few bytes (a shape from the cache, e.g. two indexes alternately), and the
+/// pointer is not subject to flow control, so it is sent at most once per image flush and at most
+/// once per `POINTER_GAP`: `flush_all` runs after every silence longer than `POLL`, so the image
+/// flush condition alone would allow about 200 frames per second. A state changed within a shorter
+/// gap waits for the next send, and the final state counts. This also skips the `PointerHidden`
+/// that the library reports right before a shape from the cache (an intermediate step): the cursor
+/// does not blink.
 struct PointerState {
     wanted: Option<PointerShape>,
     sent: Option<PointerShape>,
-    /// Chwila ostatniej wysyłki.
+    /// Moment of the last send.
     sent_at: Option<Instant>,
 }
 
@@ -819,16 +843,17 @@ impl PointerState {
     }
 
     fn set(&mut self, shape: PointerShape) {
-        // Kształt o boku zero to ukryty kursor (patrz `pointer_out`); sprowadzony do `Hidden`
-        // nie jest wysyłany ponownie, gdy kursor już jest ukryty.
+        // A shape with a zero side is a hidden cursor (see `pointer_out`); reduced to `Hidden` it
+        // is not sent again when the cursor is already hidden.
         self.wanted = Some(match shape {
             PointerShape::Bitmap(p) if p.width == 0 || p.height == 0 => PointerShape::Hidden,
             other => other,
         });
     }
 
-    /// Stan do wysłania w chwili `now`, jeśli różni się od ostatnio wysłanego i od poprzedniej
-    /// wysyłki minęło co najmniej `POINTER_GAP` (inaczej stan czeka na kolejne wywołanie).
+    /// The state to send at the moment `now`, if it differs from the last one sent and at least
+    /// `POINTER_GAP` has passed since the previous send (otherwise the state waits for the next
+    /// call).
     fn take_due(&mut self, now: Instant) -> Option<PointerOut> {
         if self.sent.is_some() && self.sent == self.wanted {
             self.wanted = None;
@@ -852,9 +877,9 @@ impl PointerState {
     }
 }
 
-/// Kształt o boku zero to w IronRDP kursor niewidoczny; kształt, którego nie umiemy bezpiecznie
-/// przekazać (ponad limit, długość niezgodna z wymiarami), zastępujemy kursorem domyślnym zamiast
-/// psuć sesję.
+/// A shape with a zero side is an invisible cursor in IronRDP; a shape we cannot pass on safely
+/// (over the limit, length not matching the dimensions) is replaced with the default cursor instead
+/// of breaking the session.
 fn pointer_out(p: &DecodedPointer) -> PointerOut {
     if p.width == 0 || p.height == 0 {
         return PointerOut::Hidden;
@@ -862,7 +887,7 @@ fn pointer_out(p: &DecodedPointer) -> PointerOut {
     pointer_frame(p).map_or(PointerOut::Default, PointerOut::Frame)
 }
 
-/// Wysyła do aplikacji ostatni stan wskaźnika, jeśli się zmienił.
+/// Sends the last pointer state to the application if it changed.
 fn flush_pointer(pointer: &mut PointerState) {
     match pointer.take_due(Instant::now()) {
         Some(PointerOut::Default) => emit(&FromWorker::PointerDefault),
@@ -877,9 +902,10 @@ fn flush_all(image: &DecodedImage, dirty: &mut Dirty, pointer: &mut PointerState
     flush_pointer(pointer);
 }
 
-/// Czy błąd przetwarzania PDU pochodzi z dekodowania kształtu wskaźnika. Biblioteka opakowuje
-/// wtedy `PointerError` jako źródło błędu sesji (`SessionError::custom` w `process_pointer_update`),
-/// więc rozpoznajemy go po typie źródła, a nie po treści komunikatu.
+/// Whether a PDU processing error comes from decoding a pointer shape. The library then wraps
+/// `PointerError` as the source of the session error (`SessionError::custom` in
+/// `process_pointer_update`), so we recognize it by the type of the source, not by the message
+/// text.
 fn is_pointer_decode_error(e: &SessionError) -> bool {
     std::error::Error::source(e).is_some_and(|s| s.is::<PointerError>())
 }
@@ -941,14 +967,14 @@ fn operations_for(cmd: &ToWorker) -> Vec<Operation> {
     }
 }
 
-/// Prostokąt `(lewy, górny, prawy, dolny)`, współrzędne włącznie.
+/// A rectangle `(left, top, right, bottom)`, coordinates inclusive.
 type Rect = (u16, u16, u16, u16);
 
-/// Najwięcej osobnych prostokątów zmian do następnego wysłania obrazu.
+/// The most separate change rectangles until the next image flush.
 const MAX_DIRTY_RECTS: usize = 16;
-/// Połączenie dwóch prostokątów opłaca się, gdy dokłada najwyżej tyle pikseli zbędnych...
+/// Merging two rectangles pays off when it adds at most this many unneeded pixels...
 const MERGE_FREE_WASTE: u64 = 64;
-/// ...albo gdy zbędne piksele to najwyżej 1/8 pikseli faktycznie zmienionych w obu.
+/// ...or when the unneeded pixels are at most 1/8 of the pixels actually changed in both.
 const MERGE_WASTE_DIVISOR: u64 = 8;
 
 fn rect_area((l, t, r, b): Rect) -> u64 {
@@ -968,17 +994,17 @@ fn rect_overlap_area(a: Rect, b: Rect) -> u64 {
     }
 }
 
-/// Piksele, które połączenie dokłada ponad faktycznie zmienione, i liczba faktycznie zmienionych.
+/// The pixels a merge adds beyond the actually changed ones, and the number actually changed.
 fn merge_cost(a: Rect, b: Rect) -> (u64, u64) {
     let covered = rect_area(a) + rect_area(b) - rect_overlap_area(a, b);
     (rect_area(rect_union(a, b)) - covered, covered)
 }
 
-/// Ograniczona lista prostokątów zmienionych od ostatniego wysłania obrazu (współrzędne włącznie,
-/// przycięte do obrazu). Dwie małe zmiany w przeciwległych rogach zostają dwoma prostokątami, a nie
-/// jednym na cały ekran; prostokąty, których połączenie prawie nic nie marnuje (stykające się,
-/// zachodzące, zawarte), są łączone. Po przekroczeniu `MAX_DIRTY_RECTS` łączone są te pary, które
-/// marnują najmniej, aż lista się zmieści (w ostateczności zostaje jeden prostokąt obejmujący).
+/// A bounded list of the rectangles changed since the last image flush (coordinates inclusive,
+/// clipped to the image). Two small changes in opposite corners stay two rectangles, not one
+/// covering the whole screen; rectangles whose merge wastes almost nothing (touching, overlapping,
+/// contained) are merged. Once `MAX_DIRTY_RECTS` is exceeded the pairs that waste the least are
+/// merged until the list fits (in the last resort one covering rectangle remains).
 struct Dirty {
     width: u16,
     height: u16,
@@ -1003,7 +1029,8 @@ impl Dirty {
             return;
         }
         self.rects.push((l, t, r, b));
-        // Łączymy do ustabilizowania: połączony prostokąt bywa większy i może teraz pasować do innych.
+        // We merge until it settles: a merged rectangle is sometimes bigger and may now match
+        // others.
         'again: loop {
             for i in 0..self.rects.len() {
                 for j in i + 1..self.rects.len() {
@@ -1030,21 +1057,21 @@ impl Dirty {
         }
     }
 
-    /// Scala prostokąt `j` z `i` (musi być `i < j`).
+    /// Merges rectangle `j` into `i` (it must be `i < j`).
     fn merge(&mut self, i: usize, j: usize) {
         let removed = self.rects.remove(j);
         self.rects[i] = rect_union(self.rects[i], removed);
     }
 
-    /// Oddaje zebrane prostokąty i zaczyna od zera.
+    /// Hands over the collected rectangles and starts from zero.
     fn take(&mut self) -> Vec<Rect> {
         std::mem::take(&mut self.rects)
     }
 }
 
-/// Największy fragment obrazu w jednej ramce. Musi być poniżej `MAX_FRAME`: większe ramki były
-/// odrzucane po cichu i duże pulpity (od ok. 4K) przestawały się odświeżać. Mniejsze pasy dochodzą
-/// też szybciej do interfejsu.
+/// The biggest piece of the image in one frame. It must be below `MAX_FRAME`: bigger frames were
+/// silently rejected and big desktops (from about 4K) stopped refreshing. Smaller strips also reach
+/// the interface faster.
 const STRIP_BYTES: usize = 16 * 1024 * 1024;
 const _: () = assert!(STRIP_BYTES < rdp_proto::MAX_FRAME);
 
@@ -1062,8 +1089,8 @@ fn flush(image: &DecodedImage, dirty: &mut Dirty) {
     }
 }
 
-/// Wycina prostokąt `(l, t, r, b)` (włącznie) z obrazu RGBA, dzieląc go na poziome pasy
-/// po najwyżej `max_bytes` bajtów (zawsze co najmniej jeden wiersz).
+/// Cuts the rectangle `(l, t, r, b)` (inclusive) out of the RGBA image, splitting it into
+/// horizontal strips of at most `max_bytes` bytes (always at least one row).
 fn strips(data: &[u8], iw: u16, ih: u16, (l, t, r, b): Rect, max_bytes: usize) -> Vec<Image> {
     if iw == 0 || ih == 0 {
         return Vec::new();
@@ -1100,19 +1127,20 @@ fn strips(data: &[u8], iw: u16, ih: u16, (l, t, r, b): Rect, max_bytes: usize) -
     out
 }
 
-/// Windows: gniazda biblioteki standardowej mają atrybut "overlapped", a odczyt z limitem czasu
-/// (`SO_RCVTIMEO`, nasze odpytywanie co `POLL`) bywa na nich przerywany w chwili, gdy system
-/// anuluje operację po upływie limitu. Zamiast przekroczenia czasu wraca wtedy `WSA_IO_PENDING`.
-/// To nie jest błąd połączenia: kolejny odczyt działa, a sesja kończona tym kodem urywała się
-/// "czasami", bez związku z serwerem.
-/// Od przejścia na gniazdo nieblokujące (`sock`) pętla sesji nie odczytuje już z limitem czasu, więc
-/// ten kod nie powinien się pojawiać; obsługa zostaje jako zabezpieczenie.
+/// Windows: sockets of the standard library have the "overlapped" attribute, and a read with a time
+/// limit (`SO_RCVTIMEO`, our polling every `POLL`) is sometimes interrupted on them at the moment
+/// the system cancels the operation after the limit is up. Instead of a timeout `WSA_IO_PENDING`
+/// comes back then. This is not a connection error: the next read works, and a session ended with
+/// this code broke off "sometimes", unrelated to the server. Since the move to a non-blocking
+/// socket (`sock`) the session loop no longer reads with a time limit, so this code should not
+/// appear; the handling stays as a safeguard.
 fn is_pending_read(e: &io::Error) -> bool {
     cfg!(windows) && e.raw_os_error() == Some(WSA_IO_PENDING)
 }
 
-/// Czy błąd odczytu oznacza tylko, że na razie nie ma danych: limit czasu odpytywania albo
-/// `WSA_IO_PENDING`, o ile nie powtarza się bez końca (`pending_reads` to liczba kolejnych wystąpień).
+/// Whether a read error only means that there is no data for now: the polling timeout or
+/// `WSA_IO_PENDING`, provided it does not repeat without end (`pending_reads` is the number of
+/// consecutive occurrences).
 fn no_data_yet(e: &io::Error, pending_reads: u32) -> bool {
     matches!(
         e.kind(),
@@ -1141,16 +1169,17 @@ fn hostname() -> String {
         .unwrap_or_else(|| "keja".to_owned())
 }
 
-/// Flagi wydajności wysyłane serwerowi w zależności od profilu łącza. `Fast` to dotychczasowe
-/// ustawienia biblioteki. `Slow` wyłącza tapetę, przeciąganie okien z zawartością, animacje menu,
-/// motywy i cień kursora; nie włącza wygładzania czcionek ani kompozycji pulpitu i nie dotyka bitów
-/// zarezerwowanych. Serwer może te flagi zignorować albo nadpisać własnymi.
+/// Performance flags sent to the server depending on the link profile. `Fast` is the library's
+/// settings so far. `Slow` turns off the wallpaper, dragging windows with contents, menu
+/// animations, themes and the cursor shadow; it does not turn on font smoothing or desktop
+/// composition and does not touch reserved bits. The server may ignore these flags or override them
+/// with its own.
 ///
-/// Kompresji danych (`compression_type`) i 16 bitów koloru świadomie NIE włączamy w żadnym profilu.
-/// Do `ironrdp-session` 0.11 biblioteka dekompresowała tylko fast-path, a ogłaszana głębia kolorów
-/// była wpisana na stałe. Nowszy stos (`ironrdp-session` 0.13, `ironrdp-connector` 0.12) ma
-/// dekompresję obu ścieżek i głębię z konfiguracji, ale ich włączenie to osobna zmiana, której nie
-/// da się sprawdzić bez prawdziwego serwera.
+/// We deliberately do NOT turn on data compression (`compression_type`) or 16-bit color in any
+/// profile. Up to `ironrdp-session` 0.11 the library decompressed only fast-path, and the announced
+/// color depth was hard-coded. The newer stack (`ironrdp-session` 0.13, `ironrdp-connector` 0.12)
+/// has decompression of both paths and the depth from the configuration, but turning them on is a
+/// separate change that cannot be checked without a real server.
 fn performance_flags(profile: LinkProfile) -> PerformanceFlags {
     match profile {
         LinkProfile::Fast => PerformanceFlags::default(),
@@ -1164,10 +1193,10 @@ fn performance_flags(profile: LinkProfile) -> PerformanceFlags {
     }
 }
 
-/// Ustawia gniazdo długo żyjącej sesji: bez opóźniania małych pakietów (ruch myszy, klawisze),
-/// z keepalive (pierwsza sonda po `KEEPALIVE_IDLE`, kolejne co `KEEPALIVE_INTERVAL`) i limitem czasu
-/// zapisu. Próbuje wszystkich ustawień i zwraca pierwszy błąd; wywołujący może go zignorować
-/// (sesja działa też bez nich).
+/// Sets up the socket of a long-lived session: without delaying small packets (mouse moves, keys),
+/// with keepalive (the first probe after `KEEPALIVE_IDLE`, the next ones every
+/// `KEEPALIVE_INTERVAL`) and a write time limit. It tries all the settings and returns the first
+/// error; the caller may ignore it (the session works without them too).
 fn tune_socket(tcp: &TcpStream) -> io::Result<()> {
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(KEEPALIVE_IDLE)
@@ -1190,9 +1219,9 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         enable_tls: false,
         enable_credssp: true,
         keyboard_type: KeyboardType::IBM_ENHANCED,
-        // Pola dodane w ironrdp-connector 0.12 z wartościami, które 0.10 wysyłał na stałe: jeden
-        // monitor bez opisu fizycznego, łącze LAN, zwykły pulpit (bez RemoteApp), bez mikrofonu
-        // i bez potoku graficznego EGFX (nie rejestrujemy jego kanału).
+        // Fields added in ironrdp-connector 0.12 with the values that 0.10 sent hard-coded: one
+        // monitor without a physical description, a LAN link, an ordinary desktop (no RemoteApp),
+        // no microphone and no EGFX graphics pipeline (we do not register its channel).
         monitor_layout: None,
         monitor_extended_layout: None,
         desktop_physical_size: None,
@@ -1214,9 +1243,10 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
             width: p.width,
             height: p.height,
         },
-        // `ironrdp-connector` 0.10 przy `bitmap: None` i tak ogłaszał polecenia powierzchni z kodekiem
-        // RemoteFX i potwierdzanie ramek; od 0.12 brak tej konfiguracji oznacza same zwykłe bitmapy.
-        // Podajemy ją jawnie, żeby serwer wysyłał obraz tak samo jak dotąd.
+        // `ironrdp-connector` 0.10 with `bitmap: None` announced surface commands with the RemoteFX
+        // codec and frame acknowledgment anyway; since 0.12 the absence of this configuration means
+        // ordinary bitmaps only. We give it explicitly, so that the server sends the image the same
+        // way as before.
         bitmap: Some(BitmapConfig {
             lossy_compression: false,
             color_depth: 32,
@@ -1229,7 +1259,7 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         platform: MajorPlatformType::WINDOWS,
         #[cfg(not(windows))]
         platform: MajorPlatformType::UNIX,
-        // Kształt wskaźnika idzie do aplikacji (lokalny kursor), a nie do obrazu pulpitu.
+        // The pointer shape goes to the application (the local cursor), not into the desktop image.
         enable_server_pointer: true,
         request_data: None,
         autologon: false,
@@ -1247,10 +1277,11 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
     }
 }
 
-/// Wykonawcy operacji WebAuthn dla kolejnych otwarć kanału: systemowe API Windows (okno
-/// "Zabezpieczenia Windows"). Stan operacji w toku jest wspólny, bo serwer otwiera kanał od nowa
-/// przy każdej operacji, a anulowanie może przyjść już innym otwarciem. Okno nadrzędne 0 oznacza
-/// okno na pierwszym planie, czyli okno aplikacji z tą sesją.
+/// Executors of WebAuthn operations for the successive openings of the channel: the Windows system
+/// API (the "Windows Security" window). The state of operations in progress is shared, because the
+/// server opens the channel anew for every operation, and a cancellation may arrive through another
+/// opening already. Parent window 0 means the foreground window, that is the application window
+/// with this session.
 #[cfg(windows)]
 fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
     use ironrdp_rdpewa::RdpewaClientHandler;
@@ -1265,14 +1296,14 @@ fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
     }))
 }
 
-/// Poza Windows nie ma wykonawcy operacji, więc kanał nie jest rejestrowany.
+/// Outside Windows there is no executor of the operations, so the channel is not registered.
 #[cfg(not(windows))]
 fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
     None
 }
 
-/// Kanały przekierowania czytników kart: `rdpdr` z usługą kart Windows i wymagany obok niego
-/// kanał dźwięku. `neutral` pokazuje serwerowi czytniki pod neutralnymi nazwami.
+/// Card reader redirection channels: `rdpdr` with the Windows card service and the sound channel
+/// required next to it. `neutral` shows the readers to the server under neutral names.
 #[cfg(windows)]
 fn smartcard_channels(
     neutral: bool,
@@ -1285,7 +1316,7 @@ fn smartcard_channels(
     ))
 }
 
-/// Poza Windows nie ma usługi kart, więc kanały nie są rejestrowane.
+/// Outside Windows there is no card service, so the channels are not registered.
 #[cfg(not(windows))]
 fn smartcard_channels(
     _neutral: bool,
@@ -1315,7 +1346,7 @@ fn connect(
         .collect();
     let tcp = open_tcp(&addrs)?;
     let client_addr = tcp.local_addr()?;
-    // Kanał dynamiczny Display Control pozwala zmieniać rozmiar pulpitu bez ponownego łączenia.
+    // The Display Control dynamic channel allows changing the desktop size without reconnecting.
     let mut dynamic =
         DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     if let Some(listener) = webauthn {
@@ -1329,10 +1360,11 @@ fn connect(
             .with_static_channel(sound)
             .with_static_channel(cards);
     }
-    // Zwykle wystarcza jedno połączenie i rustls. Serwer bez wspólnej z nim wersji TLS albo zestawu
-    // szyfrów (Windows Server 2012 R2 i starsze) zrywa uzgadnianie; wtedy łączymy się drugi raz
-    // i uzgadniamy TLS biblioteką systemową (patrz moduł `tls`). Negocjacja przed TLS zaczyna się
-    // wtedy od nowa na nowym połączeniu, a kanały zarejestrowane w `connector` zostają.
+    // Usually one connection and rustls are enough. A server with no TLS version or cipher suite in
+    // common with it (Windows Server 2012 R2 and older) breaks off the handshake; then we connect a
+    // second time and do the TLS handshake with the system library (see the `tls` module). The
+    // negotiation before TLS then starts anew on the new connection, and the channels registered in
+    // `connector` stay.
     let mut tcp = Some(tcp);
     let mut first_failure = None;
     let (should_upgrade, tls, cert) = loop {
@@ -1387,8 +1419,9 @@ fn connect(
     let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_blocking::Framed::new(tls);
     let mut network = ReqwestNetworkClient;
-    // Błąd tego etapu nie musi dotyczyć NLA: obejmuje też licencjonowanie i aktywację, a źródło
-    // błędu (np. który element PDU się nie zdekodował) pokazuje dopiero łańcuch przyczyn.
+    // An error of this stage does not have to concern NLA: it also covers licensing and activation,
+    // and the source of the error (e.g. which PDU element failed to decode) shows only in the chain
+    // of causes.
     let result = finalize::connect_finalize(
         upgraded,
         connector,
@@ -1409,7 +1442,7 @@ fn connect(
 
 /// Konfiguracja TLS klienta RDP.
 fn tls_client_config() -> rustls::ClientConfig {
-    // Ten sam dostawca kryptografii, którego używa `ClientConfig::builder()`.
+    // The same crypto provider that `ClientConfig::builder()` uses.
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
@@ -1422,13 +1455,13 @@ fn tls_client_config() -> rustls::ClientConfig {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    // CredSSP nie wspiera wznawiania sesji TLS.
+    // CredSSP does not support TLS session resumption.
     config.resumption = rustls::client::Resumption::disabled();
     config
 }
 
-/// Błąd uzgadniania TLS. Odrzucony podpis dostaje opis po polsku, bo to przypadek, w którym
-/// użytkownik powinien wiedzieć, że połączenie mogło być przechwycone.
+/// TLS handshake error. A rejected signature gets its own description, because this is a case in
+/// which the user should know that the connection may have been intercepted.
 fn handshake_error(e: io::Error) -> anyhow::Error {
     let bad_signature = e
         .get_ref()
@@ -1452,9 +1485,9 @@ fn handshake_error(e: io::Error) -> anyhow::Error {
     }
 }
 
-/// Otwiera połączenie TCP z serwerem i ustawia opcje gniazda.
+/// Opens a TCP connection to the server and sets the socket options.
 fn open_tcp(addrs: &[std::net::SocketAddr]) -> anyhow::Result<TcpStream> {
-    // Kolejne adresy z DNS: np. przy niedziałającej trasie IPv6 próbujemy jeszcze IPv4.
+    // Successive addresses from DNS: e.g. with a broken IPv6 route we still try IPv4.
     let mut last_err = None;
     let mut tcp = None;
     for addr in addrs {
@@ -1482,7 +1515,7 @@ fn open_tcp(addrs: &[std::net::SocketAddr]) -> anyhow::Result<TcpStream> {
     Ok(tcp)
 }
 
-/// Uzgadnia TLS przez rustls. Zwraca połączenie i certyfikat serwera (DER).
+/// Does the TLS handshake through rustls. Returns the connection and the server certificate (DER).
 fn tls_handshake(stream: TcpStream, host: &str) -> io::Result<(Tls, Vec<u8>)> {
     let name = host
         .to_owned()
@@ -1507,8 +1540,8 @@ fn tls_handshake(stream: TcpStream, host: &str) -> io::Result<(Tls, Vec<u8>)> {
     Ok((Tls::Rustls(Box::new(tls)), cert))
 }
 
-/// Prosi aplikację o decyzję o certyfikacie, zanim proces wyśle jakiekolwiek poświadczenia.
-/// Zwraca klucz publiczny serwera (dla CredSSP).
+/// Asks the application for a decision about the certificate before the process sends any
+/// credentials. Returns the server's public key (for CredSSP).
 fn confirm_certificate(cert: &[u8], rx: &Receiver<ToWorker>) -> anyhow::Result<Vec<u8>> {
     let fingerprint = Sha256::digest(cert)
         .iter()
@@ -1559,12 +1592,12 @@ fn parse_cert(cert: &[u8]) -> anyhow::Result<(Vec<u8>, String)> {
     Ok((key, cert.tbs_certificate().subject().to_string()))
 }
 
-/// Weryfikator certyfikatu serwera RDP. Samego certyfikatu nie ocenia: serwery RDP mają zwykle
-/// certyfikaty samopodpisane, a o zaufaniu decyduje odcisk potwierdzony przez użytkownika
-/// i zapamiętany przez aplikację (patrz `tls_upgrade`). Podpis uzgadniania TLS sprawdza jednak
-/// zawsze. Bez tego odcisk nie dowodziłby, że rozmówca ma klucz prywatny z certyfikatu: pośrednik
-/// w sieci mógłby przedstawić cudzy, publicznie znany certyfikat, a zapamiętany odcisk
-/// przepuściłby go bez pytania.
+/// Verifier of the RDP server certificate. It does not judge the certificate itself: RDP servers
+/// usually have self-signed certificates, and trust is decided by the fingerprint confirmed by the
+/// user and remembered by the application (see `tls_upgrade`). It always checks the signature of
+/// the TLS handshake, though. Without that the fingerprint would not prove that the peer has the
+/// private key of the certificate: a man in the middle could present someone else's, publicly known
+/// certificate, and the remembered fingerprint would let it through without asking.
 #[derive(Debug)]
 struct PinnedCert {
     algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
@@ -1624,7 +1657,8 @@ mod tests {
             &io::Error::from(io::ErrorKind::ConnectionReset),
             0
         ));
-        // Kod 997 znaczy "brak danych" tylko na Windows i tylko, dopóki nie powtarza się bez końca.
+        // Code 997 means "no data" only on Windows and only as long as it does not repeat without
+        // end.
         let pending = io::Error::from_raw_os_error(WSA_IO_PENDING);
         assert_eq!(is_pending_read(&pending), cfg!(windows));
         assert_eq!(no_data_yet(&pending, 0), cfg!(windows));
@@ -1671,7 +1705,7 @@ mod tests {
         assert!(d.rects.is_empty());
         d.add(10, 20, 30, 40);
         d.add(5, 25, 28, 90);
-        // Zachodzące prostokąty o małym marnotrawstwie: jeden wspólny.
+        // Overlapping rectangles with little waste: one common rectangle.
         assert_eq!(d.take(), vec![(5, 20, 30, 90)]);
         assert!(d.take().is_empty());
     }
@@ -1682,13 +1716,13 @@ mod tests {
         d.add(0, 0, 9, 9);
         d.add(990, 790, 999, 799);
         assert_eq!(d.rects, vec![(0, 0, 9, 9), (990, 790, 999, 799)]);
-        // Stykający się z pierwszym (bez marnotrawstwa) łączy się z nim.
+        // One touching the first (no waste) merges with it.
         d.add(10, 0, 19, 9);
         assert_eq!(d.rects, vec![(0, 0, 19, 9), (990, 790, 999, 799)]);
-        // Zawarty w już zebranym nic nie zmienia.
+        // One contained in what is already collected changes nothing.
         d.add(2, 2, 3, 3);
         assert_eq!(d.rects.len(), 2);
-        // Pusty prostokąt biblioteki (0,0,0,0) leży w pierwszym.
+        // The library's empty rectangle (0,0,0,0) lies inside the first one.
         d.add(0, 0, 0, 0);
         assert_eq!(d.rects.len(), 2);
     }
@@ -1717,8 +1751,8 @@ mod tests {
         assert!(empty.rects.is_empty());
     }
 
-    /// Niezmiennik: każdy piksel każdego dodanego (przyciętego) prostokąta jest pokryty przez listę,
-    /// lista mieści się w limicie, a jej prostokąty leżą w obrazie.
+    /// Invariant: every pixel of every added (clipped) rectangle is covered by the list, the list
+    /// fits in the limit, and its rectangles lie within the image.
     #[test]
     fn dirty_list_covers_every_added_pixel_within_the_limit() {
         let (w, h) = (96u16, 64u16);
@@ -1733,7 +1767,7 @@ mod tests {
             let mut d = Dirty::new(w, h);
             let mut added: Vec<Rect> = Vec::new();
             for _ in 0..(1 + next(60)) {
-                // Część prostokątów wystaje poza obraz albo jest pojedynczym pikselem.
+                // Some of the rectangles stick out of the image or are a single pixel.
                 let l = next(u64::from(w) + 20) as u16;
                 let t = next(u64::from(h) + 20) as u16;
                 let span = if next(3) == 0 { 0 } else { next(30) as u16 };
@@ -1766,7 +1800,7 @@ mod tests {
     #[test]
     fn dirty_over_the_limit_degrades_to_fewer_rectangles() {
         let mut d = Dirty::new(2000, 2000);
-        // 40 odległych kropek: lista ma zostać w limicie, a pierwsza kropka pokryta.
+        // 40 distant dots: the list should stay within the limit, and the first dot covered.
         for i in 0..40u16 {
             d.add(i * 50, i * 50, i * 50, i * 50);
             assert!(d.rects.len() <= MAX_DIRTY_RECTS);
@@ -1790,7 +1824,7 @@ mod tests {
         let ok = pointer_frame(&decoded(32, 32, 32 * 32 * 4, (3, 4))).unwrap();
         assert_eq!((ok.width, ok.height, ok.hot_x, ok.hot_y), (32, 32, 3, 4));
         assert_eq!(ok.rgba.len(), 32 * 32 * 4);
-        // Punkt zaczepienia poza bitmapą jest ucinany.
+        // A hotspot outside the bitmap is clamped.
         let clamped = pointer_frame(&decoded(8, 8, 8 * 8 * 4, (500, 9))).unwrap();
         assert_eq!((clamped.hot_x, clamped.hot_y), (7, 7));
         assert!(pointer_frame(&decoded(384, 384, 384 * 384 * 4, (0, 0))).is_some());
@@ -1824,7 +1858,7 @@ mod tests {
         }
     }
 
-    /// Wysyłka w najwcześniejszej chwili, na którą pozwala `POINTER_GAP`.
+    /// A send at the earliest moment that `POINTER_GAP` allows.
     fn due(st: &mut PointerState) -> Option<PointerOut> {
         let at = st.sent_at.map_or_else(Instant::now, |t| t + POINTER_GAP);
         st.take_due(at)
@@ -1832,8 +1866,8 @@ mod tests {
 
     #[test]
     fn alternating_cached_shapes_send_at_most_one_frame_per_gap() {
-        // Serwer przełącza na przemian dwa kształty z pamięci podręcznej (różne `Arc`) częściej niż
-        // `POINTER_GAP`, a pętla woła wysyłkę co `POLL`: w jednym odstępie wychodzi jedna ramka.
+        // The server alternates two shapes from the cache (different `Arc`s) more often than
+        // `POINTER_GAP`, and the loop calls the send every `POLL`: one frame goes out per gap.
         let (a, b) = (shape(128, 128), shape(128, 128));
         let mut st = PointerState::new();
         let start = Instant::now();
@@ -1848,7 +1882,8 @@ mod tests {
         }
         assert!(frames <= 10, "{frames}");
         assert!(frames >= 5, "{frames}");
-        // Stan zmieniony w odstępie czeka i wychodzi po jego upływie (liczy się stan końcowy).
+        // A state changed within the gap waits and goes out after it is up (the final state
+        // counts).
         let mut st = PointerState::new();
         st.set(a.clone());
         assert_eq!(kind(&st.take_due(start)), "ksztalt");
@@ -1857,7 +1892,7 @@ mod tests {
         st.set(PointerShape::Hidden);
         assert_eq!(kind(&st.take_due(start + POLL * 2)), "nic");
         assert_eq!(kind(&st.take_due(start + POINTER_GAP)), "ukryty");
-        // Powrót do wysłanego stanu w odstępie nie wysyła niczego.
+        // A return to the sent state within the gap sends nothing.
         st.set(b);
         st.set(PointerShape::Hidden);
         assert_eq!(kind(&st.take_due(start + POINTER_GAP + POLL)), "nic");
@@ -1874,7 +1909,7 @@ mod tests {
         st.set(PointerShape::Hidden);
         assert_eq!(kind(&due(&mut st)), "ukryty");
         assert_eq!(kind(&due(&mut st)), "nic");
-        // Ukrycie tuż przed kształtem z pamięci podręcznej daje sam kształt.
+        // Hiding right before a shape from the cache gives the shape alone.
         st.set(PointerShape::Hidden);
         st.set(shape(2, 2));
         assert_eq!(kind(&due(&mut st)), "ksztalt");
@@ -1888,11 +1923,11 @@ mod tests {
         assert_eq!(kind(&due(&mut st)), "ksztalt");
         st.set(a.clone());
         assert_eq!(kind(&due(&mut st)), "nic");
-        // Ukrycie tuż przed tym samym kształtem (kształt z pamięci podręcznej) też nic nie wysyła.
+        // Hiding right before the same shape (a shape from the cache) sends nothing either.
         st.set(PointerShape::Hidden);
         st.set(a.clone());
         assert_eq!(kind(&due(&mut st)), "nic");
-        // Inny kształt o tej samej treści to osobny `Arc` i jest wysyłany.
+        // Another shape with the same content is a separate `Arc` and is sent.
         st.set(shape(4, 4));
         assert_eq!(kind(&due(&mut st)), "ksztalt");
     }
@@ -1941,11 +1976,11 @@ mod tests {
             PointerError::NotSupportedBpp { bpp: 8 },
         );
         assert!(is_pointer_decode_error(&pointer));
-        assert!(!is_pointer_decode_error(&SessionError::general("inny")));
+        assert!(!is_pointer_decode_error(&SessionError::general("other")));
         assert!(!is_pointer_decode_error(&SessionError::reason(
-            "inny", "powód"
+            "other", "reason"
         )));
-        let io = SessionError::custom("inny", io::Error::other("x"));
+        let io = SessionError::custom("other", io::Error::other("x"));
         assert!(!is_pointer_decode_error(&io));
     }
 
@@ -2053,7 +2088,7 @@ mod tests {
         let data: Vec<u8> = (0..usize::from(iw) * usize::from(ih) * 4)
             .map(|i| (i % 251) as u8)
             .collect();
-        // Prostokąt 4x7 od kolumny 2; limit pozwala na 2 wiersze (32 B) w pasie.
+        // A 4x7 rectangle from column 2; the limit allows 2 rows (32 B) per strip.
         let parts = strips(&data, iw, ih, (2, 0, 5, 6), 40);
         assert_eq!(parts.len(), 4);
         assert!(
@@ -2065,14 +2100,14 @@ mod tests {
             parts.iter().map(|p| (p.y, p.height)).collect::<Vec<_>>(),
             [(0, 2), (2, 2), (4, 2), (6, 1)]
         );
-        // Złożone pasy dają ten sam obraz co jeden duży prostokąt.
+        // The assembled strips give the same image as one big rectangle.
         let whole = strips(&data, iw, ih, (2, 0, 5, 6), usize::MAX);
         assert_eq!(whole.len(), 1);
         let joined: Vec<u8> = parts.iter().flat_map(|p| p.rgba.clone()).collect();
         assert_eq!(joined, whole[0].rgba);
     }
 
-    /// Para certyfikat i klucz RSA wygenerowana w locie przez `openssl` (DER).
+    /// A certificate and RSA key pair generated on the fly by `openssl` (DER).
     fn openssl_pair(
         dir: &std::path::Path,
         name: &str,
@@ -2122,8 +2157,8 @@ mod tests {
         }
     }
 
-    /// Lokalny serwer TLS, który przedstawia `cert`, a podpisuje kluczem `key`. Przyjmuje jedno
-    /// połączenie.
+    /// A local TLS server that presents `cert` and signs with the key `key`. Accepts one
+    /// connection.
     fn tls_server(
         version: &'static rustls::SupportedProtocolVersion,
         cert: rustls::pki_types::CertificateDer<'static>,
@@ -2164,8 +2199,8 @@ mod tests {
         stream
     }
 
-    /// Uzgadnianie TLS klienta RDP (rustls) z lokalnym serwerem, który przedstawia `cert`,
-    /// a podpisuje kluczem `key`. Zwraca wynik po stronie klienta.
+    /// TLS handshake of the RDP client (rustls) with a local server that presents `cert` and signs
+    /// with the key `key`. Returns the result on the client side.
     fn handshake_with(
         version: &'static rustls::SupportedProtocolVersion,
         cert: rustls::pki_types::CertificateDer<'static>,
@@ -2184,7 +2219,7 @@ mod tests {
         result
     }
 
-    /// To samo uzgadnianie drogą zapasową, czyli biblioteką systemową.
+    /// The same handshake the fallback way, that is with the system library.
     #[cfg(not(windows))]
     fn system_handshake_with(
         version: &'static rustls::SupportedProtocolVersion,
@@ -2198,39 +2233,42 @@ mod tests {
         result
     }
 
-    /// Odcisk certyfikatu ma sens tylko wtedy, gdy serwer dowiedzie, że ma klucz prywatny z tego
-    /// certyfikatu. Pośrednik w sieci zna cudzy certyfikat (jest publiczny), ale podpisuje własnym
-    /// kluczem: takie uzgadnianie musi się nie udać, inaczej zapamiętany odcisk przepuszcza go po cichu.
+    /// The certificate fingerprint makes sense only when the server proves that it has the private
+    /// key of this certificate. A man in the middle knows someone else's certificate (it is public)
+    /// but signs with its own key: such a handshake must fail, otherwise the remembered fingerprint
+    /// lets it through silently.
     #[test]
     fn tls_handshake_requires_key_matching_the_certificate() {
         let dir = std::env::temp_dir().join(format!("mrm-tls-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pairs = (
-            openssl_pair(&dir, "serwer"),
+            openssl_pair(&dir, "server"),
             openssl_pair(&dir, "posrednik"),
         );
         let _ = std::fs::remove_dir_all(&dir);
         let (Some((server_cert, server_key)), Some((_, intruder_key))) = pairs else {
-            eprintln!("pominięto: brak polecenia openssl");
+            eprintln!("skipped: no openssl command");
             return;
         };
         for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
             handshake_with(version, server_cert.clone(), &server_key)
-                .unwrap_or_else(|e| panic!("{version:?}: właściwy serwer odrzucony: {e}"));
+                .unwrap_or_else(|e| panic!("{version:?}: the right server was rejected: {e}"));
             let forged = handshake_with(version, server_cert.clone(), &intruder_key);
             let Err(e) = forged else {
-                panic!("{version:?}: przyjęto serwer bez klucza prywatnego z certyfikatu");
+                panic!(
+                    "{version:?}: a server without the private key of the certificate was accepted"
+                );
             };
             let shown = handshake_error(e).to_string();
             assert!(shown.contains("private key"), "{version:?}: {shown}");
         }
     }
 
-    /// Droga zapasowa (biblioteka systemowa) nie ocenia łańcucha certyfikatu, więc ta sama zasada
-    /// musi obowiązywać i tam: serwer bez klucza prywatnego z certyfikatu nie przechodzi.
-    /// Na Windows test pomijamy: Schannel jako klient zależy od ustawień systemu, a serwer testowy
-    /// jest ten sam.
+    /// The fallback way (the system library) does not judge the certificate chain, so the same rule
+    /// must hold there too: a server without the private key of the certificate does not pass. On
+    /// Windows we skip the test: Schannel as a client depends on system settings, and the test
+    /// server is the same.
     #[cfg(not(windows))]
     #[test]
     fn system_tls_handshake_requires_key_matching_the_certificate() {
@@ -2238,21 +2276,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pairs = (
-            openssl_pair(&dir, "serwer"),
+            openssl_pair(&dir, "server"),
             openssl_pair(&dir, "posrednik"),
         );
         let _ = std::fs::remove_dir_all(&dir);
         let (Some((server_cert, server_key)), Some((_, intruder_key))) = pairs else {
-            eprintln!("pominięto: brak polecenia openssl");
+            eprintln!("skipped: no openssl command");
             return;
         };
         for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
             let seen = system_handshake_with(version, server_cert.clone(), &server_key)
-                .unwrap_or_else(|e| panic!("{version:?}: właściwy serwer odrzucony: {e:#}"));
+                .unwrap_or_else(|e| panic!("{version:?}: the right server was rejected: {e:#}"));
             assert_eq!(seen, server_cert.as_ref(), "{version:?}");
             assert!(
                 system_handshake_with(version, server_cert.clone(), &intruder_key).is_err(),
-                "{version:?}: przyjęto serwer bez klucza prywatnego z certyfikatu"
+                "{version:?}: a server without the private key of the certificate was accepted"
             );
         }
     }

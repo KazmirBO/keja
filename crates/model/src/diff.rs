@@ -328,7 +328,7 @@ mod tests {
         let test = remote.tree.add_folder("Test", Some(s.firma)).unwrap();
         let new = remote
             .tree
-            .add_host("nowy", "10.0.1.1", Protocol::Rdp, Some(test))
+            .add_host("new", "10.0.1.1", Protocol::Rdp, Some(test))
             .unwrap();
         remote.tree.remove_host(s.web).unwrap();
         let d = diff(&s.doc, &remote);

@@ -1,8 +1,9 @@
-//! Prototyp: czy IronRDP przechodzi NLA (CredSSP) na prawdziwym serwerze.
+//! Prototype: whether IronRDP gets through NLA (CredSSP) on a real server.
 //!
-//! Użycie: `RDP_PASSWORD=... rdp-probe --host dc01 -u user -d DOMENA -o /tmp/dc01.png`
-//! Bez zmiennej `RDP_PASSWORD` hasło jest pobierane z ukrytego pytania. Hasło nie jest nigdzie wypisywane.
-//! Walidacja certyfikatu TLS jest tu wyłączona, bo to tylko sonda; aplikacja musi pytać o zaufanie do certyfikatu.
+//! Usage: `RDP_PASSWORD=... rdp-probe --host dc01 -u user -d DOMAIN -o /tmp/dc01.png` Without the
+//! `RDP_PASSWORD` variable the password is taken from a hidden prompt. The password is not printed
+//! anywhere. TLS certificate validation is turned off here, because this is only a probe; the
+//! application must ask about trusting the certificate.
 
 use std::io::Write as _;
 use std::net::{TcpStream, ToSocketAddrs as _};
@@ -36,19 +37,19 @@ struct Cli {
     user: String,
     #[arg(short, long)]
     domain: Option<String>,
-    /// Plik wyjściowy PNG z pierwszą ramką.
+    /// Output PNG file with the first frame.
     #[arg(short, long, default_value = "probe.png")]
     output: PathBuf,
-    /// Żądana szerokość pulpitu.
+    /// Requested desktop width.
     #[arg(long, default_value_t = 1280)]
     width: u16,
-    /// Żądana wysokość pulpitu.
+    /// Requested desktop height.
     #[arg(long, default_value_t = 800)]
     height: u16,
-    /// Włącza Kerberos (wymaga pełnej nazwy hosta, np. dc01.firma.local).
+    /// Enables Kerberos (requires the full host name, e.g. dc01.example.local).
     #[arg(long)]
     kerberos: bool,
-    /// Adres KDC (tcp://host:88) albo proxy KKDCP (https://...); domyślnie wykrywany przez sspi.
+    /// KDC address (tcp://host:88) or a KKDCP proxy (https://...); detected by sspi by default.
     #[arg(long)]
     kdc: Option<String>,
 }
@@ -72,9 +73,9 @@ fn main() -> anyhow::Result<()> {
         enable_tls: false,
         enable_credssp: true,
         keyboard_type: KeyboardType::IBM_ENHANCED,
-        // Pola dodane w ironrdp-connector 0.12 z wartościami, które 0.10 wysyłał na stałe: jeden
-        // monitor bez opisu fizycznego, łącze LAN, zwykły pulpit (bez RemoteApp), bez mikrofonu
-        // i bez potoku graficznego EGFX (nie rejestrujemy jego kanału).
+        // Fields added in ironrdp-connector 0.12 with the values that 0.10 sent hard-coded: one
+        // monitor without a physical description, a LAN link, an ordinary desktop (no RemoteApp),
+        // no microphone and no EGFX graphics pipeline (we do not register its channel).
         monitor_layout: None,
         monitor_extended_layout: None,
         desktop_physical_size: None,
@@ -96,9 +97,10 @@ fn main() -> anyhow::Result<()> {
             width: cli.width,
             height: cli.height,
         },
-        // `ironrdp-connector` 0.10 przy `bitmap: None` i tak ogłaszał polecenia powierzchni z kodekiem
-        // RemoteFX i potwierdzanie ramek; od 0.12 brak tej konfiguracji oznacza same zwykłe bitmapy.
-        // Podajemy ją jawnie, żeby serwer wysyłał obraz tak samo jak dotąd.
+        // `ironrdp-connector` 0.10 with `bitmap: None` announced surface commands with the RemoteFX
+        // codec and frame acknowledgment anyway; since 0.12 the absence of this configuration means
+        // ordinary bitmaps only. We give it explicitly, so that the server sends the image the same
+        // way as before.
         bitmap: Some(BitmapConfig {
             lossy_compression: false,
             color_depth: 32,
@@ -204,7 +206,7 @@ fn connect(
         kerberos,
     )
     .context("CredSSP / finalization")?
-    // Sonda nie podąża za przekierowaniem na inny serwer.
+    // The probe does not follow a redirection to another server.
     .into_connected()
     .context("przekierowanie")?;
     Ok((result, framed))
@@ -223,7 +225,7 @@ fn tls_upgrade(stream: TcpStream, host: &str) -> anyhow::Result<(Tls, Vec<u8>)> 
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    // CredSSP nie wspiera wznawiania sesji TLS.
+    // CredSSP does not support TLS session resumption.
     config.resumption = rustls::client::Resumption::disabled();
     let client = rustls::ClientConnection::new(Arc::new(config), host.to_owned().try_into()?)?;
     let mut tls = rustls::StreamOwned::new(client, stream);
@@ -249,7 +251,7 @@ fn public_key_of(cert: &[u8]) -> anyhow::Result<Vec<u8>> {
         .to_owned())
 }
 
-/// Czyta PDU aż do pierwszej aktualizacji grafiki, potem jeszcze krótko, żeby zebrać pełną ramkę.
+/// Reads PDUs until the first graphics update, then a little longer, to collect a full frame.
 fn read_first_frame(
     result: ConnectionResult,
     framed: &mut ironrdp_blocking::Framed<Tls>,
@@ -316,8 +318,9 @@ fn save_png(path: &std::path::Path, image: &DecodedImage) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Jak w procesie RDP podpis uzgadniania TLS jest sprawdzany (rozmówca musi mieć klucz prywatny
-/// z certyfikatu), ale sam certyfikat nie jest oceniany ani pokazywany: to tylko sonda.
+/// As in the RDP process the signature of the TLS handshake is checked (the peer must have the
+/// certificate's private key), but the certificate itself is not judged or shown: this is only a
+/// probe.
 #[derive(Debug)]
 struct PinnedCert {
     algorithms: rustls::crypto::WebPkiSupportedAlgorithms,

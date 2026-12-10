@@ -449,7 +449,7 @@ mod tests {
         assert!(text.contains("BEGIN EC PRIVATE KEY") && text.contains("DEK-Info:"));
         // Neither a missing passphrase nor a good passphrase ends with a request for the
         // passphrase.
-        for pass in [None, Some(PASS), Some("zle")] {
+        for pass in [None, Some(PASS), Some("wrong-pass")] {
             let Err(KeyError::Invalid(msg)) = parse_key(&text, pass) else {
                 panic!("expected Invalid for {pass:?}");
             };
@@ -558,7 +558,7 @@ mod tests {
     #[test]
     fn read_key_file_limits_size() {
         let dir = temp_dir();
-        let p = dir.0.join("duzy");
+        let p = dir.0.join("big");
         std::fs::write(&p, vec![b'A'; MAX_KEY_TEXT + 1]).unwrap();
         assert_eq!(read_key_file(&p).err(), Some(KeyError::TooLarge));
         let p = dir.0.join("rowno");
