@@ -1,6 +1,6 @@
-//! Serwer SSH, który przyjmuje tylko hasło i rozłącza po dwóch nieudanych próbach, jak wiele
-//! przełączników sieciowych. Serwer to `russh::server` w tym samym procesie; klucze tworzy
-//! `ssh-keygen` (bez niego testy się pomijają).
+//! An SSH server that accepts only a password and disconnects after two failed attempts, like many
+//! network switches. The server is `russh::server` in the same process; keys are made by
+//! `ssh-keygen` (without it the tests are skipped).
 #![cfg(unix)]
 
 use std::path::PathBuf;
@@ -15,8 +15,8 @@ use zeroize::Zeroizing;
 
 const USER: &str = "admin";
 
-/// Hasło serwera testowego, losowe przy każdym uruchomieniu. Nie jest stałą w kodzie, bo skanery
-/// sekretów (GitGuardian) biorą dosłowne hasła z testów za prawdziwe.
+/// Password of the test server, random on every run. It is not a constant in the code, because
+/// secret scanners (GitGuardian) take literal passwords from tests for real ones.
 fn test_password() -> &'static str {
     static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     P.get_or_init(|| {
@@ -46,7 +46,7 @@ impl Handler for PasswordOnly {
     }
 }
 
-/// Katalog z kluczami usuwany po teście.
+/// Directory with keys, removed after the test.
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -54,9 +54,9 @@ impl Drop for Dir {
     }
 }
 
-/// Tworzy klucz Ed25519 bez hasła i zwraca jego tekst OpenSSH; `None` bez `ssh-keygen`. Każdy
-/// klucz dostaje nową nazwę, a wejście jest zamknięte: przy istniejącym pliku `ssh-keygen` pyta
-/// o nadpisanie i czekałby w nieskończoność.
+/// Creates an Ed25519 key without a passphrase and returns its OpenSSH text; `None` without
+/// `ssh-keygen`. Every key gets a new name, and the input is closed: with an existing file
+/// `ssh-keygen` asks about overwriting and would wait forever.
 fn keygen(dir: &Dir, name: &str) -> Option<String> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -71,7 +71,7 @@ fn keygen(dir: &Dir, name: &str) -> Option<String> {
     ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
 }
 
-/// Uruchamia serwer na porcie lokalnym i zwraca port.
+/// Starts the server on a local port and returns the port.
 async fn server(dir: &Dir) -> Option<u16> {
     let host = russh::keys::decode_secret_key(&keygen(dir, "host")?, None).ok()?;
     let config = Arc::new(Config {
@@ -116,7 +116,7 @@ fn password(p: &str) -> Auth {
     Auth::Password(Arc::new(Zeroizing::new(p.to_owned())))
 }
 
-/// Trzy klucze, których serwer i tak nie przyjmie (metoda publickey jest wyłączona).
+/// Three keys that the server will not accept anyway (the publickey method is disabled).
 fn keys(dir: &Dir) -> Option<Vec<Auth>> {
     (0..3)
         .map(|i| {
@@ -140,10 +140,11 @@ fn temp_dir(tag: &str) -> Dir {
 async fn password_only_server_gets_the_password_despite_keys() {
     let dir = temp_dir("ok");
     let (Some(port), Some(mut methods)) = (server(&dir).await, keys(&dir)) else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
-    // Klucze przed hasłem, jak w programie (klucz z pliku hostów, plik klucza, agent, hasło).
-    // Bez pytania o metody trzy klucze wyczerpałyby limit dwóch prób i serwer by się rozłączył.
+    // Keys before the password, as in the program (key from the hosts file, key file, agent,
+    // password). Without asking for the methods three keys would use up the limit of two attempts
+    // and the server would disconnect.
     methods.push(password(test_password()));
     let session = Session::connect(&[hop(port, methods)], accept_all())
         .await
@@ -156,9 +157,9 @@ async fn password_only_server_gets_the_password_despite_keys() {
 async fn failed_login_names_user_and_methods() {
     let dir = temp_dir("bad");
     let (Some(port), Some(mut methods)) = (server(&dir).await, keys(&dir)) else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
-    let wrong = format!("{}-inne", test_password());
+    let wrong = format!("{}-other", test_password());
     methods.push(password(&wrong));
     let err = Session::connect(&[hop(port, methods)], accept_all())
         .await
@@ -187,10 +188,11 @@ async fn failed_login_names_user_and_methods() {
     );
     assert!(
         !text.contains(&wrong),
-        "hasło nie może trafić do komunikatu: {text}"
+        "the password must not end up in the message: {text}"
     );
 
-    // Same klucze: żadnej próby, komunikat mówi, czego serwer chce (program zapyta wtedy o hasło).
+    // Keys only: no attempt at all, the message says what the server wants (the program will then
+    // ask for the password).
     let err = Session::connect(&[hop(port, keys(&dir).unwrap())], accept_all())
         .await
         .err()

@@ -1,6 +1,6 @@
-//! Testy integracyjne na prawdziwym `sshd` i `ssh-agent` uruchomionych w katalogu tymczasowym.
-//! Polecenia w powłoce są zgodne z bash i fish (powłoka logowania użytkownika bywa różna).
-//! Gdy `sshd`, `ssh-keygen`, `ssh-agent` lub `ssh-add` nie są dostępne, testy kończą się bez błędu.
+//! Integration tests on a real `sshd` and `ssh-agent` started in a temporary directory. Shell
+//! commands are compatible with bash and fish (the user's login shell varies). When `sshd`,
+//! `ssh-keygen`, `ssh-agent` or `ssh-add` are not available, the tests end without an error.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -13,8 +13,8 @@ use ssh::{
     Session, ShellEvent,
 };
 
-/// Hasło zaszyfrowanych kluczy testowych.
-const KEY_PASS: &str = "haslo-klucza";
+/// Passphrase of the encrypted test keys.
+const KEY_PASS: &str = "key-phrase";
 
 fn find(bin: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")?
@@ -40,15 +40,15 @@ struct Env {
     dir: PathBuf,
     port: u16,
     user: String,
-    /// Agent z kluczem dopisanym do `authorized_keys`.
+    /// Agent with a key added to `authorized_keys`.
     good_agent: PathBuf,
-    /// Agent z kluczem, którego serwer nie zna.
+    /// Agent with a key the server does not know.
     bad_agent: PathBuf,
-    /// Agent z sześcioma kluczami, których serwer nie zna (`bad1..bad6`).
+    /// Agent with six keys the server does not know (`bad1..bad6`).
     many_bad_agent: PathBuf,
 }
 
-/// Katalog z kluczami prywatnymi znika także wtedy, gdy test spanikuje.
+/// The directory with private keys disappears also when the test panics.
 impl Drop for Env {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -56,12 +56,12 @@ impl Drop for Env {
 }
 
 impl Env {
-    /// Ścieżka klucza wygenerowanego w `setup`.
+    /// Path of a key generated in `setup`.
     fn key_path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
 
-    /// Klucz z pliku, jak przy ścieżce podanej przez użytkownika.
+    /// A key from a file, as with a path given by the user.
     fn file_key(&self, name: &str, pass: Option<&str>) -> Auth {
         let path = self.key_path(name);
         let text = ssh::read_key_file(&path).unwrap();
@@ -71,7 +71,7 @@ impl Env {
         }
     }
 
-    /// Klucz zaimportowany do pliku hostów (odszyfrowany tekst OpenSSH).
+    /// A key imported into the hosts file (decrypted OpenSSH text).
     fn stored_key(&self, name: &str) -> (Auth, KeyInfo) {
         let text = ssh::read_key_file(&self.key_path(name)).unwrap();
         let (openssh, info) = ssh::import_key(&text, None).unwrap();
@@ -85,7 +85,7 @@ impl Env {
         )
     }
 
-    /// Odcisk klucza według `ssh-keygen -lf`.
+    /// Key fingerprint according to `ssh-keygen -lf`.
     fn fingerprint(&self, name: &str) -> String {
         let out = Command::new(find("ssh-keygen").unwrap())
             .arg("-lf")
@@ -102,7 +102,7 @@ impl Env {
 }
 
 fn run(cmd: &mut Command) {
-    let out = cmd.output().expect("uruchomienie polecenia");
+    let out = cmd.output().expect("running the command");
     assert!(
         out.status.success(),
         "{cmd:?}: {}",
@@ -134,7 +134,7 @@ fn start_agent(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Gniazdo pojawia się, zanim agent zacznie nasłuchiwać, więc ssh-add ponawiamy.
+    // The socket appears before the agent starts listening, so we retry ssh-add.
     let mut added = false;
     for _ in 0..50 {
         let st = Command::new(add)
@@ -149,7 +149,7 @@ fn start_agent(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(added, "ssh-add nie powiódł się");
+    assert!(added, "ssh-add failed");
     sock
 }
 
@@ -157,7 +157,7 @@ fn setup() -> Option<Env> {
     setup_with(&[])
 }
 
-/// Jak `setup`, z dodatkowymi opcjami `-o` dla sshd (np. `MaxAuthTries=6`).
+/// Like `setup`, with extra `-o` options for sshd (e.g. `MaxAuthTries=6`).
 fn setup_with(sshd_options: &[&str]) -> Option<Env> {
     let (sshd, keygen, agent, add) = (
         find("sshd")?,
@@ -217,10 +217,10 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
     }
     std::fs::write(&authorized, lines).unwrap();
 
-    // Port wybrany przez chwilowe gniazdo może w tym czasie dostać inny test (testy biegną
-    // równolegle, każdy z własnym sshd). Wtedy nasz sshd od razu kończy pracę, a sprawdzenie
-    // gotowości łączyłoby się z serwerem sąsiedniego testu, który potem znika. Dlatego sshd musi
-    // żyć także chwilę po udanym połączeniu; inaczej próbujemy z nowym portem.
+    // The port chosen by a momentary socket may in the meantime go to another test (tests run in
+    // parallel, each with its own sshd). Our sshd then exits right away, and the readiness check
+    // would connect to the neighboring test's server, which later disappears. That is why sshd must
+    // also stay alive for a moment after a successful connection; otherwise we try a new port.
     let start = |port: u16| {
         Command::new(&sshd)
             .arg("-D")
@@ -285,7 +285,7 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
         }
         let _ = child.wait();
     }
-    assert!(ready, "sshd nie wystartował (ostatni port {port})");
+    assert!(ready, "sshd did not start (last port {port})");
     let good_agent = start_agent(&dir, "good", &[good], &mut guard, &add, &agent);
     let bad_agent = start_agent(&dir, "bad", &[bad], &mut guard, &add, &agent);
     let many_bad_agent = start_agent(&dir, "many_bad", &bads, &mut guard, &add, &agent);
@@ -304,7 +304,7 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
     })
 }
 
-/// Unikalny przyrostek katalogu: testy działają równolegle w jednym procesie, a zegar bywa za gruby.
+/// Unique directory suffix: tests run in parallel in one process, and the clock can be too coarse.
 fn rand_suffix() -> usize {
     static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -339,14 +339,14 @@ async fn read_until(rx: &mut tokio::sync::mpsc::Receiver<ShellEvent>, needle: &s
             .await
             .unwrap_or_else(|_| {
                 panic!(
-                    "brak \"{needle}\" w ...{:?}",
+                    "no \"{needle}\" in ...{:?}",
                     &buf[buf.len().saturating_sub(300)..]
                 )
             });
         match ev {
             Some(ShellEvent::Data(d)) => buf.push_str(&String::from_utf8_lossy(&d)),
             Some(_) => {}
-            None => panic!("kanał zamknięty, dotychczas: {buf:?}"),
+            None => panic!("channel closed, so far: {buf:?}"),
         }
     }
     buf
@@ -355,7 +355,7 @@ async fn read_until(rx: &mut tokio::sync::mpsc::Receiver<ShellEvent>, needle: &s
 #[tokio::test]
 async fn agent_auth_shell_roundtrip_and_fingerprint() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, seen) = accept_all();
     let session = Session::connect(
@@ -381,7 +381,7 @@ async fn agent_auth_shell_roundtrip_and_fingerprint() {
             break;
         }
     }
-    assert!(closed, "po exit oczekiwano zdarzenia Closed");
+    assert!(closed, "expected the Closed event after exit");
 
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);
@@ -399,7 +399,7 @@ async fn agent_auth_shell_roundtrip_and_fingerprint() {
 #[tokio::test]
 async fn rejected_host_key_is_reported() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let verifier: HostKeyVerifier = Arc::new(|_| Box::pin(async { false }));
     let err = Session::connect(
@@ -416,7 +416,7 @@ async fn rejected_host_key_is_reported() {
 #[tokio::test]
 async fn unknown_key_fails_authentication() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, _) = accept_all();
     let err = Session::connect(
@@ -433,13 +433,13 @@ async fn unknown_key_fails_authentication() {
 #[tokio::test]
 async fn missing_agent_is_reported() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, _) = accept_all();
     let err = Session::connect(
         &[hop(
             &env,
-            vec![Auth::AgentSocket(env.dir.join("nie-ma.sock"))],
+            vec![Auth::AgentSocket(env.dir.join("missing.sock"))],
         )],
         verifier,
     )
@@ -453,11 +453,12 @@ async fn missing_agent_is_reported() {
 #[tokio::test]
 async fn proxy_jump_through_bastion() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, seen) = accept_all();
     let a = Auth::AgentSocket(env.good_agent.clone());
-    // Bastion i cel to ten sam sshd: drugi przystanek idzie kanałem direct-tcpip przez pierwszy.
+    // The bastion and the target are the same sshd: the second hop goes through a direct-tcpip
+    // channel over the first.
     let session = Session::connect(&[hop(&env, vec![a.clone()]), hop(&env, vec![a])], verifier)
         .await
         .unwrap();
@@ -467,13 +468,13 @@ async fn proxy_jump_through_bastion() {
     assert_eq!(
         seen.lock().unwrap().len(),
         2,
-        "klucz każdego przystanku jest weryfikowany"
+        "the key of every hop is verified"
     );
     session.disconnect().await;
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Serwer, który przyjmuje TCP i nic nie wysyła, nie może zawiesić łączenia na zawsze.
+/// A server that accepts TCP and sends nothing must not hang connecting forever.
 #[tokio::test]
 async fn silent_server_times_out() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -488,7 +489,7 @@ async fn silent_server_times_out() {
     let hop = Hop {
         host: "127.0.0.1".into(),
         port,
-        username: "ktos".into(),
+        username: "someone".into(),
         methods: vec![Auth::Agent],
         legacy: false,
         keepalive: Some(ssh::DEFAULT_KEEPALIVE),
@@ -503,11 +504,11 @@ async fn silent_server_times_out() {
     keep.abort();
 }
 
-/// Czas pytania o zaufanie nie liczy się do limitu łączenia.
+/// The time of the trust question does not count toward the connect limit.
 #[tokio::test]
 async fn slow_trust_decision_does_not_time_out() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let verifier: HostKeyVerifier = Arc::new(|_| {
         Box::pin(async {
@@ -541,12 +542,12 @@ async fn write_agent_msg(s: &mut tokio::net::UnixStream, body: &[u8]) -> Option<
     s.write_all(body).await.ok()
 }
 
-/// Pośrednik przed prawdziwym agentem, który opóźnia podpis, tak jak agent czekający na
-/// potwierdzenie użytkownika albo dotknięcie klucza sprzętowego.
+/// A proxy in front of the real agent that delays the signature, like an agent waiting for the
+/// user's confirmation or a touch of a hardware key.
 fn slow_agent(real: &Path, dir: &Path, delay: Duration) -> PathBuf {
-    /// SSH_AGENTC_SIGN_REQUEST z protokołu agenta.
+    /// SSH_AGENTC_SIGN_REQUEST from the agent protocol.
     const SIGN_REQUEST: u8 = 13;
-    let sock = dir.join("wolny.sock");
+    let sock = dir.join("free.sock");
     let listener = tokio::net::UnixListener::bind(&sock).unwrap();
     let real = real.to_owned();
     tokio::spawn(async move {
@@ -579,9 +580,10 @@ fn slow_agent(real: &Path, dir: &Path, delay: Duration) -> PathBuf {
 #[tokio::test]
 async fn slow_agent_approval_does_not_time_out() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
-    // Podpis trwa dłużej niż limit łączenia: czas czekania na agenta nie może się do niego liczyć.
+    // The signature takes longer than the connect limit: the time of waiting for the agent must not
+    // count toward it.
     let sock = slow_agent(&env.good_agent, &env.dir, Duration::from_secs(3));
     let (verifier, _) = accept_all();
     let session = Session::connect_with_timeout(
@@ -595,15 +597,15 @@ async fn slow_agent_approval_does_not_time_out() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Wiele wywołań `write` (i `resize`) wykonanych po kolei z jednego zadania, bez czekania na sieć,
-/// z dużym blokiem pośrodku, musi dotrzeć do zdalnej powłoki w kolejności wywołań i bez przeplotu
-/// bloku z krótkimi zapisami. To test kontraktu kolejki w warstwie `ssh`. Kolejność samych
-/// wywołań od strony aplikacji zapewnia synchroniczna komenda Tauri (`ssh_write`), czego ten test
-/// nie obejmuje.
+/// Many `write` (and `resize`) calls made one after another from one task, without waiting for the
+/// network, with a big block in the middle, must reach the remote shell in call order and without
+/// the block interleaving with the short writes. This is a test of the queue contract in the `ssh`
+/// layer. The order of the calls themselves on the application side is ensured by the synchronous
+/// Tauri command (`ssh_write`), which this test does not cover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writes_keep_call_order_without_interleaving() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, _) = accept_all();
     let session = Session::connect(
@@ -620,14 +622,14 @@ async fn writes_keep_call_order_without_interleaving() {
     shell
         .write(
             format!(
-                "stty raw -echo; echo gotowe-$USER; cat > {}\n",
+                "stty raw -echo; echo ready-$USER; cat > {}\n",
                 out.display()
             )
             .into_bytes(),
         )
         .unwrap();
-    read_until(&mut rx, &format!("gotowe-{}", env.user)).await;
-    // Odbiornik musi być drenowany, inaczej zdarzenia zapchają pętlę odczytu.
+    read_until(&mut rx, &format!("ready-{}", env.user)).await;
+    // The receiver must be drained, otherwise events will clog the read loop.
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
 
     let mut expected = Vec::new();
@@ -635,7 +637,7 @@ async fn writes_keep_call_order_without_interleaving() {
         expected.extend_from_slice(&chunk);
         shell.write(chunk).unwrap();
     };
-    // Same znaki drukowalne bez 0x04 i 0x03, żeby tryb raw niczego nie interpretował.
+    // Only printable characters without 0x04 and 0x03, so that raw mode interprets nothing.
     for i in 0..2000 {
         push(format!("<{i:05}>").into_bytes());
     }
@@ -644,7 +646,7 @@ async fn writes_keep_call_order_without_interleaving() {
         push(format!("[{i:05}]").into_bytes());
     }
     shell.resize(120, 40).unwrap();
-    push(b"koniec".to_vec());
+    push(b"finish".to_vec());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
@@ -657,20 +659,17 @@ async fn writes_keep_call_order_without_interleaving() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let got = std::fs::read(&out).unwrap();
-    assert_eq!(got.len(), expected.len(), "długość wyjścia");
-    assert!(
-        got == expected,
-        "bajty w innej kolejności albo przeplecione"
-    );
+    assert_eq!(got.len(), expected.len(), "output length");
+    assert!(got == expected, "bytes in a different order or interleaved");
     session.disconnect().await;
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Po zamknięciu kanału zapisy zwracają błąd, a nie znikają po cichu.
+/// After the channel is closed writes return an error instead of vanishing silently.
 #[tokio::test]
 async fn write_after_shell_closed_reports_error() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, _) = accept_all();
     let session = Session::connect(
@@ -689,7 +688,7 @@ async fn write_after_shell_closed_reports_error() {
             break;
         }
     }
-    // Pisarz może zauważyć zamknięcie dopiero przy próbie zapisu, więc kilka prób.
+    // The writer may notice the close only on a write attempt, hence several attempts.
     let mut failed = false;
     for _ in 0..50 {
         if shell.write(b"x".to_vec()).is_err() {
@@ -698,13 +697,16 @@ async fn write_after_shell_closed_reports_error() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(failed, "zapis po zamknięciu powłoki powinien zwrócić błąd");
+    assert!(
+        failed,
+        "a write after the shell is closed should return an error"
+    );
     assert!(shell.resize(80, 24).is_err());
     session.disconnect().await;
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Łączy się z jednym przystankiem i zwraca metodę, która zadziałała.
+/// Connects with one hop and returns the method that worked.
 async fn connect_one(env: &Env, methods: Vec<Auth>) -> Result<AuthUsed, Error> {
     let (verifier, _) = accept_all();
     let session = Session::connect(&[hop(env, methods)], verifier).await?;
@@ -717,7 +719,7 @@ async fn connect_one(env: &Env, methods: Vec<Auth>) -> Result<AuthUsed, Error> {
 #[tokio::test]
 async fn stored_key_auth_shell_roundtrip() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (auth, info) = env.stored_key("good");
     assert_eq!(info.fingerprint, env.fingerprint("good"));
@@ -727,8 +729,8 @@ async fn stored_key_auth_shell_roundtrip() {
         .unwrap();
     assert_eq!(session.auth_used(), &[AuthUsed::StoredKey(info)]);
     let (shell, mut rx) = session.open_shell(ssh::DEFAULT_TERM, 80, 24).await.unwrap();
-    shell.write(b"echo klucz-$USER\n".to_vec()).unwrap();
-    read_until(&mut rx, &format!("klucz-{}", env.user)).await;
+    shell.write(b"echo key-$USER\n".to_vec()).unwrap();
+    read_until(&mut rx, &format!("key-{}", env.user)).await;
     session.disconnect().await;
     let _ = std::fs::remove_dir_all(&env.dir);
 }
@@ -736,7 +738,7 @@ async fn stored_key_auth_shell_roundtrip() {
 #[tokio::test]
 async fn key_formats_authenticate() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     for (name, pass, algorithm) in [
         ("good", None, "ssh-ed25519"),
@@ -765,12 +767,12 @@ async fn key_formats_authenticate() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Serwer bez `ssh-rsa` (SHA-1) przyjmuje klucz RSA podpisany rsa-sha2-*.
+/// A server without `ssh-rsa` (SHA-1) accepts an RSA key signed with rsa-sha2-*.
 #[tokio::test]
 async fn rsa_key_uses_sha2() {
     let Some(env) = setup_with(&["PubkeyAcceptedAlgorithms=rsa-sha2-256,rsa-sha2-512,ssh-ed25519"])
     else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let used = connect_one(&env, vec![env.file_key("rsa", None)])
         .await
@@ -782,7 +784,7 @@ async fn rsa_key_uses_sha2() {
 #[tokio::test]
 async fn unknown_key_fails_authentication_with_key() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let err = connect_one(&env, vec![env.file_key("bad1", None)])
         .await
@@ -794,12 +796,12 @@ async fn unknown_key_fails_authentication_with_key() {
 #[tokio::test]
 async fn unavailable_agent_is_skipped_when_key_follows() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (key, info) = env.stored_key("good");
     let used = connect_one(
         &env,
-        vec![Auth::AgentSocket(env.dir.join("nie-ma.sock")), key],
+        vec![Auth::AgentSocket(env.dir.join("missing.sock")), key],
     )
     .await
     .unwrap();
@@ -810,7 +812,7 @@ async fn unavailable_agent_is_skipped_when_key_follows() {
 #[tokio::test]
 async fn agent_after_rejected_key() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let used = connect_one(
         &env,
@@ -831,12 +833,12 @@ async fn agent_after_rejected_key() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Agent z sześcioma złymi kluczami nie może zużyć wszystkich prób przed kluczem z pliku:
-/// bez rezerwy sshd (MaxAuthTries 6) rozłączyłby się przed jego próbą.
+/// An agent with six bad keys must not use up all attempts before the key from a file: without the
+/// reserve sshd (MaxAuthTries 6) would disconnect before trying it.
 #[tokio::test]
 async fn attempt_budget_leaves_room_for_later_methods() {
     let Some(env) = setup_with(&["MaxAuthTries=6"]) else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (key, info) = env.stored_key("good");
     let used = connect_one(
@@ -849,12 +851,13 @@ async fn attempt_budget_leaves_room_for_later_methods() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Limit prób kończy się czytelnym `AuthFailed`, zanim serwer rozłączy się po szóstej nieudanej
-/// próbie. Siedem złych kluczy w dwóch agentach: bez limitu sshd zerwałby połączenie.
+/// The attempt limit ends with a readable `AuthFailed` before the server disconnects after the
+/// sixth failed attempt. Seven bad keys in two agents: without the limit sshd would drop the
+/// connection.
 #[tokio::test]
 async fn attempts_never_exceed_limit() {
     let Some(env) = setup_with(&["MaxAuthTries=6"]) else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let err = connect_one(
         &env,
@@ -869,12 +872,12 @@ async fn attempts_never_exceed_limit() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Serwer z niskim `MaxAuthTries` zrywa połączenie po odrzuconych kluczach agenta: wynik to
-/// nieudane uwierzytelnianie (program zapyta o hasło), a nie angielski błąd protokołu.
+/// A server with a low `MaxAuthTries` drops the connection after rejected agent keys: the result is
+/// a failed authentication (the program will ask for a password), not a raw protocol error.
 #[tokio::test]
 async fn server_dropping_after_agent_keys_gives_auth_failure() {
     let Some(env) = setup_with(&["MaxAuthTries=2"]) else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let err = connect_one(&env, vec![Auth::AgentSocket(env.many_bad_agent.clone())])
         .await
@@ -886,15 +889,14 @@ async fn server_dropping_after_agent_keys_gives_auth_failure() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Certyfikat użytkownika z agenta (klucz podpisany przez CA, któremu ufa serwer). Sam klucz nie
-/// jest w `authorized_keys`, więc logowanie działa tylko certyfikatem, próbowanym po zwykłych
-/// kluczach.
+/// A user certificate from the agent (a key signed by a CA the server trusts). The key itself is
+/// not in `authorized_keys`, so login works only with the certificate, tried after ordinary keys.
 #[tokio::test]
 async fn agent_certificate_authenticates() {
     let (Some(keygen), Some(agent), Some(add)) =
         (find("ssh-keygen"), find("ssh-agent"), find("ssh-add"))
     else {
-        return eprintln!("pominięto: brak ssh-keygen/ssh-agent");
+        return eprintln!("skipped: no ssh-keygen/ssh-agent");
     };
     let ca_dir = std::env::temp_dir().join(format!(
         "mrm-ssh-ca-{}-{}",
@@ -909,7 +911,7 @@ async fn agent_certificate_authenticates() {
     let option = format!("TrustedUserCAKeys={}.pub", ca.display());
     let Some(env) = setup_with(&[&option]) else {
         let _ = std::fs::remove_dir_all(&ca_dir);
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let user_key = env.dir.join("cert_user");
     run(Command::new(&keygen)
@@ -921,7 +923,7 @@ async fn agent_certificate_authenticates() {
         .args(["-I", "test", "-n", &env.user])
         .arg(user_key.with_extension("pub")));
     let mut guard = Guard(Vec::new());
-    // `ssh-add` dodaje sam klucz i certyfikat `cert_user-cert.pub` leżący obok niego.
+    // `ssh-add` adds the key itself and the certificate `cert_user-cert.pub` lying next to it.
     let sock = start_agent(&env.dir, "cert", &[user_key], &mut guard, &add, &agent);
     let used = connect_one(&env, vec![Auth::AgentSocket(sock)]).await;
     let _ = std::fs::remove_dir_all(&ca_dir);
@@ -937,7 +939,7 @@ async fn agent_certificate_authenticates() {
 #[tokio::test]
 async fn empty_methods_are_rejected() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let err = connect_one(&env, vec![]).await.unwrap_err();
     assert!(matches!(err, Error::Protocol(_)), "{err:?}");
@@ -947,7 +949,7 @@ async fn empty_methods_are_rejected() {
 #[tokio::test]
 async fn proxy_jump_with_key_on_bastion() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, _) = accept_all();
     let (key, info) = env.stored_key("good");
@@ -965,20 +967,20 @@ async fn proxy_jump_with_key_on_bastion() {
     assert_eq!(used[0], AuthUsed::StoredKey(info.clone()));
     assert_eq!(used[1], AuthUsed::Agent(info));
     let (shell, mut rx) = session.open_shell(ssh::DEFAULT_TERM, 80, 24).await.unwrap();
-    shell.write(b"echo przez-$USER\n".to_vec()).unwrap();
-    read_until(&mut rx, &format!("przez-{}", env.user)).await;
+    shell.write(b"echo over-$USER\n".to_vec()).unwrap();
+    read_until(&mut rx, &format!("over-{}", env.user)).await;
     session.disconnect().await;
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Typ terminala wybrany dla hosta trafia do serwera jako `TERM`; nazwa niepoprawna jest
-/// zastępowana domyślną.
+/// The terminal type chosen for the host reaches the server as `TERM`; an invalid name is replaced
+/// with the default one.
 #[tokio::test]
 async fn terminal_type_reaches_the_server() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
-    for (asked, expected) in [("vt100", "vt100"), ("zły typ;", ssh::DEFAULT_TERM)] {
+    for (asked, expected) in [("vt100", "vt100"), ("bad type;", ssh::DEFAULT_TERM)] {
         let (verifier, _) = accept_all();
         let session = Session::connect(
             &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
@@ -994,9 +996,9 @@ async fn terminal_type_reaches_the_server() {
     }
 }
 
-/// Serwer, który zna tylko stare algorytmy (wymiana kluczy z SHA-1, szyfr CBC, `hmac-sha1`),
-/// odrzuca połączenie w trybie domyślnym, a przyjmuje je po włączeniu starszych algorytmów.
-/// Tryb starszych algorytmów nie przeszkadza w połączeniu z nowoczesnym serwerem.
+/// A server that knows only old algorithms (key exchange with SHA-1, a CBC cipher, `hmac-sha1`)
+/// rejects the connection in the default mode and accepts it after legacy algorithms are enabled.
+/// The legacy algorithm mode does not get in the way of connecting to a modern server.
 #[tokio::test]
 async fn legacy_server_needs_legacy_algorithms() {
     let Some(old) = setup_with(&[
@@ -1004,16 +1006,16 @@ async fn legacy_server_needs_legacy_algorithms() {
         "Ciphers=aes128-cbc",
         "MACs=hmac-sha1",
     ]) else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let methods = || vec![Auth::AgentSocket(old.good_agent.clone())];
 
     let (verifier, _) = accept_all();
     let modern_only = Session::connect(&[hop(&old, methods())], verifier).await;
     let Err(err) = modern_only else {
-        panic!("stary serwer przyjął nowe algorytmy");
+        panic!("the old server accepted new algorithms");
     };
-    // Komunikat podaje listę serwera i mówi, którą opcję włączyć.
+    // The message gives the server's list and says which option to enable.
     let text = err.to_string();
     assert!(
         text.contains("diffie-hellman-group14-sha1") && text.contains("Legacy SSH algorithms"),
@@ -1027,8 +1029,8 @@ async fn legacy_server_needs_legacy_algorithms() {
     };
     let session = Session::connect(&[legacy_hop], verifier).await.unwrap();
     let (shell, mut rx) = session.open_shell("vt100", 80, 24).await.unwrap();
-    shell.write(b"echo stary-$USER\n".to_vec()).unwrap();
-    read_until(&mut rx, &format!("stary-{}", old.user)).await;
+    shell.write(b"echo old-$USER\n".to_vec()).unwrap();
+    read_until(&mut rx, &format!("old-{}", old.user)).await;
     shell.close().await.unwrap();
     session.disconnect().await;
 
@@ -1047,7 +1049,7 @@ async fn legacy_server_needs_legacy_algorithms() {
 #[tokio::test]
 async fn login_command_is_sent_after_shell_opens() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, _) = accept_all();
     let session = Session::connect(
@@ -1071,7 +1073,7 @@ async fn login_command_is_sent_after_shell_opens() {
 #[tokio::test]
 async fn keepalive_can_be_disabled_or_shortened() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     for keepalive in [None, Some(Duration::from_secs(1))] {
         let (verifier, _) = accept_all();
@@ -1093,7 +1095,8 @@ async fn keepalive_can_be_disabled_or_shortened() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
-/// Połączenie agentem z serwerem z podsystemem `sftp` (domyślny `sshd` testów go nie ma).
+/// A connection with the agent to a server with the `sftp` subsystem (the default `sshd` of the
+/// tests does not have it).
 async fn sftp_env() -> Option<(Env, Session)> {
     let env = setup_with(&["Subsystem sftp internal-sftp"])?;
     let (verifier, _) = accept_all();
@@ -1106,7 +1109,7 @@ async fn sftp_env() -> Option<(Env, Session)> {
     Some((env, session))
 }
 
-/// Pliki tymczasowe wysyłki, które zostały w katalogu.
+/// Temporary upload files left in the directory.
 fn leftovers(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap()
@@ -1128,42 +1131,43 @@ async fn upload(sftp: &ssh::Sftp, dir: &str, name: &str, overwrite: bool, data: 
 async fn sftp_uploads_overwrites_and_aborts() {
     use std::os::unix::fs::PermissionsExt;
     let Some((env, session)) = sftp_env().await else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let sftp = session.open_sftp().await.unwrap();
     assert!(sftp.home().await.unwrap().starts_with('/'));
-    let out = env.dir.join("wysylka");
+    let out = env.dir.join("upload");
     std::fs::create_dir(&out).unwrap();
     let dir = out.display().to_string();
-    let target = out.join("plik.bin");
+    let target = out.join("file.bin");
 
-    // Kilka porcji, razem więcej niż okno zapisów potokowych biblioteki.
+    // Several chunks, together more than the library's window of pipelined writes.
     let data: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();
-    upload(&sftp, &dir, "plik.bin", false, &data).await;
+    upload(&sftp, &dir, "file.bin", false, &data).await;
     assert_eq!(std::fs::read(&target).unwrap(), data);
 
-    // Bez zgody na nadpisanie: błąd i plik bez zmian, także gdy katalog podano z ukośnikiem.
+    // Without consent to overwrite: an error and the file unchanged, also when the directory is
+    // given with a slash.
     let err = sftp
-        .begin_upload(&format!("{dir}/"), "plik.bin", false)
+        .begin_upload(&format!("{dir}/"), "file.bin", false)
         .await
         .err()
         .unwrap();
     assert!(
-        matches!(err, Error::FileExists(ref n) if n == "plik.bin"),
+        matches!(err, Error::FileExists(ref n) if n == "file.bin"),
         "{err:?}"
     );
 
-    // Nadpisanie zachowuje uprawnienia istniejącego pliku.
+    // Overwriting keeps the permissions of the existing file.
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o750)).unwrap();
-    upload(&sftp, &dir, "plik.bin", true, b"nowa tresc").await;
-    assert_eq!(std::fs::read(&target).unwrap(), b"nowa tresc");
+    upload(&sftp, &dir, "file.bin", true, b"new content").await;
+    assert_eq!(std::fs::read(&target).unwrap(), b"new content");
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o750);
 
-    // Plik tymczasowy nadpisania pliku 0600 nie jest w trakcie wysyłki czytelny dla innych.
+    // The temporary file for overwriting a 0600 file is not readable by others during the upload.
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut up = sftp.begin_upload(&dir, "plik.bin", true).await.unwrap();
-    up.write(b"tajne").await.unwrap();
+    let mut up = sftp.begin_upload(&dir, "file.bin", true).await.unwrap();
+    up.write(b"private").await.unwrap();
     let temp = leftovers(&out);
     assert_eq!(temp.len(), 1, "{temp:?}");
     let mode = std::fs::metadata(out.join(&temp[0]))
@@ -1174,40 +1178,36 @@ async fn sftp_uploads_overwrites_and_aborts() {
     up.finish().await.unwrap();
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
-    upload(&sftp, &dir, "plik.bin", true, b"nowa tresc").await;
+    upload(&sftp, &dir, "file.bin", true, b"new content").await;
 
-    // Przerwana wysyłka nie zostawia pliku tymczasowego ani nie rusza pliku docelowego.
-    let mut up = sftp.begin_upload(&dir, "plik.bin", true).await.unwrap();
-    up.write(b"czesc").await.unwrap();
+    // A cancelled upload leaves no temporary file and does not touch the target file.
+    let mut up = sftp.begin_upload(&dir, "file.bin", true).await.unwrap();
+    up.write(b"part").await.unwrap();
     up.abort().await;
-    assert_eq!(std::fs::read(&target).unwrap(), b"nowa tresc");
+    assert_eq!(std::fs::read(&target).unwrap(), b"new content");
 
-    // Pusty plik i nazwa z polskimi znakami.
-    upload(&sftp, &dir, "pusty żółw.txt", false, b"").await;
-    assert_eq!(std::fs::read(out.join("pusty żółw.txt")).unwrap(), b"");
+    // An empty file and a name with Polish characters.
+    upload(&sftp, &dir, "empty żółw.txt", false, b"").await;
+    assert_eq!(std::fs::read(out.join("empty żółw.txt")).unwrap(), b"");
 
-    // Plik, który pojawił się w trakcie wysyłki bez nadpisywania, zostaje nietknięty.
-    let mut up = sftp.begin_upload(&dir, "wyscig.txt", false).await.unwrap();
-    up.write(b"z programu").await.unwrap();
-    std::fs::write(out.join("wyscig.txt"), b"z zewnatrz").unwrap();
+    // A file that appeared during an upload without overwriting stays untouched.
+    let mut up = sftp.begin_upload(&dir, "race.txt", false).await.unwrap();
+    up.write(b"from the program").await.unwrap();
+    std::fs::write(out.join("race.txt"), b"from outside").unwrap();
     let err = up.finish().await.err().unwrap();
     assert!(matches!(err, Error::FileExists(_)), "{err:?}");
     assert_eq!(
-        std::fs::read(out.join("wyscig.txt")).unwrap(),
-        b"z zewnatrz"
+        std::fs::read(out.join("race.txt")).unwrap(),
+        b"from outside"
     );
 
-    // Odmowy przed utworzeniem czegokolwiek.
-    std::fs::create_dir(out.join("katalog")).unwrap();
-    let err = sftp
-        .begin_upload(&dir, "katalog", true)
-        .await
-        .err()
-        .unwrap();
+    // Refusals before anything is created.
+    std::fs::create_dir(out.join("dir")).unwrap();
+    let err = sftp.begin_upload(&dir, "dir", true).await.err().unwrap();
     assert!(matches!(err, Error::Sftp(_)), "{err:?}");
     let err = sftp.begin_upload(&dir, "a/b", false).await.err().unwrap();
     assert!(matches!(err, Error::InvalidFileName), "{err:?}");
-    let missing = format!("{dir}/brak");
+    let missing = format!("{dir}/missing");
     let err = sftp.begin_upload(&missing, "x", false).await.err().unwrap();
     assert!(matches!(err, Error::NotADirectory(_)), "{err:?}");
     let err = sftp
@@ -1224,7 +1224,7 @@ async fn sftp_uploads_overwrites_and_aborts() {
 #[tokio::test]
 async fn sftp_and_shell_share_one_connection() {
     let Some((env, session)) = sftp_env().await else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (shell, mut rx) = session
         .open_shell(ssh::DEFAULT_TERM, 100, 30)
@@ -1232,9 +1232,9 @@ async fn sftp_and_shell_share_one_connection() {
         .unwrap();
     let sftp = session.open_sftp().await.unwrap();
     let dir = env.dir.display().to_string();
-    upload(&sftp, &dir, "z-sesji.txt", false, b"SFTP-OK").await;
+    upload(&sftp, &dir, "from-session.txt", false, b"SFTP-OK").await;
     shell
-        .write(format!("cat {dir}/z-sesji.txt; echo\n").into_bytes())
+        .write(format!("cat {dir}/from-session.txt; echo\n").into_bytes())
         .unwrap();
     read_until(&mut rx, "SFTP-OK").await;
     shell.close().await.unwrap();
@@ -1244,7 +1244,7 @@ async fn sftp_and_shell_share_one_connection() {
 #[tokio::test]
 async fn server_without_sftp_is_reported() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, _) = accept_all();
     let session = Session::connect(
@@ -1261,7 +1261,7 @@ async fn server_without_sftp_is_reported() {
 #[tokio::test]
 async fn shell_cwd_follows_cd_and_foreground_process() {
     let Some((env, session)) = sftp_env().await else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let spaced = env.dir.join("a b");
     std::fs::create_dir(&spaced).unwrap();
@@ -1270,7 +1270,7 @@ async fn shell_cwd_follows_cd_and_foreground_process() {
         .open_shell(ssh::DEFAULT_TERM, 100, 30)
         .await
         .unwrap();
-    // Wynik polecenia różni się od jego echa (arytmetyka liczona przez powłokę).
+    // The result of the command differs from its echo (arithmetic computed by the shell).
     shell
         .write(format!("cd \"{}\"; echo R$((2+3))\n", spaced.display()).into_bytes())
         .unwrap();
@@ -1280,7 +1280,7 @@ async fn shell_cwd_follows_cd_and_foreground_process() {
         Some(spaced.to_str().unwrap())
     );
 
-    // Program na pierwszym planie ma własny katalog: liczy się jego, a nie powłoki.
+    // The foreground program has its own directory: its directory counts, not the shell's.
     shell
         .write(b"sh -c 'cd /; echo S$((1+1))UB; sleep 30'\n".to_vec())
         .unwrap();
@@ -1301,16 +1301,16 @@ async fn shell_cwd_follows_cd_and_foreground_process() {
 async fn sftp_lists_directories_with_links() {
     use ssh::EntryKind;
     let Some((env, session)) = sftp_env().await else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
-    let root = env.dir.join("lista");
+    let root = env.dir.join("listing");
     std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("plik.txt"), b"12345").unwrap();
-    std::fs::write(root.join(".ukryty"), b"").unwrap();
-    std::fs::create_dir(root.join("katalog")).unwrap();
-    std::os::unix::fs::symlink(root.join("katalog"), root.join("do-katalogu")).unwrap();
-    std::os::unix::fs::symlink(root.join("plik.txt"), root.join("do-pliku")).unwrap();
-    std::os::unix::fs::symlink(root.join("brak"), root.join("wiszace")).unwrap();
+    std::fs::write(root.join("file.txt"), b"12345").unwrap();
+    std::fs::write(root.join(".hidden"), b"").unwrap();
+    std::fs::create_dir(root.join("dir")).unwrap();
+    std::os::unix::fs::symlink(root.join("dir"), root.join("to-dir")).unwrap();
+    std::os::unix::fs::symlink(root.join("file.txt"), root.join("to-file")).unwrap();
+    std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
     let sftp = session.open_sftp().await.unwrap();
 
     let list = sftp.list(&root.display().to_string()).await.unwrap();
@@ -1328,19 +1328,19 @@ async fn sftp_lists_directories_with_links() {
     assert_eq!(
         got,
         vec![
-            (".ukryty", EntryKind::File, Some(0)),
-            ("do-katalogu", EntryKind::LinkDir, None),
-            ("do-pliku", EntryKind::Link, None),
-            ("katalog", EntryKind::Dir, None),
-            ("plik.txt", EntryKind::File, Some(5)),
-            ("wiszace", EntryKind::Link, None),
+            (".hidden", EntryKind::File, Some(0)),
+            ("dangling", EntryKind::Link, None),
+            ("dir", EntryKind::Dir, None),
+            ("file.txt", EntryKind::File, Some(5)),
+            ("to-dir", EntryKind::LinkDir, None),
+            ("to-file", EntryKind::Link, None),
         ]
     );
-    // Katalog domowy i korzeń.
+    // Home directory and the root.
     assert!(sftp.list("~").await.unwrap().path.starts_with('/'));
     assert!(!sftp.list("/").await.unwrap().entries.is_empty());
     let err = sftp
-        .list(&format!("{}/brak", root.display()))
+        .list(&format!("{}/missing", root.display()))
         .await
         .err()
         .unwrap();
@@ -1352,34 +1352,34 @@ async fn sftp_lists_directories_with_links() {
 async fn sftp_scans_trees_and_reads_files() {
     use ssh::TreeKind;
     let Some((env, session)) = sftp_env().await else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
-    let root = env.dir.join("pobierz");
-    std::fs::create_dir_all(root.join("sub/glebiej")).unwrap();
+    let root = env.dir.join("fetch");
+    std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
     std::fs::write(root.join("a.txt"), b"abc").unwrap();
     let big: Vec<u8> = (0..700_000u32).map(|i| (i % 253) as u8).collect();
     std::fs::write(root.join("sub/b.bin"), &big).unwrap();
-    std::os::unix::fs::symlink(root.join("a.txt"), root.join("do-pliku")).unwrap();
-    std::os::unix::fs::symlink(&env.dir, root.join("sub/do-katalogu")).unwrap();
-    run(Command::new("mkfifo").arg(root.join("potok")));
-    std::os::unix::fs::symlink(&root, env.dir.join("skrot")).unwrap();
+    std::os::unix::fs::symlink(root.join("a.txt"), root.join("to-file")).unwrap();
+    std::os::unix::fs::symlink(&env.dir, root.join("sub/to-dir")).unwrap();
+    run(Command::new("mkfifo").arg(root.join("pipe")));
+    std::os::unix::fs::symlink(&root, env.dir.join("shortcut")).unwrap();
     let sftp = session.open_sftp().await.unwrap();
 
     let tree = sftp.scan(&root.display().to_string()).await.unwrap();
     assert_eq!(tree.kind, TreeKind::Dir);
-    assert_eq!(tree.name, "pobierz");
+    assert_eq!(tree.name, "fetch");
     assert_eq!((tree.files, tree.dirs), (2, 2));
     assert_eq!(
         (tree.skipped_links, tree.skipped_other, tree.unreadable),
         (2, 1, 0)
     );
     assert_eq!(tree.size, 3 + big.len() as u64);
-    // Katalog nadrzędny zawsze przed swoją zawartością.
+    // A parent directory always before its contents.
     let pos = |rel: &[&str]| tree.items.iter().position(|i| i.rel == rel).unwrap();
     assert!(pos(&["sub"]) < pos(&["sub", "b.bin"]));
-    assert!(pos(&["sub"]) < pos(&["sub", "glebiej"]));
+    assert!(pos(&["sub"]) < pos(&["sub", "deeper"]));
 
-    // Odczyt pliku w porcjach.
+    // Reading a file in chunks.
     let item = &tree.items[pos(&["sub", "b.bin"])];
     let mut f = sftp.open_read(&tree.remote_path(item)).await.unwrap();
     let mut got = Vec::new();
@@ -1393,7 +1393,7 @@ async fn sftp_scans_trees_and_reads_files() {
     }
     assert_eq!(got, big);
 
-    // Pojedynczy plik i dowiązanie wskazane wprost (rozwiązywane, nazwa jak w ścieżce).
+    // A single file and a link pointed at directly (resolved, name as in the path).
     let file = sftp
         .scan(&root.join("a.txt").display().to_string())
         .await
@@ -1403,23 +1403,23 @@ async fn sftp_scans_trees_and_reads_files() {
         (TreeKind::File, 3, 0)
     );
     let link = sftp
-        .scan(&env.dir.join("skrot").display().to_string())
+        .scan(&env.dir.join("shortcut").display().to_string())
         .await
         .unwrap();
     assert_eq!(
         (link.name.as_str(), link.kind, link.files),
-        ("skrot", TreeKind::Dir, 2)
+        ("shortcut", TreeKind::Dir, 2)
     );
     assert!(
-        sftp.scan(&root.join("brak").display().to_string())
+        sftp.scan(&root.join("missing").display().to_string())
             .await
             .is_err()
     );
-    assert!(sftp.scan("wzgledna").await.is_err());
+    assert!(sftp.scan("relative").await.is_err());
     session.disconnect().await;
 }
 
-/// Pliki tymczasowe pobierania, które zostały gdziekolwiek w drzewie.
+/// Temporary download files left anywhere in the tree.
 fn temp_leftovers(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).unwrap() {
@@ -1442,16 +1442,16 @@ fn temp_leftovers(dir: &Path) -> Vec<PathBuf> {
 async fn sftp_fetches_trees_to_local_disk() {
     use std::sync::atomic::AtomicBool;
     let Some((env, session)) = sftp_env().await else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
-    let src = env.dir.join("zrodlo");
-    std::fs::create_dir_all(src.join("sub/pusty")).unwrap();
+    let src = env.dir.join("source");
+    std::fs::create_dir_all(src.join("sub/empty")).unwrap();
     let big: Vec<u8> = (0..900_000u32).map(|i| (i % 241) as u8).collect();
-    std::fs::write(src.join("sub/duzy.bin"), &big).unwrap();
-    std::fs::write(src.join("a:b.txt"), b"dwukropek").unwrap();
-    std::fs::write(src.join("a_b.txt"), b"podkreslnik").unwrap();
+    std::fs::write(src.join("sub/big.bin"), &big).unwrap();
+    std::fs::write(src.join("a:b.txt"), b"colon").unwrap();
+    std::fs::write(src.join("a_b.txt"), b"underscore").unwrap();
     std::os::unix::fs::symlink(src.join("a_b.txt"), src.join("link")).unwrap();
-    let out = env.dir.join("lokalnie");
+    let out = env.dir.join("local");
     std::fs::create_dir(&out).unwrap();
     let sftp = session.open_sftp().await.unwrap();
     let never = AtomicBool::new(false);
@@ -1459,36 +1459,38 @@ async fn sftp_fetches_trees_to_local_disk() {
     let r2 = reports.clone();
     let progress = move |bytes: u64, files: usize| r2.lock().unwrap().push((bytes, files));
 
-    // Katalog z regułami nazw Windows: dwukropek staje się podkreślnikiem, a kolizja dostaje " (1)".
+    // A directory with Windows naming rules: a colon becomes an underscore, and a collision gets "
+    // (1)".
     let tree = sftp.scan(&src.display().to_string()).await.unwrap();
-    let target = out.join("zrodlo");
+    let target = out.join("source");
     let done = ssh::fetch_to(&sftp, &tree, &target, &never, &progress, true)
         .await
         .unwrap();
     assert_eq!((done.files, done.unreadable, done.cancelled), (3, 0, false));
-    assert_eq!(done.bytes, big.len() as u64 + 9 + 11);
-    // Jedna albo dwie zmiany: zależnie od kolejności z serwera kolizję dostaje jeden albo drugi plik.
+    assert_eq!(done.bytes, big.len() as u64 + 5 + 10);
+    // One or two changes: depending on the order from the server one file or the other gets the
+    // collision.
     assert!((1..=2).contains(&done.renamed), "{done:?}");
-    assert_eq!(std::fs::read(target.join("sub/duzy.bin")).unwrap(), big);
-    assert!(target.join("sub/pusty").is_dir());
+    assert_eq!(std::fs::read(target.join("sub/big.bin")).unwrap(), big);
+    assert!(target.join("sub/empty").is_dir());
     assert!(!target.join("link").exists());
     let mut names: Vec<String> = ["a_b.txt", "a_b (1).txt"]
         .iter()
         .map(|n| String::from_utf8(std::fs::read(target.join(n)).unwrap()).unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["dwukropek", "podkreslnik"]);
+    assert_eq!(names, ["colon", "underscore"]);
     assert_eq!(
         reports.lock().unwrap().last().copied(),
         Some((done.bytes, 3))
     );
 
-    // Pojedynczy plik; zajęty cel daje błąd i niczego nie rusza.
+    // A single file; a taken target gives an error and touches nothing.
     let file = sftp
-        .scan(&src.join("sub/duzy.bin").display().to_string())
+        .scan(&src.join("sub/big.bin").display().to_string())
         .await
         .unwrap();
-    let one = out.join("jeden.bin");
+    let one = out.join("one.bin");
     ssh::fetch_to(&sftp, &file, &one, &never, &progress, false)
         .await
         .unwrap();
@@ -1499,16 +1501,17 @@ async fn sftp_fetches_trees_to_local_disk() {
     assert!(err.message.contains("already exists"), "{}", err.message);
     assert_eq!(std::fs::read(&one).unwrap(), big);
 
-    // Przerwanie: plik tymczasowy już powstał i musi zniknąć, a cel nie powstaje. Katalog powstaje
-    // pusty (pliki skopiowane przed przerwaniem zostałyby w nim).
+    // Cancellation: the temporary file already exists and must disappear, and the target is not
+    // created. The directory is created empty (files copied before the cancellation would stay in
+    // it).
     let stop = AtomicBool::new(true);
-    let part = out.join("przerwany.bin");
+    let part = out.join("cancelled.bin");
     let done = ssh::fetch_to(&sftp, &file, &part, &stop, &progress, false)
         .await
         .unwrap();
     assert!(done.cancelled && done.files == 0, "{done:?}");
     assert!(!part.exists());
-    let part_dir = out.join("przerwany");
+    let part_dir = out.join("cancelled");
     let done = ssh::fetch_to(&sftp, &tree, &part_dir, &stop, &progress, false)
         .await
         .unwrap();
@@ -1518,8 +1521,8 @@ async fn sftp_fetches_trees_to_local_disk() {
     session.disconnect().await;
 }
 
-/// Serwer, który zna tylko ECDH na krzywych NIST (np. urządzenie sieciowe albo system w trybie
-/// FIPS): dotąd połączenie kończyło się "No common Kex algorithm".
+/// A server that knows only ECDH on NIST curves (e.g. a network device or a system in FIPS mode):
+/// until now the connection ended with "No common Kex algorithm".
 #[tokio::test]
 async fn connects_to_server_with_nist_ecdh_only() {
     for kex in [
@@ -1529,7 +1532,7 @@ async fn connects_to_server_with_nist_ecdh_only() {
     ] {
         let option = format!("KexAlgorithms={kex}");
         let Some(env) = setup_with(&[option.as_str()]) else {
-            return eprintln!("pominięto: brak sshd/ssh-agent");
+            return eprintln!("skipped: no sshd/ssh-agent");
         };
         for legacy in [false, true] {
             let (verifier, _) = accept_all();
@@ -1539,7 +1542,7 @@ async fn connects_to_server_with_nist_ecdh_only() {
             };
             let session = Session::connect(&[h], verifier)
                 .await
-                .unwrap_or_else(|e| panic!("{kex}, starsze algorytmy {legacy}: {e}"));
+                .unwrap_or_else(|e| panic!("{kex}, legacy algorithms {legacy}: {e}"));
             session.disconnect().await;
         }
     }
@@ -1548,7 +1551,7 @@ async fn connects_to_server_with_nist_ecdh_only() {
 #[tokio::test]
 async fn command_runs_in_pty_instead_of_login_shell() {
     let Some(env) = setup() else {
-        return eprintln!("pominięto: brak sshd/ssh-agent");
+        return eprintln!("skipped: no sshd/ssh-agent");
     };
     let (verifier, _) = accept_all();
     let session = Session::connect(
@@ -1557,8 +1560,8 @@ async fn command_runs_in_pty_instead_of_login_shell() {
     )
     .await
     .unwrap();
-    // Polecenie dostaje PTY (jak powershell.exe na Windows): `tty` zgłasza urządzenie, a zmiana
-    // rozmiaru dociera do programu; zwykła powłoka logowania nie jest uruchamiana.
+    // The command gets a PTY (like powershell.exe on Windows): `tty` reports a device, and a resize
+    // reaches the program; the ordinary login shell is not started.
     let (shell, mut rx) = session
         .open_command(
             ssh::DEFAULT_TERM,

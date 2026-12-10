@@ -1,7 +1,7 @@
-//! Serwer SSH jak stary przełącznik: z wymian kluczy zna tylko
-//! `diffie-hellman-group-exchange-sha1` i `diffie-hellman-group1-sha1`, a w group-exchange podaje
-//! grupę 1024-bitową niezależnie od tego, o jaką prosi klient. Serwer to `russh::server` w tym samym
-//! procesie; klucz hosta tworzy `ssh-keygen` (bez niego testy się pomijają).
+//! An SSH server like an old switch: of key exchanges it knows only
+//! `diffie-hellman-group-exchange-sha1` and `diffie-hellman-group1-sha1`, and in group-exchange it
+//! gives a 1024-bit group regardless of what the client asks for. The server is `russh::server` in
+//! the same process; the host key is made by `ssh-keygen` (without it the tests are skipped).
 #![cfg(unix)]
 
 use std::borrow::Cow;
@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 const USER: &str = "admin";
 
-/// Hasło serwera testowego, losowe przy każdym uruchomieniu (patrz `password_server.rs`).
+/// Password of the test server, random on every run (see `password_server.rs`).
 fn test_password() -> &'static str {
     static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     P.get_or_init(|| {
@@ -47,7 +47,7 @@ impl Handler for OldSwitch {
         })
     }
 
-    /// Grupa 1024-bitowa bez względu na żądany zakres, jak w starych urządzeniach sieciowych.
+    /// A 1024-bit group regardless of the requested range, as in old network devices.
     async fn lookup_dh_gex_group(
         &mut self,
         _gex_params: &russh::client::GexParams,
@@ -56,7 +56,7 @@ impl Handler for OldSwitch {
     }
 }
 
-/// Katalog z kluczem hosta usuwany po teście.
+/// Directory with the host key, removed after the test.
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -71,7 +71,7 @@ fn temp_dir(tag: &str) -> Dir {
     Dir(d)
 }
 
-/// Tekst klucza hosta Ed25519 bez hasła; `None` bez `ssh-keygen`.
+/// Text of an Ed25519 host key without a passphrase; `None` without `ssh-keygen`.
 fn host_key(dir: &Dir) -> Option<String> {
     let path = dir.0.join("host");
     let ok = Command::new("ssh-keygen")
@@ -84,7 +84,7 @@ fn host_key(dir: &Dir) -> Option<String> {
     ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
 }
 
-/// Uruchamia serwer na porcie lokalnym i zwraca port.
+/// Starts the server on a local port and returns the port.
 async fn server(dir: &Dir) -> Option<u16> {
     let host = russh::keys::decode_secret_key(&host_key(dir)?, None).ok()?;
     let config = Arc::new(Config {
@@ -130,12 +130,12 @@ fn hop(port: u16, legacy: bool) -> Hop {
     }
 }
 
-/// Bez starszych algorytmów nie ma wspólnej wymiany kluczy, a komunikat mówi, co włączyć.
+/// Without legacy algorithms there is no common key exchange, and the message says what to enable.
 #[tokio::test]
 async fn modern_mode_points_at_legacy_algorithms() {
     let dir = temp_dir("modern");
     let Some(port) = server(&dir).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let err = Session::connect(&[hop(port, false)], accept_all())
         .await
@@ -160,14 +160,14 @@ async fn modern_mode_points_at_legacy_algorithms() {
     assert!(!err.password_may_help());
 }
 
-/// Ze starszymi algorytmami program wybiera najpierw group-exchange, dostaje grupę 1024-bitową,
-/// której nie przyjmuje, i łączy się drugi raz ze stałą grupą. Dotąd kończyło się to błędem
-/// "Key exchange init failed". Kolejne połączenie pomija group-exchange od razu.
+/// With legacy algorithms the program first chooses group-exchange, gets a 1024-bit group that it
+/// does not accept, and connects a second time with a fixed group. Until now this ended with the
+/// "Key exchange init failed" error. The next connection skips group-exchange right away.
 #[tokio::test]
 async fn legacy_mode_falls_back_from_group_exchange() {
     let dir = temp_dir("legacy");
     let Some(port) = server(&dir).await else {
-        return eprintln!("pominięto: brak ssh-keygen");
+        return eprintln!("skipped: no ssh-keygen");
     };
     let session = Session::connect(&[hop(port, true)], accept_all())
         .await

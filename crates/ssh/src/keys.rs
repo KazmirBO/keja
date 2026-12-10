@@ -1,6 +1,6 @@
-//! Klucze prywatne SSH: dekodowanie (także zaszyfrowanych), import do pliku hostów w postaci
-//! OpenSSH bez hasła i odczyt pliku klucza z limitem rozmiaru. Materiał klucza ani hasło nie
-//! trafiają do `Debug` ani do komunikatów błędów.
+//! SSH private keys: decoding (encrypted ones too), import into the hosts file in the OpenSSH form
+//! without a passphrase, and reading a key file with a size limit. Neither the key material nor the
+//! passphrase reaches `Debug` or error messages.
 
 use std::io::Read;
 use std::sync::Arc;
@@ -9,10 +9,10 @@ use russh::keys::ssh_key::{self, LineEnding};
 use russh::keys::{Algorithm, HashAlg, PrivateKey};
 use zeroize::Zeroizing;
 
-/// Limit tekstu klucza i pliku klucza.
+/// Limit of the key text and of a key file.
 pub const MAX_KEY_TEXT: usize = 64 * 1024;
 
-/// Odszyfrowany klucz prywatny gotowy do logowania. `Debug` nie pokazuje materiału.
+/// Decrypted private key ready for login. `Debug` does not show the material.
 #[derive(Clone)]
 pub struct SecretKey(pub(crate) Arc<PrivateKey>);
 
@@ -24,7 +24,7 @@ impl std::fmt::Debug for SecretKey {
 }
 
 impl SecretKey {
-    /// Algorytm i odcisk klucza publicznego.
+    /// Algorithm and fingerprint of the public key.
     pub fn info(&self) -> KeyInfo {
         KeyInfo {
             algorithm: self.0.algorithm().to_string(),
@@ -33,12 +33,12 @@ impl SecretKey {
     }
 }
 
-/// Dane klucza publicznego pokazywane użytkownikowi i zapisywane w dzienniku.
+/// Public key data shown to the user and written to the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyInfo {
-    /// Np. "ssh-ed25519".
+    /// E.g. "ssh-ed25519".
     pub algorithm: String,
-    /// Np. "SHA256:...".
+    /// E.g. "SHA256:...".
     pub fingerprint: String,
 }
 
@@ -50,8 +50,8 @@ impl KeyInfo {
         }
     }
 
-    /// Certyfikat OpenSSH z agenta: algorytm z dopiskiem "(certyfikat)" i odcisk klucza
-    /// certyfikowanego.
+    /// OpenSSH certificate from the agent: the algorithm with the note "(certificate)" and the
+    /// fingerprint of the certified key.
     pub(crate) fn of_certificate(cert: &russh::keys::Certificate) -> Self {
         let key = cert.public_key();
         KeyInfo {
@@ -77,18 +77,18 @@ pub enum KeyError {
 
 const PKCS8_ENCRYPTED: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----";
 const PPK_HEADER: &str = "PuTTY-User-Key-File-";
-/// Jedyne szyfrowanie PEM (PKCS#5), które czyta russh.
+/// The only PEM encryption (PKCS#5) that russh reads.
 const DEK_AES_128: &str = "DEK-Info: AES-128-CBC,";
 
-/// Co wiadomo o szyfrowaniu klucza z samego tekstu (bez dekodowania).
+/// What is known about the encryption of a key from the text alone (without decoding).
 struct Markers {
     pkcs8_encrypted: bool,
     pkcs8_plain: bool,
-    /// Wiersz `DEK-Info:` (zaszyfrowany PEM PKCS#5).
+    /// `DEK-Info:` line (encrypted PKCS#5 PEM).
     dek: Option<String>,
-    /// Plik PuTTY z szyfrowaniem innym niż `none`.
+    /// PuTTY file with an encryption other than `none`.
     ppk_encrypted: bool,
-    /// Nagłówek `EC PRIVATE KEY` (stary format PEM klucza ECDSA).
+    /// `EC PRIVATE KEY` header (the old PEM format of an ECDSA key).
     ec_pem: bool,
 }
 
@@ -125,7 +125,8 @@ impl Markers {
     }
 }
 
-/// Opis błędu russh bez treści klucza (komunikaty PuTTY potrafią cytować wiersze pliku).
+/// Description of a russh error without the content of the key (PuTTY messages can quote lines of
+/// the file).
 fn describe(e: &russh::keys::Error) -> String {
     use russh::keys::Error as E;
     let text = match e {
@@ -164,9 +165,10 @@ fn classify(e: russh::keys::Error, m: &Markers, with_pass: bool) -> KeyError {
         E::SshKey(ssh_key::Error::Ppk(p)) => p.to_string() == "incorrect MAC",
         E::Pkcs8(_) | E::Der(_) | E::Sec1(_) | E::Spki(_) if m.pkcs8_encrypted => true,
         E::Pkcs1(_) | E::Der(_) | E::Rsa(_) if m.dek.is_some() => true,
-        // Nieobsługiwany algorytm to nie złe hasło.
+        // An unsupported algorithm is not a wrong passphrase.
         E::UnknownAlgorithm(_) | E::UnsupportedKeyType { .. } => false,
-        // Nierozpoznany błąd przy podanym haśle i zaszyfrowanym nagłówku: najpewniej złe hasło.
+        // An unrecognised error with a passphrase given and an encrypted header: most likely a
+        // wrong passphrase.
         _ => m.encrypted(),
     };
     if wrong {
@@ -176,18 +178,18 @@ fn classify(e: russh::keys::Error, m: &Markers, with_pass: bool) -> KeyError {
     }
 }
 
-/// Dekoduje klucz (OpenSSH, PKCS#8, PKCS#5/PKCS#1 PEM, PuTTY .ppk), także zaszyfrowany.
-/// Puste hasło (`Some("")`) traktuje jak `None`.
+/// Decodes a key (OpenSSH, PKCS#8, PKCS#5/PKCS#1 PEM, PuTTY .ppk), an encrypted one too. An empty
+/// passphrase (`Some("")`) is treated like `None`.
 pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyError> {
     if text.len() > MAX_KEY_TEXT {
         return Err(KeyError::TooLarge);
     }
-    // BOM (UTF-8 z Notatnika Windows) i wiodące puste wiersze kończyłyby się błędem formatu.
+    // A BOM (UTF-8 from Windows Notepad) and leading empty lines would end with a format error.
     let text = text.trim_start_matches('\u{feff}').trim_start();
     let passphrase = passphrase.filter(|p| !p.is_empty());
     let m = Markers::of(text);
     if passphrase.is_none() && (m.pkcs8_encrypted || m.ppk_encrypted) {
-        // russh nie zwraca tu `KeyIsEncrypted`.
+        // russh does not return `KeyIsEncrypted` here.
         return Err(KeyError::NeedsPassphrase);
     }
     if let Some(dek) = &m.dek
@@ -201,8 +203,9 @@ pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyE
             .into(),
         ));
     }
-    // Biblioteka nie odszyfrowuje klucza ECDSA w starym formacie PEM, także z dobrym hasłem,
-    // więc pytanie o hasło wracałoby w kółko. Mówimy od razu, co z takim kluczem zrobić.
+    // The library does not decrypt an ECDSA key in the old PEM format, even with a good passphrase,
+    // so the passphrase question would come back over and over. We say right away what to do with
+    // such a key.
     if m.ec_pem && m.dek.is_some() {
         return Err(KeyError::Invalid(
             lang::pick(
@@ -212,7 +215,7 @@ pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyE
             .into(),
         ));
     }
-    // Hasło podane do niezaszyfrowanego PKCS#8 kończyłoby się błędem dekodowania.
+    // A passphrase given for an unencrypted PKCS#8 would end with a decoding error.
     let pass = if m.pkcs8_plain && !m.pkcs8_encrypted {
         None
     } else {
@@ -235,8 +238,8 @@ pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyE
     Ok(SecretKey(Arc::new(key)))
 }
 
-/// Import do pliku hostów: dekoduje jak `parse_key` i zwraca odszyfrowany tekst OpenSSH (LF)
-/// oraz dane klucza publicznego.
+/// Import into the hosts file: decodes like `parse_key` and returns the decrypted OpenSSH text (LF)
+/// and the public key data.
 pub fn import_key(
     text: &str,
     passphrase: Option<&str>,
@@ -249,8 +252,8 @@ pub fn import_key(
     Ok((openssh, key.info()))
 }
 
-/// Czyta plik klucza z limitem `MAX_KEY_TEXT` do bufora `Zeroizing`. Plik większy -> `TooLarge`,
-/// błąd odczytu albo treść spoza UTF-8 -> `Unreadable`.
+/// Reads a key file with the `MAX_KEY_TEXT` limit into a `Zeroizing` buffer. A larger file ->
+/// `TooLarge`, a read error or content outside UTF-8 -> `Unreadable`.
 pub fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<String>, KeyError> {
     let unreadable = |e: std::io::Error| KeyError::Unreadable(e.to_string());
     let not_regular = || {
@@ -258,7 +261,7 @@ pub fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<String>, KeyErr
             lang::pick("this is not a regular file", "to nie jest zwykły plik").into(),
         )
     };
-    // Nazwany potok zablokowałby otwarcie bez limitu czasu, więc typ sprawdzamy przed `open`.
+    // A named pipe would block the open without a time limit, so we check the type before `open`.
     if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
         return Err(not_regular());
     }
@@ -270,7 +273,8 @@ pub fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<String>, KeyErr
     if meta.len() > MAX_KEY_TEXT as u64 {
         return Err(KeyError::TooLarge);
     }
-    // Bufor od razu na cały limit, żeby wzrost wektora nie zostawiał niewyzerowanych kopii.
+    // The buffer is allocated for the whole limit right away, so that the growth of the vector does
+    // not leave copies that are not zeroed.
     let mut buf = Zeroizing::new(Vec::with_capacity(MAX_KEY_TEXT + 64));
     file.take(MAX_KEY_TEXT as u64 + 1)
         .read_to_end(&mut buf)
@@ -292,11 +296,11 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    const PASS: &str = "haslo-klucza";
+    const PASS: &str = "key-phrase";
 
-    /// Plik PuTTY bez materiału klucza: sam nagłówek i wiersze, na których testy sprawdzają nasze
-    /// rozpoznawanie szyfrowania i opis błędu. Prawdziwych kluczy prywatnych nie trzymamy w
-    /// repozytorium; pozostałe formaty testy generują w locie przez `ssh-keygen`.
+    /// PuTTY file without key material: only the header and the lines on which the tests check our
+    /// recognition of the encryption and the error description. We do not keep real private keys in
+    /// the repository; the tests generate the other formats on the fly with `ssh-keygen`.
     fn ppk_stub(encryption: &str, tail: &str) -> String {
         format!(
             "PuTTY-User-Key-File-2: ssh-ed25519\nEncryption: {encryption}\nComment: test\n{tail}\n"
@@ -326,7 +330,7 @@ mod tests {
         Dir(p)
     }
 
-    /// Generuje klucz `ssh-keygen` z podanymi argumentami; zwraca (tekst klucza, odcisk).
+    /// Generates a key with `ssh-keygen` with the given arguments; returns (key text, fingerprint).
     fn generate(kg: &Path, dir: &Path, name: &str, args: &[&str]) -> (String, String) {
         let p = dir.join(name);
         let out = Command::new(kg)
@@ -351,7 +355,7 @@ mod tests {
         (std::fs::read_to_string(&p).unwrap(), fp)
     }
 
-    /// Klucze zaszyfrowane hasłem `PASS` w trzech formatach: OpenSSH, PEM PKCS#5, PKCS#8.
+    /// Keys encrypted with the passphrase `PASS` in three formats: OpenSSH, PKCS#5 PEM, PKCS#8.
     fn encrypted(kg: &Path, dir: &Path) -> Vec<(&'static str, String, String)> {
         [
             ("enc", vec!["-t", "ed25519", "-N", PASS]),
@@ -375,7 +379,7 @@ mod tests {
     #[test]
     fn encrypted_keys_need_and_check_passphrase() {
         let Some(kg) = keygen() else {
-            return eprintln!("pominięto: brak ssh-keygen");
+            return eprintln!("skipped: no ssh-keygen");
         };
         let dir = temp_dir();
         for (name, text, fp) in encrypted(&kg, &dir.0) {
@@ -387,10 +391,10 @@ mod tests {
             assert_eq!(
                 parse_key(&text, Some("")).err(),
                 Some(KeyError::NeedsPassphrase),
-                "{name}: puste hasło"
+                "{name}: empty passphrase"
             );
             assert_eq!(
-                parse_key(&text, Some("zle-haslo")).err(),
+                parse_key(&text, Some("wrong-phrase")).err(),
                 Some(KeyError::WrongPassphrase),
                 "{name}"
             );
@@ -402,7 +406,7 @@ mod tests {
     #[test]
     fn plain_formats_parse_and_ignore_passphrase() {
         let Some(kg) = keygen() else {
-            return eprintln!("pominięto: brak ssh-keygen");
+            return eprintln!("skipped: no ssh-keygen");
         };
         let dir = temp_dir();
         for (name, args, alg) in [
@@ -433,7 +437,7 @@ mod tests {
     #[test]
     fn encrypted_ec_pem_is_reported_as_unsupported() {
         let Some(kg) = keygen() else {
-            return eprintln!("pominięto: brak ssh-keygen");
+            return eprintln!("skipped: no ssh-keygen");
         };
         let dir = temp_dir();
         let (text, _) = generate(
@@ -443,14 +447,15 @@ mod tests {
             &["-t", "ecdsa", "-b", "256", "-m", "PEM", "-N", PASS],
         );
         assert!(text.contains("BEGIN EC PRIVATE KEY") && text.contains("DEK-Info:"));
-        // Ani brak hasła, ani dobre hasło nie kończy się prośbą o hasło.
+        // Neither a missing passphrase nor a good passphrase ends with a request for the
+        // passphrase.
         for pass in [None, Some(PASS), Some("zle")] {
             let Err(KeyError::Invalid(msg)) = parse_key(&text, pass) else {
-                panic!("oczekiwano Invalid dla {pass:?}");
+                panic!("expected Invalid for {pass:?}");
             };
             assert!(msg.contains("ssh-keygen -p"), "{msg}");
         }
-        // Ten sam klucz bez hasła działa dalej.
+        // The same key without a passphrase still works.
         let (plain, fp) = generate(
             &kg,
             &dir.0,
@@ -463,7 +468,7 @@ mod tests {
     #[test]
     fn leading_bom_and_blank_lines_are_ignored() {
         let Some(kg) = keygen() else {
-            return eprintln!("pominięto: brak ssh-keygen");
+            return eprintln!("skipped: no ssh-keygen");
         };
         let dir = temp_dir();
         let (text, fp) = generate(&kg, &dir.0, "ed", &["-t", "ed25519", "-N", ""]);
@@ -478,7 +483,7 @@ mod tests {
     #[test]
     fn import_gives_plain_openssh_with_same_fingerprint() {
         let Some(kg) = keygen() else {
-            return eprintln!("pominięto: brak ssh-keygen");
+            return eprintln!("skipped: no ssh-keygen");
         };
         let dir = temp_dir();
         for (name, text, fp) in encrypted(&kg, &dir.0) {
@@ -489,19 +494,20 @@ mod tests {
             );
             assert!(!openssh.contains('\r'));
             assert_eq!(info.fingerprint, fp, "{name}");
-            let again = parse_key(&openssh, None).expect("klucz po imporcie bez hasła");
+            let again = parse_key(&openssh, None).expect("key after import without a passphrase");
             assert_eq!(again.info(), info, "{name}");
         }
     }
 
     #[test]
     fn ppk_encryption_is_recognised_from_the_header() {
-        // Zaszyfrowany plik PuTTY bez hasła: prośba o hasło jeszcze przed dekodowaniem.
+        // An encrypted PuTTY file without a passphrase: the request for the passphrase comes before
+        // decoding.
         assert_eq!(
             parse_key(&ppk_stub("aes256-cbc", "Public-Lines: 0"), None).err(),
             Some(KeyError::NeedsPassphrase)
         );
-        // Uszkodzony plik to nie "złe hasło", także gdy hasło podano.
+        // A damaged file is not a "wrong passphrase", also when a passphrase was given.
         assert!(matches!(
             parse_key(&ppk_stub("aes256-cbc", "Public-Lines: 0"), Some(PASS)),
             Err(KeyError::Invalid(_))
@@ -515,7 +521,7 @@ mod tests {
     #[test]
     fn garbage_and_oversized_are_rejected() {
         assert!(matches!(
-            parse_key("to nie jest klucz", None),
+            parse_key("this is not a key", None),
             Err(KeyError::Invalid(_))
         ));
         assert!(matches!(
@@ -532,9 +538,9 @@ mod tests {
 
     #[test]
     fn ppk_errors_do_not_quote_file_lines() {
-        let broken = ppk_stub("none", "Prywatne-tajne-wiersze-xyz");
+        let broken = ppk_stub("none", "Private-secret-lines-xyz");
         let Err(KeyError::Invalid(msg)) = parse_key(&broken, None) else {
-            panic!("oczekiwano Invalid");
+            panic!("expected Invalid");
         };
         assert!(!msg.contains("xyz"), "{msg}");
     }
@@ -561,13 +567,13 @@ mod tests {
         let p = dir.0.join("binarny");
         std::fs::write(&p, [0xff, 0xfe, 0x00]).unwrap();
         assert!(matches!(read_key_file(&p), Err(KeyError::Unreadable(_))));
-        // Katalog (jak potok FIFO) nie jest zwykłym plikiem.
+        // A directory (like a FIFO pipe) is not a regular file.
         assert!(matches!(
             read_key_file(&dir.0),
             Err(KeyError::Unreadable(_))
         ));
         assert!(matches!(
-            read_key_file(&dir.0.join("nie-ma")),
+            read_key_file(&dir.0.join("missing")),
             Err(KeyError::Unreadable(_))
         ));
     }
@@ -575,7 +581,7 @@ mod tests {
     #[test]
     fn debug_hides_key_material() {
         let Some(kg) = keygen() else {
-            eprintln!("brak ssh-keygen, test pominięty");
+            eprintln!("no ssh-keygen, test skipped");
             return;
         };
         let dir = temp_dir();
