@@ -4,7 +4,7 @@ version = "0.1.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.94"
-description = "Protokół stdio między aplikacją a procesem rdp-worker"
+description = "Stdio protocol between the application and the rdp-worker process"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

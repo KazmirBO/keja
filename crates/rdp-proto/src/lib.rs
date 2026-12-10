@@ -1,11 +1,11 @@
-//! Protokół między aplikacją a procesem `rdp-worker` (IronRDP działa w osobnym procesie, bo jego
-//! zależności nie mieszczą się w jednym `Cargo.lock` z `russh`).
+//! Protocol between the application and the `rdp-worker` process (IronRDP runs in a separate
+//! process, because its dependencies do not fit in one `Cargo.lock` with `russh`).
 //!
-//! Ramka: `u32 LE długość | u8 rodzaj | treść`, gdzie długość obejmuje rodzaj i treść.
-//! Rodzaj 1: JSON ([`ToWorker`] albo [`FromWorker`]). Rodzaj 2: fragment obrazu
-//! (`x,y,w,h` jako `u16 LE`, potem `w*h*4` bajtów RGBA). Rodzaj 3: dane schowka (bajt rodzaju
-//! danych, potem dane). Rodzaj 4: bitmapa wskaźnika myszy ([`Pointer`]: `w,h,hot_x,hot_y` jako
-//! `u16 LE`, potem `w*h*4` bajtów RGBA, alfa nieprzemnożona, wiersze od góry; bok od 1 do
+//! Frame: `u32 LE length | u8 kind | content`, where the length includes the kind and the content.
+//! Kind 1: JSON ([`ToWorker`] or [`FromWorker`]). Kind 2: a piece of the image (`x,y,w,h` as `u16
+//! LE`, then `w*h*4` bytes of RGBA). Kind 3: clipboard data (a byte with the kind of data, then the
+//! data). Kind 4: a mouse pointer bitmap ([`Pointer`]: `w,h,hot_x,hot_y` as `u16 LE`, then `w*h*4`
+//! bytes of RGBA, alpha not premultiplied, rows from the top; a side from 1 to
 //! [`MAX_POINTER_SIDE`]).
 
 pub mod clipfmt;
@@ -15,43 +15,46 @@ use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
 
-/// Górny limit ramki, żeby uszkodzony strumień nie powodował ogromnej alokacji.
+/// Upper limit of a frame, so that a damaged stream does not cause a huge allocation.
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 
-/// Wersja protokołu między aplikacją a procesem RDP. Proces podaje ją w pierwszej wiadomości
-/// (`FromWorker::Hello`), a aplikacja odrzuca proces, który jej nie podał albo podał inną. Zwiększaj
-/// przy każdej zmianie `ToWorker`, `FromWorker` albo ramek: stary proces obok nowej aplikacji działał
-/// po cichu bez nowszych funkcji (np. bez schowka), co wyglądało jak błąd w aplikacji.
+/// Version of the protocol between the application and the RDP process. The process gives it in the
+/// first message (`FromWorker::Hello`), and the application rejects a process that did not give it
+/// or gave a different one. Increase it with every change of `ToWorker`, `FromWorker` or the
+/// frames: an old process next to a new application silently ran without the newer features (e.g.
+/// without the clipboard), which looked like a bug in the application.
 pub const PROTOCOL: u32 = 4;
 const KIND_JSON: u8 = 1;
 const KIND_IMAGE: u8 = 2;
 const KIND_CLIP: u8 = 3;
 const KIND_POINTER: u8 = 4;
 
-/// Największy bok bitmapy wskaźnika (limit "dużego wskaźnika" RDP to 384 x 384). Proces zamienia
-/// większe kształty na [`FromWorker::PointerDefault`], a odczyt ramki takiej bitmapy odrzuca.
+/// Largest side of a pointer bitmap (the limit of the RDP "large pointer" is 384 x 384). The
+/// process replaces larger shapes with [`FromWorker::PointerDefault`], and reading a frame with
+/// such a bitmap rejects it.
 pub const MAX_POINTER_SIDE: u16 = 384;
 
-/// Profil łącza: dobór ustawień wydajności sesji (tapeta, animacje, motywy).
+/// Link profile: the choice of the performance settings of a session (wallpaper, animations,
+/// themes).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkProfile {
-    /// Sieć lokalna albo szybkie łącze: ustawienia domyślne.
+    /// Local network or a fast link: the default settings.
     #[default]
     Fast,
-    /// Wolne łącze: bez tapety, animacji, motywów i cienia kursora.
+    /// Slow link: without wallpaper, animations, themes and the cursor shadow.
     Slow,
 }
 
-/// Przekierowanie czytników kart inteligentnych do sesji (kanał `rdpdr`).
+/// Redirection of smart card readers to the session (the `rdpdr` channel).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CardRedirect {
     #[default]
     Off,
-    /// Czytniki pod prawdziwymi nazwami.
+    /// Readers under their real names.
     On,
-    /// Czytniki pod neutralnymi nazwami ("Smart Card Reader 1").
+    /// Readers under neutral names ("Smart Card Reader 1").
     Neutral,
 }
 
@@ -63,17 +66,17 @@ pub struct ConnectParams {
     pub domain: Option<String>,
     pub password: String,
     pub kerberos: bool,
-    /// Adres KDC (`tcp://host:88`) albo proxy KKDCP.
+    /// Address of the KDC (`tcp://host:88`) or of a KKDCP proxy.
     pub kdc: Option<String>,
     pub width: u16,
     pub height: u16,
-    /// Profil łącza; brak pola (starszy nadawca) oznacza `Fast`.
+    /// Link profile; a missing field (an older sender) means `Fast`.
     #[serde(default)]
     pub profile: LinkProfile,
-    /// Przekierowanie kluczy bezpieczeństwa (kanał WebAuthn); brak pola oznacza wyłączone.
+    /// Redirection of security keys (the WebAuthn channel); a missing field means off.
     #[serde(default)]
     pub webauthn: bool,
-    /// Przekierowanie czytników kart inteligentnych; brak pola oznacza wyłączone.
+    /// Redirection of smart card readers; a missing field means off.
     #[serde(default)]
     pub smartcard: CardRedirect,
 }
@@ -96,12 +99,12 @@ impl fmt::Debug for ConnectParams {
     }
 }
 
-/// Polecenia aplikacji dla procesu.
+/// Commands of the application for the process.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToWorker {
     Connect(ConnectParams),
-    /// Odpowiedź na [`FromWorker::Cert`].
+    /// Answer to [`FromWorker::Cert`].
     Trust {
         accept: bool,
     },
@@ -109,7 +112,7 @@ pub enum ToWorker {
         x: u16,
         y: u16,
     },
-    /// 0 lewy, 1 środkowy, 2 prawy.
+    /// 0 left, 1 middle, 2 right.
     MouseButton {
         button: u8,
         down: bool,
@@ -125,31 +128,35 @@ pub enum ToWorker {
     },
     /// Ctrl+Alt+Del.
     CtrlAltDel,
-    /// Prośba o zmianę rozmiaru pulpitu (kanał Display Control); serwer może jej nie obsługiwać.
+    /// Request to change the desktop size (the Display Control channel); the server may not support
+    /// it.
     Resize {
         width: u16,
         height: u16,
     },
-    /// Lokalny schowek zawiera podane formaty: ogłoś je serwerowi (dane pobierze on przez [`FromWorker::ClipRequest`]).
+    /// The local clipboard holds the given formats: announce them to the server (it will fetch the
+    /// data through [`FromWorker::ClipRequest`]).
     ClipAnnounce {
         kinds: Vec<ClipKind>,
     },
-    /// Lokalny schowek zawiera pliki albo katalogi (ścieżki bezwzględne); proces sam je wylicza i serwuje.
+    /// The local clipboard holds files or folders (absolute paths); the process lists and serves
+    /// them itself.
     ClipAnnounceFiles {
         paths: Vec<String>,
     },
-    /// Pobierz dane zdalnego schowka w danym formacie (odpowiedź: ramka [`Message::Clip`]).
+    /// Fetch the data of the remote clipboard in the given format (answer: a [`Message::Clip`]
+    /// frame).
     ClipFetch {
         kind: ClipKind,
     },
-    /// Pobierz listę zdalnych plików (odpowiedź: [`FromWorker::ClipFiles`]).
+    /// Fetch the list of remote files (answer: [`FromWorker::ClipFiles`]).
     ClipFetchFiles,
-    /// Pobierz zdalne pliki z ostatniej listy do podanego katalogu.
+    /// Download the remote files from the last list to the given directory.
     ClipDownload {
         dir: String,
     },
-    /// Odpowiedź na [`FromWorker::ClipRequest`]: puste dane oznaczają brak danych. Nie jest serializowane
-    /// do JSON, bo płynie ramką binarną ([`Message::Clip`]).
+    /// Answer to [`FromWorker::ClipRequest`]: empty data means no data. It is not serialized to
+    /// JSON, because it travels in a binary frame ([`Message::Clip`]).
     #[serde(skip)]
     ClipData {
         kind: ClipKind,
@@ -158,15 +165,15 @@ pub enum ToWorker {
     Close,
 }
 
-/// Rodzaj danych schowka.
+/// Kind of clipboard data.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipKind {
-    /// Tekst UTF-8.
+    /// UTF-8 text.
     Text,
-    /// Fragment HTML w UTF-8 (bez nagłówka CF_HTML).
+    /// HTML fragment in UTF-8 (without the CF_HTML header).
     Html,
-    /// Obraz jako DIB (patrz [`clipfmt`]).
+    /// Image as a DIB (see [`clipfmt`]).
     Image,
 }
 
@@ -189,20 +196,21 @@ impl ClipKind {
     }
 }
 
-/// Zdalny plik albo katalog z listy schowka.
+/// Remote file or folder from the clipboard list.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteFile {
-    /// Ścieżka względna z separatorem `/`.
+    /// Relative path with the `/` separator.
     pub path: String,
     pub size: u64,
     pub dir: bool,
 }
 
-/// Zdarzenia procesu dla aplikacji.
+/// Events of the process for the application.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum FromWorker {
-    /// Certyfikat serwera czeka na decyzję ([`ToWorker::Trust`]); hasło nie zostało jeszcze wysłane.
+    /// The server certificate waits for a decision ([`ToWorker::Trust`]); the password has not been
+    /// sent yet.
     Cert {
         fingerprint: String,
         subject: String,
@@ -215,38 +223,40 @@ pub enum FromWorker {
         width: u16,
         height: u16,
     },
-    /// Zawartość zdalnego schowka się zmieniła: dostępne formaty.
+    /// The content of the remote clipboard changed: the available formats.
     ClipRemote {
         kinds: Vec<ClipKind>,
         files: bool,
     },
-    /// Serwer prosi o dane w danym formacie (odpowiedź: ramka [`Message::Clip`]).
+    /// The server asks for data in the given format (answer: a [`Message::Clip`] frame).
     ClipRequest {
         kind: ClipKind,
     },
-    /// Lista zdalnych plików gotowych do pobrania.
+    /// List of remote files ready to download.
     ClipFiles {
         files: Vec<RemoteFile>,
     },
-    /// Pliki pobrane do katalogu; `paths` to elementy najwyższego poziomu.
+    /// Files downloaded to the directory; `paths` are the top-level items.
     ClipFilesDone {
         paths: Vec<String>,
     },
-    /// Serwer przywrócił domyślny wskaźnik systemowy (lokalny kursor wraca do strzałki).
+    /// The server restored the default system pointer (the local cursor goes back to the arrow).
     PointerDefault,
-    /// Serwer ukrył wskaźnik. Przy kształcie z pamięci podręcznej biblioteka zgłasza to tuż przed
-    /// bitmapą ([`Message::Pointer`]), więc odbiorca ma przyjąć stan z ostatniej wiadomości.
+    /// The server hid the pointer. With a shape from the cache the library reports this right
+    /// before the bitmap ([`Message::Pointer`]), so the receiver is to take the state from the last
+    /// message.
     PointerHidden,
-    /// Pierwsza wiadomość procesu: wersja protokołu (`PROTOCOL`).
+    /// First message of the process: the protocol version (`PROTOCOL`).
     Hello {
         protocol: u32,
     },
-    /// Informacja dla użytkownika (np. błąd przenoszenia plików).
+    /// Information for the user (e.g. an error of a file transfer).
     Notice {
         message: String,
     },
-    /// Wpis do dziennika diagnostycznego aplikacji (np. etapy inicjalizacji schowka). Nie trafia do
-    /// interfejsu i nie może zawierać treści schowka ani haseł.
+    /// Entry for the diagnostic log of the application (e.g. the stages of the clipboard
+    /// initialization). It does not reach the interface and must not contain clipboard content or
+    /// passwords.
     Log {
         message: String,
     },
@@ -258,7 +268,7 @@ pub enum FromWorker {
     },
 }
 
-/// Fragment obrazu RGBA.
+/// Piece of the RGBA image.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Image {
     pub x: u16,
@@ -282,8 +292,8 @@ impl fmt::Debug for Image {
     }
 }
 
-/// Bitmapa wskaźnika myszy: RGBA, alfa nieprzemnożona, wiersze od góry; `hot_x`/`hot_y` to punkt
-/// zaczepienia w pikselach bitmapy.
+/// Mouse pointer bitmap: RGBA, alpha not premultiplied, rows from the top; `hot_x`/`hot_y` is the
+/// hot spot in the pixels of the bitmap.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pointer {
     pub width: u16,
@@ -308,7 +318,8 @@ impl fmt::Debug for Pointer {
 }
 
 impl Pointer {
-    /// Czy wymiary są dozwolone (bok od 1 do [`MAX_POINTER_SIDE`]) i zgadzają się z długością danych.
+    /// Whether the dimensions are allowed (a side from 1 to [`MAX_POINTER_SIDE`]) and match the
+    /// length of the data.
     pub fn is_valid(&self) -> bool {
         (1..=MAX_POINTER_SIDE).contains(&self.width)
             && (1..=MAX_POINTER_SIDE).contains(&self.height)
@@ -320,9 +331,9 @@ impl Pointer {
 pub enum Message {
     Json(Vec<u8>),
     Image(Image),
-    /// Bitmapa wskaźnika myszy (od procesu do aplikacji).
+    /// Mouse pointer bitmap (from the process to the application).
     Pointer(Pointer),
-    /// Dane schowka (tekst, HTML albo obraz) w jedną stronę.
+    /// Clipboard data (text, HTML or an image) in one direction.
     Clip {
         kind: ClipKind,
         data: Vec<u8>,
@@ -343,7 +354,8 @@ fn write_frame(w: &mut impl Write, kind: u8, parts: &[&[u8]]) -> io::Result<()> 
     for p in parts {
         out.extend_from_slice(p);
     }
-    // Jedno `write_all`, żeby ramki z różnych wątków (pod blokadą) się nie przeplatały.
+    // A single `write_all`, so that frames from different threads (under the lock) do not
+    // interleave.
     w.write_all(&out)?;
     w.flush()
 }
@@ -391,7 +403,7 @@ pub fn write_pointer(w: &mut impl Write, p: &Pointer) -> io::Result<()> {
     write_frame(w, KIND_POINTER, &[&head, &p.rgba])
 }
 
-/// Czyta kolejną wiadomość; `Ok(None)` przy czystym końcu strumienia.
+/// Reads the next message; `Ok(None)` at a clean end of the stream.
 pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
     let mut len_buf = [0u8; 4];
     match r.read_exact(&mut len_buf) {
@@ -558,7 +570,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_frames() {
-        // Zła długość obrazu przy zapisie.
+        // A wrong image length on write.
         let bad = Image {
             x: 0,
             y: 0,
@@ -567,12 +579,12 @@ mod tests {
             rgba: vec![0; 3],
         };
         assert!(write_image(&mut Vec::new(), &bad).is_err());
-        // Zerowa i zbyt duża długość.
+        // A zero and a too large length.
         assert!(read_message(&mut [0u8, 0, 0, 0].as_slice()).is_err());
         assert!(read_message(&mut u32::MAX.to_le_bytes().as_slice()).is_err());
-        // Nieznany rodzaj.
+        // An unknown kind.
         assert!(read_message(&mut [1u8, 0, 0, 0, 9].as_slice()).is_err());
-        // Obcięta treść.
+        // Truncated content.
         assert!(read_message(&mut [10u8, 0, 0, 0, 1, b'{'].as_slice()).is_err());
     }
 
@@ -635,7 +647,7 @@ mod tests {
                 message: "zażółć".into(),
             },
             FromWorker::Log {
-                message: "schowek: kanał zainicjowany".into(),
+                message: "clipboard: channel initialized".into(),
             },
             FromWorker::Hello { protocol: PROTOCOL },
         ] {
@@ -695,7 +707,7 @@ mod tests {
             let p = pointer(w, h);
             let mut buf = Vec::new();
             write_pointer(&mut buf, &p).unwrap();
-            // Układ ramki: długość, rodzaj 4, cztery pola u16 LE, dane.
+            // Frame layout: the length, kind 4, four u16 LE fields, the data.
             assert_eq!(buf[4], 4);
             assert_eq!(
                 &buf[5..13],
@@ -708,7 +720,7 @@ mod tests {
         }
     }
 
-    /// Ramka rodzaju 4 złożona ręcznie (obejście walidacji zapisu).
+    /// Frame of kind 4 assembled by hand (bypassing the validation of the write).
     fn raw_pointer_frame(w: u16, h: u16, data_len: usize) -> Vec<u8> {
         let mut head = Vec::new();
         for v in [w, h, 0, 0] {
@@ -727,10 +739,10 @@ mod tests {
             (0u16, 4u16, 0usize),
             (4, 0, 0),
             (0, 0, 0),
-            // Zgodny z wymiarami, ale ponad limit boku.
+            // Matches the dimensions, but above the side limit.
             (MAX_POINTER_SIDE + 1, 1, (side + 1) * 4),
             (1, MAX_POINTER_SIDE + 1, (side + 1) * 4),
-            // Dane krótsze albo dłuższe niż wymiary.
+            // Data shorter or longer than the dimensions.
             (2, 2, 15),
             (2, 2, 17),
             (2, 2, 0),
@@ -741,9 +753,9 @@ mod tests {
                 "{w}x{h} z {len} B"
             );
         }
-        // Obcięty nagłówek.
+        // A truncated header.
         assert!(read_message(&mut [4u8, 0, 0, 0, 4, 1, 0, 1, 0].as_slice()).is_err());
-        // Zapis stosuje te same reguły.
+        // The write applies the same rules.
         let mut bad = pointer(2, 2);
         bad.rgba.pop();
         assert!(write_pointer(&mut Vec::new(), &bad).is_err());
@@ -768,7 +780,7 @@ mod tests {
             serde_json::to_string(&LinkProfile::Slow).unwrap(),
             r#""slow""#
         );
-        // Starszy nadawca nie podaje profilu: domyślnie `Fast`.
+        // An older sender does not give the profile: `Fast` by default.
         let old = r#"{"host":"h","port":1,"username":"u","domain":null,"password":"p","kerberos":false,"kdc":null,"width":1,"height":2}"#;
         assert_eq!(
             parse_json::<ConnectParams>(old.as_bytes()).unwrap().profile,
@@ -786,16 +798,17 @@ mod tests {
         assert_eq!(json, r#"{"t":"connected","width":1,"height":2}"#);
     }
 
-    /// Migawka serializacji JSON każdego wariantu `ToWorker` i `FromWorker`. Aplikacja i proces
-    /// RDP są budowane osobno (osobne workspace'y), a stara kopia procesu pomija nieznane
-    /// komunikaty po cichu, więc zmiana kształtu któregokolwiek wariantu bez podbicia [`PROTOCOL`]
-    /// psuje sesje bez śladu. Gdy ten test przestaje przechodzić: zmień migawkę i PODBIJ `PROTOCOL`.
+    /// Snapshot of the JSON serialization of every variant of `ToWorker` and `FromWorker`. The
+    /// application and the RDP process are built separately (separate workspaces), and an old copy
+    /// of the process skips unknown messages silently, so a change of the shape of any variant
+    /// without bumping [`PROTOCOL`] breaks sessions without a trace. When this test stops passing:
+    /// change the snapshot and BUMP `PROTOCOL`.
     #[test]
     fn wire_format_snapshot_requires_protocol_bump() {
-        // Próbki powstają łańcuchem: wyczerpujące dopasowanie (bez wzorca domyślnego) dla każdego
-        // wariantu zwraca próbkę następnego. Nowy wariant nie skompiluje się, dopóki nie dostanie
-        // ramienia; dopisz go do łańcucha (dotychczasowy ostatni wariant ma zwracać nowy), a wtedy
-        // jego JSON musi trafić do migawki poniżej, inaczej porównanie się nie zgodzi.
+        // The samples are made as a chain: an exhaustive match (without a default pattern) returns
+        // for every variant a sample of the next one. A new variant will not compile until it gets
+        // an arm; add it to the chain (the last variant so far is to return the new one), and then
+        // its JSON must go into the snapshot below, otherwise the comparison will not agree.
         fn next_to(prev: Option<&ToWorker>) -> Option<ToWorker> {
             let Some(prev) = prev else {
                 return Some(ToWorker::Connect(params()));
@@ -901,7 +914,8 @@ mod tests {
             cur = next_from(Some(&m));
             from.push(m);
         }
-        // `ClipData` płynie ramką binarną i nie ma postaci JSON; w migawce stoi za nią znacznik.
+        // `ClipData` travels in a binary frame and has no JSON form; a placeholder stands for it in
+        // the snapshot.
         let to_json: Vec<String> = to
             .iter()
             .map(|m| serde_json::to_string(m).unwrap_or_else(|_| BINARY_FRAME.into()))
@@ -910,31 +924,33 @@ mod tests {
             .iter()
             .map(|m| serde_json::to_string(m).unwrap())
             .collect();
-        // Hasło z danych testowych jest wstawiane w miejsce znacznika, żeby migawka nie zawierała
-        // literału wyglądającego na zapisane hasło (skanery sekretów zgłaszają taki zapis).
+        // The password from the test data is put in the place of the placeholder, so that the
+        // snapshot does not contain a literal that looks like a stored password (secret scanners
+        // report such a literal).
         let expected_to: Vec<String> = EXPECTED_TO
             .iter()
             .map(|s| s.replace(FIXTURE_PASSWORD, &params().password))
             .collect();
         assert_eq!(
             to_json, expected_to,
-            "zmiana migawki wymaga podbicia PROTOCOL"
+            "a change of the snapshot requires bumping PROTOCOL"
         );
         assert_eq!(
             from_json, EXPECTED_FROM,
-            "zmiana migawki wymaga podbicia PROTOCOL"
+            "a change of the snapshot requires bumping PROTOCOL"
         );
-        // Migawka zapisana dla bieżącej wartości PROTOCOL; przy podbiciu zaktualizuj obie stałe
-        // i liczbę w asercji poniżej.
-        assert_eq!(PROTOCOL, 4, "po podbiciu PROTOCOL zaktualizuj migawkę");
+        // The snapshot is recorded for the current value of PROTOCOL; on a bump update both
+        // constants and the number in the assertion below.
+        assert_eq!(PROTOCOL, 4, "after bumping PROTOCOL update the snapshot");
     }
 
-    /// Migawka układu binarnego: zmiana numerów rodzajów ramek, bajtów `ClipKind`, kolejności pól
-    /// nagłówków obrazu i wskaźnika albo limitów wymaga podbicia `PROTOCOL` (testy okrągłe używają
-    /// tych samych funkcji po obu stronach, więc takiej zmiany nie wykryją).
+    /// Snapshot of the binary layout: a change of the frame kind numbers, of the `ClipKind` bytes,
+    /// of the order of the fields of the image and pointer headers or of the limits requires
+    /// bumping `PROTOCOL` (the round-trip tests use the same functions on both sides, so they will
+    /// not detect such a change).
     #[test]
     fn binary_layout_snapshot_requires_protocol_bump() {
-        const MSG: &str = "zmiana układu binarnego wymaga podbicia PROTOCOL";
+        const MSG: &str = "a change of the binary layout requires bumping PROTOCOL";
         assert_eq!(
             (KIND_JSON, KIND_IMAGE, KIND_CLIP, KIND_POINTER),
             (1, 2, 3, 4),
@@ -1002,9 +1018,9 @@ mod tests {
         );
     }
 
-    /// Miejsce wariantu `ClipData` w migawce: nie ma postaci JSON.
-    const BINARY_FRAME: &str = "(ramka binarna)";
-    /// Znacznik w migawce zastępowany hasłem z `params()`.
+    /// Place of the `ClipData` variant in the snapshot: it has no JSON form.
+    const BINARY_FRAME: &str = "(binary frame)";
+    /// Placeholder in the snapshot replaced with the password from `params()`.
     const FIXTURE_PASSWORD: &str = "<FIXTURE>";
     const EXPECTED_TO: &[&str] = &[
         r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off"}"#,
