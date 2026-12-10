@@ -10,7 +10,7 @@ function setup(threshold = 100) {
 }
 
 describe('createAcker', () => {
-  it('widoczny dokument potwierdza po przetworzeniu i dopiero od progu', () => {
+  it('a visible document acknowledges after processing and only from the threshold', () => {
     const { sent, acker } = setup();
     acker.ready();
     const d1 = acker.receive(60);
@@ -21,7 +21,7 @@ describe('createAcker', () => {
     d2();
     expect(sent).toEqual([120]);
   });
-  it('ukryty dokument potwierdza od razu, a późne wywołanie zwrotne nie liczy bajtów drugi raz', () => {
+  it('a hidden document acknowledges right away, and a late callback does not count bytes twice', () => {
     const { sent, state, acker, total } = setup();
     acker.ready();
     state.hidden = true;
@@ -31,7 +31,7 @@ describe('createAcker', () => {
     done();
     expect(total()).toBe(10);
   });
-  it('ukrycie w trakcie przetwarzania potwierdza czekające porcje raz', () => {
+  it('hiding during processing acknowledges the waiting chunks once', () => {
     const { sent, state, acker, total } = setup();
     acker.ready();
     const d1 = acker.receive(30);
@@ -45,7 +45,7 @@ describe('createAcker', () => {
     expect(total()).toBe(70);
     expect(sent.length).toBeLessThanOrEqual(2);
   });
-  it('dane sprzed poznania identyfikatora czekają na ready', () => {
+  it('data from before the identifier is known waits for ready', () => {
     const { sent, state, acker } = setup();
     state.hidden = true;
     acker.receive(5);
@@ -54,7 +54,7 @@ describe('createAcker', () => {
     acker.ready();
     expect(sent).toEqual([11]);
   });
-  it('powrót do widoczności wraca do liczenia po przetworzeniu', () => {
+  it('a return to visibility goes back to counting after processing', () => {
     const { sent, state, acker } = setup(10);
     acker.ready();
     state.hidden = true;

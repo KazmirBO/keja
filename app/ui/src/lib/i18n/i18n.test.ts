@@ -12,14 +12,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('słowniki', () => {
+describe('dictionaries', () => {
   const keys = Object.keys(en) as (keyof typeof en)[];
 
-  it('polski ma dokładnie te same klucze co angielski', () => {
+  it('Polish has exactly the same keys as English', () => {
     expect(Object.keys(pl).sort()).toEqual([...keys].sort());
   });
 
-  it('żaden tekst nie jest pusty, a oba języki mają ten sam rodzaj wpisu', () => {
+  it('no text is empty, and both languages have the same kind of entry', () => {
     for (const key of keys) {
       const a: string | Plural = pl[key];
       const b: string | Plural = en[key];
@@ -28,13 +28,13 @@ describe('słowniki', () => {
     }
   });
 
-  it('parametry w obu językach są takie same', () => {
+  it('parameters are the same in both languages', () => {
     for (const key of keys) {
       const a: string | Plural = pl[key];
       const b: string | Plural = en[key];
       const wanted = [...new Set(forms(a).flatMap(params))].sort();
       for (const text of forms(b)) {
-        // Forma liczby pojedynczej może pominąć liczbę ("1 host" albo "one host").
+        // The singular form may leave out the number ("1 host" or "one host").
         const got = params(text);
         expect(got.every((p) => wanted.includes(p)), `${key}: ${text}`).toBe(true);
       }
@@ -42,24 +42,24 @@ describe('słowniki', () => {
     }
   });
 
-  it('teksty zależne od liczby mają formy wymagane przez język', () => {
+  it('number-dependent texts have the forms the language requires', () => {
     for (const key of keys) {
       const a: string | Plural = pl[key];
       const b: string | Plural = en[key];
       if (typeof a === 'string' || typeof b === 'string') continue;
-      // Polski: 1, 2-4, 5 i więcej; `other` obejmuje ułamki.
+      // Polish: 1, 2-4, 5 and more; `other` covers fractions.
       expect(Object.keys(a).sort(), key).toEqual(['few', 'many', 'one', 'other']);
       expect(Object.keys(b).sort(), key).toEqual(['one', 'other']);
     }
   });
 
-  it('klucz zaczyna się od nazwy obszaru', () => {
+  it('a key starts with the area name', () => {
     for (const key of keys) expect(key, key).toMatch(/^[a-z]+(\.[a-z0-9_]+)+$/);
   });
 });
 
-describe('wybór języka', () => {
-  it('domyślnie angielski, nieznana wartość wraca do angielskiego', () => {
+describe('language choice', () => {
+  it('English by default, an unknown value falls back to English', () => {
     expect(language()).toBe('en');
     setLanguage('pl');
     expect(language()).toBe('pl');
@@ -73,7 +73,7 @@ describe('wybór języka', () => {
     expect(LANGS.map((l) => l.id)).toEqual(['en', 'pl']);
   });
 
-  it('język systemu to polski tylko wtedy, gdy pierwszy język okna jest polski', () => {
+  it('the system language is Polish only when the first language of the window is Polish', () => {
     const system = (languages: string[] | undefined, single?: string) => {
       vi.stubGlobal('navigator', { languages, language: single });
       return systemLanguage();
@@ -83,7 +83,7 @@ describe('wybór języka', () => {
     expect(system(['PL-pl'])).toBe('pl');
     expect(system(['en-US', 'pl'])).toBe('en');
     expect(system(['de-DE'])).toBe('en');
-    // Kod zaczynający się od tych samych liter to inny język.
+    // A code starting with the same letters is a different language.
     expect(system(['pla'])).toBe('en');
     expect(system(undefined, 'pl-PL')).toBe('pl');
     expect(system([], 'pl-PL')).toBe('pl');
@@ -92,7 +92,7 @@ describe('wybór języka', () => {
     expect(systemLanguage()).toBe('en');
   });
 
-  it('zapisany wybór ma pierwszeństwo, bez niego obowiązuje język systemu', () => {
+  it('a saved choice takes precedence, without it the system language applies', () => {
     vi.stubGlobal('navigator', { languages: ['pl-PL'] });
     expect(resolveLanguage('en')).toBe('en');
     expect(resolveLanguage('pl')).toBe('pl');
@@ -104,23 +104,23 @@ describe('wybór języka', () => {
     expect(resolveLanguage('pl')).toBe('pl');
   });
 
-  it('t zwraca tekst w bieżącym języku i podstawia parametry', () => {
+  it('t returns the text in the current language and substitutes parameters', () => {
     expect(t('common.cancel')).toBe('Cancel');
     setLanguage('pl');
     expect(t('common.cancel')).toBe('Anuluj');
     expect(t('unlock.touch_key_step', { step: 2, of: 3 })).toBe('Dotknij klucza (2 z 3)...');
     setLanguage('en');
     expect(t('unlock.touch_key_step', { step: 2, of: 3 })).toBe('Touch the key (2 of 3)...');
-    // Brak parametru zostawia znacznik, żeby pomyłka była widoczna.
+    // A missing parameter leaves the marker, so that the mistake is visible.
     expect(t('unlock.touch_key_step', { step: 2 })).toBe('Touch the key (2 of {of})...');
   });
 });
 
-// `tn` jest sprawdzane na pierwszym tekście zależnym od liczby, jaki jest w słowniku.
-describe('liczba mnoga', () => {
+// `tn` is checked on the first number-dependent text found in the dictionary.
+describe('plural', () => {
   const key = (Object.keys(pl) as (keyof typeof pl)[]).find((k) => typeof (pl[k] as string | Plural) !== 'string');
 
-  it('wybiera formę według reguł języka', () => {
+  it('picks the form by the rules of the language', () => {
     if (!key) return;
     const a = pl[key] as unknown as Required<Plural>;
     const b = en[key] as unknown as Plural;

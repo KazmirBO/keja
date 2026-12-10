@@ -10,7 +10,7 @@ const host = (folderId: string | null, patch: Partial<ReturnType<typeof emptyFie
 });
 
 describe('terminalOptions', () => {
-  it('bez ustawień daje wartości domyślne', () => {
+  it('gives the defaults without settings', () => {
     const o = terminalOptions(undefined, undefined, []);
     expect(o.fontSize).toBe(13);
     expect(o.scrollback).toBe(5000);
@@ -20,7 +20,7 @@ describe('terminalOptions', () => {
     expect(o.scheme).toBe('domyslny');
   });
 
-  it('rozmiar: host przed katalogiem przed ustawieniami', () => {
+  it('size: host before folder before settings', () => {
     const s = { ...defaultSettings(), terminal_font_size: 14 };
     const folders = [folder('a', null, { terminal_font_size: 18 }), folder('b', 'a')];
     expect(terminalOptions(s, host('b'), folders).fontSize).toBe(18);
@@ -28,7 +28,7 @@ describe('terminalOptions', () => {
     expect(terminalOptions(s, host(null), folders).fontSize).toBe(14);
   });
 
-  it('schemat dziedziczy z katalogu, reszta z ustawień', () => {
+  it('the scheme inherits from a folder, the rest from the settings', () => {
     const s = { ...defaultSettings(), terminal_font: 'system' as const, terminal_cursor: 'bar' as const, terminal_cursor_blink: false, terminal_scrollback: 0 };
     const o = terminalOptions(s, host('a'), [folder('a', null, { terminal_scheme: 'solarized' })]);
     expect(o.scheme).toBe('solarized');
