@@ -265,6 +265,8 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
             name: f.name.clone(),
             parent: if root == Some(f.id) { None } else { f.parent },
             fields: keep(&f.fields, parts),
+            // The root of an exported folder lands among other siblings, so it carries no place.
+            position: if root == Some(f.id) { None } else { f.position },
         })
         .collect();
     let hosts: Vec<Host> = tree
@@ -288,6 +290,7 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
                 String::new()
             },
             fields: keep(&h.fields, parts),
+            position: h.position,
         })
         .collect();
     let trusted_keys = if parts.trusted_keys {
@@ -622,8 +625,9 @@ pub fn import(
                 from_file.insert(f.id);
                 let before = local.clone();
                 local.name = f.name.trim().to_owned();
-                if pkg.root != Some(f.id) {
+                if pkg.root != Some(f.id) && local.parent != parent {
                     local.parent = parent;
+                    local.position = None;
                 }
                 local.fields = mix(&local.fields, &f.fields, parts);
                 if *local == before {
@@ -639,6 +643,11 @@ pub fn import(
                     name: f.name.trim().to_owned(),
                     parent,
                     fields: keep(&f.fields, parts),
+                    position: if pkg.root == Some(f.id) {
+                        None
+                    } else {
+                        f.position
+                    },
                 });
                 from_file.insert(f.id);
                 report.folders_added += 1;
@@ -695,7 +704,10 @@ pub fn import(
                     local.address = address.to_owned();
                     local.protocol = h.protocol;
                 }
-                local.folder = folder;
+                if local.folder != folder {
+                    local.folder = folder;
+                    local.position = None;
+                }
                 if parts.notes {
                     local.notes = h.notes.clone();
                 }
@@ -721,6 +733,7 @@ pub fn import(
                         String::new()
                     },
                     fields: keep(&h.fields, parts),
+                    position: h.position,
                 });
                 report.hosts_added += 1;
             }
@@ -1175,12 +1188,14 @@ mod tests {
             name: "Production".into(),
             parent: None,
             fields: Fields::default(),
+            position: None,
         });
         doc.tree.folders.push(Folder {
             id: s.company,
             name: "Company".into(),
             parent: Some(s.prod),
             fields: Fields::default(),
+            position: None,
         });
         // Skipping the existing ones leaves the local structure: no cycle.
         let mut skip = doc.clone();
@@ -1415,6 +1430,7 @@ mod tests {
                     name: format!("k{i}"),
                     parent,
                     fields: Fields::default(),
+                    position: None,
                 };
                 parent = Some(id);
                 f

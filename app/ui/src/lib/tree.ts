@@ -1,4 +1,4 @@
-import type { FieldsIo, FolderView, HostView, Id } from './api';
+import type { FieldsIo, FolderView, HostView, Id, TreeSort } from './api';
 
 export interface FolderNode {
   folder: FolderView;
@@ -14,8 +14,50 @@ export interface FolderNode {
 export const compareText = new Intl.Collator('pl').compare;
 const byName = <T extends { name: string }>(a: T, b: T) => compareText(a.name, b.name);
 
+type Placed = { name: string; position?: number | null };
+
+/**
+ * Comparison of siblings in the chosen order of the tree. In the custom order the placed items come
+ * first, by place, and the rest after them by name (a new host lands at the end of its folder).
+ */
+export function siblingOrder(sort: TreeSort): (a: Placed, b: Placed) => number {
+  if (sort === 'name_desc') return (a, b) => compareText(b.name, a.name);
+  if (sort === 'custom') {
+    return (a, b) => {
+      const pa = a.position ?? Infinity, pb = b.position ?? Infinity;
+      return pa !== pb ? (pa < pb ? -1 : 1) : compareText(a.name, b.name);
+    };
+  }
+  return byName;
+}
+
+/**
+ * New order of a group of siblings after dropping `moved` before or after `anchor`. `siblings` is
+ * the group as shown; `moved` may come from another group (then it joins this one).
+ */
+export function placeAmong(siblings: Id[], moved: Id, anchor: Id, after: boolean): Id[] {
+  const out = siblings.filter((id) => id !== moved);
+  const i = out.indexOf(anchor);
+  if (i < 0) return [...out, moved];
+  out.splice(after ? i + 1 : i, 0, moved);
+  return out;
+}
+
+/**
+ * Where a drop on a row lands in the custom order, from the pointer height `y` in a row starting at
+ * `top` with `height`: a host row is split in halves (before, after), a folder row has a middle
+ * part that puts the element inside the folder.
+ */
+export function dropSpot(y: number, top: number, height: number, folder: boolean): 'before' | 'after' | 'into' {
+  const at = (y - top) / height;
+  if (!folder) return at < 0.5 ? 'before' : 'after';
+  return at < 0.25 ? 'before' : at > 0.75 ? 'after' : 'into';
+}
+
 /** Builds the tree from flat lists; elements with a damaged parent go to the root. */
-export function buildTree(folders: FolderView[], hosts: HostView[]): { roots: FolderNode[]; rootHosts: HostView[] } {
+export function buildTree(
+  folders: FolderView[], hosts: HostView[], sort: TreeSort = 'name',
+): { roots: FolderNode[]; rootHosts: HostView[] } {
   const nodes = new Map<Id, FolderNode>(folders.map((f) => [f.id, { folder: f, folders: [], hosts: [] }]));
   const roots: FolderNode[] = [];
   for (const n of nodes.values()) {
@@ -27,15 +69,16 @@ export function buildTree(folders: FolderView[], hosts: HostView[]): { roots: Fo
     const parent = h.folder ? nodes.get(h.folder) : undefined;
     (parent ? parent.hosts : rootHosts).push(h);
   }
-  const sort = (list: FolderNode[]) => {
-    list.sort((a, b) => byName(a.folder, b.folder));
+  const order = siblingOrder(sort);
+  const arrange = (list: FolderNode[]) => {
+    list.sort((a, b) => order(a.folder, b.folder));
     for (const n of list) {
-      n.hosts.sort(byName);
-      sort(n.folders);
+      n.hosts.sort(order);
+      arrange(n.folders);
     }
   };
-  sort(roots);
-  rootHosts.sort(byName);
+  arrange(roots);
+  rootHosts.sort(order);
   return { roots, rootHosts };
 }
 

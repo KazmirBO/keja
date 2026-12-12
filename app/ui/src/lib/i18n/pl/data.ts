@@ -17,6 +17,7 @@ export const data = {
   'data.diff.location': 'położenie: u Ciebie „{local}”, w folderze „{remote}”',
   'data.diff.favorite': 'oznaczenie ulubionego',
   'data.diff.notes': 'notatki',
+  'data.diff.order': 'miejsce we własnej kolejności',
   'data.diff.part_usernames': 'nazwa użytkownika albo domena',
   'data.diff.part_passwords': 'hasło',
   'data.diff.part_ssh_keys': 'klucz prywatny SSH',

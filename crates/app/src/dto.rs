@@ -352,6 +352,8 @@ pub struct FolderView {
     pub name: String,
     pub parent: Option<Id>,
     pub fields: FieldsIo,
+    /// Place in the custom order of the tree (`model::TreeSort::Custom`).
+    pub position: Option<u32>,
 }
 
 impl From<&Folder> for FolderView {
@@ -361,6 +363,7 @@ impl From<&Folder> for FolderView {
             name: f.name.clone(),
             parent: f.parent,
             fields: FieldsIo::view(&f.fields),
+            position: f.position,
         }
     }
 }
@@ -375,6 +378,8 @@ pub struct HostView {
     pub favorite: bool,
     pub notes: String,
     pub fields: FieldsIo,
+    /// Place in the custom order of the tree (`model::TreeSort::Custom`).
+    pub position: Option<u32>,
 }
 
 impl From<&Host> for HostView {
@@ -388,6 +393,7 @@ impl From<&Host> for HostView {
             favorite: h.favorite,
             notes: h.notes.clone(),
             fields: FieldsIo::view(&h.fields),
+            position: h.position,
         }
     }
 }

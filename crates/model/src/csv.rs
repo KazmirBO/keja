@@ -263,6 +263,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
             favorite: false,
             notes: String::new(),
             fields: Fields::default(),
+            position: None,
         });
     }
     if hosts.is_empty() {
@@ -286,6 +287,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
                 name: path.last().expect("non-empty path").clone(),
                 parent: (key.len() > 1).then(|| folders[&key[..key.len() - 1]].1),
                 fields: Fields::default(),
+                position: None,
             })
             .collect(),
         hosts,
