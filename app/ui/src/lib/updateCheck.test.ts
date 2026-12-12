@@ -46,21 +46,27 @@ describe('newerVersion', () => {
   const list = [rel('v0.1.1-rc2', true), rel('v0.1.1-rc1', true), rel('v0.1.0'), rel('v0.0.5', true)];
   it('release rc10 is newer than rc9 and picked as the newest', () => {
     const rcs = [rel('v0.1.2-rc10', true), rel('v0.1.2-rc9', true), rel('v0.1.2-rc8', true), rel('v0.1.1')];
-    expect(newerVersion('0.1.2-rc9', rcs)).toBe('0.1.2-rc10');
-    expect(newerVersion('0.1.2-rc8', rcs)).toBe('0.1.2-rc10');
+    expect(newerVersion('0.1.2-rc9', rcs, true)).toBe('0.1.2-rc10');
+    expect(newerVersion('0.1.2-rc8', rcs, true)).toBe('0.1.2-rc10');
     expect(newerVersion('0.1.1', rcs, true)).toBe('0.1.2-rc10');
-    expect(newerVersion('0.1.2-rc10', rcs)).toBeNull();
+    expect(newerVersion('0.1.2-rc10', rcs, true)).toBeNull();
   });
   it('does not show pre-releases to a user of a regular release', () => {
     expect(newerVersion('0.1.0', list)).toBeNull();
     expect(newerVersion('0.0.9', list)).toBe('0.1.0');
     expect(newerVersion('0.1.0', [...list, rel('v0.1.1')])).toBe('0.1.1');
   });
-  it('shows newer pre-releases too to a user of a pre-release', () => {
-    expect(newerVersion('0.1.1-rc1', list)).toBe('0.1.1-rc2');
-    expect(newerVersion('0.1.1-rc2', list)).toBeNull();
+  it('shows newer pre-releases to a user of a pre-release who turned them on', () => {
+    expect(newerVersion('0.1.1-rc1', list, true)).toBe('0.1.1-rc2');
+    expect(newerVersion('0.1.1-rc2', list, true)).toBeNull();
+    expect(newerVersion('0.1.1-rc2', [...list, rel('v0.1.1')], true)).toBe('0.1.1');
+    expect(newerVersion('0.0.5-rc1', list, true)).toBe('0.1.1-rc2');
+  });
+  it('shows only stable releases to a user of a pre-release with the option off (#54)', () => {
+    expect(newerVersion('0.1.1-rc1', list)).toBeNull();
+    expect(newerVersion('0.0.5-rc1', list)).toBe('0.1.0');
     expect(newerVersion('0.1.1-rc2', [...list, rel('v0.1.1')])).toBe('0.1.1');
-    expect(newerVersion('0.0.5-rc1', list)).toBe('0.1.1-rc2');
+    expect(newerVersion('0.1.1-rc1', [...list, rel('v0.1.1'), rel('v0.1.2-rc1', true)])).toBe('0.1.1');
   });
   it('skips drafts, foreign tags and bad entries, and stays silent when its own version is unknown', () => {
     expect(newerVersion('0.1.0', [rel('v9.9.9', false, true), rel('nightly'), rel('v0.1.0')])).toBeNull();

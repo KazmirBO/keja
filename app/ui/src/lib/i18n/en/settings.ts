@@ -62,7 +62,7 @@ export const settings = {
   'settings.tools.check_updates_note': '(the program then connects to api.github.com; this computer only)',
   'settings.tools.prerelease_updates': 'Also notify about pre-releases (rc)',
   'settings.tools.prerelease_updates_note': '(test versions before a stable release; they may contain bugs)',
-  'settings.tools.prerelease_running': 'You are running a pre-release ({current}), so the program always reports further pre-releases, whatever this option says. The option takes effect once you move to a stable release.',
+  'settings.tools.prerelease_running': 'You are running a pre-release ({current}). With this option off the program reports only stable releases newer than yours.',
   'settings.tools.check_now': 'Check for updates',
   'settings.tools.checking': 'Checking...',
   'settings.tools.update_newer': 'Version {version} is available (you have {current}).',

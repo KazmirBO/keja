@@ -45,14 +45,15 @@ export function compareVersions(a: Version, b: Version): number {
 }
 
 /**
- * The newest release newer than the version in use, or null. Pre-releases count for someone who uses
- * a pre-release or turned them on in the settings (`includePre`); drafts and tags that are not a
- * version number are skipped.
+ * The newest release newer than the version in use, or null. Pre-releases count only when they are
+ * turned on in the settings (`includePre`), also for someone who runs a pre-release: with the option
+ * off such a user hears only about stable releases newer than theirs (#54). Drafts and tags that are
+ * not a version number are skipped.
  */
 export function newerVersion(current: string, releases: Release[], includePre = false): string | null {
   const mine = parseVersion(current);
   if (!mine) return null;
-  const wantPre = includePre || mine.pre.length > 0;
+  const wantPre = includePre;
   let best: { text: string; v: Version } | null = null;
   for (const r of releases) {
     if (!r || r.draft || typeof r.tag_name !== 'string') continue;
