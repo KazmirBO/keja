@@ -2,6 +2,26 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.1-rc1 - 2026-12-12
+
+A pre-release, the first candidate for version 0.2.1: the packages are unsigned. It adds the order of the host tree and fixes the choice of pre-release notifications. These changes have not been checked in the running program yet.
+
+### Before updating
+
+- The custom order of the tree is saved in the hosts file as a new field of folders and hosts. Version 0.2.0 and older open such a file without trouble, but they drop the order when they save it. When syncing, update the program on all computers before arranging the tree.
+- The option "Also notify about pre-releases (rc)" (Settings, Tools) is off by default. Whoever runs a pre-release and wants to hear about the next ones must turn it on.
+
+### Changes
+
+- Host tree: a new button in the sidebar header chooses the order: by name A-Z (as before), by name Z-A, or custom. Folders still come before the hosts of the same folder. In the custom order a host dropped on the upper or lower half of a host row lands before or after it, and a folder dropped on the top or bottom edge of a folder row lands before or after that folder; the middle of a folder row still moves the element inside. A line at the edge of the row shows the place. A new host lands at the end of its folder, and an element moved to another folder loses its place. The choice of order travels with the hosts file. The sync preview reports a changed place (suggestion #55).
+- Update check: the option of pre-release notifications now also applies to a pre-release in use. With the option off the program reports only stable releases newer than the version in use; until now a user of a pre-release always heard about further pre-releases (suggestion #54).
+
+### Packages
+
+- `keja_0.2.1-rc1_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.1-rc1_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.0 - 2026-12-12
 
 A stable release. It gathers the changes from the pre-release 0.2.0-rc1, described in detail below. The code is the same as in rc1, only the version number changes; the README describes the split screen and the CLI console of Windows hosts as features. The packages are unsigned, so Windows warns about an unknown publisher during installation. The switch to English has not been checked in the running program before this release.
