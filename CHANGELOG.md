@@ -2,6 +2,29 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.0 - 2026-12-12
+
+A stable release. It gathers the changes from the pre-release 0.2.0-rc1, described in detail below. The code is the same as in rc1, only the version number changes; the README describes the split screen and the CLI console of Windows hosts as features. The packages are unsigned, so Windows warns about an unknown publisher during installation. The switch to English has not been checked in the running program before this release.
+
+### Before updating
+
+- The interface language: a computer that already has a language saved in its settings keeps it. Without a saved choice (a new installation) the program takes the system language: Polish when the system is Polish, otherwise English. The language can be changed on the unlock screen and in Settings (Appearance).
+- Names of files that the program sets aside are now English: `.damaged-<time>` and `.rejected-<time>` next to the hosts file, `*.conflict-<time>` for the losing version of a sync conflict, `<file>.before-pull` before a pull and `hosts-YYYY-MM-DD.mrmx` as the proposed export name. Files with the older Polish names stay where they are and are not renamed.
+- Terminal color schemes are saved under English identifiers. Older files are read without changes, but version 0.1.x opening a hosts file saved by this version shows the default scheme instead of a non-default one. When syncing, update the program on all computers.
+- CSV import: the columns are now called `name`, `address`, `protocol` and `folder`; the Polish names `nazwa`, `adres`, `protokol` and `katalog` are still accepted.
+
+### Changes since 0.1.3
+
+- English is the main language of the program and of the project; Polish stays as the second interface language. Program messages (errors, questions, notifications, the tray menu, messages of an RDP session) follow the interface language, and the diagnostic log is in English (rc1).
+- Files on the server: a "Refresh the list" button in the panel header and an automatic refresh of the expanded folders after a command in the terminal (rc1, report #68).
+- The release workflow is called `release`, and the Polish description of the project is in `README.pl.md` (rc1).
+
+### Packages
+
+- `keja_0.2.0_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.0_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.0-rc1 - 2026-12-10
 
 A pre-release, the first candidate for version 0.2.0: the packages are unsigned. English becomes the main language of the program and of the project; Polish stays as the second interface language. These changes have not been checked in the running program yet.
