@@ -16,6 +16,7 @@ use russh::{AgentAuthError, ChannelMsg, Disconnect, SendError, Signer};
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
+mod explicit_ec;
 mod keys;
 pub use keys::{KeyError, KeyInfo, MAX_KEY_TEXT, SecretKey, import_key, parse_key, read_key_file};
 mod fetch;

@@ -221,6 +221,16 @@ pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyE
     } else {
         passphrase
     };
+    // PKCS#8 from LibreSSL (macOS) has explicit curve parameters, which russh does not read.
+    let named = if m.pkcs8_plain || m.pkcs8_encrypted {
+        crate::explicit_ec::with_named_curve(text, pass)
+    } else {
+        None
+    };
+    let (text, pass) = match &named {
+        Some(plain) => (plain.as_str(), None),
+        None => (text, pass),
+    };
     let key =
         russh::keys::decode_secret_key(text, pass).map_err(|e| classify(e, &m, pass.is_some()))?;
     if key.is_encrypted() {
@@ -367,6 +377,10 @@ mod tests {
                 "ecdsa_p8_enc",
                 vec!["-t", "ecdsa", "-b", "256", "-m", "PKCS8", "-N", PASS],
             ),
+            (
+                "ecdsa521_p8_enc",
+                vec!["-t", "ecdsa", "-b", "521", "-m", "PKCS8", "-N", PASS],
+            ),
         ]
         .into_iter()
         .map(|(name, args)| {
@@ -421,6 +435,17 @@ mod tests {
                 "ecdsa_p8",
                 vec!["-t", "ecdsa", "-b", "256", "-m", "PKCS8", "-N", ""],
                 "ecdsa-sha2-nistp256",
+            ),
+            // ssh-keygen with LibreSSL (macOS) writes explicit curve parameters (`explicit_ec`).
+            (
+                "ecdsa384_p8",
+                vec!["-t", "ecdsa", "-b", "384", "-m", "PKCS8", "-N", ""],
+                "ecdsa-sha2-nistp384",
+            ),
+            (
+                "ecdsa521_p8",
+                vec!["-t", "ecdsa", "-b", "521", "-m", "PKCS8", "-N", ""],
+                "ecdsa-sha2-nistp521",
             ),
         ] {
             let (text, fp) = generate(&kg, &dir.0, name, &args);

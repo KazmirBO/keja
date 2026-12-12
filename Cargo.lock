@@ -3720,6 +3720,7 @@ dependencies = [
  "pbkdf2",
  "rand_core",
  "scrypt",
+ "sha1",
  "sha2",
  "spki",
 ]
@@ -4831,6 +4832,8 @@ name = "ssh"
 version = "0.2.1-rc1"
 dependencies = [
  "lang",
+ "pkcs5",
+ "pkcs8",
  "russh",
  "russh-sftp",
  "thiserror 2.0.21",

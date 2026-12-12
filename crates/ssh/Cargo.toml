@@ -10,6 +10,11 @@ workspace = true
 
 [dependencies]
 lang = { path = "../lang" }
+# Decrypting PKCS#8 keys before rewriting explicit curve parameters (`explicit_ec`); the same versions
+# as in russh, so no new packages. `sha1-insecure`: PBKDF2 with HMAC-SHA1, the default of LibreSSL
+# (`ssh-keygen -m PKCS8` on macOS); it also lets russh decrypt such keys.
+pkcs5 = { version = "0.8.1", features = ["sha1-insecure"] }
+pkcs8 = { version = "0.11.0", features = ["encryption", "pem"] }
 russh = "0.66.1"
 russh-sftp = "4.0.0"
 thiserror = "2.0.21"
