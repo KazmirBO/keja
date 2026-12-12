@@ -13,6 +13,7 @@ export type DiffChange =
   | { kind: 'location'; local: string; remote: string }
   | { kind: 'favorite' }
   | { kind: 'notes' }
+  | { kind: 'order' }
   | { kind: 'part'; part: FieldPart };
 export interface DiffItem {
   id: Id; name: string; path: string;
@@ -55,6 +56,7 @@ export function changeText(c: DiffChange): string {
     case 'location': return t('data.diff.location', { local: place(c.local), remote: place(c.remote) });
     case 'favorite': return t('data.diff.favorite');
     case 'notes': return t('data.diff.notes');
+    case 'order': return t('data.diff.order');
     case 'part': return PART_LABELS[c.part];
   }
 }

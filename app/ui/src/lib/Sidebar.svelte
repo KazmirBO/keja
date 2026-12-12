@@ -1,11 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, type FolderView, type HostView, type Id } from './api';
+  import { api, type FolderView, type HostView, type Id, type TreeSort } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
   import { pieces, t, tn } from './i18n/index.svelte';
   import { notify, openHost, refresh, ui } from './store.svelte';
-  import { buildTree, compareText, descendantIds, edgeScrollSpeed, matches, type FolderNode } from './tree';
+  import { buildTree, compareText, descendantIds, dropSpot, edgeScrollSpeed, matches, placeAmong, siblingOrder, type FolderNode } from './tree';
 
   let {
     onNewHost, onNewFolder, onEditHost, onDuplicateHost, onEditFolder, onExportFolder, onSettings, onSync, onLock, onImport,
@@ -59,6 +59,9 @@
   let menu = $state<{ x: number; y: number; target: Sel } | null>(null);
   let confirm = $state<{ kind: 'host' | 'folder'; id: Id; name: string; count: number } | null>(null);
   let dropTarget = $state<Id | 'root' | null>(null);
+  // In the custom order: a line before or after the row on which the dragged element would land.
+  let dropLine = $state<{ id: Id; after: boolean } | null>(null);
+  let sortMenu = $state<{ x: number; y: number } | null>(null);
 
   const EXPANDED_KEY = 'mrm.expanded';
   const loadExpanded = (): Set<Id> => {
@@ -105,7 +108,8 @@
   // stale).
   const selFolder = $derived(selected?.kind === 'folder' && folders.some((f) => f.id === selected!.id) ? selected.id : null);
   const hosts = $derived(ui.doc?.hosts ?? []);
-  const tree = $derived(buildTree(folders, hosts));
+  const sort = $derived<TreeSort>(ui.doc?.settings.tree_sort ?? 'name');
+  const tree = $derived(buildTree(folders, hosts, sort));
   const filtering = $derived(query.trim().length > 0);
   const favorites = $derived(hosts.filter((h) => h.favorite && matches(h, query)).sort((a, b) => compareText(a.name, b.name)));
 
@@ -121,7 +125,21 @@
     menu = { x: Math.min(x, innerWidth - 220), y: Math.min(y, innerHeight - 260), target };
     selected = target;
   }
-  const closeMenu = () => (menu = null);
+  const closeMenu = () => { menu = null; sortMenu = null; };
+
+  function openSortMenu(e: MouseEvent) {
+    e.stopPropagation();
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    menu = null;
+    sortMenu = sortMenu ? null : { x: Math.min(r.left, innerWidth - 240), y: r.bottom + 4 };
+  }
+
+  async function setSort(value: TreeSort) {
+    sortMenu = null;
+    const settings = ui.doc?.settings;
+    if (!settings || settings.tree_sort === value) return;
+    await run(() => api.saveSettings({ ...settings, tree_sort: value }));
+  }
 
   async function run(action: () => Promise<unknown>) {
     try { await action(); await refresh(); } catch (e) { notify(String(e), true); }
@@ -146,17 +164,60 @@
   }
 
   // Dragging: a host or a folder onto a folder (or onto the background = the root). A drop on a
-  // host means its folder. A folder cannot be dropped on itself or on its own descendant.
-  let dragging: { kind: 'host' | 'folder'; blocked: Set<Id> } | null = null;
+  // host means its folder. A folder cannot be dropped on itself or on its own descendant. In the
+  // custom order a host dropped on the upper or lower half of a host row lands before or after it,
+  // and a folder dropped on the edge of a folder row lands before or after that folder (#55).
+  let dragging: { kind: 'host' | 'folder'; id: Id; blocked: Set<Id> } | null = null;
   function dragStart(e: DragEvent, kind: 'host' | 'folder', id: Id) {
     e.dataTransfer?.setData('text/plain', JSON.stringify({ kind, id }));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-    dragging = { kind, blocked: kind === 'folder' ? descendantIds(folders, id) : new Set() };
+    dragging = { kind, id, blocked: kind === 'folder' ? descendantIds(folders, id) : new Set() };
   }
   function dragEnd() {
     dragging = null;
     dropTarget = null;
+    dropLine = null;
     scrollSpeed = 0;
+  }
+
+  /**
+   * Dragging over a row in the custom order: a line before or after it when the dragged element is
+   * of the same kind and the pointer is at that part of the row, otherwise the usual move into a
+   * folder (`into`).
+   */
+  function rowDragOver(e: DragEvent, kind: 'host' | 'folder', id: Id, parent: Id | null) {
+    const spot = sort === 'custom' && dragging?.kind === kind
+      ? dropSpot(e.clientY, (e.currentTarget as HTMLElement).getBoundingClientRect().top, (e.currentTarget as HTMLElement).offsetHeight, kind === 'folder')
+      : 'into';
+    // A folder cannot land next to its own descendant (that would put it inside itself).
+    if (spot === 'into' || (parent && dragging?.blocked.has(parent))) {
+      dropLine = null;
+      dragOver(e, kind === 'folder' ? id : parent ?? 'root');
+      return;
+    }
+    e.stopPropagation();
+    e.preventDefault();
+    dropTarget = null;
+    dropLine = { id, after: spot === 'after' };
+  }
+
+  function rowDrop(e: DragEvent, kind: 'host' | 'folder', id: Id, parent: Id | null) {
+    const line = dropLine?.id === id ? dropLine : null;
+    if (!line || !dragging) {
+      dropLine = null;
+      return drop(e, kind === 'folder' ? id : parent ?? 'root');
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const moved = dragging.id;
+    dragEnd();
+    const order = siblingOrder('custom');
+    if (kind === 'host') {
+      const siblings = hosts.filter((h) => h.folder === parent).sort(order).map((h) => h.id);
+      return run(() => api.placeHost(moved, parent, placeAmong(siblings, moved, id, line.after)));
+    }
+    const siblings = folders.filter((f) => f.parent === parent).sort(order).map((f) => f.id);
+    return run(() => api.placeFolder(moved, parent, placeAmong(siblings, moved, id, line.after)));
   }
 
   // Scrolling the list while dragging: the browser does not deliver mouse wheel events then, so the
@@ -193,6 +254,7 @@
     e.preventDefault();
     e.stopPropagation();
     dropTarget = null;
+    dropLine = null;
     dragging = null;
     scrollSpeed = 0;
     let payload: { kind: 'host' | 'folder'; id: Id };
@@ -248,7 +310,8 @@
     onmouseenter={(e) => showPeek(h, e.currentTarget, PEEK_DELAY_MS)} onmouseleave={hidePeek}
     onfocus={(e) => e.currentTarget.matches(':focus-visible') && showPeek(h, e.currentTarget, 0)} onblur={hidePeek}
     draggable="true" ondragstart={(e) => { hidePeek(); dragStart(e, 'host', h.id); }} ondragend={dragEnd}
-    ondragover={(e) => dragOver(e, h.folder ?? 'root')} ondragleave={() => (dropTarget = null)} ondrop={(e) => drop(e, h.folder ?? 'root')}
+    class:before={dropLine?.id === h.id && !dropLine.after} class:after={dropLine?.id === h.id && dropLine.after}
+    ondragover={(e) => rowDragOver(e, 'host', h.id, h.folder)} ondragleave={() => { dropTarget = null; dropLine = null; }} ondrop={(e) => rowDrop(e, 'host', h.id, h.folder)}
     onclick={() => (selected = { kind: 'host', id: h.id })} ondblclick={() => openHost(h)}
     oncontextmenu={(e) => { hidePeek(); openMenu(e, { kind: 'host', id: h.id }); }}
     onkeydown={(e) => rowKey(e, 'host', h.id, e.currentTarget)}
@@ -270,7 +333,8 @@
       role="treeitem" aria-expanded={open} aria-selected={selected?.kind === 'folder' && selected.id === n.folder.id} tabindex="0"
       style="padding-left:{8 + depth * 16}px" title={n.folder.name}
       draggable="true" ondragstart={(e) => dragStart(e, 'folder', n.folder.id)} ondragend={dragEnd}
-      ondragover={(e) => dragOver(e, n.folder.id)} ondragleave={() => (dropTarget = null)} ondrop={(e) => drop(e, n.folder.id)}
+      class:before={dropLine?.id === n.folder.id && !dropLine.after} class:after={dropLine?.id === n.folder.id && dropLine.after}
+      ondragover={(e) => rowDragOver(e, 'folder', n.folder.id, n.folder.parent)} ondragleave={() => { dropTarget = null; dropLine = null; }} ondrop={(e) => rowDrop(e, 'folder', n.folder.id, n.folder.parent)}
       onclick={() => { selected = { kind: 'folder', id: n.folder.id }; toggle(n.folder.id); }}
       oncontextmenu={(e) => openMenu(e, { kind: 'folder', id: n.folder.id })}
       onkeydown={(e) => rowKey(e, 'folder', n.folder.id, e.currentTarget)}
@@ -292,6 +356,7 @@
   <div class="head">
     <div class="title label">{t('shell.sidebar.hosts')}</div>
     <div class="tools">
+      <button class="icon-btn" aria-label={t('shell.sidebar.sort')} title={t('shell.sidebar.sort')} aria-haspopup="menu" aria-expanded={!!sortMenu} onclick={openSortMenu}><Icon name="sort" /></button>
       <button class="icon-btn" aria-label={t('shell.sidebar.new_host')} title={t('shell.sidebar.new_host')} onclick={() => onNewHost(selFolder)}><Icon name="plus" /></button>
       <button class="icon-btn" aria-label={t('shell.sidebar.new_folder')} title={t('shell.sidebar.new_folder')} onclick={() => onNewFolder(selFolder)}><Icon name="folder" /></button>
     </div>
@@ -396,6 +461,16 @@
   </div>
 {/if}
 
+{#if sortMenu}
+  <div class="menu" role="menu" aria-label={t('shell.sidebar.sort')} style="left:{sortMenu.x}px; top:{sortMenu.y}px">
+    {#each [['name', t('shell.sidebar.sort_name')], ['name_desc', t('shell.sidebar.sort_name_desc')], ['custom', t('shell.sidebar.sort_custom')]] as [value, label] (value)}
+      <button role="menuitemradio" aria-checked={sort === value} onclick={() => setSort(value as TreeSort)}>
+        <span class="check">{#if sort === value}<Icon name="check-circle" size={14} />{/if}</span>{label}
+      </button>
+    {/each}
+  </div>
+{/if}
+
 {#if confirm}
   <Modal title={t('shell.sidebar.confirm_delete')} onclose={() => (confirm = null)} width={440}>
     <p style="margin:0">
@@ -430,6 +505,10 @@
   .row:hover { background: var(--hover); }
   .row.sel { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border-strong); }
   .row.drop { background: var(--hover); outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* Place in the custom order: a line at the top or bottom edge of the row (shape, not color). */
+  .row.before { box-shadow: inset 0 2px 0 var(--accent); }
+  .row.after { box-shadow: inset 0 -2px 0 var(--accent); }
+  .check { width: 14px; display: inline-flex; }
   .row:focus-visible { outline-offset: -2px; }
   .chev { width: 14px; display: inline-flex; flex-shrink: 0; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }

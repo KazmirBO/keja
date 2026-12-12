@@ -3,7 +3,7 @@
 //! Order in which a field is resolved: host -> folder -> parent folder -> ... -> default settings
 //! -> built-in value. An empty field (`None`) means inheritance.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod csv;
 pub mod diff;
@@ -28,6 +28,8 @@ pub enum Error {
     JumpCycle,
     #[error("{}", lang::tr!("a bastion must be an SSH host", "bastion musi być hostem SSH"))]
     JumpNotSsh,
+    #[error("{}", lang::tr!("the order does not match the contents of the folder", "kolejność nie pasuje do zawartości katalogu"))]
+    BadOrder,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -262,6 +264,11 @@ pub struct Folder {
     pub parent: Option<Id>,
     #[serde(default)]
     pub fields: Fields,
+    /// Place among its siblings in the custom order of the tree (`TreeSort::Custom`); folders and
+    /// hosts are ordered separately. An item without it comes after the placed ones, by name. Not
+    /// written when empty, so a file without a custom order looks as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -277,6 +284,27 @@ pub struct Host {
     pub notes: String,
     #[serde(default)]
     pub fields: Fields,
+    /// Place among its siblings in the custom order of the tree (`TreeSort::Custom`); folders and
+    /// hosts are ordered separately. An item without it comes after the placed ones, by name. Not
+    /// written when empty, so a file without a custom order looks as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+}
+
+/// Numbers the identifiers of `order` in turn; `sibling` says whether an id belongs to the ordered
+/// group (or fails when the item does not exist).
+fn places(order: &[Id], sibling: impl Fn(Id) -> Result<bool>) -> Result<HashMap<Id, u32>> {
+    let mut out = HashMap::with_capacity(order.len());
+    for (i, &id) in order.iter().enumerate() {
+        if !sibling(id)? {
+            return Err(Error::BadOrder);
+        }
+        let place = u32::try_from(i).map_err(|_| Error::BadOrder)?;
+        if out.insert(id, place).is_some() {
+            return Err(Error::BadOrder);
+        }
+    }
+    Ok(out)
 }
 
 /// Result of resolving the inheritance.
@@ -317,6 +345,7 @@ impl Tree {
             name: name.into(),
             parent,
             fields: Fields::default(),
+            position: None,
         });
         Ok(id)
     }
@@ -341,19 +370,26 @@ impl Tree {
             favorite: false,
             notes: String::new(),
             fields: Fields::default(),
+            position: None,
         });
         Ok(id)
     }
 
+    /// Moves a host to a folder (`None` = the top level). A host that changes its folder loses
+    /// its place in the custom order, which belonged to the old siblings.
     pub fn move_host(&mut self, host: Id, folder: Option<Id>) -> Result<()> {
         if let Some(f) = folder {
             self.folder(f).ok_or(Error::NoFolder(f))?;
         }
-        self.hosts
+        let h = self
+            .hosts
             .iter_mut()
             .find(|h| h.id == host)
-            .ok_or(Error::NoHost(host))?
-            .folder = folder;
+            .ok_or(Error::NoHost(host))?;
+        if h.folder != folder {
+            h.folder = folder;
+            h.position = None;
+        }
         Ok(())
     }
 
@@ -374,11 +410,40 @@ impl Tree {
                 cur = self.folder(c).and_then(|f| f.parent);
             }
         }
-        self.folders
+        let f = self
+            .folders
             .iter_mut()
             .find(|f| f.id == folder)
-            .expect("checked")
-            .parent = parent;
+            .expect("checked");
+        if f.parent != parent {
+            f.parent = parent;
+            f.position = None;
+        }
+        Ok(())
+    }
+
+    /// Sets the custom order of the hosts lying directly in `folder` (`None` = the top level):
+    /// `order` lists them in their new order. A host of that folder missing from the list loses its
+    /// place and comes after the listed ones. An id from elsewhere or a repeated one is an error,
+    /// and then nothing changes.
+    pub fn order_hosts(&mut self, folder: Option<Id>, order: &[Id]) -> Result<()> {
+        let places = places(order, |id| {
+            Ok(self.host(id).ok_or(Error::NoHost(id))?.folder == folder)
+        })?;
+        for h in self.hosts.iter_mut().filter(|h| h.folder == folder) {
+            h.position = places.get(&h.id).copied();
+        }
+        Ok(())
+    }
+
+    /// Like `order_hosts`, for the subfolders lying directly in `parent`.
+    pub fn order_folders(&mut self, parent: Option<Id>, order: &[Id]) -> Result<()> {
+        let places = places(order, |id| {
+            Ok(self.folder(id).ok_or(Error::NoFolder(id))?.parent == parent)
+        })?;
+        for f in self.folders.iter_mut().filter(|f| f.parent == parent) {
+            f.position = places.get(&f.id).copied();
+        }
         Ok(())
     }
 
@@ -549,6 +614,22 @@ pub struct Settings {
     /// Automatic lock of the hosts file after this many minutes of inactivity; 0 turns it off.
     #[serde(default)]
     pub auto_lock_minutes: u16,
+    /// Order of folders and hosts in the tree.
+    #[serde(default)]
+    pub tree_sort: TreeSort,
+}
+
+/// Order of folders and hosts in the tree. Folders always come before the hosts of the same folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeSort {
+    /// By name, A-Z.
+    #[default]
+    Name,
+    /// By name, Z-A.
+    NameDesc,
+    /// The order set by dragging (`position`); items without a place come after, by name.
+    Custom,
 }
 
 /// Terminal font family.
@@ -640,6 +721,7 @@ impl Default for Settings {
             confirm_quit: true,
             ssh_keepalive_secs: default_keepalive_secs(),
             auto_lock_minutes: 0,
+            tree_sort: TreeSort::default(),
         }
     }
 }
@@ -825,6 +907,86 @@ mod tests {
         // A reference to another, existing host stays.
         assert_eq!(t.host(web).unwrap().fields.jump_host, Some(other));
         assert_eq!(t.remove_host(gateway), Err(Error::NoHost(gateway)));
+    }
+
+    #[test]
+    fn custom_order_numbers_siblings_and_drops_the_unlisted() {
+        let mut t = Tree::default();
+        let f = t.add_folder("F", None).unwrap();
+        let other = t.add_folder("G", None).unwrap();
+        let a = t.add_host("a", "a", Protocol::Ssh, Some(f)).unwrap();
+        let b = t.add_host("b", "b", Protocol::Ssh, Some(f)).unwrap();
+        let c = t.add_host("c", "c", Protocol::Ssh, Some(f)).unwrap();
+        let top = t.add_host("top", "top", Protocol::Ssh, None).unwrap();
+        t.order_hosts(Some(f), &[c, a, b]).unwrap();
+        let pos = |t: &Tree, id| t.host(id).unwrap().position;
+        assert_eq!(
+            (pos(&t, c), pos(&t, a), pos(&t, b)),
+            (Some(0), Some(1), Some(2))
+        );
+        // A host of the folder missing from the list loses its place; other folders stay.
+        t.order_hosts(Some(f), &[b, c]).unwrap();
+        assert_eq!(
+            (pos(&t, b), pos(&t, c), pos(&t, a)),
+            (Some(0), Some(1), None)
+        );
+        assert_eq!(pos(&t, top), None);
+        // A host from another folder, a repeated one or a missing one changes nothing.
+        let before = t.clone();
+        assert_eq!(t.order_hosts(Some(f), &[a, top]), Err(Error::BadOrder));
+        assert_eq!(t.order_hosts(Some(f), &[a, a]), Err(Error::BadOrder));
+        let missing = Uuid::new_v4();
+        assert_eq!(
+            t.order_hosts(Some(f), &[missing]),
+            Err(Error::NoHost(missing))
+        );
+        assert_eq!(t, before);
+        // Folders are ordered among their siblings in the same way.
+        t.order_folders(None, &[other, f]).unwrap();
+        assert_eq!(t.folder(other).unwrap().position, Some(0));
+        assert_eq!(t.folder(f).unwrap().position, Some(1));
+        assert_eq!(t.order_folders(Some(f), &[other]), Err(Error::BadOrder));
+    }
+
+    #[test]
+    fn moving_to_another_parent_drops_the_place_and_staying_keeps_it() {
+        let mut t = Tree::default();
+        let f = t.add_folder("F", None).unwrap();
+        let sub = t.add_folder("S", Some(f)).unwrap();
+        let h = t.add_host("h", "h", Protocol::Ssh, Some(f)).unwrap();
+        t.order_hosts(Some(f), &[h]).unwrap();
+        t.order_folders(Some(f), &[sub]).unwrap();
+        t.move_host(h, Some(f)).unwrap();
+        t.move_folder(sub, Some(f)).unwrap();
+        assert_eq!(t.host(h).unwrap().position, Some(0));
+        assert_eq!(t.folder(sub).unwrap().position, Some(0));
+        t.move_host(h, None).unwrap();
+        t.move_folder(sub, None).unwrap();
+        assert_eq!(t.host(h).unwrap().position, None);
+        assert_eq!(t.folder(sub).unwrap().position, None);
+    }
+
+    #[test]
+    fn place_is_written_only_when_set_and_old_files_read_without_it() {
+        let mut t = Tree::default();
+        let h = t.add_host("h", "h", Protocol::Ssh, None).unwrap();
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(!json.contains("position"));
+        t.order_hosts(None, &[h]).unwrap();
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""position":0"#));
+        let back: Tree = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, t);
+        let st: Settings =
+            serde_json::from_str(r#"{"theme":"dark","terminal_font_size":13}"#).unwrap();
+        assert_eq!(st.tree_sort, TreeSort::Name);
+        let st = Settings {
+            tree_sort: TreeSort::NameDesc,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&st).unwrap();
+        assert!(json.contains(r#""tree_sort":"name_desc""#));
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), st);
     }
 
     #[test]

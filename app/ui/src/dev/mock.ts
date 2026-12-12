@@ -370,13 +370,31 @@ const handlers: Record<string, Handler> = {
     return n;
   },
   delete_host: ({ id }) => { doc.hosts = doc.hosts.filter((h) => h.id !== id); },
-  move_host: ({ id, folder }) => { doc.hosts.find((h) => h.id === id)!.folder = folder; },
+  move_host: ({ id, folder }) => { const h = doc.hosts.find((x) => x.id === id)!; if (h.folder !== folder) { h.folder = folder; h.position = null; } },
   move_folder: ({ id, parent }) => {
     // Like the backend: a folder cannot be moved into itself or into a descendant.
     for (let p = parent; p; p = doc.folders.find((f) => f.id === p)?.parent ?? null) {
       if (p === id) throw 'the move would create a folder cycle';
     }
-    doc.folders.find((f) => f.id === id)!.parent = parent;
+    const f = doc.folders.find((x) => x.id === id)!;
+    if (f.parent !== parent) { f.parent = parent; f.position = null; }
+  },
+  // Like the backend: the moved element changes its parent (and loses its place when it does), then
+  // the listed siblings get places in turn and the unlisted ones lose theirs.
+  place_host: ({ id, folder, order }) => {
+    const h = doc.hosts.find((x) => x.id === id)!;
+    if (h.folder !== folder) { h.folder = folder; h.position = null; }
+    if ((order as string[]).some((o) => doc.hosts.find((x) => x.id === o)?.folder !== folder)) throw 'the order does not match the contents of the folder';
+    for (const x of doc.hosts.filter((x) => x.folder === folder)) { const i = (order as string[]).indexOf(x.id); x.position = i < 0 ? null : i; }
+  },
+  place_folder: ({ id, parent, order }) => {
+    for (let p = parent; p; p = doc.folders.find((f) => f.id === p)?.parent ?? null) {
+      if (p === id) throw 'the move would create a folder cycle';
+    }
+    const f = doc.folders.find((x) => x.id === id)!;
+    if (f.parent !== parent) { f.parent = parent; f.position = null; }
+    if ((order as string[]).some((o) => doc.folders.find((x) => x.id === o)?.parent !== parent)) throw 'the order does not match the contents of the folder';
+    for (const x of doc.folders.filter((x) => x.parent === parent)) { const i = (order as string[]).indexOf(x.id); x.position = i < 0 ? null : i; }
   },
   set_favorite: ({ id, favorite }) => { doc.hosts.find((h) => h.id === id)!.favorite = favorite; },
   save_settings: ({ settings }) => { checkSettings(settings); doc.settings = settings; },

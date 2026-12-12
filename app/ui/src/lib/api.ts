@@ -70,11 +70,14 @@ export interface FieldsIo {
   cli_shell: CliShell | null;
 }
 
-export interface FolderView { id: Id; name: string; parent: Id | null; fields: FieldsIo }
+/** `position`: place among the siblings in the custom order of the tree (`TreeSort` `custom`). */
+export interface FolderView { id: Id; name: string; parent: Id | null; fields: FieldsIo; position?: number | null }
 export interface HostView {
   id: Id; name: string; address: string; protocol: Protocol; folder: Id | null;
-  favorite: boolean; notes: string; fields: FieldsIo;
+  favorite: boolean; notes: string; fields: FieldsIo; position?: number | null;
 }
+/** Order of the host tree: by name A-Z, Z-A, or the order set by dragging. */
+export type TreeSort = 'name' | 'name_desc' | 'custom';
 export type TerminalFont = 'bundled' | 'system';
 export type CursorShape = 'block' | 'bar' | 'underline';
 
@@ -102,13 +105,14 @@ export interface Settings {
   ssh_keepalive_secs: number;
   /** Automatic lock after this many minutes of inactivity; 0 turns it off. */
   auto_lock_minutes: number;
+  tree_sort: TreeSort;
 }
 export const defaultSettings = (): Settings => ({
   theme: 'system', terminal_font_size: 13, terminal_scheme: 'default', shortcuts: {},
   rdp_profile: 'fast', rdp_keys: 'never', terminal_font: 'bundled', terminal_cursor: 'block',
   terminal_cursor_blink: true, terminal_scrollback: 5000, terminal_copy_on_select: false,
   terminal_paste_right_click: false, ssh_term: 'xterm-256color', confirm_close_tab: true,
-  confirm_quit: true, ssh_keepalive_secs: 30, auto_lock_minutes: 0,
+  confirm_quit: true, ssh_keepalive_secs: 30, auto_lock_minutes: 0, tree_sort: 'name',
 });
 /**
  * State of the second factor for opening the file; the secret and the backup codes stay in the
@@ -232,6 +236,9 @@ export const api = {
   deleteHost: (id: Id) => call<void>('delete_host', { id }),
   moveHost: (id: Id, folder: Id | null) => call<void>('move_host', { id, folder }),
   moveFolder: (id: Id, parent: Id | null) => call<void>('move_folder', { id, parent }),
+  /** Moves a host to `folder` and sets the custom order of that folder's hosts in one save. */
+  placeHost: (id: Id, folder: Id | null, order: Id[]) => call<void>('place_host', { id, folder, order }),
+  placeFolder: (id: Id, parent: Id | null, order: Id[]) => call<void>('place_folder', { id, parent, order }),
   setFavorite: (id: Id, favorite: boolean) => call<void>('set_favorite', { id, favorite }),
   saveSettings: (settings: Settings) => call<void>('save_settings', { settings }),
   syncStatus: () => call<SyncView>('sync_status'),

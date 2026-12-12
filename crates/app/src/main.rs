@@ -182,6 +182,8 @@ fn main() {
             commands::delete_host,
             commands::move_host,
             commands::move_folder,
+            commands::place_host,
+            commands::place_folder,
             commands::set_favorite,
             commands::save_settings,
             commands::answer_quit,

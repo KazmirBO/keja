@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTree, descendantIds, inherited, inheritsPassword, inheritsSshKey, matches, EDGE_SCROLL_MAX, edgeScrollSpeed } from './tree';
+import { buildTree, descendantIds, dropSpot, inherited, inheritsPassword, inheritsSshKey, matches, placeAmong, EDGE_SCROLL_MAX, edgeScrollSpeed } from './tree';
 import { emptyFields, type FolderView, type HostView } from './api';
 
 const folder = (id: string, name: string, parent: string | null, patch: Partial<ReturnType<typeof emptyFields>> = {}): FolderView => ({
@@ -24,6 +24,53 @@ describe('buildTree', () => {
     const { roots, rootHosts } = buildTree([folder('a', 'A', 'missing')], [host('1', 'h', 'missing')]);
     expect(roots).toHaveLength(1);
     expect(rootHosts).toHaveLength(1);
+  });
+
+  it('sorts Z-A on request, folders still before hosts', () => {
+    const folders = [folder('a', 'Alfa', null), folder('b', 'Beta', null), folder('c', 'Sub', 'a')];
+    const hosts = [host('1', 'alpha', 'a'), host('2', 'zeta', 'a'), host('3', 'one', null), host('4', 'two', null)];
+    const { roots, rootHosts } = buildTree(folders, hosts, 'name_desc');
+    expect(roots.map((r) => r.folder.name)).toEqual(['Beta', 'Alfa']);
+    expect(roots[1].hosts.map((h) => h.name)).toEqual(['zeta', 'alpha']);
+    expect(rootHosts.map((h) => h.name)).toEqual(['two', 'one']);
+  });
+
+  it('keeps the custom order and puts items without a place after it, by name', () => {
+    const folders = [{ ...folder('a', 'Alfa', null), position: 1 }, { ...folder('b', 'Beta', null), position: 0 }, folder('c', 'Gamma', null)];
+    const hosts = [
+      { ...host('1', 'alpha', null), position: 2 }, { ...host('2', 'zeta', null), position: 0 },
+      host('3', 'new-b', null), host('4', 'new-a', null), { ...host('5', 'mid', null), position: 1 },
+    ];
+    const { roots, rootHosts } = buildTree(folders, hosts, 'custom');
+    expect(roots.map((r) => r.folder.name)).toEqual(['Beta', 'Alfa', 'Gamma']);
+    expect(rootHosts.map((h) => h.name)).toEqual(['zeta', 'mid', 'alpha', 'new-a', 'new-b']);
+    // The name orders ignore places.
+    expect(buildTree(folders, hosts).rootHosts.map((h) => h.name)).toEqual(['alpha', 'mid', 'new-a', 'new-b', 'zeta']);
+  });
+});
+
+describe('placeAmong', () => {
+  it('moves an element before or after another one in the same group', () => {
+    expect(placeAmong(['a', 'b', 'c', 'd'], 'd', 'b', false)).toEqual(['a', 'd', 'b', 'c']);
+    expect(placeAmong(['a', 'b', 'c', 'd'], 'a', 'c', true)).toEqual(['b', 'c', 'a', 'd']);
+    expect(placeAmong(['a', 'b', 'c'], 'b', 'b', true)).toEqual(['a', 'c', 'b']);
+  });
+  it('adds an element from another group, and at the end when the anchor is missing', () => {
+    expect(placeAmong(['a', 'b'], 'x', 'a', true)).toEqual(['a', 'x', 'b']);
+    expect(placeAmong(['a', 'b'], 'x', 'gone', false)).toEqual(['a', 'b', 'x']);
+  });
+});
+
+describe('dropSpot', () => {
+  it('splits a host row in halves', () => {
+    expect(dropSpot(100, 100, 32, false)).toBe('before');
+    expect(dropSpot(115, 100, 32, false)).toBe('before');
+    expect(dropSpot(117, 100, 32, false)).toBe('after');
+  });
+  it('gives a folder row a middle part for dropping inside', () => {
+    expect(dropSpot(105, 100, 32, true)).toBe('before');
+    expect(dropSpot(116, 100, 32, true)).toBe('into');
+    expect(dropSpot(130, 100, 32, true)).toBe('after');
   });
 });
 

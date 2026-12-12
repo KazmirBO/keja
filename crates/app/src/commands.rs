@@ -801,6 +801,43 @@ pub async fn move_folder(
         .await
 }
 
+/// Puts a host in `folder` (`None` = the top level) and sets the custom order of that folder's
+/// hosts (`order`, the moved host included) in one save. Dragging in the tree in the custom order.
+#[tauri::command]
+pub async fn place_host(
+    state: State<'_, AppState>,
+    id: Id,
+    folder: Option<Id>,
+    order: Vec<Id>,
+) -> Result<(), String> {
+    state
+        .mutate(|doc| {
+            let before = doc.tree.clone();
+            doc.tree.move_host(id, folder).map_err(err)?;
+            doc.tree.order_hosts(folder, &order).map_err(err)?;
+            check_jumps(&before, &doc.tree)
+        })
+        .await
+}
+
+/// Like `place_host`, for a folder among the subfolders of `parent`.
+#[tauri::command]
+pub async fn place_folder(
+    state: State<'_, AppState>,
+    id: Id,
+    parent: Option<Id>,
+    order: Vec<Id>,
+) -> Result<(), String> {
+    state
+        .mutate(|doc| {
+            let before = doc.tree.clone();
+            doc.tree.move_folder(id, parent).map_err(err)?;
+            doc.tree.order_folders(parent, &order).map_err(err)?;
+            check_jumps(&before, &doc.tree)
+        })
+        .await
+}
+
 #[tauri::command]
 pub async fn set_favorite(
     state: State<'_, AppState>,

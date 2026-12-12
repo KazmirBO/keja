@@ -48,6 +48,8 @@ pub enum Change {
     },
     Favorite,
     Notes,
+    /// Place in the custom order of the tree; without values, because a number says little alone.
+    Order,
     /// Category of inherited fields; without a value, because it may be a password or a key.
     Part {
         part: FieldPart,
@@ -132,6 +134,9 @@ fn folder_changes(local: &Tree, l: &Folder, remote: &Tree, r: &Folder) -> Vec<Ch
             remote: folder_path(remote, r.parent),
         });
     }
+    if l.position != r.position {
+        out.push(Change::Order);
+    }
     out.extend(parts(&l.fields, &r.fields));
     out
 }
@@ -167,6 +172,9 @@ fn host_changes(local: &Tree, l: &Host, remote: &Tree, r: &Host) -> Vec<Change> 
     }
     if l.notes != r.notes {
         out.push(Change::Notes);
+    }
+    if l.position != r.position {
+        out.push(Change::Order);
     }
     out.extend(parts(&l.fields, &r.fields));
     out
@@ -372,6 +380,7 @@ mod tests {
             h.folder = None;
             h.favorite = true;
             h.notes = "hidden note".into();
+            h.position = Some(3);
             h.fields.password = Some("new-pass".into());
             h.fields.port = Some(3390);
             h.fields.ssh_login_command = Some("sudo -i".into());
@@ -412,6 +421,7 @@ mod tests {
                 },
                 Change::Favorite,
                 Change::Notes,
+                Change::Order,
                 Change::Part {
                     part: FieldPart::Passwords
                 },

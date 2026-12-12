@@ -41,6 +41,7 @@ export const iconPaths: Record<string, string> = {
   "shield-check": "<path d=\"M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6zM9 12l2 2 4-4\"/>",
   "shield": "<path d=\"M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z\"/>",
   "sliders": "<path d=\"M9 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM15 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4 7h2M12 7h8M4 17h8M18 17h2\"/>",
+  "sort": "<path d=\"M4 6h10M4 12h7M4 18h4M18 5v14M15 16l3 3 3-3\"/>",
   "split-down": "<path d=\"M4 5h16v14H4zM4 12h16\"/>",
   "split-right": "<path d=\"M4 5h16v14H4zM12 5v14\"/>",
   "star": "<path d=\"M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z\"/>",
