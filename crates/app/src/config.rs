@@ -24,8 +24,8 @@ pub struct Config {
     /// After start the interface asks GitHub for the latest release. Enabled by default.
     #[serde(default = "default_true")]
     pub check_updates: bool,
-    /// The version check also reports pre-releases (rc), even though the version in use is stable.
-    /// Whoever uses a pre-release is told about the next ones anyway. Disabled by default.
+    /// The version check also reports pre-releases (rc). It applies to a pre-release in use too:
+    /// with the option off its user hears only about newer stable releases. Disabled by default.
     #[serde(default)]
     pub prerelease_updates: bool,
     /// Interface language chosen on this machine (`en` or `pl`). No choice (`None`, also a file

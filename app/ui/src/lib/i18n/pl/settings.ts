@@ -63,7 +63,7 @@ export const settings = {
   'settings.tools.check_updates_note': '(program łączy się wtedy z api.github.com; tylko ta maszyna)',
   'settings.tools.prerelease_updates': 'Informuj także o wydaniach wstępnych (rc)',
   'settings.tools.prerelease_updates_note': '(wersje próbne przed wydaniem stabilnym; mogą zawierać błędy)',
-  'settings.tools.prerelease_running': 'Używasz wydania wstępnego ({current}), więc o kolejnych wydaniach wstępnych program informuje zawsze, niezależnie od tej opcji. Opcja zacznie działać po przejściu na wydanie stabilne.',
+  'settings.tools.prerelease_running': 'Używasz wydania wstępnego ({current}). Z wyłączoną opcją program informuje tylko o nowszych wydaniach stabilnych.',
   'settings.tools.check_now': 'Sprawdź aktualizacje',
   'settings.tools.checking': 'Sprawdzanie...',
   'settings.tools.update_newer': 'Dostępna jest nowa wersja {version} (masz {current}).',
