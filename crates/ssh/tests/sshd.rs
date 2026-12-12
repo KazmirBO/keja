@@ -1275,6 +1275,14 @@ async fn shell_cwd_follows_cd_and_foreground_process() {
         .write(format!("cd \"{}\"; echo R$((2+3))\n", spaced.display()).into_bytes())
         .unwrap();
     read_until(&mut rx, "R5").await;
+    // The test server is the local machine. Without `/proc` (macOS) the directory is not known and
+    // the panel falls back to the home directory.
+    if !cfg!(target_os = "linux") {
+        assert_eq!(session.shell_cwd().await.unwrap(), None);
+        shell.close().await.unwrap();
+        session.disconnect().await;
+        return;
+    }
     assert_eq!(
         session.shell_cwd().await.unwrap().as_deref(),
         Some(spaced.to_str().unwrap())
