@@ -238,8 +238,51 @@ fn main() {
             rdp_sessions::rdp_clipboard_focus,
             keys::rdp_grab_keys,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the application");
+        .build(tauri::generate_context!())
+        .expect("error while running the application")
+        .run(|app, event| {
+            use tauri::{Manager, RunEvent};
+            match event {
+                // Cmd+Q and the Quit item of the application menu (macOS) quit through the same
+                // question about open sessions as closing the window. `app.exit` after that
+                // question comes with a code and passes.
+                RunEvent::ExitRequested {
+                    code: None, api, ..
+                } if app.try_state::<state::AppState>().is_some() => {
+                    api.prevent_exit();
+                    tauri::async_runtime::spawn(commands::request_quit(app.clone()));
+                }
+                // macOS gives an ssh:// or rdp:// link as an event (Launch Services), not as an
+                // argument: also the first one, which started the program.
+                #[cfg(target_os = "macos")]
+                RunEvent::Opened { urls } => {
+                    use tauri::Emitter;
+                    let link = link_in(urls.into_iter().map(String::from));
+                    if let (Some(url), Some(state)) = (link, app.try_state::<state::AppState>()) {
+                        *state.pending_link.lock().expect("pending") = Some(url);
+                        show_main(app);
+                        let _ = app.emit("open-link", ());
+                    }
+                }
+                // A click on the Dock icon when the window is hidden in the tray.
+                #[cfg(target_os = "macos")]
+                RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => show_main(app),
+                _ => {}
+            }
+        });
+}
+
+#[cfg(target_os = "macos")]
+fn show_main(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
 }
 
 #[cfg(test)]
