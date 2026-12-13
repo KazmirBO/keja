@@ -53,7 +53,10 @@ describe('placeAmong', () => {
   it('moves an element before or after another one in the same group', () => {
     expect(placeAmong(['a', 'b', 'c', 'd'], 'd', 'b', false)).toEqual(['a', 'd', 'b', 'c']);
     expect(placeAmong(['a', 'b', 'c', 'd'], 'a', 'c', true)).toEqual(['b', 'c', 'a', 'd']);
-    expect(placeAmong(['a', 'b', 'c'], 'b', 'b', true)).toEqual(['a', 'c', 'b']);
+  });
+  it('leaves the order unchanged when an element is dropped on its own row', () => {
+    expect(placeAmong(['a', 'b', 'c'], 'b', 'b', true)).toEqual(['a', 'b', 'c']);
+    expect(placeAmong(['a', 'b', 'c'], 'b', 'b', false)).toEqual(['a', 'b', 'c']);
   });
   it('adds an element from another group, and at the end when the anchor is missing', () => {
     expect(placeAmong(['a', 'b'], 'x', 'a', true)).toEqual(['a', 'x', 'b']);

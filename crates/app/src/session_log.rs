@@ -4,6 +4,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
 
+/// Largest session log file. Output past it is not written (the session goes on).
+pub const MAX_LOG: u64 = 1024 * 1024 * 1024;
+
 /// Turns a host name into a safe file name.
 pub fn sanitize(name: &str) -> String {
     let s: String = name

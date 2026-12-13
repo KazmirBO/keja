@@ -1779,7 +1779,9 @@ impl Session {
         for h in self.handles.iter().rev() {
             let _ = tokio::time::timeout(
                 DISCONNECT_TIMEOUT,
-                h.disconnect(Disconnect::ByApplication, "", "pl"),
+                // The language tag of an empty description is empty (RFC 4253, 11.1): the
+                // interface language is not the server's business.
+                h.disconnect(Disconnect::ByApplication, "", ""),
             )
             .await;
         }

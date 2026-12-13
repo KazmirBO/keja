@@ -7,6 +7,11 @@ permissions:
 # Actions are pinned to full SHAs (the comment gives the version), and Rust to a specific version,
 # so that a moved tag or action branch does not replace what CI runs. Dependabot proposes SHA
 # updates (.github/dependabot.yml). The same SHAs and Rust version are in release.yml.
+# A newer push to the same pull request replaces the run in progress; runs on branches (main
+# included) all finish, because the release workflow needs a successful run for its commit.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   rust:
     strategy:
@@ -15,6 +20,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # A hung test (e.g. one waiting for a server) ends the job instead of holding the runner for
+    # the default six hours.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +66,7 @@ jobs:
   # version is set by `sspi` and `picky` in `tools/rdp`.
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

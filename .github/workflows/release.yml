@@ -43,6 +43,7 @@ jobs:
           - os: macos-latest
             bundle: dmg
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,6 +168,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Two runs started one after another would both create the same tag and release.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     permissions:
       contents: write
       # Reading the results of the ci workflow for this commit.
@@ -178,12 +184,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A release only from a commit for which the ci workflow ended with success.
+      # A release only from a commit for which the ci workflow ended with success on a push to
+      # main (a run of a pull request with the same commit does not count).
       - name: CI result
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ok="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)"
+          ok="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&status=success" --jq .total_count)"
           if [ "$ok" = "0" ]; then
             echo "The ci workflow did not end with success for $GITHUB_SHA (or is still running); release stopped" >&2
             exit 1

@@ -186,6 +186,14 @@
    * folder (`into`).
    */
   function rowDragOver(e: DragEvent, kind: 'host' | 'folder', id: Id, parent: Id | null) {
+    // Over its own row the element has nowhere to go: no line and no drop (the event does not reach
+    // the folder below either, which would take it as a move into that folder).
+    if (dragging?.kind === kind && dragging.id === id) {
+      e.stopPropagation();
+      dropLine = null;
+      dropTarget = null;
+      return;
+    }
     const spot = sort === 'custom' && dragging?.kind === kind
       ? dropSpot(e.clientY, (e.currentTarget as HTMLElement).getBoundingClientRect().top, (e.currentTarget as HTMLElement).offsetHeight, kind === 'folder')
       : 'into';
@@ -202,6 +210,12 @@
   }
 
   function rowDrop(e: DragEvent, kind: 'host' | 'folder', id: Id, parent: Id | null) {
+    if (dragging?.kind === kind && dragging.id === id) {
+      e.preventDefault();
+      e.stopPropagation();
+      dragEnd();
+      return;
+    }
     const line = dropLine?.id === id ? dropLine : null;
     if (!line || !dragging) {
       dropLine = null;

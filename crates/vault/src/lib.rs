@@ -806,7 +806,10 @@ impl Vault {
             .filter(|s| s.credential != credential)
             .collect();
         if kept.len() == section.slots.len() {
-            return Err(Error::KeyRequest("no such key"));
+            return Err(Error::KeyRequest(lang::pick(
+                "no such key",
+                "nie ma takiego klucza",
+            )));
         }
         if kept.is_empty() {
             let key = self.pass_key.clone();

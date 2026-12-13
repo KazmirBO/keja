@@ -261,6 +261,15 @@ async fn sync_pull_locked(
             let data = remote
                 .as_deref()
                 .ok_or_else(|| sync::Error::RemoteMissing.to_string())?;
+            // The file was locked while the remote file was being read: without the key the pulled
+            // file could not be authenticated, so it is not pulled.
+            if guard.is_none() {
+                return Err(lang::pick(
+                    "The hosts file is locked",
+                    "Plik z hostami jest zablokowany",
+                )
+                .into());
+            }
             // A structural check, and when the file has the same key as the unlocked vault (the
             // same salt and KDF parameters), also full authentication: a file truncated in the
             // ciphertext is rejected.
@@ -280,6 +289,11 @@ async fn sync_pull_locked(
                 return Err(msg);
             }
             let hash = sync::pull_bytes(&state.path, local.as_deref(), data, base).map_err(err)?;
+            // As in `lock_document`: the lock counter changes under the document lock, so an
+            // unlock in progress drops its result instead of opening the file from before the pull.
+            state
+                .locks
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *guard = None;
             (Some(hash), true)
         }
@@ -863,7 +877,14 @@ pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
         c.arg(RELEASES_URL);
         c
     };
-    #[cfg(not(windows))]
+    // macOS has no xdg-open; `open` is given by its full path, so that `PATH` cannot swap it.
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("/usr/bin/open");
+        c.arg(RELEASES_URL);
+        c
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
     let mut cmd = {
         let mut c = std::process::Command::new("xdg-open");
         c.arg(RELEASES_URL);
@@ -874,7 +895,7 @@ pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
         .stderr(std::process::Stdio::null());
     match cmd.spawn() {
         Ok(mut child) => {
-            // Reaps the process, so that xdg-open does not stay as a zombie after it ends.
+            // Reaps the process, so that the opener does not stay as a zombie after it ends.
             std::thread::spawn(move || {
                 let _ = child.wait();
             });

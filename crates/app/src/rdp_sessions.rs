@@ -50,6 +50,9 @@ pub async fn connect_rdp(
     // The reload counter must be read before the first `await`, otherwise a reload while waiting
     // for the document lock would escape the check done after the session is inserted.
     let reloads = state.reloads.load(Ordering::SeqCst);
+    // Likewise the lock counter: a lock and a new unlock during connecting leave the file unlocked,
+    // but the interface dropped the tabs of the sessions from before the lock.
+    let locks = state.locks.load(Ordering::SeqCst);
     // Read before the document lock, so that the two locks are never held together.
     let hardware_decoding = state.config.lock().expect("config").hardware_acceleration;
     let params = state
@@ -145,7 +148,10 @@ pub async fn connect_rdp(
     // client inserted after the lock has to be closed here, before it is returned to the interface.
     // The same after an interface reload during connecting (`reset_after_reload`).
     let locked = state.inner.lock().await.is_none();
-    if locked || state.reloads.load(Ordering::SeqCst) != reloads {
+    if locked
+        || state.locks.load(Ordering::SeqCst) != locks
+        || state.reloads.load(Ordering::SeqCst) != reloads
+    {
         state.rdp_clip.lock().expect("clip").remove(&id);
         state.rdp_flow.lock().expect("flow").remove(&id);
         let c = state.rdp.lock().expect("rdp").remove(&id);
@@ -250,8 +256,7 @@ pub async fn connect_rdp(
                             Protocol::Rdp,
                             host,
                             port,
-                            lang::pick("TLS certificate (SHA-256)", "certyfikat TLS (SHA-256)")
-                                .into(),
+                            model::RDP_CERT_ALGORITHM.into(),
                             fingerprint,
                             async move {
                                 let _ = ended.recv().await;
