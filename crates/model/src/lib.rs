@@ -564,6 +564,10 @@ impl Tree {
     pub fn jump_results(&self) -> HashMap<Id, Result<()>> {
         let mut index = JumpIndex::new(self);
         let mut out: HashMap<Id, Result<()>> = HashMap::with_capacity(self.hosts.len());
+        // For a host whose chain stops at a step into a host outside SSH: that host. It is the only
+        // host the chain reached without a result of its own, so a later path that starts there
+        // closes a cycle instead of reusing the result.
+        let mut blockers: HashMap<Id, Id> = HashMap::new();
         for start in &self.hosts {
             if out.contains_key(&start.id) {
                 continue;
@@ -572,11 +576,11 @@ impl Tree {
             // meets a host already checked or comes back to itself (a cycle).
             let mut path: Vec<Id> = vec![start.id];
             let mut on_path: HashMap<Id, usize> = HashMap::from([(start.id, 0)]);
-            let tail: Result<()> = loop {
+            let (tail, blocker): (Result<()>, Option<Id>) = loop {
                 let last = *path.last().expect("not empty");
                 let j = match index.next(last) {
-                    Err(e) => break Err(e),
-                    Ok(None) => break Ok(()),
+                    Err(e) => break (Err(e), None),
+                    Ok(None) => break (Ok(()), None),
                     Ok(Some(j)) => j,
                 };
                 if let Some(&at) = on_path.get(&j) {
@@ -600,16 +604,26 @@ impl Tree {
                     }
                     // The host before the cycle (if any) checked the step into it already.
                     break if path.is_empty() {
-                        Ok(())
+                        (Ok(()), None)
                     } else {
-                        out[&members[0]].clone()
+                        (out[&members[0]].clone(), None)
                     };
                 }
                 if let Err(e) = index.step(j) {
-                    break Err(e);
+                    let blocker = (e == Error::JumpNotSsh).then_some(j);
+                    break (Err(e), blocker);
                 }
                 if let Some(done) = out.get(&j) {
-                    break done.clone();
+                    let b = blockers.get(&j).copied();
+                    if b == Some(start.id) {
+                        // The checked chain from `j` stopped at the step into `start` (outside
+                        // SSH), so this path is a cycle through `start`: `start` comes back to
+                        // itself, and the other hosts stop at the step into `start`.
+                        path.remove(0);
+                        out.insert(start.id, Err(Error::JumpCycle));
+                        break (Err(Error::JumpNotSsh), b);
+                    }
+                    break (done.clone(), b);
                 }
                 on_path.insert(j, path.len());
                 path.push(j);
@@ -618,6 +632,9 @@ impl Tree {
             // share the result at the end of the path.
             for h in path {
                 out.insert(h, tail.clone());
+                if let Some(b) = blocker {
+                    blockers.insert(h, b);
+                }
             }
         }
         out
@@ -1376,6 +1393,31 @@ mod tests {
                 prop_assert_eq!(&t.jump_chain(h), &expected);
                 prop_assert_eq!(&results[&h], &expected.map(|_| ()));
             }
+        }
+    }
+
+    /// A cycle through an RDP host: the SSH host stops at the step into it, and the RDP host comes
+    /// back to itself through the SSH one. Found by `jump_check_matches_reference`, where the
+    /// result of the SSH host was reused for the RDP one.
+    #[test]
+    fn cycle_through_an_rdp_host_gives_each_side_its_own_error() {
+        for rdp_first in [false, true] {
+            let mut t = Tree::default();
+            let (s, r) = if rdp_first {
+                let r = t.add_host("r", "r", Protocol::Rdp, None).unwrap();
+                (t.add_host("s", "s", Protocol::Ssh, None).unwrap(), r)
+            } else {
+                let s = t.add_host("s", "s", Protocol::Ssh, None).unwrap();
+                (s, t.add_host("r", "r", Protocol::Rdp, None).unwrap())
+            };
+            t.hosts.iter_mut().for_each(|h| {
+                h.fields.jump_host = Some(if h.id == s { r } else { s });
+            });
+            let results = t.jump_results();
+            assert_eq!(results[&s], Err(Error::JumpNotSsh));
+            assert_eq!(results[&r], Err(Error::JumpCycle));
+            assert_eq!(t.jump_chain(s), reference_jump_chain(&t, s));
+            assert_eq!(t.jump_chain(r), reference_jump_chain(&t, r));
         }
     }
 
