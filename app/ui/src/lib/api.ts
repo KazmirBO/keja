@@ -177,7 +177,7 @@ export interface SyncView { folder: string | null; status: SyncStatus | null; er
 export interface BackupInfo { n: number; modified: number; size: number }
 /** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }
-export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean;
+export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; hardware_acceleration: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean;
   /** Saved language choice (`en` or `pl`); `null` when the user has not chosen yet. */
   language: string | null }
 export interface QuitRequest { sessions: number }
@@ -263,6 +263,7 @@ export const api = {
   uiLanguage: (language: string) => call<void>('ui_language', { language }),
   openReleasesPage: () => call<void>('open_releases_page'),
   setRdpClipboard: (enabled: boolean) => call<void>('set_rdp_clipboard', { enabled }),
+  setHardwareAcceleration: (enabled: boolean) => call<void>('set_hardware_acceleration', { enabled }),
   setBackupCount: (count: number) => call<void>('set_backup_count', { count }),
   userActivity: () => call<void>('user_activity'),
   answerQuit: (quit: boolean) => call<void>('answer_quit', { quit }),
@@ -423,6 +424,8 @@ export type RdpControl =
   | { t: 'pointer'; width: number; height: number; hot_x: number; hot_y: number; rgba: number[] }
   | { t: 'pointer_default' }
   | { t: 'pointer_hidden' }
+  /** The H.264 decoder of the image changed (`hardware`: on the graphics card). */
+  | { t: 'video'; decoder: string; hardware: boolean }
   | { t: 'closed'; reason: string };
 
 export type RdpCommand =
@@ -431,7 +434,9 @@ export type RdpCommand =
   | { t: 'wheel'; vertical: boolean; delta: number }
   | { t: 'key'; scancode: number; extended: boolean; down: boolean }
   | { t: 'ctrl_alt_del' }
-  | { t: 'resize'; width: number; height: number };
+  | { t: 'resize'; width: number; height: number }
+  /** The interface lost its image (a lost WebGL context): the server is to send the whole desktop. */
+  | { t: 'refresh' };
 
 /** RDP image: 8 header bytes (x, y, width, height as u16 LE), then RGBA. */
 export async function connectRdp(

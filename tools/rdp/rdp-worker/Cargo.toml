@@ -12,14 +12,15 @@ ironrdp-blocking = "0.12"
 ironrdp-cliprdr = "0.9"
 ironrdp-connector = "0.12"
 ironrdp-core = "0.3"
-ironrdp-displaycontrol = "0.10"
-ironrdp-dvc = "0.10"
+ironrdp-displaycontrol = "0.11"
+ironrdp-dvc = "0.10.1"
+ironrdp-egfx = "0.5.1"
 ironrdp-graphics = "0.11"
 ironrdp-input = "0.9"
 ironrdp-pdu = "0.11"
 ironrdp-rdpdr = "0.9"
 ironrdp-rdpsnd = "0.11"
-ironrdp-session = "0.13"
+ironrdp-session = "0.14"
 ironrdp-svc = "0.10"
 # WebAuthn channel ([MS-RDPEWA], security key redirection), the `webauthn` module.
 ironrdp-rdpewa = "0.2"
@@ -38,6 +39,24 @@ x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 ironrdp-rdpewa-native = "0.2"
 pcsc = "2.9"
 schannel = "0.1"
+# H.264 decoding with Media Foundation and Direct3D 11 (the `h264::mf` module).
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+] }
+
+# H.264 decoding with GStreamer (the `h264::gst` module): a dependency of WebKitGTK anyway, and the
+# decoder elements (VA-API, NVDEC, libav) are found at run time.
+[target.'cfg(target_os = "linux")'.dependencies]
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
 
 # Fallback TLS with the system library for servers without ciphers known to rustls (the `tls`
 # module): OpenSSL outside Windows, Schannel on Windows.

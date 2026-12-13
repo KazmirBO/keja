@@ -23,7 +23,7 @@ pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// or gave a different one. Increase it with every change of `ToWorker`, `FromWorker` or the
 /// frames: an old process next to a new application silently ran without the newer features (e.g.
 /// without the clipboard), which looked like a bug in the application.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 const KIND_JSON: u8 = 1;
 const KIND_IMAGE: u8 = 2;
 const KIND_CLIP: u8 = 3;
@@ -79,6 +79,14 @@ pub struct ConnectParams {
     /// Redirection of smart card readers; a missing field means off.
     #[serde(default)]
     pub smartcard: CardRedirect,
+    /// H.264 decoding on the graphics card (the hardware acceleration setting of the computer).
+    /// When off, the process uses only software decoders; a missing field means on.
+    #[serde(default = "default_true")]
+    pub hardware_decoding: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl fmt::Debug for ConnectParams {
@@ -95,6 +103,7 @@ impl fmt::Debug for ConnectParams {
             .field("profile", &self.profile)
             .field("webauthn", &self.webauthn)
             .field("smartcard", &self.smartcard)
+            .field("hardware_decoding", &self.hardware_decoding)
             .finish()
     }
 }
@@ -134,6 +143,9 @@ pub enum ToWorker {
         width: u16,
         height: u16,
     },
+    /// The interface lost its image (a lost WebGL context): ask the server to draw the whole
+    /// desktop again.
+    Refresh,
     /// The local clipboard holds the given formats: announce them to the server (it will fetch the
     /// data through [`FromWorker::ClipRequest`]).
     ClipAnnounce {
@@ -265,6 +277,13 @@ pub enum FromWorker {
     },
     Closed {
         reason: String,
+    },
+    /// The H.264 decoder of the image changed: the decoder (a GStreamer element on Linux, `mf-hw`
+    /// or `mf-sw` on Windows) and whether it runs on the graphics card. Without this message the
+    /// image comes in codecs decoded by the processor (bitmaps, RemoteFX).
+    Video {
+        decoder: String,
+        hardware: bool,
     },
 }
 
@@ -513,6 +532,7 @@ mod tests {
             profile: LinkProfile::Fast,
             webauthn: false,
             smartcard: CardRedirect::Off,
+            hardware_decoding: true,
         }
     }
 
@@ -834,7 +854,8 @@ mod tests {
                     width: 800,
                     height: 600,
                 }),
-                ToWorker::Resize { .. } => Some(ToWorker::ClipAnnounce {
+                ToWorker::Resize { .. } => Some(ToWorker::Refresh),
+                ToWorker::Refresh => Some(ToWorker::ClipAnnounce {
                     kinds: vec![ClipKind::Text, ClipKind::Html, ClipKind::Image],
                 }),
                 ToWorker::ClipAnnounce { .. } => Some(ToWorker::ClipAnnounceFiles {
@@ -899,7 +920,11 @@ mod tests {
                 FromWorker::Error { .. } => Some(FromWorker::Closed { reason: "r".into() }),
                 FromWorker::Closed { .. } => Some(FromWorker::PointerDefault),
                 FromWorker::PointerDefault => Some(FromWorker::PointerHidden),
-                FromWorker::PointerHidden => None,
+                FromWorker::PointerHidden => Some(FromWorker::Video {
+                    decoder: "vah264dec".into(),
+                    hardware: true,
+                }),
+                FromWorker::Video { .. } => None,
             }
         }
         let mut to = Vec::new();
@@ -941,7 +966,7 @@ mod tests {
         );
         // The snapshot is recorded for the current value of PROTOCOL; on a bump update both
         // constants and the number in the assertion below.
-        assert_eq!(PROTOCOL, 4, "after bumping PROTOCOL update the snapshot");
+        assert_eq!(PROTOCOL, 5, "after bumping PROTOCOL update the snapshot");
     }
 
     /// Snapshot of the binary layout: a change of the frame kind numbers, of the `ClipKind` bytes,
@@ -1023,7 +1048,7 @@ mod tests {
     /// Placeholder in the snapshot replaced with the password from `params()`.
     const FIXTURE_PASSWORD: &str = "<FIXTURE>";
     const EXPECTED_TO: &[&str] = &[
-        r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off"}"#,
+        r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off","hardware_decoding":true}"#,
         r#"{"t":"trust","accept":true}"#,
         r#"{"t":"mouse_move","x":1,"y":2}"#,
         r#"{"t":"mouse_button","button":2,"down":true}"#,
@@ -1031,6 +1056,7 @@ mod tests {
         r#"{"t":"key","scancode":30,"extended":false,"down":true}"#,
         r#"{"t":"ctrl_alt_del"}"#,
         r#"{"t":"resize","width":800,"height":600}"#,
+        r#"{"t":"refresh"}"#,
         r#"{"t":"clip_announce","kinds":["text","html","image"]}"#,
         r#"{"t":"clip_announce_files","paths":["/a"]}"#,
         r#"{"t":"clip_fetch","kind":"image"}"#,
@@ -1054,5 +1080,6 @@ mod tests {
         r#"{"t":"closed","reason":"r"}"#,
         r#"{"t":"pointer_default"}"#,
         r#"{"t":"pointer_hidden"}"#,
+        r#"{"t":"video","decoder":"vah264dec","hardware":true}"#,
     ];
 }

@@ -2,6 +2,16 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## Unreleased
+
+### Changes
+
+- Hardware acceleration, on by default. RDP sessions turn on the graphics pipeline (EGFX), through which the server can send the desktop as H.264. The RDP process decodes it on the graphics card: on Linux through GStreamer (VA-API on AMD and Intel, NVDEC on NVIDIA, chosen from the installed plugins), on Windows through Media Foundation with a Direct3D 11 device. When no hardware decoder starts, or one fails three times in a row during a session, the processor decodes H.264 (GStreamer `avdec_h264`, the Media Foundation software decoder); a decoder that starts in the middle of a stream waits for a key frame and the graphics pipeline is reset for a new stream. Without any H.264 decoder the server sends the image in other codecs, decoded by the processor as before. Servers without the graphics pipeline keep using bitmaps and RemoteFX. The process accepts no H.264 stream larger than the desktop and at most four H.264 surfaces, because the decoders keep their memory outside the limit of the process. Media Foundation is loaded at run time, so on Windows N editions without the Media Feature Pack RDP works without H.264.
+- The RDP image is drawn with WebGL2 instead of a 2D canvas; without WebGL2 the view draws on the 2D canvas, and after a lost WebGL context, or for a desktop larger than the graphics card can hold in one texture, it goes over to the 2D canvas and the RDP process sends the whole desktop again. A closed view frees its WebGL context at once. The session bar shows GPU or CPU, and its hint says who decodes and who draws the image.
+- Settings, Appearance: "Hardware acceleration (graphics card)". Turning it off makes RDP sessions decode H.264 in software at once, and after a restart the window draws without the graphics card (WebKitGTK policy `Never`, WebView2 `--disable-gpu`; when on, both keep their defaults), the terminal uses the DOM renderer and RDP the 2D canvas. Meant for drivers that show a blank window or a broken image.
+- The Linux packages depend on GStreamer (`libgstreamer1.0-0`, `gstreamer1.0-plugins-base`) and recommend `gstreamer1.0-plugins-bad` and `gstreamer1.0-libav` for the decoders.
+- The protocol between the application and the RDP process has version 5: a process from an older version is rejected with a readable error.
+
 ## 0.2.1-rc3 - 2026-12-13
 
 A pre-release, the third candidate for version 0.2.1: the packages are unsigned. It fixes scrambled terminal text that 0.2.1-rc2 brought in. The fix has not been checked in the running program yet.

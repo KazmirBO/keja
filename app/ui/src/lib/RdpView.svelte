@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import { connectRdp, rdpClipboardFocus, rdpClose, rdpGrabKeys, rdpSend, type Id, type RdpControl } from './api';
   import Icon from './Icon.svelte';
@@ -9,6 +9,7 @@
   import { scancodeFor } from './scancodes';
   import { createSerialQueue, grabActive, grabWanted, keyRoute, parseRelease } from './rdpKeys';
   import { validPointer } from './rdpPointer';
+  import { createRenderer, type RdpRenderer, type RendererKind } from './rdpCanvas';
   import { binding, matchAction } from './shortcuts';
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
   import { releaseFocusInside } from './focus';
@@ -20,7 +21,22 @@
 
   let wrap: HTMLDivElement;
   let stage: HTMLDivElement;
-  let canvas: HTMLCanvasElement;
+  let canvas: HTMLCanvasElement = $state.raw(null!);
+  /** Drawing of the image (`rdpCanvas.ts`): WebGL2 with hardware acceleration, otherwise 2D. */
+  let renderer: RdpRenderer | null = null;
+  /** The view was closed (an async renderer change must stop), and a change to 2D is under way. */
+  let closed = false;
+  let switching = false;
+  let rendererKind = $state<RendererKind>('2d');
+  /** A new canvas element after a lost WebGL context (`{#key}` below). */
+  let canvasGen = $state(0);
+  /** Desktop size: a new canvas element starts at the default size and gets it again. */
+  let desk = { width: 0, height: 0 };
+  /** CSS cursor of the canvas (the remote pointer), kept across a new canvas element. */
+  let cursor = $state('');
+  /** H.264 decoder of the image, from the process; `null` until the first H.264 picture (the
+   *  image then comes in codecs decoded by the processor). */
+  let video = $state<{ decoder: string; hardware: boolean } | null>(null);
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
   let sessionId = $state<string | null>(null);
@@ -135,8 +151,45 @@
   // when it does not support the change, a smaller desktop stays in the top left corner and a
   // larger one can be scrolled.
   function resizeCanvas(w: number, h: number) {
+    desk = { width: w, height: h };
     canvas.width = w;
     canvas.height = h;
+    renderer?.resize(w, h);
+  }
+
+  /** Starts drawing on the current canvas: WebGL2 when `gpu`, otherwise 2D. A canvas that WebGL
+   *  made unusable is replaced with a new element, drawn in 2D. */
+  async function startRenderer(gpu: boolean) {
+    renderer?.dispose();
+    renderer = createRenderer(canvas, gpu, requestAnimationFrame, () => void lostGpu());
+    if (!renderer) {
+      canvasGen++;
+      await tick();
+      // The view may have been closed while the new canvas was being made.
+      if (closed || !canvas) return;
+      renderer = createRenderer(canvas, false, requestAnimationFrame, () => {});
+    }
+    rendererKind = renderer?.kind ?? '2d';
+    if (desk.width && desk.height) resizeCanvas(desk.width, desk.height);
+  }
+
+  /** The WebGL context was lost (a driver reset) or cannot hold the desktop: a new canvas in 2D,
+   *  and the RDP process sends the whole desktop again, because the image was only in the
+   *  texture. */
+  async function lostGpu() {
+    if (closed || switching) return;
+    switching = true;
+    const hadFocus = document.activeElement === canvas;
+    renderer?.dispose();
+    renderer = null;
+    canvasGen++;
+    await tick();
+    switching = false;
+    if (closed || !canvas) return;
+    await startRenderer(false);
+    if (closed) return;
+    send({ t: 'refresh' });
+    if (hadFocus) canvas.focus();
   }
 
   /** Room for the desktop in the window. Outer dimensions, including scrollbars: measured without
@@ -206,6 +259,15 @@
   const wanted = $derived(grabWanted(ui.doc?.settings.rdp_keys ?? 'never', manual, fullscreen));
   const grabbing = $derived(grabActive(wanted, { connected: status === 'connected', tabActive: active, focused, modal }));
   const releaseKey = $derived(binding(ui.doc?.settings, 'release_keys'));
+  /** Hint of the GPU/CPU label on the session bar: who decodes the image and who draws it. */
+  const accelTitle = $derived(
+    [
+      video
+        ? t(video.hardware ? 'shell.rdp.decode_gpu' : 'shell.rdp.decode_cpu', { decoder: video.decoder })
+        : t('shell.rdp.decode_other'),
+      t(rendererKind === 'webgl' ? 'shell.rdp.draw_gpu' : 'shell.rdp.draw_cpu'),
+    ].join(' '),
+  );
   // Whether the backend has the keyboard of this session grabbed right now, and whether the warning
   // about system keys has already been given.
   let grabbed = false;
@@ -244,10 +306,10 @@
    *  default cursor. */
   function applyPointer(c: RdpControl) {
     if (c.t === 'pointer_hidden') {
-      canvas.style.cursor = 'none';
+      cursor = 'none';
       return;
     }
-    canvas.style.cursor = '';
+    cursor = '';
     if (c.t !== 'pointer') return;
     const p = validPointer(c);
     if (!p) return;
@@ -256,9 +318,9 @@
       tmp.width = p.width;
       tmp.height = p.height;
       tmp.getContext('2d')!.putImageData(new ImageData(Uint8ClampedArray.from(p.rgba), p.width, p.height), 0, 0);
-      canvas.style.cursor = `url(${tmp.toDataURL()}) ${p.hot_x} ${p.hot_y}, default`;
+      cursor = `url(${tmp.toDataURL()}) ${p.hot_x} ${p.hot_y}, default`;
     } catch {
-      canvas.style.cursor = '';
+      cursor = '';
     }
   }
   // In a screen split the pane first takes the whole session area (zoom), and leaving full screen
@@ -290,11 +352,11 @@
 
   onMount(() => {
     let disposed = false;
-    const ctx = canvas.getContext('2d', { alpha: false })!;
     // Desktop size fitted to the available room.
     const first = room();
     const { width, height } = desktopSize(first.width, first.height);
     resizeCanvas(width, height);
+    void startRenderer(ui.gpu);
 
     // Request to the server for a desktop fitting the room, after a quiet moment. The same size is
     // not sent twice: a server that did not accept it or clamped it to its own limit would keep
@@ -318,7 +380,7 @@
     const attempt = (password: string | null): Promise<string> =>
       connectRdp(
         hostId, width, height, password,
-        (x, y, w, h, rgba) => ctx.putImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, w, h), x, y),
+        (x, y, w, h, rgba) => renderer?.draw(x, y, w, h, rgba),
         (c) => {
           if (c.t === 'connected' || c.t === 'resized') {
             resizeCanvas(c.width, c.height);
@@ -330,6 +392,8 @@
             notify(c.message);
           } else if (c.t === 'pointer' || c.t === 'pointer_default' || c.t === 'pointer_hidden') {
             applyPointer(c);
+          } else if (c.t === 'video') {
+            video = { decoder: c.decoder, hardware: c.hardware };
           } else if (c.t === 'error') {
             status = 'error';
             message = c.message;
@@ -390,6 +454,9 @@
 
     return () => {
       disposed = true;
+      closed = true;
+      renderer?.dispose();
+      renderer = null;
       cancelPasswordPrompts(tabId);
       clearTimeout(resizeTimer);
       observer.disconnect();
@@ -419,9 +486,11 @@
 <!-- A click in a split pane moves focus to it (`focusPane` does nothing without a split). -->
 <div class="wrap" class:hidden={!visible} style={place} bind:this={wrap} onpointerdowncapture={() => focusPane(tabId)} onfocusin={() => visible && focusPane(tabId)}>
   <div class="stage" bind:this={stage}>
+    {#key canvasGen}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <canvas
       bind:this={canvas}
+      style:cursor={cursor || null}
       tabindex="0"
       aria-label={t('shell.rdp.desktop')}
       onmousemove={onMove}
@@ -443,6 +512,7 @@
         if (sessionId) void rdpClipboardFocus(sessionId, true);
       }}
     ></canvas>
+    {/key}
   </div>
   {#if status === 'connected'}
     <div class="bar" class:dragging={drag !== null} style={barCss} bind:this={bar} bind:offsetWidth={barWidth} bind:offsetHeight={barHeight}>
@@ -481,6 +551,8 @@
       <button class="icon-btn" title="Ctrl+Alt+Del" aria-label={t('shell.rdp.send_cad')} onclick={() => send({ t: 'ctrl_alt_del' })}>
         <Icon name="ctrl-alt-del" size={18} />
       </button>
+      <!-- Where the image is decoded and drawn: text, not color, carries the state. -->
+      <span class="accel" title={accelTitle} aria-label={accelTitle}>{video?.hardware ? 'GPU' : 'CPU'}</span>
     </div>
   {:else}
     <div class="overlay" role="status">
@@ -525,6 +597,7 @@
     background-image: radial-gradient(circle, var(--text-muted) 1px, transparent 1.5px), radial-gradient(circle, var(--text-muted) 1px, transparent 1.5px);
     background-size: 4px 6px; background-repeat: repeat-y; background-position: 2px center, 7px center; }
   .grip:hover { background-color: var(--hover); }
+  .accel { align-self: center; padding: 0 4px; font-size: 11px; font-weight: 600; color: var(--text-muted); user-select: none; }
   .bar.dragging .grip { cursor: grabbing; }
   .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--terminal) 80%, transparent); }
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(460px, calc(100% - 66px)); text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }

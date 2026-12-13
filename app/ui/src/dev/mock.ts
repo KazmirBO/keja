@@ -461,6 +461,7 @@ const handlers: Record<string, Handler> = {
     setTimeout(() => {
       const w = 640, h = 400;
       send({ t: 'connected', width: w, height: h });
+      send({ t: 'video', decoder: 'vah264dec', hardware: true });
       const buf = new ArrayBuffer(8 + w * h * 4);
       const view = new DataView(buf);
       [0, 0, w, h].forEach((v, i) => view.setUint16(i * 2, v, true));
@@ -729,7 +730,7 @@ const handlers: Record<string, Handler> = {
   },
   get_diagnostics: () => [...diag],
   clear_diagnostics: () => { diag.length = 0; },
-  get_local_config: () => ({ log_sessions: logSessions, rdp_clipboard: true, logs_dir: '/home/user/.local/share/dev.multiremotemanager.app/logs', backup_count: backupCount, check_updates: checkUpdates, prerelease_updates: prereleaseUpdates, language: uiLanguage }),
+  get_local_config: () => ({ log_sessions: logSessions, rdp_clipboard: true, hardware_acceleration: true, logs_dir: '/home/user/.local/share/dev.multiremotemanager.app/logs', backup_count: backupCount, check_updates: checkUpdates, prerelease_updates: prereleaseUpdates, language: uiLanguage }),
   set_check_updates: ({ enabled }) => { checkUpdates = enabled; },
   set_prerelease_updates: ({ enabled }) => { prereleaseUpdates = enabled; },
   set_language: ({ language }) => {
@@ -755,6 +756,7 @@ const handlers: Record<string, Handler> = {
   answer_quit: ({ quit }) => { if (quit) diag.push(`${Math.floor(Date.now() / 1000)} program quit (stand-in)`); },
   read_clipboard_text: () => 'text from the clipboard (stand-in)',
   set_rdp_clipboard: () => {},
+  set_hardware_acceleration: () => {},
   set_log_sessions: ({ enabled }) => { logSessions = enabled; },
   resolve_link: ({ url }) => {
     const m = /^(ssh|rdp):\/\/(?:([^@/]+)@)?([^:/?]+)(?::(\d+))?/i.exec(url);

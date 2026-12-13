@@ -45,6 +45,9 @@ export const ui = $state({
   sync: null as SyncView | null,
   /** Number of a newer release found at startup, or null. */
   update: null as string | null,
+  /** Hardware acceleration as it was at startup (the window takes a change only after a restart):
+   *  without it the views skip WebGL, the terminal draws through the DOM and RDP on a 2D canvas. */
+  gpu: true,
   /** Queue of password prompts; the first one is shown. */
   passwordQueue: [] as PasswordPrompt[],
   phase: 'loading' as 'loading' | VaultState,
@@ -112,7 +115,9 @@ export async function init() {
   // unlocked. Without a choice (also on a read error) the system language applies, and when that is
   // not Polish, English.
   try {
-    setLanguage(resolveLanguage((await api.getLocalConfig()).language));
+    const config = await api.getLocalConfig();
+    setLanguage(resolveLanguage(config.language));
+    ui.gpu = config.hardware_acceleration !== false;
   } catch {
     setLanguage(systemLanguage());
   }

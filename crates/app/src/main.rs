@@ -21,6 +21,7 @@ mod state;
 mod transfer;
 mod tray;
 mod upload;
+mod window;
 
 /// An `ssh://` or `rdp://` link from the argument list.
 fn link_in(args: impl IntoIterator<Item = String>) -> Option<String> {
@@ -125,7 +126,11 @@ fn main() {
                     .skip(1)
                     .filter_map(|a| a.into_string().ok()),
             );
+            let hardware = state.config.lock().expect("config").hardware_acceleration;
             app.manage(state);
+            // The main window is created here, not from the configuration, because WebView2 gets
+            // its arguments (hardware acceleration off) only when it is created.
+            window::create_main(app, hardware)?;
             tray::setup(app.handle())?;
             idle::spawn(app.handle().clone());
             Ok(())
@@ -218,6 +223,7 @@ fn main() {
             maintenance::get_local_config,
             maintenance::set_log_sessions,
             maintenance::set_rdp_clipboard,
+            maintenance::set_hardware_acceleration,
             maintenance::set_check_updates,
             maintenance::set_prerelease_updates,
             maintenance::set_language,

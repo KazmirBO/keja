@@ -270,14 +270,17 @@
     fit.fit();
     redrawWhenFontLoaded(o.fontFamily, o.fontSize);
 
-    // The WebGL renderer is faster than DOM. When it fails (no WebGL2) or the context is lost, the
-    // addon is removed and xterm goes back to the DOM renderer.
-    try {
-      const webgl = new WebglAddon();
-      webgl.onContextLoss(() => webgl.dispose());
-      term.loadAddon(webgl);
-    } catch {
-      // the DOM renderer stays
+    // The WebGL renderer (on the graphics card) is faster than DOM. When it fails (no WebGL2) or
+    // the context is lost, the addon is removed and xterm goes back to the DOM renderer. With
+    // hardware acceleration off in the settings the DOM renderer is used from the start.
+    if (ui.gpu) {
+      try {
+        const webgl = new WebglAddon();
+        webgl.onContextLoss(() => webgl.dispose());
+        term.loadAddon(webgl);
+      } catch {
+        // the DOM renderer stays
+      }
     }
 
     // xterm stops key events that produce data (e.g. Ctrl+PageDown), so application shortcuts have

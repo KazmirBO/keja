@@ -35,6 +35,11 @@ pub struct Config {
     /// people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Hardware acceleration: the window draws through the graphics card (WebKitGTK, WebView2) and
+    /// RDP sessions decode H.264 on it. Off means the processor only, for drivers that show a blank
+    /// window or a broken image. Enabled by default; the window part applies after a restart.
+    #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
 }
 
 /// The largest number of `.bakN` backup copies: the backup window sees and restores this many
@@ -63,6 +68,7 @@ impl Default for Config {
             check_updates: true,
             prerelease_updates: false,
             language: None,
+            hardware_acceleration: true,
         }
     }
 }
@@ -166,10 +172,15 @@ mod tests {
             check_updates: false,
             prerelease_updates: true,
             language: Some("pl".into()),
+            hardware_acceleration: false,
         };
         assert!(
             Config::default().rdp_clipboard,
             "the clipboard is on by default"
+        );
+        assert!(
+            Config::default().hardware_acceleration,
+            "hardware acceleration is on by default"
         );
         c.save(&p).unwrap();
         assert_eq!(Config::load(&p), (c, None));
@@ -192,6 +203,8 @@ mod tests {
         // A file from before the language choice: there is no choice, so the interface takes the
         // system language.
         assert_eq!(c.language, None);
+        // A file from before hardware acceleration: on.
+        assert!(c.hardware_acceleration);
         let pl: Config = serde_json::from_str(r#"{"language":"pl"}"#).unwrap();
         assert_eq!(pl.language.as_deref(), Some("pl"));
         // No choice is not written to the file, so saving another setting does not fix the

@@ -60,6 +60,7 @@ fn params() -> ConnectParams {
         profile: LinkProfile::Fast,
         webauthn: false,
         smartcard: rdp::CardRedirect::Off,
+        hardware_decoding: true,
     }
 }
 
