@@ -289,6 +289,11 @@ export const shell = {
   'shell.rdp.grab_off': 'Przechwytywanie klawiszy: wyłączone. Zwolnienie: {key}',
   'shell.rdp.grab_label': 'Przechwytywanie klawiszy (zwolnienie: {key})',
   'shell.rdp.send_cad': 'Wyślij Ctrl+Alt+Del',
+  'shell.rdp.decode_gpu': 'Obraz: H.264 dekodowane przez kartę graficzną ({decoder}).',
+  'shell.rdp.decode_cpu': 'Obraz: H.264 dekodowane przez procesor ({decoder}).',
+  'shell.rdp.decode_other': 'Obraz: dekodowany przez procesor (serwer nie wysyła H.264).',
+  'shell.rdp.draw_gpu': 'Rysowanie: karta graficzna (WebGL).',
+  'shell.rdp.draw_cpu': 'Rysowanie: procesor (canvas 2D).',
   'shell.rdp.system_keys_local': 'Klawisze systemowe (Windows, Alt+Tab) zostają lokalne. Pozostałe skróty trafiają do zdalnego pulpitu.',
   'shell.rdp.hook_lost': 'System przerwał przechwytywanie klawiszy. Włącz je ponownie przyciskiem na pasku sesji.',
 

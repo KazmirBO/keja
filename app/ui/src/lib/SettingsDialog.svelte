@@ -131,6 +131,7 @@
       if (local && localLoaded) {
         if (local.log_sessions !== localLoaded.log_sessions) await api.setLogSessions(local.log_sessions);
         if (local.rdp_clipboard !== localLoaded.rdp_clipboard) await api.setRdpClipboard(local.rdp_clipboard);
+        if (local.hardware_acceleration !== localLoaded.hardware_acceleration) await api.setHardwareAcceleration(local.hardware_acceleration);
         if (local.backup_count !== localLoaded.backup_count) await api.setBackupCount(local.backup_count);
         if (local.check_updates !== localLoaded.check_updates) await api.setCheckUpdates(local.check_updates);
         if (local.prerelease_updates !== localLoaded.prerelease_updates) await api.setPrereleaseUpdates(local.prerelease_updates);
@@ -183,6 +184,12 @@
       <LanguageSelect id="s-lang" labelled />
       <span class="hint muted">{t('settings.language_hint')}</span>
     </div>
+    {#if local}
+      <label class="check">
+        <input type="checkbox" bind:checked={local.hardware_acceleration} />
+        <span>{t('settings.appearance.hardware_acceleration')} <span class="muted">{t('settings.appearance.hardware_acceleration_note')}</span></span>
+      </label>
+    {/if}
   {:else if id === 'terminal'}
     <div class="field">
       <label for="s-tfont">{t('settings.terminal.font_family')}</label>

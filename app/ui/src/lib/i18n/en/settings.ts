@@ -9,6 +9,8 @@ export const settings = {
   'settings.appearance.theme_system': 'Follow the system',
   'settings.appearance.theme_dark': 'Dark',
   'settings.appearance.theme_light': 'Light',
+  'settings.appearance.hardware_acceleration': 'Hardware acceleration (graphics card)',
+  'settings.appearance.hardware_acceleration_note': '(drawing the window, the terminal and the RDP image, H.264 decoding; turn it off when the window is blank or the image broken; new RDP sessions follow at once, the window after restarting Keja)',
   'settings.terminal.font_family': 'Font',
   'settings.terminal.font_bundled': 'JetBrains Mono (bundled)',
   'settings.terminal.font_system': 'System monospace',

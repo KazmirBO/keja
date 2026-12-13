@@ -677,6 +677,7 @@ mod tests {
             profile: rdp::LinkProfile::Fast,
             webauthn: false,
             smartcard: rdp::CardRedirect::Off,
+            hardware_decoding: true,
         };
         let mut attempts = 0;
         let client = loop {

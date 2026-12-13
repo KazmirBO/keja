@@ -48,6 +48,8 @@ pub async fn connect_rdp(
     // The reload counter must be read before the first `await`, otherwise a reload while waiting
     // for the document lock would escape the check done after the session is inserted.
     let reloads = state.reloads.load(Ordering::SeqCst);
+    // Read before the document lock, so that the two locks are never held together.
+    let hardware_decoding = state.config.lock().expect("config").hardware_acceleration;
     let params = state
         .read(|doc| {
             let host = doc.tree.host(host_id).ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
@@ -85,6 +87,7 @@ pub async fn connect_rdp(
                 profile: link_profile(r.fields.rdp_profile, doc.settings.rdp_profile),
                 webauthn: r.fields.rdp_webauthn.unwrap_or(false),
                 smartcard: card_redirect(r.fields.rdp_smartcard),
+                hardware_decoding,
             })
         })
         .await?;
@@ -248,6 +251,23 @@ pub async fn connect_rdp(
                 Event::Worker(FromWorker::Log { message }) => {
                     app.state::<AppState>()
                         .log(format!("RDP {host}: {message}"));
+                }
+                // The decoder of the image goes to the log and on to the frontend (the session
+                // bar shows whether the graphics card decodes).
+                Event::Worker(FromWorker::Video { decoder, hardware }) => {
+                    app.state::<AppState>().log(format!(
+                        "RDP {host}: H.264 image decoded by {decoder} ({})",
+                        if hardware {
+                            "graphics card"
+                        } else {
+                            "processor"
+                        }
+                    ));
+                    let json = serde_json::to_string(&FromWorker::Video { decoder, hardware })
+                        .unwrap_or_default();
+                    if on_event.send(InvokeResponseBody::Json(json)).is_err() {
+                        break;
+                    }
                 }
                 // We handle the clipboard on the backend side, the frontend sees only
                 // notifications.
@@ -587,6 +607,7 @@ fn frontend_allowed(cmd: &ToWorker) -> bool {
             | ToWorker::Key { .. }
             | ToWorker::CtrlAltDel
             | ToWorker::Resize { .. }
+            | ToWorker::Refresh
     )
 }
 
@@ -689,6 +710,7 @@ mod tests {
             width: 800,
             height: 600
         }));
+        assert!(frontend_allowed(&ToWorker::Refresh));
         for cmd in [
             ToWorker::ClipAnnounceFiles {
                 paths: vec!["/home/u/.ssh".into()],

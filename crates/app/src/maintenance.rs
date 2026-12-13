@@ -714,6 +714,8 @@ pub struct LocalConfig {
     /// The chosen interface language, or `null` when there was no choice (the interface takes the
     /// system language).
     language: Option<String>,
+    /// Hardware acceleration (`Config::hardware_acceleration`).
+    hardware_acceleration: bool,
 }
 
 #[tauri::command]
@@ -724,7 +726,15 @@ pub async fn get_local_config(state: State<'_, AppState>) -> Result<LocalConfig,
 fn local_config(state: &AppState) -> LocalConfig {
     // One lock: two `lock()` calls in one expression deadlocked the thread, because the temporary
     // lock from the first field lives until the end of the whole expression.
-    let (log_sessions, rdp_clipboard, backup_count, check_updates, prerelease_updates, language) = {
+    let (
+        log_sessions,
+        rdp_clipboard,
+        backup_count,
+        check_updates,
+        prerelease_updates,
+        language,
+        hardware_acceleration,
+    ) = {
         let c = state.config.lock().expect("config");
         (
             c.log_sessions,
@@ -737,6 +747,7 @@ fn local_config(state: &AppState) -> LocalConfig {
                 .as_deref()
                 .filter(|l| crate::config::LANGUAGES.contains(l))
                 .map(str::to_owned),
+            c.hardware_acceleration,
         )
     };
     LocalConfig {
@@ -746,6 +757,7 @@ fn local_config(state: &AppState) -> LocalConfig {
         check_updates,
         prerelease_updates,
         language,
+        hardware_acceleration,
         logs_dir: state.data_dir.join("logs").display().to_string(),
     }
 }
@@ -890,6 +902,24 @@ pub async fn set_rdp_clipboard(state: State<'_, AppState>, enabled: bool) -> Res
         "RDP clipboard on"
     } else {
         "RDP clipboard off"
+    });
+    saved
+}
+
+/// Hardware acceleration on or off. New RDP sessions follow it at once (`connect_rdp` reads the
+/// configuration); the window takes it at the next start, because WebView2 gets its arguments only
+/// when it is created.
+#[tauri::command]
+pub async fn set_hardware_acceleration(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state.config.lock().expect("config").hardware_acceleration = enabled;
+    let saved = state.save_config();
+    state.log(if enabled {
+        "Hardware acceleration on (window after a restart)"
+    } else {
+        "Hardware acceleration off (window after a restart)"
     });
     saved
 }

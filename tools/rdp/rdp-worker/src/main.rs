@@ -16,6 +16,7 @@ use ironrdp_connector::{BitmapConfig, ConnectionResult, Credentials, Sequence as
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::pointer::{DecodedPointer, PointerError};
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
@@ -38,6 +39,7 @@ use tokio_rustls::rustls;
 
 mod clip;
 mod finalize;
+mod h264;
 mod memlimit;
 // Outside Windows there is no card service, so there the module works only in tests.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -255,16 +257,12 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             channels
         }
     };
-    let (result, mut framed) = connect(
-        &config,
-        &params,
-        kerberos,
-        rx,
-        clip_tx,
-        webauthn_listener,
-        smartcard,
-    )
-    .context(lang::pick("connecting", "połączenie"))?;
+    // H.264 decoders of the graphics pipeline report the decoder in use, log entries and the need
+    // for a key frame through `video`; the main loop passes them on.
+    let video = h264::Shared::default();
+    let dynamic = dynamic_channels(&params, webauthn_listener, &video);
+    let (result, mut framed) = connect(&config, &params, kerberos, rx, clip_tx, dynamic, smartcard)
+        .context(lang::pick("connecting", "połączenie"))?;
     set_polling(&mut framed)?;
 
     let factory =
@@ -339,6 +337,15 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                     // A newer request replaces the waiting one; it is sent below, when the channel
                     // is ready.
                     pending_resize = Some((w, h, Instant::now()));
+                }
+                Ok(ToWorker::Refresh) => {
+                    request_redraw(
+                        &stage,
+                        &image,
+                        redraw,
+                        &mut framed,
+                        "the interface lost its image",
+                    )?;
                 }
                 Ok(cmd) => {
                     if clip.on_command(&cmd, &mut stage, &mut |b| framed.write_all(b))? {
@@ -421,6 +428,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                 pending_reads = 0;
                 last_data = Instant::now();
                 let received_at = framed.last_read_at();
+                let size_before = (image.width(), image.height());
                 let outs = match stage.process(&mut image, action, &payload, received_at) {
                     Ok(outs) => outs,
                     // A faulty pointer shape (e.g. 8 bpp, a mask that does not match the
@@ -445,6 +453,18 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                     }
                     Err(e) => return Err(e.into()),
                 };
+                // The graphics pipeline changes the desktop size without a reactivation (Reset
+                // Graphics, e.g. after a resize through Display Control): the library has already
+                // resized the image.
+                if (image.width(), image.height()) != size_before {
+                    let (w, h) = validate_desktop_size(image.width(), image.height())?;
+                    dirty = Dirty::new(w, h);
+                    dirty.add(0, 0, w - 1, h - 1);
+                    emit(&FromWorker::Resized {
+                        width: w,
+                        height: h,
+                    });
+                }
                 let mut reactivate_needed = false;
                 for o in outs {
                     match o {
@@ -464,8 +484,26 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                 // the desktop. On reactivation the request is unnecessary, because the image and
                 // the processor are created from scratch.
                 if stage.take_bitmap_recovery_request() && !reactivate_needed {
-                    request_redraw(&stage, &image, redraw, &mut framed)?;
+                    request_redraw(
+                        &stage,
+                        &image,
+                        redraw,
+                        &mut framed,
+                        "rejected a faulty bitmap from the server",
+                    )?;
                 }
+                // A replaced H.264 decoder starts without reference pictures: the server is to send
+                // the desktop again, which starts a new stream with a key frame.
+                if video.take_redraw() && !reactivate_needed {
+                    request_redraw(
+                        &stage,
+                        &image,
+                        redraw,
+                        &mut framed,
+                        "the H.264 decoder was replaced",
+                    )?;
+                }
+                report_video(&video);
                 if reactivate_needed {
                     let (w, h, new_share_id, new_redraw) = reactivate(
                         &mut framed,
@@ -673,14 +711,16 @@ struct Redraw {
     suppress_output: bool,
 }
 
-/// Asks the server to redraw the whole desktop after a faulty bitmap was rejected. The library
-/// chooses a PDU the server allows (suppressing and resuming the output, or Refresh Rect); when the
-/// server accepts none, a log entry remains.
+/// Asks the server to redraw the whole desktop, after a faulty bitmap was rejected or after an
+/// H.264 decoder was replaced (`reason` for the log). The library chooses a PDU the server allows
+/// (suppressing and resuming the output, or Refresh Rect); when the server accepts none, a log
+/// entry remains.
 fn request_redraw(
     stage: &ActiveStage,
     image: &DecodedImage,
     redraw: Redraw,
     framed: &mut Framed,
+    reason: &str,
 ) -> anyhow::Result<()> {
     let frames = stage.request_full_redraw(
         image.width(),
@@ -689,9 +729,9 @@ fn request_redraw(
         redraw.suppress_output,
     )?;
     log(if frames.is_empty() {
-        "image: rejected a faulty bitmap from the server; the server does not accept a refresh request"
+        format!("image: {reason}; the server does not accept a refresh request")
     } else {
-        "image: rejected a faulty bitmap from the server, asking it to draw the desktop again"
+        format!("image: {reason}, asking the server to draw the desktop again")
     });
     for frame in frames {
         framed.write_all(&frame).context(lang::pick(
@@ -700,6 +740,45 @@ fn request_redraw(
         ))?;
     }
     Ok(())
+}
+
+/// Dynamic channels of the session. Display Control allows changing the desktop size without
+/// reconnecting. The graphics pipeline (EGFX) gets the H.264 decoders: hardware first, then
+/// software; without any the pipeline advertises no H.264 and the server picks other codecs.
+fn dynamic_channels(
+    p: &ConnectParams,
+    webauthn: Option<webauthn::Listener>,
+    video: &h264::Shared,
+) -> DrdynvcClient {
+    let gfx = match h264::pipeline_decoders(p.hardware_decoding, video) {
+        Some((first, factory)) => GraphicsPipelineClient::new(Box::new(GfxEvents), Some(first))
+            .with_h264_decoder_factory(factory),
+        None => GraphicsPipelineClient::new(Box::new(GfxEvents), None),
+    };
+    let mut dynamic = DrdynvcClient::new()
+        .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
+        .with_dynamic_channel(gfx);
+    if let Some(listener) = webauthn {
+        dynamic = dynamic.with_listener(listener);
+    }
+    dynamic
+}
+
+/// Events of the graphics pipeline. The image is composited by `ActiveStage` itself (it drains the
+/// pipeline after every PDU), so no event needs handling here.
+struct GfxEvents;
+
+impl GraphicsPipelineHandler for GfxEvents {}
+
+/// Passes on what the H.264 decoders reported: log entries and the decoder in use (once per
+/// change, for the session bar).
+fn report_video(video: &h264::Shared) {
+    for entry in video.take_log() {
+        log(entry);
+    }
+    if let Some((decoder, hardware)) = video.take_report() {
+        emit(&FromWorker::Video { decoder, hardware });
+    }
 }
 
 /// Fast-path processor. The decompressor belongs to `ActiveStage`, not to the processor, so
@@ -1221,7 +1300,9 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         keyboard_type: KeyboardType::IBM_ENHANCED,
         // Fields added in ironrdp-connector 0.12 with the values that 0.10 sent hard-coded: one
         // monitor without a physical description, a LAN link, an ordinary desktop (no RemoteApp),
-        // no microphone and no EGFX graphics pipeline (we do not register its channel).
+        // no microphone. The EGFX graphics pipeline is on (its channel is registered in `connect`):
+        // through it the server sends H.264, decoded on the graphics card (the `h264` module);
+        // a server without it uses the bitmaps and RemoteFX announced in `bitmap` below.
         monitor_layout: None,
         monitor_extended_layout: None,
         desktop_physical_size: None,
@@ -1233,7 +1314,7 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         remote_application_mode: false,
         rail_support_level: RailSupportLevel::empty(),
         enable_audio_capture: false,
-        support_dyn_vc_gfx_protocol: false,
+        support_dyn_vc_gfx_protocol: true,
         keyboard_subtype: 0,
         keyboard_layout: 0,
         keyboard_functional_keys_count: 12,
@@ -1331,7 +1412,7 @@ fn connect(
     kerberos: Option<KerberosConfig>,
     rx: &Receiver<ToWorker>,
     clip_tx: mpsc::Sender<clip::ClipEvent>,
-    webauthn: Option<webauthn::Listener>,
+    dynamic: DrdynvcClient,
     smartcard: Option<(scard::Channel, scard::Sound)>,
 ) -> anyhow::Result<(ConnectionResult, Framed)> {
     let addrs: Vec<_> = (p.host.as_str(), p.port)
@@ -1346,12 +1427,6 @@ fn connect(
         .collect();
     let tcp = open_tcp(&addrs)?;
     let client_addr = tcp.local_addr()?;
-    // The Display Control dynamic channel allows changing the desktop size without reconnecting.
-    let mut dynamic =
-        DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
-    if let Some(listener) = webauthn {
-        dynamic = dynamic.with_listener(listener);
-    }
     let mut connector = ironrdp_connector::ClientConnector::new(config.clone(), client_addr)
         .with_static_channel(dynamic)
         .with_static_channel(clip::ClipChannel::new(clip::ClipBackend { tx: clip_tx }));
@@ -1999,9 +2074,12 @@ mod tests {
             profile: LinkProfile::Slow,
             webauthn: false,
             smartcard: rdp_proto::CardRedirect::Off,
+            hardware_decoding: true,
         });
         assert!(c.enable_server_pointer);
         assert!(!c.pointer_software_rendering);
+        // The graphics pipeline (EGFX) is on, so the server can send H.264.
+        assert!(c.support_dyn_vc_gfx_protocol);
         assert!(c.compression_type.is_none());
         assert_eq!(c.performance_flags, performance_flags(LinkProfile::Slow));
     }

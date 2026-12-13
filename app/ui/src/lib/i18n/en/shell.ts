@@ -287,6 +287,11 @@ export const shell = {
   'shell.rdp.grab_off': 'Key capture: off. Release: {key}',
   'shell.rdp.grab_label': 'Key capture (release: {key})',
   'shell.rdp.send_cad': 'Send Ctrl+Alt+Del',
+  'shell.rdp.decode_gpu': 'Image: H.264 decoded by the graphics card ({decoder}).',
+  'shell.rdp.decode_cpu': 'Image: H.264 decoded by the processor ({decoder}).',
+  'shell.rdp.decode_other': 'Image: decoded by the processor (the server sends no H.264).',
+  'shell.rdp.draw_gpu': 'Drawing: graphics card (WebGL).',
+  'shell.rdp.draw_cpu': 'Drawing: processor (2D canvas).',
   'shell.rdp.system_keys_local': 'System keys (Windows, Alt+Tab) stay local. Other shortcuts go to the remote desktop.',
   'shell.rdp.hook_lost': 'The system interrupted key capture. Turn it on again with the button on the session bar.',
 

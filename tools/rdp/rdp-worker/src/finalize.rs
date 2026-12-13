@@ -367,6 +367,7 @@ mod tests {
             profile: rdp_proto::LinkProfile::Fast,
             webauthn: false,
             smartcard: rdp_proto::CardRedirect::Off,
+            hardware_decoding: true,
         })
     }
 

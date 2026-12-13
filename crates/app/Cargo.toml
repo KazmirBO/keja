@@ -45,3 +45,6 @@ arboard = { version = "3", features = ["wayland-data-control"] }
 # `gdk` is available as `gtk::gdk`.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.19", features = ["v3_24"] }
+# Hardware acceleration policy of the window (`window::apply_acceleration`). The same version as in
+# wry, so no new packages.
+webkit2gtk = { version = "3.1", features = ["v2_16"] }

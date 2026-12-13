@@ -10,6 +10,8 @@ export const settings = {
   'settings.appearance.theme_system': 'Zgodnie z systemem',
   'settings.appearance.theme_dark': 'Ciemny',
   'settings.appearance.theme_light': 'Jasny',
+  'settings.appearance.hardware_acceleration': 'Akceleracja sprzętowa (karta graficzna)',
+  'settings.appearance.hardware_acceleration_note': '(rysowanie okna, terminala i obrazu RDP, dekodowanie H.264; wyłącz, gdy okno jest puste albo obraz uszkodzony; nowe sesje RDP stosują zmianę od razu, okno po ponownym uruchomieniu Keja)',
   'settings.terminal.font_family': 'Krój czcionki',
   'settings.terminal.font_bundled': 'JetBrains Mono (wbudowana)',
   'settings.terminal.font_system': 'Systemowa o stałej szerokości',
