@@ -2,6 +2,26 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.1-rc2 - 2026-12-13
+
+A pre-release, the second candidate for version 0.2.1: the packages are unsigned. It adds two terminal fonts: a bundled Iosevka Term with the Nerd Fonts icons and any font installed in the system. These changes have not been checked in the running program yet.
+
+### Before updating
+
+- The choice of the terminal font travels with the hosts file. Version 0.2.1-rc1 and older do not know the two new choices and will not open a file in which one of them is chosen (they report a wrong master password or a damaged file). When syncing, update the program on all computers before choosing one of the new fonts.
+
+### Changes
+
+- Terminal: a new font "Iosevka Term with Nerd Fonts icons (bundled)" (Settings, Terminal, Font). It is a subset of Iosevka Term Nerd Font Mono from Nerd Fonts 3.5.1 with the characters a terminal shows (Latin, Greek, Cyrillic, symbols, box drawing, braille) and all the Nerd Fonts icons, so prompts such as Starship or Powerlevel10k show icons instead of empty boxes, also on Windows without installing anything. Every icon takes one cell. The font is under the SIL Open Font License 1.1; the program grows by about 2 MB.
+- Terminal: a new choice "Custom (installed font)" with a field for the name of a font family installed on the computer, e.g. FiraCode Nerd Font. Characters the font lacks come from JetBrains Mono. The name can have at most 64 characters, without quotes, backslashes, commas, semicolons, braces and angle brackets.
+- Terminal: after a change of the font the terminal waits for the font to load and draws the text again, so the width of the cells and the icons come from the chosen font and not from the fallback one.
+
+### Packages
+
+- `keja_0.2.1-rc2_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.1-rc2_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.1-rc1 - 2026-12-12
 
 A pre-release, the first candidate for version 0.2.1: the packages are unsigned. It adds the order of the host tree and fixes the choice of pre-release notifications. These changes have not been checked in the running program yet.
