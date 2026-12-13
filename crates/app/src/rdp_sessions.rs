@@ -19,11 +19,13 @@ use std::time::{Duration, Instant};
 
 use crate::clipboard::{Arrived, ClipSync, Outcome, Ready, Resume};
 use crate::flow::{Flow, RDP_WINDOW};
-use crate::sessions::ask_trust;
+use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, session_tag};
 use crate::state::AppState;
 
 /// The basic and the largest interval between checks of the local clipboard.
 const CLIP_POLL: Duration = Duration::from_secs(1);
+/// End of a session whose view the interface no longer receives (e.g. the window was closed).
+const NO_INTERFACE: &str = "the interface no longer receives the session";
 const CLIP_POLL_MAX: Duration = Duration::from_secs(10);
 
 /// Interval until the next check of the local clipboard. A check reads and hashes the whole
@@ -92,7 +94,12 @@ pub async fn connect_rdp(
         })
         .await?;
     let (host, port) = (params.host.clone(), params.port);
-    state.log(format!("RDP: connecting to {host}:{port}"));
+    // The identifier from the start: every entry of the session carries its tag, so that entries of
+    // two sessions to one host (e.g. a reconnection while the old one is still closing) can be told
+    // apart.
+    let id = Uuid::new_v4();
+    let who = format!("{host} [{}]", session_tag(id));
+    state.log(format!("RDP: connecting to {who}, port {port}"));
 
     let worker = rdp::find_worker().ok_or_else(|| {
         let msg = if cfg!(debug_assertions) {
@@ -100,20 +107,19 @@ pub async fn connect_rdp(
         } else {
             lang::pick("RDP process (keja-rdp-worker) not found next to the application. Install the application again, or when building from source copy the process next to the application file or point to it with the MRM_RDP_WORKER variable.", "Nie znaleziono procesu RDP (keja-rdp-worker) obok aplikacji. Zainstaluj aplikację ponownie, a przy budowie ze źródeł skopiuj proces obok pliku aplikacji albo wskaż go zmienną MRM_RDP_WORKER.")
         };
-        state.log(format!("RDP: {host}:{port}: {msg}"));
+        state.log(format!("RDP {who}: {msg}"));
         msg.to_string()
     })?;
     // The process path in the log shows right away which binary serves the session.
-    state.log(format!("RDP: process {}", worker.display()));
+    state.log(format!("RDP {who}: process {}", worker.display()));
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params, tx).map_err(|e| {
-        state.log(format!("RDP: {host}:{port}: cannot start the process: {e}"));
+        state.log(format!("RDP {who}: cannot start the process: {e}"));
         lang::tr!(
             "Cannot start the RDP process: {e}",
             "Nie można uruchomić procesu RDP: {e}"
         )
     })?;
-    let id = Uuid::new_v4();
     state.rdp.lock().expect("rdp").insert(id, client.clone());
     let sync = Arc::new(ClipSync::new(
         state.data_dir.join("clip").join(id.to_string()),
@@ -121,7 +127,7 @@ pub async fn connect_rdp(
     let clip = SessionClip {
         sync: sync.clone(),
         app: app.clone(),
-        host: host.clone(),
+        host: who.clone(),
         on_event: on_event.clone(),
     };
     state
@@ -185,7 +191,10 @@ pub async fn connect_rdp(
     // The end of the event loop (session closed or the process died) cancels the open certificate
     // question.
     let (session_end, _) = tokio::sync::broadcast::channel::<()>(1);
+    let opened_at = Instant::now();
     tokio::spawn(async move {
+        // Why the loop ended, for the log; `None` when the entry was already written.
+        let mut end_reason = Some("the events of the RDP process ended");
         while let Some(ev) = rx.recv().await {
             match ev {
                 Event::Image(img) => {
@@ -200,6 +209,7 @@ pub async fn connect_rdp(
                     // the window for good.
                     flow.sent(body.len() as u64);
                     if on_event.send(InvokeResponseBody::Raw(body)).is_err() {
+                        end_reason = Some(NO_INTERFACE);
                         break;
                     }
                     // After the window is exceeded we wait for acknowledgments from the interface;
@@ -212,6 +222,7 @@ pub async fn connect_rdp(
                             .contains_key(&id)
                     };
                     if !flow.wait(alive).await {
+                        end_reason = Some(CLOSED_IN_PROGRAM);
                         break;
                     }
                 }
@@ -220,6 +231,7 @@ pub async fn connect_rdp(
                 Event::Pointer(p) => {
                     let msg = pointer_message(&p);
                     if on_event.send(InvokeResponseBody::Json(msg)).is_err() {
+                        end_reason = Some(NO_INTERFACE);
                         break;
                     }
                 }
@@ -227,6 +239,9 @@ pub async fn connect_rdp(
                 // (e.g. the death of the process), and the end of the session closes the trust
                 // dialog instead of leaving it for 120 s.
                 Event::Worker(FromWorker::Cert { fingerprint, .. }) => {
+                    app.state::<AppState>().log(format!(
+                        "RDP {who}: waiting for the answer about the certificate"
+                    ));
                     let (app, host, client) = (app.clone(), host.clone(), client.clone());
                     let mut ended = session_end.subscribe();
                     tokio::spawn(async move {
@@ -249,14 +264,13 @@ pub async fn connect_rdp(
                 // Diagnostic entries of the process stay in the application's log, the frontend
                 // does not get them.
                 Event::Worker(FromWorker::Log { message }) => {
-                    app.state::<AppState>()
-                        .log(format!("RDP {host}: {message}"));
+                    app.state::<AppState>().log(format!("RDP {who}: {message}"));
                 }
                 // The decoder of the image goes to the log and on to the frontend (the session
                 // bar shows whether the graphics card decodes).
                 Event::Worker(FromWorker::Video { decoder, hardware }) => {
                     app.state::<AppState>().log(format!(
-                        "RDP {host}: H.264 image decoded by {decoder} ({})",
+                        "RDP {who}: H.264 image decoded by {decoder} ({})",
                         if hardware {
                             "graphics card"
                         } else {
@@ -266,6 +280,7 @@ pub async fn connect_rdp(
                     let json = serde_json::to_string(&FromWorker::Video { decoder, hardware })
                         .unwrap_or_default();
                     if on_event.send(InvokeResponseBody::Json(json)).is_err() {
+                        end_reason = Some(NO_INTERFACE);
                         break;
                     }
                 }
@@ -334,15 +349,27 @@ pub async fn connect_rdp(
                 Event::Worker(other) => {
                     let done =
                         matches!(other, FromWorker::Closed { .. } | FromWorker::Error { .. });
+                    // The process writes the reason in English to the log itself; the message of an
+                    // error is in the language of the session.
+                    let after = duration_text(opened_at.elapsed());
                     if let FromWorker::Error { message } = &other {
                         app.state::<AppState>()
-                            .log(format!("RDP {host}: session ended: {message}"));
+                            .log(format!("RDP {who}: session ended after {after}: {message}"));
                     } else if done {
                         app.state::<AppState>()
-                            .log(format!("RDP {host}: session ended"));
+                            .log(format!("RDP {who}: session ended after {after}"));
+                    }
+                    if done {
+                        end_reason = None;
                     }
                     let json = serde_json::to_string(&other).unwrap_or_default();
-                    if on_event.send(InvokeResponseBody::Json(json)).is_err() || done {
+                    if on_event.send(InvokeResponseBody::Json(json)).is_err() {
+                        if !done {
+                            end_reason = Some(NO_INTERFACE);
+                        }
+                        break;
+                    }
+                    if done {
                         break;
                     }
                 }
@@ -350,6 +377,12 @@ pub async fn connect_rdp(
         }
         let _ = session_end.send(());
         let st = app.state::<AppState>();
+        if let Some(reason) = end_reason {
+            st.log(format!(
+                "RDP {who}: session ended after {}: {reason}",
+                duration_text(opened_at.elapsed())
+            ));
+        }
         st.rdp_clip.lock().expect("clip").remove(&id);
         st.rdp_flow.lock().expect("flow").remove(&id);
         if let Some(c) = st.rdp.lock().expect("rdp").remove(&id) {
