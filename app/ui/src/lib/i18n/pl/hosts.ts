@@ -13,6 +13,7 @@ export const hosts = {
   'hosts.validation.backup_count': 'Liczba kopii zapasowych musi być liczbą od 1 do 20.',
   'hosts.validation.term': 'Domyślny typ terminala może mieć najwyżej 64 znaki: litery, cyfry oraz - _ . + (np. xterm-256color).',
   'hosts.validation.scrollback': 'Historia przewijania musi być liczbą od 0 do 100000 wierszy.',
+  'hosts.validation.font_family': 'Nazwa czcionki może mieć najwyżej 64 znaki, bez cudzysłowów, ukośników wstecznych, przecinków, średników, nawiasów klamrowych i ostrych.',
   'hosts.validation.keepalive': 'Odstęp podtrzymywania połączenia SSH musi być liczbą od 0 do 3600 sekund.',
   'hosts.validation.auto_lock': 'Czas automatycznej blokady musi być liczbą od 0 do 1440 minut.',
 

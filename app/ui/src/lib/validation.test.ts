@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defaultSettings } from './api';
 import { setLanguage } from './i18n/index.svelte';
-import { backupCountError, fontSizeError, passwordChangeError, settingsError } from './validation';
+import { backupCountError, fontSizeError, passwordChangeError, settingsError, validFontFamily } from './validation';
 
 // The expected texts here are in Polish (also the Polish plural forms), and the default language is
 // English.
@@ -68,9 +68,23 @@ describe('settingsError', () => {
     expect(settingsError({ ...ok(), terminal_font_size: 8 })?.category).toBe('terminal');
     expect(settingsError({ ...ok(), ssh_term: 'x y' })?.category).toBe('terminal');
     expect(settingsError({ ...ok(), ssh_term: '' })?.category).toBe('terminal');
+    expect(settingsError({ ...ok(), terminal_font: 'custom' })?.category).toBe('terminal');
+    expect(settingsError({ ...ok(), terminal_font_custom: 'a, monospace' })?.category).toBe('terminal');
+    expect(settingsError({ ...ok(), terminal_font: 'custom', terminal_font_custom: 'FiraCode Nerd Font' })).toBeNull();
     expect(settingsError({ ...ok(), terminal_scrollback: 100001 })?.category).toBe('terminal');
     expect(settingsError({ ...ok(), ssh_keepalive_secs: 3601 })?.category).toBe('sessions');
     expect(settingsError({ ...ok(), auto_lock_minutes: 1441 })?.category).toBe('security');
     expect(settingsError({ ...ok(), auto_lock_minutes: 1441 })?.message).toBe('Czas automatycznej blokady musi być liczbą od 0 do 1440 minut.');
+  });
+});
+
+describe('validFontFamily', () => {
+  it('takes one family name', () => {
+    for (const ok of ['FiraCode Nerd Font', 'Iosevka', 'Zażółć 2.0 (Mono)', 'ż'.repeat(64)]) expect(validFontFamily(ok)).toBe(true);
+  });
+  it('rejects what could leave the quotes or add a family', () => {
+    for (const bad of ['', ' a', 'a ', "a'b", 'a"b', 'a\\b', 'a, monospace', 'a;b', 'a{b}', '<b>', 'a\nb', 'a'.repeat(65), null]) {
+      expect(validFontFamily(bad)).toBe(false);
+    }
   });
 });

@@ -189,8 +189,17 @@
       <select id="s-tfont" bind:value={settings.terminal_font}>
         <option value="bundled">{t('settings.terminal.font_bundled')}</option>
         <option value="system">{t('settings.terminal.font_system')}</option>
+        <option value="iosevka">{t('settings.terminal.font_iosevka')}</option>
+        <option value="custom">{t('settings.terminal.font_custom')}</option>
       </select>
     </div>
+    {#if settings.terminal_font === 'custom'}
+      <div class="field">
+        <label for="s-tfont-name">{t('settings.terminal.font_custom_name')}</label>
+        <input id="s-tfont-name" type="text" bind:value={settings.terminal_font_custom} onchange={() => (settings.terminal_font_custom = settings.terminal_font_custom.trim())} autocomplete="off" spellcheck="false" maxlength="64" placeholder="FiraCode Nerd Font" />
+        <span class="hint muted">{t('settings.terminal.font_custom_hint')}</span>
+      </div>
+    {/if}
     <div class="two">
       <div class="field">
         <label for="s-font">{t('settings.terminal.font_size')}</label>

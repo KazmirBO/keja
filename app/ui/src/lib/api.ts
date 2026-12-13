@@ -78,7 +78,7 @@ export interface HostView {
 }
 /** Order of the host tree: by name A-Z, Z-A, or the order set by dragging. */
 export type TreeSort = 'name' | 'name_desc' | 'custom';
-export type TerminalFont = 'bundled' | 'system';
+export type TerminalFont = 'bundled' | 'system' | 'iosevka' | 'custom';
 export type CursorShape = 'block' | 'bar' | 'underline';
 
 export interface Settings {
@@ -91,6 +91,8 @@ export interface Settings {
   /** When an RDP session captures keys (application and system shortcuts). */
   rdp_keys: RdpKeys;
   terminal_font: TerminalFont;
+  /** Name of an installed font family for `terminal_font: 'custom'`. */
+  terminal_font_custom: string;
   terminal_cursor: CursorShape;
   terminal_cursor_blink: boolean;
   /** Length of the scrollback in rows. */
@@ -109,7 +111,7 @@ export interface Settings {
 }
 export const defaultSettings = (): Settings => ({
   theme: 'system', terminal_font_size: 13, terminal_scheme: 'default', shortcuts: {},
-  rdp_profile: 'fast', rdp_keys: 'never', terminal_font: 'bundled', terminal_cursor: 'block',
+  rdp_profile: 'fast', rdp_keys: 'never', terminal_font: 'bundled', terminal_font_custom: '', terminal_cursor: 'block',
   terminal_cursor_blink: true, terminal_scrollback: 5000, terminal_copy_on_select: false,
   terminal_paste_right_click: false, ssh_term: 'xterm-256color', confirm_close_tab: true,
   confirm_quit: true, ssh_keepalive_secs: 30, auto_lock_minutes: 0, tree_sort: 'name',

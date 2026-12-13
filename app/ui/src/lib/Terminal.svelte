@@ -8,7 +8,7 @@
   import { api, connectSsh, sshWrite, type Id } from './api';
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
-  import { terminalOptions } from './terminalOptions';
+  import { loadTerminalFont, terminalOptions } from './terminalOptions';
   import { terminalTheme } from './terminalThemes';
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
@@ -71,6 +71,18 @@
     if (sessionId) void api.sshResize(sessionId, term.cols, term.rows).catch(() => {});
   }
 
+  // A bundled font loads on first use, and until then xterm measures the cell and fills its glyph
+  // atlas with the fallback font (other width, empty boxes in place of icons). After loading the
+  // atlas is cleared and the terminal fitted again.
+  let destroyed = false;
+  function redrawWhenFontLoaded(fontFamily: string, fontSize: number) {
+    void loadTerminalFont(fontFamily, fontSize).then(() => {
+      if (destroyed || !term || term.options.fontFamily !== fontFamily || term.options.fontSize !== fontSize) return;
+      term.clearTextureAtlas();
+      refit();
+    });
+  }
+
   // After switching to the tab the container has a non-zero size, so we fit the terminal.
   $effect(() => {
     if (active) queueMicrotask(() => { refit(); if (!modalOpen()) term?.focus(); });
@@ -104,6 +116,7 @@
     if (fontChanged) {
       term.clearTextureAtlas();
       refit();
+      redrawWhenFontLoaded(o.fontFamily, o.fontSize);
     }
   });
 
@@ -250,6 +263,7 @@
     term.loadAddon(new WebLinksAddon(copyLink, { hover: (_e, uri) => (linkHint = uri), leave: () => (linkHint = null) }));
     term.open(el);
     fit.fit();
+    redrawWhenFontLoaded(o.fontFamily, o.fontSize);
 
     // The WebGL renderer is faster than DOM. When it fails (no WebGL2) or the context is lost, the
     // addon is removed and xterm goes back to the DOM renderer.
@@ -400,6 +414,7 @@
 
     return () => {
       disposed = true;
+      destroyed = true;
       unregisterActions();
       cancelPasswordPrompts(tabId);
       observer.disconnect();

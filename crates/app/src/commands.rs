@@ -902,6 +902,16 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
         )
         .into());
     }
+    if (settings.terminal_font == model::TerminalFont::Custom
+        || !settings.terminal_font_custom.is_empty())
+        && !model::valid_font_family(&settings.terminal_font_custom)
+    {
+        return Err(lang::pick(
+            "The font name can have at most 64 characters, without quotes, backslashes, commas, semicolons, braces and angle brackets.",
+            "Nazwa czcionki może mieć najwyżej 64 znaki, bez cudzysłowów, ukośników wstecznych, przecinków, średników, nawiasów klamrowych i ostrych.",
+        )
+        .into());
+    }
     if !ssh::valid_term(&settings.ssh_term) {
         return Err(lang::pick("The default terminal type can have at most 64 characters: letters, digits and - _ . + (e.g. xterm-256color).", "Domyślny typ terminala może mieć najwyżej 64 znaki: litery, cyfry oraz - _ . + (np. xterm-256color).").into());
     }
@@ -981,6 +991,15 @@ mod tests {
         assert!(with(|s| s.ssh_keepalive_secs = 3601).is_err());
         assert!(with(|s| s.auto_lock_minutes = 1441).is_err());
         assert!(with(|s| s.ssh_term = "x y".into()).is_err());
+        assert!(with(|s| s.terminal_font = model::TerminalFont::Custom).is_err());
+        assert!(with(|s| s.terminal_font_custom = "a, monospace".into()).is_err());
+        assert!(
+            with(|s| {
+                s.terminal_font = model::TerminalFont::Custom;
+                s.terminal_font_custom = "FiraCode Nerd Font".into();
+            })
+            .is_ok()
+        );
         assert!(with(|s| s.terminal_scrollback = 0).is_ok());
         assert!(with(|s| s.terminal_scrollback = 100_000).is_ok());
         assert!(with(|s| s.ssh_keepalive_secs = 0).is_ok());

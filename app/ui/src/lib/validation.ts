@@ -20,6 +20,14 @@ export function passwordChangeError(oldPw: string, newPw: string, newPw2: string
   return null;
 }
 
+/** Like `model::valid_font_family`: one family name that can be put in quotes in a CSS list. */
+export function validFontFamily(name: unknown): name is string {
+  if (typeof name !== 'string') return false;
+  const len = [...name].length;
+  // eslint-disable-next-line no-control-regex
+  return len >= 1 && len <= 64 && name.trim() === name && !/[\u0000-\u001f\u007f-\u009f'"\\,;{}<>]/.test(name);
+}
+
 const intInRange = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 
 /** Checks the number of backups (1-20); texts as in the backend. */
@@ -34,6 +42,9 @@ export function backupCountError(n: unknown): string | null {
 export function settingsError(s: Settings): { category: SettingsCategory; message: string } | null {
   const fs = fontSizeError(s.terminal_font_size);
   if (fs) return { category: 'terminal', message: fs };
+  if ((s.terminal_font === 'custom' || s.terminal_font_custom) && !validFontFamily(s.terminal_font_custom)) {
+    return { category: 'terminal', message: t('hosts.validation.font_family') };
+  }
   if (typeof s.ssh_term !== 'string' || !/^[A-Za-z0-9._+-]{1,64}$/.test(s.ssh_term)) {
     return { category: 'terminal', message: t('hosts.validation.term') };
   }

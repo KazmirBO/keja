@@ -25,7 +25,7 @@ Checked in use: SSH sessions (also through a bastion), RDP sessions with NLA, th
 - **SSH login with an additional server question** (keyboard-interactive): a one-time code after the password or after the key (e.g. `AuthenticationMethods publickey,keyboard-interactive`) is typed in a window with the server's question; the answers are not saved.
 - **Sync** of the encrypted file through a chosen folder (e.g. Syncthing, Nextcloud, a network drive) with conflict detection and a preview of the differences between the local version and the one from the folder.
 - **Export and import of hosts**: a separate file encrypted with a password, with a choice of data (e.g. without passwords and keys) on export and on import. The import merges by identifiers: it adds new hosts, and skips or updates existing ones, leaving unselected data unchanged. It also imports a plain host list in CSV, e.g. dumped from Active Directory (described below).
-- A tray icon, locking the file (also automatic after inactivity), settings split into categories with a choice of the font, cursor and scrollback of the terminal, editable shortcuts, light and dark theme, a diagnostic log without secrets. The list of trusted host keys and certificates with search and removal (Settings, Security).
+- A tray icon, locking the file (also automatic after inactivity), settings split into categories with a choice of the font (also a bundled Iosevka Term with Nerd Fonts icons for prompts such as Starship or Powerlevel10k, or any font installed in the system by its name), cursor and scrollback of the terminal, editable shortcuts, light and dark theme, a diagnostic log without secrets. The list of trusted host keys and certificates with search and removal (Settings, Security).
 
 Out of scope: changing and deleting files on the server (SFTP is for sending, downloading and browsing), tunnels, import from mRemoteNG. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, automatic updates.
 
@@ -135,3 +135,5 @@ More: [CLAUDE.md](CLAUDE.md) (architecture and pitfalls, written for a coding as
 ## License
 
 Your choice of: [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+
+The bundled terminal font Iosevka Term Nerd Font Mono (a subset, in `app/ui/src/fonts/iosevka-term-nerd`) is under the SIL Open Font License 1.1, with the icon set licenses listed in its README.
