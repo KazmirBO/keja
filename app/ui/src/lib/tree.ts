@@ -36,6 +36,8 @@ export function siblingOrder(sort: TreeSort): (a: Placed, b: Placed) => number {
  * the group as shown; `moved` may come from another group (then it joins this one).
  */
 export function placeAmong(siblings: Id[], moved: Id, anchor: Id, after: boolean): Id[] {
+  // Dropped on its own row: the element stays where it is (without this it went to the end).
+  if (moved === anchor) return [...siblings];
   const out = siblings.filter((id) => id !== moved);
   const i = out.indexOf(anchor);
   if (i < 0) return [...out, moved];

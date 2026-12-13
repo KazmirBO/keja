@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 pub type Id = Uuid;
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
     #[error("{}", lang::tr!("there is no such folder", "nie ma takiego katalogu"))]
     NoFolder(Id),
@@ -538,22 +538,188 @@ impl Tree {
     }
 
     /// Chain of bastions from the first (closest to the client) to the last before the target.
+    /// The errors are those of `resolve` for the hosts on the way and `JumpCycle`, `NoHost` and
+    /// `JumpNotSsh` for the first broken step.
     pub fn jump_chain(&self, host: Id) -> Result<Vec<Id>> {
+        let mut index = JumpIndex::new(self);
         let mut chain = Vec::new();
         let mut seen = HashSet::from([host]);
-        let mut cur = self.resolve(host)?.fields.jump_host;
+        let mut cur = index.next(host)?;
         while let Some(j) = cur {
             if !seen.insert(j) {
                 return Err(Error::JumpCycle);
             }
-            if self.host(j).ok_or(Error::NoHost(j))?.protocol != Protocol::Ssh {
-                return Err(Error::JumpNotSsh);
-            }
+            index.step(j)?;
             chain.push(j);
-            cur = self.resolve(j)?.fields.jump_host;
+            cur = index.next(j)?;
         }
         chain.reverse();
         Ok(chain)
+    }
+
+    /// For every host: whether its bastion chain is valid, the same answer as
+    /// `jump_chain(host).map(|_| ())`. It goes through every host once, so checking the whole
+    /// tree does not grow with the square of the chain length (`jump_chain` for every host of an
+    /// imported chain of thousands of bastions stopped the program).
+    pub fn jump_results(&self) -> HashMap<Id, Result<()>> {
+        let mut index = JumpIndex::new(self);
+        let mut out: HashMap<Id, Result<()>> = HashMap::with_capacity(self.hosts.len());
+        // For a host whose chain stops at a step into a host outside SSH: that host. It is the only
+        // host the chain reached without a result of its own, so a later path that starts there
+        // closes a cycle instead of reusing the result.
+        let mut blockers: HashMap<Id, Id> = HashMap::new();
+        for start in &self.hosts {
+            if out.contains_key(&start.id) {
+                continue;
+            }
+            // The path from `start`: every host on it has one next host, so the path either ends,
+            // meets a host already checked or comes back to itself (a cycle).
+            let mut path: Vec<Id> = vec![start.id];
+            let mut on_path: HashMap<Id, usize> = HashMap::from([(start.id, 0)]);
+            let (tail, blocker): (Result<()>, Option<Id>) = loop {
+                let last = *path.last().expect("not empty");
+                let j = match index.next(last) {
+                    Err(e) => break (Err(e), None),
+                    Ok(None) => break (Ok(()), None),
+                    Ok(Some(j)) => j,
+                };
+                if let Some(&at) = on_path.get(&j) {
+                    // A cycle: every member reaches all other members before coming back to
+                    // itself. Members after the first one passed `step` on the way here, so only
+                    // the first host of the path may be outside SSH.
+                    let members = path.split_off(at);
+                    let not_ssh: Vec<Id> = members
+                        .iter()
+                        .copied()
+                        .filter(|&m| index.step(m).is_err())
+                        .collect();
+                    for &m in &members {
+                        let other_not_ssh = not_ssh.iter().any(|&n| n != m);
+                        let r = if other_not_ssh {
+                            Err(Error::JumpNotSsh)
+                        } else {
+                            Err(Error::JumpCycle)
+                        };
+                        out.insert(m, r);
+                    }
+                    // The host before the cycle (if any) checked the step into it already.
+                    break if path.is_empty() {
+                        (Ok(()), None)
+                    } else {
+                        (out[&members[0]].clone(), None)
+                    };
+                }
+                if let Err(e) = index.step(j) {
+                    let blocker = (e == Error::JumpNotSsh).then_some(j);
+                    break (Err(e), blocker);
+                }
+                if let Some(done) = out.get(&j) {
+                    let b = blockers.get(&j).copied();
+                    if b == Some(start.id) {
+                        // The checked chain from `j` stopped at the step into `start` (outside
+                        // SSH), so this path is a cycle through `start`: `start` comes back to
+                        // itself, and the other hosts stop at the step into `start`.
+                        path.remove(0);
+                        out.insert(start.id, Err(Error::JumpCycle));
+                        break (Err(Error::JumpNotSsh), b);
+                    }
+                    break (done.clone(), b);
+                }
+                on_path.insert(j, path.len());
+                path.push(j);
+            };
+            // Every host left on the path has the result of the host after it, so all of them
+            // share the result at the end of the path.
+            for h in path {
+                out.insert(h, tail.clone());
+                if let Some(b) = blocker {
+                    blockers.insert(h, b);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Lookups for the bastion chains: hosts and folders by identifier, and for every folder the
+/// bastions inherited from it upwards (memoized), so that a chain of thousands of hosts in a deep
+/// folder tree is checked in linear time instead of `resolve` for every step.
+struct JumpIndex<'a> {
+    tree: &'a Tree,
+    hosts: HashMap<Id, &'a Host>,
+    folders: HashMap<Id, &'a Folder>,
+    /// For a folder: the first two different bastions set on it, its parents and the default
+    /// settings, from the closest level. Two are enough, because `resolve` skips only the levels
+    /// that point to the host being resolved.
+    inherited: HashMap<Id, Result<[Option<Id>; 2]>>,
+}
+
+impl<'a> JumpIndex<'a> {
+    fn new(tree: &'a Tree) -> Self {
+        Self {
+            tree,
+            hosts: tree.hosts.iter().map(|h| (h.id, h)).collect(),
+            folders: tree.folders.iter().map(|f| (f.id, f)).collect(),
+            inherited: HashMap::new(),
+        }
+    }
+
+    /// Adds one level (its own bastion) in front of the bastions inherited from above it.
+    fn push_level(own: Option<Id>, above: [Option<Id>; 2]) -> [Option<Id>; 2] {
+        match own {
+            None => above,
+            Some(j) => [Some(j), above.into_iter().flatten().find(|&a| a != j)],
+        }
+    }
+
+    /// The bastions inherited from folder `start` upwards; the errors of the folder walk in
+    /// `resolve` (`FolderCycle`, `NoFolder`).
+    fn folder_jumps(&mut self, start: Id) -> Result<[Option<Id>; 2]> {
+        let mut path: Vec<Id> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = Some(start);
+        let mut above = loop {
+            let Some(fid) = cur else {
+                break Ok(Self::push_level(self.tree.defaults.jump_host, [None, None]));
+            };
+            if let Some(done) = self.inherited.get(&fid) {
+                break done.clone();
+            }
+            if !seen.insert(fid) {
+                break Err(Error::FolderCycle);
+            }
+            let Some(f) = self.folders.get(&fid) else {
+                break Err(Error::NoFolder(fid));
+            };
+            path.push(fid);
+            cur = f.parent;
+        };
+        while let Some(fid) = path.pop() {
+            above = above.map(|a| Self::push_level(self.folders[&fid].fields.jump_host, a));
+            self.inherited.insert(fid, above.clone());
+        }
+        above
+    }
+
+    /// The bastion of `host` as `resolve(host)` gives it.
+    fn next(&mut self, host: Id) -> Result<Option<Id>> {
+        let h = *self.hosts.get(&host).ok_or(Error::NoHost(host))?;
+        let above = match h.folder {
+            Some(fid) => self.folder_jumps(fid)?,
+            None => Self::push_level(self.tree.defaults.jump_host, [None, None]),
+        };
+        Ok(h.fields
+            .jump_host
+            .or_else(|| above.into_iter().flatten().find(|&j| j != host)))
+    }
+
+    /// A step to bastion `j`: it must exist and be an SSH host.
+    fn step(&self, j: Id) -> Result<()> {
+        match self.hosts.get(&j) {
+            None => Err(Error::NoHost(j)),
+            Some(h) if h.protocol != Protocol::Ssh => Err(Error::JumpNotSsh),
+            Some(_) => Ok(()),
+        }
     }
 }
 
@@ -563,8 +729,30 @@ pub struct TrustedKey {
     pub protocol: Protocol,
     pub host: String,
     pub port: u16,
+    /// For RDP always [`RDP_CERT_ALGORITHM`]; older files may hold the Polish label, which is
+    /// mapped when the file is read (`algorithm_id`).
+    #[serde(deserialize_with = "de_algorithm")]
     pub algorithm: String,
     pub fingerprint: String,
+}
+
+/// Identifier of an RDP certificate fingerprint among the trusted keys. It is stored in the file,
+/// so it does not depend on the interface language: a translated label made the same certificate
+/// look changed after a language switch or on a computer with another language.
+pub const RDP_CERT_ALGORITHM: &str = "TLS certificate (SHA-256)";
+
+/// The current identifier for an algorithm label read from a file. Versions up to 0.2.1-rc5 stored
+/// the RDP certificate label in the interface language.
+pub fn algorithm_id(label: &str) -> &str {
+    match label {
+        "certyfikat TLS (SHA-256)" => RDP_CERT_ALGORITHM,
+        other => other,
+    }
+}
+
+fn de_algorithm<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    let label = String::deserialize(d)?;
+    Ok(algorithm_id(&label).to_owned())
 }
 
 /// Application settings stored in the file (they synchronize together with the hosts). Fields added
@@ -1138,6 +1326,126 @@ mod tests {
         assert_eq!(serde_json::from_str::<Tree>(&json).unwrap(), t);
     }
 
+    /// `jump_chain` as it was before the index: `resolve` for every step. The reference for the
+    /// indexed version and for `jump_results`.
+    fn reference_jump_chain(t: &Tree, host: Id) -> Result<Vec<Id>> {
+        let mut chain = Vec::new();
+        let mut seen = HashSet::from([host]);
+        let mut cur = t.resolve(host)?.fields.jump_host;
+        while let Some(j) = cur {
+            if !seen.insert(j) {
+                return Err(Error::JumpCycle);
+            }
+            if t.host(j).ok_or(Error::NoHost(j))?.protocol != Protocol::Ssh {
+                return Err(Error::JumpNotSsh);
+            }
+            chain.push(j);
+            cur = t.resolve(j)?.fields.jump_host;
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+
+    /// A pointer in a generated tree: nothing, one of the first items, or an identifier of nothing.
+    fn pick(choice: Option<usize>, ids: &[Id], missing: Id) -> Option<Id> {
+        choice.map(|i| ids.get(i).copied().unwrap_or(missing))
+    }
+
+    proptest! {
+        /// The indexed bastion check gives the same chains and errors as walking `resolve`, also
+        /// with folder cycles, missing folders and hosts, RDP bastions and bastion cycles.
+        #[test]
+        fn jump_check_matches_reference(
+            folder_parents in proptest::collection::vec(proptest::option::of(0usize..6), 0..5),
+            folder_jumps in proptest::collection::vec(proptest::option::of(0usize..8), 5),
+            default_jump in proptest::option::of(0usize..8),
+            hosts in proptest::collection::vec(
+                (any::<bool>(), proptest::option::of(0usize..6), proptest::option::of(0usize..8)),
+                1..8,
+            ),
+        ) {
+            let missing = Uuid::new_v4();
+            let mut t = Tree::default();
+            let folder_ids: Vec<Id> = (0..folder_parents.len())
+                .map(|i| t.add_folder(format!("f{i}"), None).unwrap())
+                .collect();
+            let host_ids: Vec<Id> = hosts
+                .iter()
+                .enumerate()
+                .map(|(i, (ssh, ..))| {
+                    let p = if *ssh { Protocol::Ssh } else { Protocol::Rdp };
+                    t.add_host(format!("h{i}"), "a", p, None).unwrap()
+                })
+                .collect();
+            for (i, parent) in folder_parents.iter().enumerate() {
+                t.folders[i].parent = pick(*parent, &folder_ids, missing);
+                t.folders[i].fields.jump_host = pick(folder_jumps[i], &host_ids, missing);
+            }
+            for (i, (_, folder, jump)) in hosts.iter().enumerate() {
+                t.hosts[i].folder = pick(*folder, &folder_ids, missing);
+                t.hosts[i].fields.jump_host = pick(*jump, &host_ids, missing);
+            }
+            t.defaults.jump_host = pick(default_jump, &host_ids, missing);
+            let results = t.jump_results();
+            prop_assert_eq!(results.len(), host_ids.len());
+            for &h in &host_ids {
+                let expected = reference_jump_chain(&t, h);
+                prop_assert_eq!(&t.jump_chain(h), &expected);
+                prop_assert_eq!(&results[&h], &expected.map(|_| ()));
+            }
+        }
+    }
+
+    /// A cycle through an RDP host: the SSH host stops at the step into it, and the RDP host comes
+    /// back to itself through the SSH one. Found by `jump_check_matches_reference`, where the
+    /// result of the SSH host was reused for the RDP one.
+    #[test]
+    fn cycle_through_an_rdp_host_gives_each_side_its_own_error() {
+        for rdp_first in [false, true] {
+            let mut t = Tree::default();
+            let (s, r) = if rdp_first {
+                let r = t.add_host("r", "r", Protocol::Rdp, None).unwrap();
+                (t.add_host("s", "s", Protocol::Ssh, None).unwrap(), r)
+            } else {
+                let s = t.add_host("s", "s", Protocol::Ssh, None).unwrap();
+                (s, t.add_host("r", "r", Protocol::Rdp, None).unwrap())
+            };
+            t.hosts.iter_mut().for_each(|h| {
+                h.fields.jump_host = Some(if h.id == s { r } else { s });
+            });
+            let results = t.jump_results();
+            assert_eq!(results[&s], Err(Error::JumpNotSsh));
+            assert_eq!(results[&r], Err(Error::JumpCycle));
+            assert_eq!(t.jump_chain(s), reference_jump_chain(&t, s));
+            assert_eq!(t.jump_chain(r), reference_jump_chain(&t, r));
+        }
+    }
+
+    /// A chain as long as the largest import is checked in one pass; walking `resolve` for every
+    /// host of it took minutes.
+    #[test]
+    fn long_bastion_chain_is_checked_in_one_pass() {
+        let mut t = Tree::default();
+        let f = t.add_folder("deep", None).unwrap();
+        let n = transfer::MAX_ITEMS - 1;
+        let ids: Vec<Id> = (0..n)
+            .map(|i| {
+                t.add_host(format!("h{i}"), "a", Protocol::Ssh, Some(f))
+                    .unwrap()
+            })
+            .collect();
+        for i in 1..n {
+            t.hosts[i].fields.jump_host = Some(ids[i - 1]);
+        }
+        let results = t.jump_results();
+        assert!(results.values().all(Result::is_ok));
+        assert_eq!(t.jump_chain(ids[n - 1]).unwrap().len(), n - 1);
+        // Closing the chain into a ring makes every host a member of one cycle.
+        t.hosts[0].fields.jump_host = Some(ids[n - 1]);
+        let results = t.jump_results();
+        assert!(results.values().all(|r| *r == Err(Error::JumpCycle)));
+    }
+
     proptest! {
         /// The port comes from the first layer with a value set: the host, the folders from the
         /// nearest one, the defaults.
@@ -1180,6 +1488,21 @@ mod tests {
             serde_json::from_str(r#"{"theme":"dark","terminal_font_size":14}"#).unwrap();
         assert_eq!(old.terminal_scheme, "default");
         assert!(old.shortcuts.is_empty());
+    }
+
+    #[test]
+    fn rdp_certificate_label_of_older_files_is_read_as_the_identifier() {
+        for (stored, current) in [
+            ("certyfikat TLS (SHA-256)", RDP_CERT_ALGORITHM),
+            (RDP_CERT_ALGORITHM, RDP_CERT_ALGORITHM),
+            ("ssh-ed25519", "ssh-ed25519"),
+        ] {
+            let k: TrustedKey = serde_json::from_str(&format!(
+                r#"{{"protocol":"rdp","host":"h","port":3389,"algorithm":"{stored}","fingerprint":"AA"}}"#
+            ))
+            .unwrap();
+            assert_eq!(k.algorithm, current);
+        }
     }
 
     #[test]

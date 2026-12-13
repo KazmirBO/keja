@@ -900,6 +900,14 @@ impl GraphicsPipelineHandler for GfxEvents {
         self.video.log(format!(
             "graphics pipeline: Reset Graphics, output {width}x{height}"
         ));
+        // The H.264 pictures that follow in the same PDU already have the new size, and the main
+        // loop updates the limit only after the whole PDU. A size the main loop would reject ends
+        // the session there, so here it only does not raise the limit.
+        if let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height))
+            && validate_desktop_size(w, h).is_ok()
+        {
+            self.video.set_desktop(width, height);
+        }
     }
 
     fn on_reset_graphics_rejected(&mut self, width: u32, height: u32) {

@@ -775,6 +775,9 @@ pub async fn connect_ssh(
     // The reload counter must be read before the first `await`, otherwise a reload while waiting
     // for the document lock would escape the check done after the session is inserted.
     let reloads = state.reloads.load(Ordering::SeqCst);
+    // Likewise the lock counter: a lock and a new unlock during connecting leave the file unlocked,
+    // but the interface dropped the tabs of the sessions from before the lock.
+    let locks = state.locks.load(Ordering::SeqCst);
     let (plans, host_name, keepalive_secs, settings_term) = state
         .read(|doc| {
             let host = doc
@@ -995,7 +998,10 @@ pub async fn connect_ssh(
     // connecting (`reset_after_reload`) works the same way: the new interface has no tab for this
     // session.
     let locked = state.inner.lock().await.is_none();
-    if locked || state.reloads.load(Ordering::SeqCst) != reloads {
+    if locked
+        || state.locks.load(Ordering::SeqCst) != locks
+        || state.reloads.load(Ordering::SeqCst) != reloads
+    {
         state.ssh_flow.lock().expect("flow").remove(&id);
         let l = state.sessions.lock().expect("sessions").remove(&id);
         if let Some(l) = l
@@ -1030,6 +1036,8 @@ pub async fn connect_ssh(
     };
     let opened_at = Instant::now();
     tokio::spawn(async move {
+        // Bytes of output written to the session log.
+        let mut logged: u64 = 0;
         let alive = || {
             app3.state::<AppState>()
                 .sessions
@@ -1050,6 +1058,16 @@ pub async fn connect_ssh(
             let mut counted = false;
             let body = match ev {
                 ShellEvent::Data(d) => {
+                    if session_log.is_some() {
+                        logged += d.len() as u64;
+                        if logged > session_log::MAX_LOG {
+                            // A server that sends without end must not fill the disk.
+                            app3.state::<AppState>().log(format!(
+                                "session log: writing for {host_name} stopped at the size limit"
+                            ));
+                            session_log = None;
+                        }
+                    }
                     if let Some(f) = session_log.as_mut()
                         && let Err(e) = f.write_all(&d)
                     {

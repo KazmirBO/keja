@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use model::Document;
@@ -125,6 +125,74 @@ pub struct AppState {
     /// The folder state check (`sync_status`) is still running: another call every 30 s does not
     /// add another thread waiting for a hung folder.
     pub sync_checking: Arc<AtomicBool>,
+    /// Operations on the sync folder started by `folder_io` and not finished yet, the running one
+    /// included. A folder that hangs keeps them all; past `MAX_FOLDER_WAITING` the next operation
+    /// is refused at once instead of adding another blocked thread.
+    pub sync_pending: Arc<AtomicUsize>,
+}
+
+/// Most operations on the sync folder that may wait for it at the same time (`folder_io`).
+const MAX_FOLDER_WAITING: usize = 4;
+
+/// The upload after a save: `Ok(Ok(hash))` uploaded, `Ok(Err(Some(state)))` skipped because of the
+/// state, `Ok(Err(None))` skipped because the remote file changed during the upload. Each side is
+/// read once: the decision and the upload use the same bytes, and the upload does not go on when
+/// the remote file changed after the read.
+fn auto_upload(
+    path: &std::path::Path,
+    dir: &std::path::Path,
+    base: &str,
+) -> sync::Result<Result<String, Option<sync::Status>>> {
+    let local = sync::read_capped(path)?.ok_or(sync::Error::LocalMissing)?;
+    let remote = sync::read_remote(dir)?;
+    let local_hash = sync::hash_bytes(&local);
+    let remote_hash = remote.as_deref().map(sync::hash_bytes);
+    match sync::classify(Some(&local_hash), remote_hash.as_deref(), Some(base)) {
+        sync::Status::LocalChanged => {
+            match sync::push_bytes(&local, dir, Some(base), remote_hash.as_deref()) {
+                Ok(hash) => Ok(Ok(hash)),
+                Err(sync::Error::Changed) => Ok(Err(None)),
+                Err(e) => Err(e),
+            }
+        }
+        st => Ok(Err(Some(st))),
+    }
+}
+
+/// Longest entry of the diagnostic log, in bytes; a longer one is cut.
+const DIAG_ENTRY_MAX: usize = 4096;
+
+/// Text of a diagnostic log entry. Entries quote names and errors from servers (a smart card
+/// reader, a codec, a TLS alert), so control characters and the characters that reverse the
+/// direction of text are written as escapes: a server must not be able to forge further entries or
+/// hide part of one when the log is read or copied. A too long entry is cut.
+fn diag_text(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len().min(DIAG_ENTRY_MAX) + 8);
+    for (i, c) in msg.char_indices() {
+        if i >= DIAG_ENTRY_MAX {
+            out.push_str(" [...]");
+            break;
+        }
+        let hidden = matches!(
+            c,
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        );
+        if c.is_control() || hidden {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Decrements the counter of `folder_io` operations when the blocking thread ends, also by a panic.
+struct Pending(Arc<AtomicUsize>);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl AppState {
@@ -162,6 +230,7 @@ impl AppState {
             activity: Mutex::new(crate::idle::Activity::now()),
             sync_io: Arc::new(Mutex::new(())),
             sync_checking: Arc::new(AtomicBool::new(false)),
+            sync_pending: Arc::new(AtomicUsize::new(0)),
         };
         if let Some(w) = warning {
             state.log(w);
@@ -186,7 +255,7 @@ impl AppState {
         if d.len() >= DIAG_LIMIT {
             d.pop_front();
         }
-        d.push_back(format!("{secs} {}", msg.as_ref()));
+        d.push_back(format!("{secs} {}", diag_text(msg.as_ref())));
     }
 
     /// Saves `config.json`. An error goes to the log and to the result: a settings command reports
@@ -211,8 +280,21 @@ impl AppState {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
+        let not_responding = || -> String {
+            lang::pick(
+                "The sync folder does not respond.",
+                "Folder synchronizacji nie odpowiada.",
+            )
+            .into()
+        };
+        if self.sync_pending.fetch_add(1, Ordering::SeqCst) >= MAX_FOLDER_WAITING {
+            self.sync_pending.fetch_sub(1, Ordering::SeqCst);
+            return Err(not_responding());
+        }
+        let pending = Pending(self.sync_pending.clone());
         let io = self.sync_io.clone();
         let task = tokio::task::spawn_blocking(move || {
+            let _pending = pending;
             let _one = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             f()
         });
@@ -222,11 +304,7 @@ impl AppState {
                 "Sync folder operation failed: {e}",
                 "Błąd operacji na folderze synchronizacji: {e}"
             )),
-            Err(_) => Err(lang::pick(
-                "The sync folder does not respond.",
-                "Folder synchronizacji nie odpowiada.",
-            )
-            .into()),
+            Err(_) => Err(not_responding()),
         }
     }
 
@@ -268,19 +346,20 @@ impl AppState {
         let path = self.path.clone();
         let dir = folder.clone();
         let res = self
-            .folder_io(FOLDER_TIMEOUT, move || {
-                match sync::status(&path, &dir, Some(&base))? {
-                    sync::Status::LocalChanged => sync::push(&path, &dir, Some(&base)).map(Ok),
-                    st => Ok(Err(st)),
-                }
-            })
+            .folder_io(FOLDER_TIMEOUT, move || auto_upload(&path, &dir, &base))
             .await;
         let hash = match res.and_then(|r| r.map_err(|e| e.to_string())) {
             Ok(Ok(hash)) => hash,
-            Ok(Err(st)) => {
+            Ok(Err(Some(st))) => {
                 self.log(format!(
                     "sync: automatic upload skipped, state after saving: {st:?}"
                 ));
+                return;
+            }
+            Ok(Err(None)) => {
+                self.log(
+                    "sync: automatic upload skipped, the remote file changed during the upload",
+                );
                 return;
             }
             Err(e) => {
@@ -547,6 +626,19 @@ mod tests {
         assert_eq!(conflicts, 0);
     }
 
+    #[test]
+    fn diagnostic_entries_escape_control_and_direction_characters() {
+        assert_eq!(diag_text("reader A"), "reader A");
+        assert_eq!(
+            diag_text("a\nb\u{202e}c\u{1b}"),
+            "a\\u{a}b\\u{202e}c\\u{1b}"
+        );
+        let long = "\u{105}".repeat(DIAG_ENTRY_MAX);
+        let cut = diag_text(&long);
+        assert!(cut.ends_with(" [...]"));
+        assert!(cut.len() <= DIAG_ENTRY_MAX + 8);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hung_sync_folder_does_not_hold_the_document_lock() {
         let state = unlocked("autosync-hung").await;
@@ -568,27 +660,33 @@ mod tests {
             let _ = wait.recv();
         });
         is_held.recv().unwrap();
-        // The check before the save waits at most `PRE_TIMEOUT`, and the save succeeds (without an
+        // The folder stays hung for the whole test, so a save or an upload that waited for it would
+        // never end. The outer limit only tells such a wait from a slow test machine: a bound of a
+        // few seconds above `PRE_TIMEOUT` failed on a loaded CI runner, while the property under
+        // test does not depend on how fast the machine is.
+        let outer = std::time::Duration::from_secs(60);
+        // The check before the save gives up after `PRE_TIMEOUT`, and the save succeeds (without an
         // upload).
-        let started = std::time::Instant::now();
-        state
-            .mutate(|d| {
+        tokio::time::timeout(
+            outer,
+            state.mutate(|d| {
                 d.tree
                     .add_folder("A", None)
                     .map(|_| ())
                     .map_err(|e| e.to_string())
-            })
-            .await
-            .unwrap();
-        assert!(started.elapsed() < PRE_TIMEOUT + std::time::Duration::from_secs(2));
+            }),
+        )
+        .await
+        .expect("the save waited for the hung folder")
+        .unwrap();
         assert_eq!(state.read(|d| Ok(d.tree.folders.len())).await.unwrap(), 1);
-        // The upload does not need the document lock and ends after `FOLDER_TIMEOUT`, even when
-        // someone else holds the lock.
+        // The upload does not need the document lock and gives up after `FOLDER_TIMEOUT`, even
+        // when someone else holds the lock.
         let doc_lock = state.inner.lock().await;
-        let started = std::time::Instant::now();
         let hash = sync::file_hash(&state.path).unwrap().unwrap();
-        state.sync_post(Some((remote.clone(), hash))).await;
-        assert!(started.elapsed() < FOLDER_TIMEOUT + std::time::Duration::from_secs(2));
+        tokio::time::timeout(outer, state.sync_post(Some((remote.clone(), hash))))
+            .await
+            .expect("the upload waited for the hung folder");
         drop(doc_lock);
         let diag = state.diag.lock().unwrap().clone();
         assert_eq!(

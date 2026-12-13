@@ -84,14 +84,19 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 /// file. The read also enforces the limit (`take`), because the file may have grown between the
 /// size check and the read.
 pub fn read_capped(path: &Path) -> Result<Option<Vec<u8>>> {
-    if !is_regular(path)? {
+    let Some(checked) = regular_metadata(path)? else {
         return Ok(None);
-    }
+    };
     let file = match fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    // The path may have been replaced (e.g. by a link to another file of the user) between the
+    // check and the opening: what was opened must be the very file that was checked.
+    if !same_file(&checked, &file.metadata()?) {
+        return Err(Error::NotRegular(path.to_owned()));
+    }
     let mut data = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut data)?;
     if data.len() as u64 > MAX_FILE {
@@ -110,19 +115,33 @@ pub fn read_remote(folder: &Path) -> Result<Option<Vec<u8>>> {
     read_capped(&remote_path(folder))
 }
 
-/// Whether `path` exists and is a regular file not larger than `MAX_FILE`. A link, a FIFO, a device
-/// and a directory are the `NotRegular` error, checked before opening (opening a FIFO blocks, and a
-/// link would allow pulling any file of the user into a shared folder).
-fn is_regular(path: &Path) -> Result<bool> {
+/// Metadata of `path` when it exists and is a regular file not larger than `MAX_FILE`. A link, a
+/// FIFO, a device and a directory are the `NotRegular` error, checked before opening (opening a
+/// FIFO blocks, and a link would allow pulling any file of the user into a shared folder).
+fn regular_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_file() && m.len() > MAX_FILE => {
             Err(Error::TooLarge(path.to_owned()))
         }
-        Ok(m) if m.file_type().is_file() => Ok(true),
+        Ok(m) if m.file_type().is_file() => Ok(Some(m)),
         Ok(_) => Err(Error::NotRegular(path.to_owned())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether the metadata of the opened file belongs to the file checked by `regular_metadata`.
+#[cfg(unix)]
+fn same_file(checked: &fs::Metadata, opened: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    opened.file_type().is_file() && checked.dev() == opened.dev() && checked.ino() == opened.ino()
+}
+
+/// Whether the metadata of the opened file belongs to the file checked by `regular_metadata`.
+/// Stable Rust gives no file index on Windows, so only the type is compared there.
+#[cfg(not(unix))]
+fn same_file(_checked: &fs::Metadata, opened: &fs::Metadata) -> bool {
+    opened.file_type().is_file()
 }
 
 fn hex(bytes: &[u8]) -> String {

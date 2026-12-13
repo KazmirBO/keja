@@ -32,13 +32,21 @@ fn link_in(args: impl IntoIterator<Item = String>) -> Option<String> {
 }
 
 /// Whether the window may navigate to `url`: only the application page (`tauri://localhost`, on
-/// Windows `http(s)://tauri.localhost`, and without the embedded frontend the `devUrl` server) or
-/// an empty page. A foreign page in the program window would look like its interface, and every
-/// navigation closes the sessions.
+/// Windows `http://tauri.localhost`, and without the embedded frontend the `devUrl` server) or an
+/// empty page. A foreign page in the program window would look like its interface, and every
+/// navigation closes the sessions. Outside Windows `tauri.localhost` is an ordinary name of the
+/// loopback interface, where any local server could answer, so it is not the application there; a
+/// port is never part of the application page.
 fn app_page(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
     match url.scheme() {
-        "tauri" => url.host_str() == Some("localhost"),
-        "http" | "https" if url.host_str() == Some("tauri.localhost") => true,
+        "tauri" => url.host_str() == Some("localhost") && url.port().is_none(),
+        "http"
+            if cfg!(windows)
+                && url.host_str() == Some("tauri.localhost")
+                && url.port().is_none() =>
+        {
+            true
+        }
         "about" => url.path() == "blank",
         _ => dev_url.is_some_and(|d| d.origin() == url.origin()),
     }
@@ -305,11 +313,19 @@ mod tests {
         for ok in [
             "tauri://localhost",
             "tauri://localhost/index.html",
-            "http://tauri.localhost/",
-            "https://tauri.localhost/assets/x.js",
             "about:blank",
         ] {
             assert!(app_page(&url(ok), None), "{ok}");
+        }
+        for windows_only in [
+            "http://tauri.localhost/",
+            "http://tauri.localhost/assets/x.js",
+        ] {
+            assert_eq!(
+                app_page(&url(windows_only), None),
+                cfg!(windows),
+                "{windows_only}"
+            );
         }
         assert!(app_page(
             &url("http://localhost:1420/mock.html"),
@@ -321,6 +337,9 @@ mod tests {
             "http://localhost:1420/",
             "tauri://example.com/",
             "http://tauri.localhost.example.com/",
+            "http://tauri.localhost:8080/",
+            "https://tauri.localhost/",
+            "tauri://localhost:1/",
             "about:srcdoc",
         ] {
             assert!(!app_page(&url(bad), None), "{bad}");

@@ -40,7 +40,7 @@ const HIDDEN = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]
 /**
  * Name or path from the server for display: invisible control characters and characters that change
  * text direction (e.g. U+202E, which would show `invoiceexe.pdf` instead of `invoice...fdp.exe`)
- * become the visible notation `‮`. For display only; operations use the real path.
+ * become the visible notation `\u202E`. For display only; operations use the real path.
  */
 export function displayName(name: string): string {
   return name.replace(HIDDEN, (c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);

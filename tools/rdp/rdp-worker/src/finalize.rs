@@ -33,6 +33,10 @@ use ironrdp_pdu::rdp::autodetect::{
 use ironrdp_pdu::rdp::headers::{BasicSecurityHeader, BasicSecurityHeaderFlags};
 use ironrdp_pdu::x224::X224;
 
+/// Most message channel PDUs (auto-detection) answered while connecting. A real server sends a few
+/// round-trip measurements; the limit only stops a server that never moves to the next phase.
+const MAX_SIDE_PDUS: u32 = 1024;
+
 pub(crate) fn connect_finalize<S>(
     _: Upgraded,
     mut connector: ClientConnector,
@@ -78,6 +82,13 @@ where
             match message_channel_side_pdu(&connector, &pdu, &mut buf)? {
                 Some(written) => {
                     side_pdus += 1;
+                    // Every frame renews the read time limit, so a server that sends only these
+                    // would keep the connecting going without end.
+                    if side_pdus > MAX_SIDE_PDUS {
+                        return Err(general_err!(
+                            "too many message channel PDUs while connecting"
+                        ));
+                    }
                     written
                 }
                 None => {

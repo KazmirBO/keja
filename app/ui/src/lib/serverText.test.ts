@@ -8,7 +8,7 @@ describe('text of the server\'s question', () => {
   });
   it('shows control and text direction characters', () => {
     expect(serverLines('Pass\x1b[2Kword')).toEqual(['Pass\\u001B[2Kword']);
-    expect(serverLines('code‮txt')).toEqual(['code\\u202Etxt']);
+    expect(serverLines('code\u202Etxt')).toEqual(['code\\u202Etxt']);
   });
   it('a field label is a single row, and an empty one gets the fallback', () => {
     expect(fieldLabel('Verification code: ', 'Answer')).toBe('Verification code:');

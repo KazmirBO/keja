@@ -529,11 +529,15 @@ pub async fn change_password(
 /// A change must not break the bastion chain of a host that worked before it (a cycle, an RDP
 /// bastion, a bastion outside the tree). Hosts broken earlier do not block unrelated changes.
 pub(crate) fn check_jumps(before: &model::Tree, after: &model::Tree) -> Result<(), String> {
+    // One pass over each tree: an imported chain of thousands of bastions checked host by host
+    // held the document lock for minutes.
+    let was = before.jump_results();
+    let now = after.jump_results();
     for h in &after.hosts {
-        if before.host(h.id).is_some() && before.jump_chain(h.id).is_err() {
+        if was.get(&h.id).is_some_and(|r| r.is_err()) {
             continue;
         }
-        if let Err(e) = after.jump_chain(h.id) {
+        if let Some(Err(e)) = now.get(&h.id) {
             return Err(lang::tr!(
                 "The change breaks the bastion chain of host {}: {e}.",
                 "Zmiana psuje łańcuch bastionów hosta {}: {e}.",
