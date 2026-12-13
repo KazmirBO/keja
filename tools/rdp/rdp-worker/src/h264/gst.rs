@@ -5,13 +5,16 @@
 //! CUDA from the proprietary driver), the stateless V4L2 decoders of ARM boards, and the software
 //! `avdec_h264` or `openh264dec` when no hardware decoder is registered or the user turned
 //! hardware acceleration off. An element registers only when its device and driver can decode
-//! H.264, so the list already reflects the graphics card.
+//! H.264, so the list already reflects the graphics card. `openh264dec` is left out: it returns
+//! Main and High profile pictures one access unit late, which the graphics pipeline cannot use.
 //!
 //! Every access unit gets its own timestamp and the decoded picture is matched by it: the graphics
 //! pipeline requires exactly the picture of the access unit just passed, never an earlier one.
 //! Decoders run in the low latency mode (the source is live, and `compliance=flexible` for the
 //! decoders built on `GstH264Decoder`), because RDP streams have no B-frames and a picture held back
-//! in the decoder would only arrive with the next one.
+//! in the decoder would only arrive with the next one. Up to GStreamer 1.26 that mode still holds a
+//! picture back when the stream declares a picture buffer exactly as large as its reference
+//! pictures; the chain rewrites every SPS before it reaches a decoder (`sps::low_delay`).
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -47,13 +50,23 @@ fn is_hardware(klass: &str) -> bool {
     klass.split('/').any(|part| part == "Hardware")
 }
 
-/// Order of the candidates: hardware before software, then by rank, then VA-API before the older
-/// `vaapi` plugin, and by name, so that the order does not depend on the registry.
+/// Whether a registered decoder is a candidate. The `va` plugin of GStreamer 1.22 (Debian 12,
+/// Ubuntu 22.04) registers its decoders with rank none, so those count whatever their rank; other
+/// elements need at least the marginal rank (a rank of none means "do not pick automatically", e.g.
+/// the Vulkan decoders). `openh264dec` holds pictures back (see the module documentation).
+fn wanted(name: &str, hardware: bool, rank: i32) -> bool {
+    let va = hardware && name.starts_with("va") && !name.starts_with("vaapi");
+    name != "openh264dec" && (va || rank >= i32::from(gst::Rank::MARGINAL))
+}
+
+/// Order of the candidates: hardware before software, the older `vaapi` plugin after the other
+/// hardware decoders whatever its rank (the `va` plugin replaces it and GStreamer 1.28 removed it),
+/// then by rank and by name, so that the order does not depend on the registry.
 fn order(list: &mut [(String, bool, i32)]) {
     list.sort_by(|a, b| {
         b.1.cmp(&a.1)
-            .then(b.2.cmp(&a.2))
             .then(a.0.starts_with("vaapi").cmp(&b.0.starts_with("vaapi")))
+            .then(b.2.cmp(&a.2))
             .then(a.0.cmp(&b.0))
     });
 }
@@ -67,7 +80,7 @@ pub(crate) fn candidates() -> Vec<Candidate> {
     };
     let mut list: Vec<(String, bool, i32)> = gst::ElementFactory::factories_with_type(
         gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
-        gst::Rank::MARGINAL,
+        gst::Rank::NONE,
     )
     .into_iter()
     .filter(|f| f.can_sink_any_caps(&input))
@@ -79,6 +92,7 @@ pub(crate) fn candidates() -> Vec<Candidate> {
             i32::from(f.rank()),
         )
     })
+    .filter(|(name, hardware, rank)| wanted(name, *hardware, *rank))
     .collect();
     order(&mut list);
     list.into_iter()
@@ -337,10 +351,10 @@ mod tests {
     fn hardware_goes_first_then_rank() {
         let mut list = vec![
             ("avdec_h264".to_string(), false, 256),
-            ("vaapih264dec".to_string(), true, 256),
+            ("vaapih264dec".to_string(), true, 258),
             ("nvh264dec".to_string(), true, 257),
             ("vah264dec".to_string(), true, 256),
-            ("openh264dec".to_string(), false, 64),
+            ("varenderD129h264dec".to_string(), true, 0),
         ];
         order(&mut list);
         let names: Vec<_> = list.iter().map(|(n, ..)| n.as_str()).collect();
@@ -349,10 +363,22 @@ mod tests {
             [
                 "nvh264dec",
                 "vah264dec",
+                "varenderD129h264dec",
                 "vaapih264dec",
                 "avdec_h264",
-                "openh264dec"
             ]
         );
+    }
+
+    #[test]
+    fn va_counts_at_rank_none_and_openh264_is_left_out() {
+        assert!(
+            wanted("vah264dec", true, 0),
+            "GStreamer 1.22 registers va with rank none"
+        );
+        assert!(!wanted("vulkanh264dec", true, 0));
+        assert!(!wanted("vaapih264dec", true, 0));
+        assert!(wanted("avdec_h264", false, 256));
+        assert!(!wanted("openh264dec", false, 64));
     }
 }

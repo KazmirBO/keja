@@ -17,6 +17,7 @@ use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
+use ironrdp_egfx::pdu::CapabilitySet;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::pointer::{DecodedPointer, PointerError};
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
@@ -312,6 +313,8 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
     // was made).
     let mut pending_resize: Option<(u32, u32, Instant)> = None;
     let mut resize_refused = false;
+    let mut last_key_request: Option<Instant> = None;
+    video.set_desktop(u32::from(w), u32::from(h));
     loop {
         memlimit::check_soft()?;
         loop {
@@ -338,14 +341,14 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                     // is ready.
                     pending_resize = Some((w, h, Instant::now()));
                 }
+                // The interface lost its image (a lost WebGL context): the process holds the whole
+                // desktop, so it sends it again itself, without a request to the server (which may
+                // not accept one).
                 Ok(ToWorker::Refresh) => {
-                    request_redraw(
-                        &stage,
-                        &image,
-                        redraw,
-                        &mut framed,
-                        "the interface lost its image",
-                    )?;
+                    if image.width() > 0 && image.height() > 0 {
+                        dirty.add(0, 0, image.width() - 1, image.height() - 1);
+                    }
+                    log("image: the interface lost its image, sending the whole desktop again");
                 }
                 Ok(cmd) => {
                     if clip.on_command(&cmd, &mut stage, &mut |b| framed.write_all(b))? {
@@ -458,6 +461,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                 // resized the image.
                 if (image.width(), image.height()) != size_before {
                     let (w, h) = validate_desktop_size(image.width(), image.height())?;
+                    video.set_desktop(u32::from(w), u32::from(h));
                     dirty = Dirty::new(w, h);
                     dirty.add(0, 0, w - 1, h - 1);
                     emit(&FromWorker::Resized {
@@ -465,10 +469,16 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                         height: h,
                     });
                 }
+                // The exact changed areas: `GraphicsUpdate` of the graphics pipeline is their union,
+                // which for two small changes in opposite corners is the whole screen.
+                for r in stage.take_damage_regions() {
+                    dirty.add(r.left, r.top, r.right, r.bottom);
+                }
                 let mut reactivate_needed = false;
                 for o in outs {
                     match o {
                         ActiveStageOutput::DeactivateAll => reactivate_needed = true,
+                        ActiveStageOutput::GraphicsUpdate(_) => {}
                         other => {
                             if let Some(reason) =
                                 handle_one(other, &mut framed, &mut dirty, &mut pointer)?
@@ -492,16 +502,15 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                         "rejected a faulty bitmap from the server",
                     )?;
                 }
-                // A replaced H.264 decoder starts without reference pictures: the server is to send
-                // the desktop again, which starts a new stream with a key frame.
-                if video.take_redraw() && !reactivate_needed {
-                    request_redraw(
-                        &stage,
-                        &image,
-                        redraw,
-                        &mut framed,
-                        "the H.264 decoder was replaced",
-                    )?;
+                // An H.264 decoder waits for a key frame (it was replaced or started in the middle of
+                // a stream): the server is asked for a new stream, at most once per
+                // `KEY_FRAME_GAP`, because every picture without a key frame repeats the wish.
+                if video.take_key_frame()
+                    && !reactivate_needed
+                    && last_key_request.is_none_or(|t| t.elapsed() >= KEY_FRAME_GAP)
+                {
+                    last_key_request = Some(Instant::now());
+                    request_key_frame(&mut stage, &image, redraw, &mut framed)?;
                 }
                 report_video(&video);
                 if reactivate_needed {
@@ -517,6 +526,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                     // A new processor has an empty shape cache, so we do not know what cursor the
                     // server shows: until a new shape the local cursor is the default one.
                     pointer.set(PointerShape::Default);
+                    video.set_desktop(u32::from(w), u32::from(h));
                     dirty = Dirty::new(w, h);
                     emit(&FromWorker::Resized {
                         width: w,
@@ -742,6 +752,50 @@ fn request_redraw(
     Ok(())
 }
 
+/// Shortest gap between two requests for an H.264 key frame.
+const KEY_FRAME_GAP: Duration = Duration::from_secs(2);
+
+/// Asks the server for a new H.264 stream, which starts with a key frame. The graphics pipeline
+/// resets itself (a capability exchange again, allowed from version 10.3: the server then creates
+/// the surfaces anew and every stream starts from scratch); an older version or a pipeline that is
+/// not active gets an ordinary desktop redraw request.
+fn request_key_frame(
+    stage: &mut ActiveStage,
+    image: &DecodedImage,
+    redraw: Redraw,
+    framed: &mut Framed,
+) -> anyhow::Result<()> {
+    let reset = stage
+        .get_dvc_mut::<GraphicsPipelineClient>()
+        .and_then(|mut gfx| {
+            let channel = gfx.channel_id();
+            gfx.processor_mut()
+                .request_protocol_reset()
+                .map(|pdu| (channel, pdu))
+        });
+    let Some((channel, pdu)) = reset else {
+        return request_redraw(
+            stage,
+            image,
+            redraw,
+            framed,
+            "an H.264 decoder waits for a key frame",
+        );
+    };
+    let messages = ironrdp_dvc::encode_dvc_messages(
+        channel,
+        vec![Box::new(pdu)],
+        ironrdp_svc::ChannelFlags::empty(),
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    let frame = stage.encode_dvc_messages(messages)?;
+    log("image: an H.264 decoder waits for a key frame, resetting the graphics pipeline");
+    framed.write_all(&frame).context(lang::pick(
+        "writing the graphics pipeline reset",
+        "zapis resetu potoku graficznego",
+    ))
+}
+
 /// Dynamic channels of the session. Display Control allows changing the desktop size without
 /// reconnecting. The graphics pipeline (EGFX) gets the H.264 decoders: hardware first, then
 /// software; without any the pipeline advertises no H.264 and the server picks other codecs.
@@ -765,10 +819,20 @@ fn dynamic_channels(
 }
 
 /// Events of the graphics pipeline. The image is composited by `ActiveStage` itself (it drains the
-/// pipeline after every PDU), so no event needs handling here.
+/// pipeline after every PDU); the events only go to the diagnostic log.
 struct GfxEvents;
 
-impl GraphicsPipelineHandler for GfxEvents {}
+impl GraphicsPipelineHandler for GfxEvents {
+    fn on_capabilities_confirmed(&mut self, caps: &CapabilitySet) {
+        log(format!("graphics pipeline: the server confirmed {caps:?}"));
+    }
+
+    fn on_reset_graphics_rejected(&mut self, width: u32, height: u32) {
+        log(format!(
+            "graphics pipeline: rejected an output size of {width}x{height}"
+        ));
+    }
+}
 
 /// Passes on what the H.264 decoders reported: log entries and the decoder in use (once per
 /// change, for the session bar).

@@ -68,6 +68,7 @@
           "libudev.so.1()(64bit)",
           "libssl.so.3()(64bit)",
           "libgstreamer-1.0.so.0()(64bit)",
+          "libgstbase-1.0.so.0()(64bit)",
           "libgstapp-1.0.so.0()(64bit)",
           "libgstvideo-1.0.so.0()(64bit)"
         ]

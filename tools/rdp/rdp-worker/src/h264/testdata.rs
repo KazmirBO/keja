@@ -28,8 +28,13 @@ pub const STREAM: [&[u8]; 3] = [
 pub const EXPECTED: [(u8, u8, u8); 3] = [(40, 100, 160), (100, 120, 140), (160, 140, 120)];
 
 /// Decodes the stream and checks that every access unit gives its own picture right away.
-pub fn check_stream(mut decoder: Box<dyn Backend>) {
-    for (au, (y, u, v)) in STREAM.iter().zip(EXPECTED) {
+pub fn check_stream(decoder: Box<dyn Backend>) {
+    check_units(decoder, &STREAM);
+}
+
+/// [`check_stream`] for a changed copy of the stream (the same pictures).
+pub fn check_units(mut decoder: Box<dyn Backend>, units: &[&[u8]]) {
+    for (au, (y, u, v)) in units.iter().zip(EXPECTED) {
         let p = decoder.decode(au).unwrap();
         assert_eq!((p.width(), p.height()), (66, 50));
         for row in 0..50 {

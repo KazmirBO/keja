@@ -6,8 +6,9 @@
  * draw.
  *
  * A canvas that once gave a WebGL context cannot give a 2D one, so after a lost context
- * (`webglcontextlost`: a driver reset, a GPU process crash) the view creates a new canvas element
- * and a 2D renderer, and asks the server for the whole desktop again (`onLost`).
+ * (`webglcontextlost`: a driver reset, a GPU process crash) or a desktop larger than the card can
+ * hold in one texture, the view creates a new canvas element and a 2D renderer, and asks for the
+ * whole desktop again (`onLost`).
  */
 
 export type RendererKind = 'webgl' | '2d';
@@ -75,15 +76,29 @@ export function createWebglRenderer(
     powerPreference: 'default',
   }) as WebGL2RenderingContext | null;
   if (!gl) return 'no-context';
+  // Frees the context at once instead of waiting for the garbage collector: a page has a limit of
+  // live WebGL contexts (about 16), and the oldest one over it is lost.
+  const release = () => gl.getExtension('WEBGL_lose_context')?.loseContext();
   const vs = compile(gl, gl.VERTEX_SHADER, VERTEX);
   const fs = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT);
   const program = gl.createProgram();
-  if (!vs || !fs || !program) return 'failed';
+  if (!vs || !fs || !program) {
+    release();
+    return 'failed';
+  }
   gl.attachShader(program, vs);
   gl.attachShader(program, fs);
   gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return 'failed';
+  // The linked program keeps the code; the shaders are not needed any more.
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    release();
+    return 'failed';
+  }
   gl.useProgram(program);
+  const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+  const maxViewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
@@ -104,11 +119,14 @@ export function createWebglRenderer(
   let lost = false;
   let disposed = false;
 
-  const onContextLost = (e: Event) => {
-    e.preventDefault();
+  const giveUp = () => {
     if (lost || disposed) return;
     lost = true;
     onLost();
+  };
+  const onContextLost = (e: Event) => {
+    e.preventDefault();
+    giveUp();
   };
   canvas.addEventListener('webglcontextlost', onContextLost);
 
@@ -123,6 +141,19 @@ export function createWebglRenderer(
     kind: 'webgl',
     resize(w, h) {
       if (lost || disposed) return;
+      // A desktop larger than one texture, or than the drawing buffer the window gave the canvas,
+      // would stay black: the view goes over to 2D.
+      if (
+        w > maxTexture ||
+        h > maxTexture ||
+        w > maxViewport[0] ||
+        h > maxViewport[1] ||
+        gl.drawingBufferWidth < w ||
+        gl.drawingBufferHeight < h
+      ) {
+        giveUp();
+        return;
+      }
       width = w;
       height = h;
       if (texture) gl.deleteTexture(texture);
@@ -135,6 +166,10 @@ export function createWebglRenderer(
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, Math.max(1, w), Math.max(1, h));
+      if (gl.getError() !== gl.NO_ERROR) {
+        giveUp();
+        return;
+      }
       // A new texture is black until the server sends the image (texStorage2D leaves it zeroed).
       if (!pending) {
         pending = true;
@@ -154,9 +189,15 @@ export function createWebglRenderer(
       }
     },
     dispose() {
+      if (disposed) return;
       disposed = true;
       canvas.removeEventListener('webglcontextlost', onContextLost);
-      if (!lost && texture) gl.deleteTexture(texture);
+      if (!gl.isContextLost()) {
+        if (texture) gl.deleteTexture(texture);
+        gl.deleteBuffer(buffer);
+        gl.deleteProgram(program);
+        release();
+      }
     },
   };
 }

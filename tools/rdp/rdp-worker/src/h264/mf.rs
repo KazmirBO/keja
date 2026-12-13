@@ -29,22 +29,24 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MSH264DecoderMFT, CODECAPI_AVDecVideoAcceleration_H264, CODECAPI_AVLowLatencyMode,
-    IMF2DBuffer2, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaType, IMFSample, IMFTransform,
-    MF_E_NO_MORE_TYPES, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    IMF2DBuffer2, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
+    IMFTransform, MF_E_NO_MORE_TYPES, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
     MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
     MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_VERSION,
-    MF2DBuffer_LockFlags_Read, MFCreateDXGIDeviceManager, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFStartup, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive,
+    MF2DBuffer_LockFlags_Read, MFMediaType_Video, MFSTARTUP_NOSOCKET,
+    MFSampleExtension_Discontinuity, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264,
+    MFVideoFormat_NV12, MFVideoInterlace_Progressive,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
-use windows::core::Interface;
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::core::{HRESULT, Interface, PCSTR, s, w};
 
 use super::{Backend, Candidate};
 
@@ -124,16 +126,120 @@ fn init_com() -> Result<Apartment, String> {
     Ok(apartment)
 }
 
-/// Starts Media Foundation once per process; it stays started until the process ends.
-fn init_mf() -> Result<(), String> {
-    static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
+type Out = *mut *mut std::ffi::c_void;
+
+/// Functions of `mfplat.dll`, loaded at run time. Windows N and KN editions without the Media
+/// Feature Pack (and Windows Server without Media Foundation) have no such library: a load-time
+/// import would stop the whole process from starting, also without H.264, so the library is
+/// looked up only here and its absence only removes these decoders.
+#[derive(Clone, Copy)]
+struct Mfplat {
+    startup: unsafe extern "system" fn(u32, u32) -> HRESULT,
+    create_sample: unsafe extern "system" fn(Out) -> HRESULT,
+    create_media_type: unsafe extern "system" fn(Out) -> HRESULT,
+    create_memory_buffer: unsafe extern "system" fn(u32, Out) -> HRESULT,
+    create_dxgi_device_manager: unsafe extern "system" fn(*mut u32, Out) -> HRESULT,
+}
+
+impl Mfplat {
+    fn load() -> Result<Self, String> {
+        // SAFETY: a constant library name, searched only in the system directory; the module is
+        // never freed, so the function pointers stay valid until the process ends.
+        let module =
+            unsafe { LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                .map_err(|e| win_err("loading Media Foundation (mfplat.dll)", &e))?;
+        let find = |name: PCSTR| {
+            // SAFETY: a valid module and a constant, NUL-terminated name.
+            unsafe { GetProcAddress(module, name) }.ok_or_else(|| {
+                // SAFETY: the names below are constant ASCII.
+                format!("mfplat.dll has no {}", unsafe { name.display() })
+            })
+        };
+        // SAFETY: each pointer comes from `GetProcAddress` for the named function, and the types
+        // match its declaration in the Windows SDK (mfapi.h), the same as in the `windows` crate.
+        unsafe {
+            Ok(Self {
+                startup: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(u32, u32) -> HRESULT,
+                >(find(s!("MFStartup"))?),
+                create_sample: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(Out) -> HRESULT,
+                >(find(s!("MFCreateSample"))?),
+                create_media_type: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(Out) -> HRESULT,
+                >(find(s!("MFCreateMediaType"))?),
+                create_memory_buffer: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(u32, Out) -> HRESULT,
+                >(find(s!("MFCreateMemoryBuffer"))?),
+                create_dxgi_device_manager: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(*mut u32, Out) -> HRESULT,
+                >(find(s!(
+                    "MFCreateDXGIDeviceManager"
+                ))?),
+            })
+        }
+    }
+}
+
+/// Loads `mfplat.dll` and starts Media Foundation once per process; it stays started until the
+/// process ends.
+fn mfplat() -> Result<Mfplat, String> {
+    static STARTED: OnceLock<Result<Mfplat, String>> = OnceLock::new();
     STARTED
         .get_or_init(|| {
+            let mf = Mfplat::load()?;
             // SAFETY: a plain call with constants; COM is initialized on this thread.
-            unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }
-                .map_err(|e| win_err("starting Media Foundation (MFStartup)", &e))
+            unsafe { (mf.startup)(MF_VERSION, MFSTARTUP_NOSOCKET) }
+                .ok()
+                .map_err(|e| win_err("starting Media Foundation (MFStartup)", &e))?;
+            Ok(mf)
         })
         .clone()
+}
+
+fn init_mf() -> Result<(), String> {
+    mfplat().map(|_| ())
+}
+
+/// A new COM object from a Media Foundation function with one out pointer.
+///
+/// # Safety
+/// `create` must write an owned interface pointer of type `T` (or null on failure).
+unsafe fn created<T: Interface>(create: impl FnOnce(Out) -> HRESULT) -> windows::core::Result<T> {
+    let mut raw = std::ptr::null_mut();
+    create(&mut raw).ok()?;
+    if raw.is_null() {
+        return Err(E_POINTER.into());
+    }
+    // SAFETY: an owned pointer of type `T` (the contract of the caller).
+    Ok(unsafe { T::from_raw(raw) })
+}
+
+fn mf_error(e: String) -> windows::core::Error {
+    windows::core::Error::new(E_POINTER, e)
+}
+
+fn create_sample() -> windows::core::Result<IMFSample> {
+    let mf = mfplat().map_err(mf_error)?;
+    // SAFETY: MFCreateSample writes an owned IMFSample.
+    unsafe { created(|out| (mf.create_sample)(out)) }
+}
+
+fn create_media_type() -> windows::core::Result<IMFMediaType> {
+    let mf = mfplat().map_err(mf_error)?;
+    // SAFETY: MFCreateMediaType writes an owned IMFMediaType.
+    unsafe { created(|out| (mf.create_media_type)(out)) }
+}
+
+fn create_memory_buffer(len: u32) -> windows::core::Result<IMFMediaBuffer> {
+    let mf = mfplat().map_err(mf_error)?;
+    // SAFETY: MFCreateMemoryBuffer writes an owned IMFMediaBuffer.
+    unsafe { created(|out| (mf.create_memory_buffer)(len, out)) }
 }
 
 /// The visible part of the decoded picture inside the coded one.
@@ -260,7 +366,7 @@ fn input_sample(data: &[u8], time: i64) -> windows::core::Result<IMFSample> {
     // SAFETY: the buffer is locked before writing and the write stays within its maximum length,
     // which is checked; the other calls take valid interfaces and plain values.
     unsafe {
-        let buffer = MFCreateMemoryBuffer(len)?;
+        let buffer = create_memory_buffer(len)?;
         let mut ptr = std::ptr::null_mut();
         let mut max = 0u32;
         buffer.Lock(&mut ptr, Some(&mut max), None)?;
@@ -271,7 +377,7 @@ fn input_sample(data: &[u8], time: i64) -> windows::core::Result<IMFSample> {
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
         buffer.Unlock()?;
         buffer.SetCurrentLength(len)?;
-        let sample = MFCreateSample()?;
+        let sample = create_sample()?;
         sample.AddBuffer(&buffer)?;
         sample.SetSampleTime(time)?;
         sample.SetSampleDuration(SAMPLE_DURATION)?;
@@ -283,7 +389,7 @@ fn input_sample(data: &[u8], time: i64) -> windows::core::Result<IMFSample> {
 fn h264_input_type() -> windows::core::Result<IMFMediaType> {
     // SAFETY: plain calls on a new media type with constant GUIDs.
     unsafe {
-        let media_type = MFCreateMediaType()?;
+        let media_type = create_media_type()?;
         media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         media_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
         media_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
@@ -295,8 +401,8 @@ fn h264_input_type() -> windows::core::Result<IMFMediaType> {
 fn output_sample(size: u32) -> windows::core::Result<IMFSample> {
     // SAFETY: plain calls creating and connecting new objects.
     unsafe {
-        let buffer = MFCreateMemoryBuffer(size)?;
-        let sample = MFCreateSample()?;
+        let buffer = create_memory_buffer(size)?;
+        let sample = create_sample()?;
         sample.AddBuffer(&buffer)?;
         Ok(sample)
     }
@@ -350,13 +456,13 @@ impl Gpu {
             .map_err(|e| win_err("Direct3D 11 multithread protection", &e))?;
         // SAFETY: a plain call on a valid interface; the returned previous state is not needed.
         let _ = unsafe { multithread.SetMultithreadProtected(true) };
+        let mf = mfplat()?;
         let mut token = 0u32;
-        let mut manager = None;
-        // SAFETY: the out pointers are valid locals.
-        unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager) }
-            .map_err(|e| win_err("creating the DXGI device manager", &e))?;
+        // SAFETY: MFCreateDXGIDeviceManager writes the reset token into a valid local and an owned
+        // IMFDXGIDeviceManager.
         let manager: IMFDXGIDeviceManager =
-            manager.ok_or("Media Foundation returned no DXGI device manager")?;
+            unsafe { created(|out| (mf.create_dxgi_device_manager)(&mut token, out)) }
+                .map_err(|e| win_err("creating the DXGI device manager", &e))?;
         // SAFETY: a valid device and the token returned together with the manager.
         unsafe { manager.ResetDevice(&device, token) }
             .map_err(|e| win_err("handing the device to the DXGI device manager", &e))?;
@@ -503,6 +609,9 @@ struct MfDecoder {
     time: i64,
     /// The thread of a single-threaded apartment the decoder was created in.
     owner: Option<ThreadId>,
+    /// The decoder was drained: the next input must carry the discontinuity attribute
+    /// (MFT_MESSAGE_COMMAND_DRAIN).
+    drained: bool,
 }
 
 // SAFETY: the decoder MFT is free-threaded ("Both") and Media Foundation and the Direct3D 11 device
@@ -554,6 +663,7 @@ impl MfDecoder {
             out_sample: None,
             time: 0,
             owner: (apartment == Apartment::Single).then(|| std::thread::current().id()),
+            drained: false,
         };
         decoder.set_input_type()?;
         decoder.negotiate_output()?;
@@ -786,6 +896,11 @@ impl Backend for MfDecoder {
         }
         let sample =
             input_sample(access_unit, self.time).map_err(|e| win_err("preparing the input", &e))?;
+        if std::mem::take(&mut self.drained) {
+            // SAFETY: a plain call on a valid sample with a constant GUID.
+            unsafe { sample.SetUINT32(&MFSampleExtension_Discontinuity, 1) }
+                .map_err(|e| win_err("marking the input after a drain", &e))?;
+        }
         self.time = self.time.wrapping_add(SAMPLE_DURATION);
         // SAFETY: a plain call on valid interfaces.
         match unsafe { self.transform.ProcessInput(0, &sample, 0) } {
@@ -808,6 +923,7 @@ impl Backend for MfDecoder {
         // SAFETY: a plain call on a valid interface.
         unsafe { self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }
             .map_err(|e| win_err("draining the decoder", &e))?;
+        self.drained = true;
         self.collect()?
             .ok_or_else(|| "the decoder returned no picture for the access unit".into())
     }

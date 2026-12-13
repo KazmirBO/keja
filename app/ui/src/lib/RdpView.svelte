@@ -24,6 +24,9 @@
   let canvas: HTMLCanvasElement = $state.raw(null!);
   /** Drawing of the image (`rdpCanvas.ts`): WebGL2 with hardware acceleration, otherwise 2D. */
   let renderer: RdpRenderer | null = null;
+  /** The view was closed (an async renderer change must stop), and a change to 2D is under way. */
+  let closed = false;
+  let switching = false;
   let rendererKind = $state<RendererKind>('2d');
   /** A new canvas element after a lost WebGL context (`{#key}` below). */
   let canvasGen = $state(0);
@@ -162,20 +165,29 @@
     if (!renderer) {
       canvasGen++;
       await tick();
+      // The view may have been closed while the new canvas was being made.
+      if (closed || !canvas) return;
       renderer = createRenderer(canvas, false, requestAnimationFrame, () => {});
     }
     rendererKind = renderer?.kind ?? '2d';
     if (desk.width && desk.height) resizeCanvas(desk.width, desk.height);
   }
 
-  /** The WebGL context was lost (a driver reset): a new canvas in 2D, and the server sends the
-   *  whole desktop again, because the image was only in the lost texture. */
+  /** The WebGL context was lost (a driver reset) or cannot hold the desktop: a new canvas in 2D,
+   *  and the RDP process sends the whole desktop again, because the image was only in the
+   *  texture. */
   async function lostGpu() {
+    if (closed || switching) return;
+    switching = true;
     const hadFocus = document.activeElement === canvas;
+    renderer?.dispose();
     renderer = null;
     canvasGen++;
     await tick();
+    switching = false;
+    if (closed || !canvas) return;
     await startRenderer(false);
+    if (closed) return;
     send({ t: 'refresh' });
     if (hadFocus) canvas.focus();
   }
@@ -442,6 +454,9 @@
 
     return () => {
       disposed = true;
+      closed = true;
+      renderer?.dispose();
+      renderer = null;
       cancelPasswordPrompts(tabId);
       clearTimeout(resizeTimer);
       observer.disconnect();
@@ -537,7 +552,7 @@
         <Icon name="ctrl-alt-del" size={18} />
       </button>
       <!-- Where the image is decoded and drawn: text, not color, carries the state. -->
-      <span class="accel" role="status" title={accelTitle}>{video?.hardware ? 'GPU' : 'CPU'}</span>
+      <span class="accel" title={accelTitle} aria-label={accelTitle}>{video?.hardware ? 'GPU' : 'CPU'}</span>
     </div>
   {:else}
     <div class="overlay" role="status">

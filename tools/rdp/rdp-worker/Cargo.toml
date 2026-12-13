@@ -48,6 +48,7 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
 ] }
 
 # H.264 decoding with GStreamer (the `h264::gst` module): a dependency of WebKitGTK anyway, and the

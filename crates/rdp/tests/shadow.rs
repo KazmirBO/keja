@@ -236,13 +236,20 @@ async fn nla_login_delivers_frames_and_accepts_input() {
 
     let mut connected = false;
     let mut pixels = 0usize;
-    while !(connected && pixels > 0) {
+    // The graphics pipeline (EGFX) must be negotiated: the image then comes through it, not as
+    // bitmaps.
+    let mut graphics_pipeline = false;
+    while !(connected && pixels > 0 && graphics_pipeline) {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Connected { width, height }) => {
                 assert!(width > 0 && height > 0);
                 connected = true;
             }
             Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
+            Event::Worker(FromWorker::Log { message }) => {
+                eprintln!("log: {message}");
+                graphics_pipeline |= message.starts_with("graphics pipeline: the server confirmed");
+            }
             Event::Image(img) => pixels += img.rgba.len(),
             Event::Worker(_) | Event::Clip { .. } | Event::Pointer(_) => {}
         }

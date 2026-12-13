@@ -1,19 +1,20 @@
 //! The main window and its hardware acceleration (`Config::hardware_acceleration`).
 //!
-//! With acceleration on (the default) the window draws through the graphics card: WebKitGTK gets
-//! the `Always` policy (compositing and WebGL on the GPU), WebView2 keeps its defaults. Off means
-//! the processor only: the `Never` policy in WebKitGTK and `--disable-gpu` in WebView2, for drivers
-//! that give a blank window or a broken image. The interface then also skips WebGL (the terminal
-//! falls back to the DOM renderer and the RDP image to a 2D canvas), and RDP sessions decode H.264
-//! in software.
+//! With acceleration on (the default) both engines keep their defaults, which already use the
+//! graphics card: WebKitGTK composites on the GPU when the page needs it (WebGL in the terminal and
+//! RDP), WebView2 always. Forcing the `Always` policy in WebKitGTK would also composite the unlock
+//! screen on the GPU, so a driver that gives a blank window (the DMA-BUF renderer with the NVIDIA
+//! driver) would hide the switch that turns acceleration off. Off means the processor only: the
+//! `Never` policy in WebKitGTK and `--disable-gpu` in WebView2. The interface then also skips WebGL
+//! (the terminal falls back to the DOM renderer and the RDP image to a 2D canvas), and RDP sessions
+//! decode H.264 in software.
 
 use tauri::{App, WebviewWindowBuilder};
 
-/// The arguments wry passes to WebView2 by default; setting our own replaces them, so they are
-/// repeated here.
+/// The arguments wry passes to WebView2 by default (wry 0.58, with autoplay on, its default);
+/// setting our own replaces them, so they are repeated here.
 #[cfg_attr(not(windows), allow(dead_code))]
-const WEBVIEW2_DEFAULT_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+const WEBVIEW2_DEFAULT_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
 /// WebView2 arguments with acceleration off.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -43,16 +44,14 @@ pub fn create_main(app: &App, hardware: bool) -> tauri::Result<()> {
     }
     let window = builder.build()?;
     #[cfg(target_os = "linux")]
-    window.with_webview(move |webview| {
-        use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt as _, WebViewExt as _};
-        if let Some(settings) = webview.inner().settings() {
-            settings.set_hardware_acceleration_policy(if hardware {
-                HardwareAccelerationPolicy::Always
-            } else {
-                HardwareAccelerationPolicy::Never
-            });
-        }
-    })?;
+    if !hardware {
+        window.with_webview(|webview| {
+            use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt as _, WebViewExt as _};
+            if let Some(settings) = webview.inner().settings() {
+                settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+            }
+        })?;
+    }
     #[cfg(not(target_os = "linux"))]
     let _ = (window, hardware);
     Ok(())

@@ -203,6 +203,8 @@ mod tests {
         // A file from before the language choice: there is no choice, so the interface takes the
         // system language.
         assert_eq!(c.language, None);
+        // A file from before hardware acceleration: on.
+        assert!(c.hardware_acceleration);
         let pl: Config = serde_json::from_str(r#"{"language":"pl"}"#).unwrap();
         assert_eq!(pl.language.as_deref(), Some("pl"));
         // No choice is not written to the file, so saving another setting does not fix the

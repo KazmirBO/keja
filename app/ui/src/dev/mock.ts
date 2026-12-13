@@ -461,6 +461,7 @@ const handlers: Record<string, Handler> = {
     setTimeout(() => {
       const w = 640, h = 400;
       send({ t: 'connected', width: w, height: h });
+      send({ t: 'video', decoder: 'vah264dec', hardware: true });
       const buf = new ArrayBuffer(8 + w * h * 4);
       const view = new DataView(buf);
       [0, 0, w, h].forEach((v, i) => view.setUint16(i * 2, v, true));
