@@ -9,6 +9,7 @@
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { loadTerminalFont, terminalOptions } from './terminalOptions';
+  import { clearAllGlyphAtlases, fontReady, trackAtlasOwner } from './glyphAtlas';
   import { terminalTheme } from './terminalThemes';
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
@@ -73,12 +74,15 @@
 
   // A bundled font loads on first use, and until then xterm measures the cell and fills its glyph
   // atlas with the fallback font (other width, empty boxes in place of icons). After loading the
-  // atlas is cleared and the terminal fitted again.
+  // atlas is cleared and the terminal fitted again. A font that is already loaded (the next tab)
+  // needs neither. The atlas is shared with the other tabs, so it is cleared in all of them
+  // (`glyphAtlas.ts`).
   let destroyed = false;
   function redrawWhenFontLoaded(fontFamily: string, fontSize: number) {
+    if (fontReady(fontFamily, fontSize)) return;
     void loadTerminalFont(fontFamily, fontSize).then(() => {
       if (destroyed || !term || term.options.fontFamily !== fontFamily || term.options.fontSize !== fontSize) return;
-      term.clearTextureAtlas();
+      clearAllGlyphAtlases();
       refit();
     });
   }
@@ -114,7 +118,7 @@
     term.options.rightClickSelectsWord = !o.pasteRightClick;
     term.options.theme = terminalTheme(o.scheme, getComputedStyle(document.documentElement));
     if (fontChanged) {
-      term.clearTextureAtlas();
+      clearAllGlyphAtlases();
       refit();
       redrawWhenFontLoaded(o.fontFamily, o.fontSize);
     }
@@ -255,6 +259,7 @@
         leave: () => (linkHint = null),
       },
     });
+    const untrackAtlas = trackAtlasOwner(term);
     fit = new FitAddon();
     term.loadAddon(fit);
     search = new SearchAddon();
@@ -420,6 +425,7 @@
       observer.disconnect();
       stopOpts();
       if (sessionId) void api.sshClose(sessionId);
+      untrackAtlas();
       term?.dispose();
     };
   });
