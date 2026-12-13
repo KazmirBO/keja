@@ -2,6 +2,24 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.1-rc3 - 2026-12-13
+
+A pre-release, the third candidate for version 0.2.1: the packages are unsigned. It fixes scrambled terminal text that 0.2.1-rc2 brought in. The fix has not been checked in the running program yet.
+
+### Before updating
+
+- As in 0.2.1-rc2: version 0.2.1-rc1 and older will not open a synced hosts file in which one of the new terminal fonts is chosen, so update the program on all computers before choosing one.
+
+### Changes
+
+- Terminal: after opening a second SSH tab and switching back to the first one, its text was scrambled (pieces of other characters in every cell), whatever the font. Terminals with the same font, size and scheme share one glyph atlas of the WebGL renderer, and since 0.2.1-rc2 a new tab cleared that atlas after loading its font without the other tabs knowing. The atlas is now cleared in all tabs at once, and a new tab whose font is already loaded does not clear it.
+
+### Packages
+
+- `keja_0.2.1-rc3_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.1-rc3_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.1-rc2 - 2026-12-13
 
 A pre-release, the second candidate for version 0.2.1: the packages are unsigned. It adds two terminal fonts: a bundled Iosevka Term with the Nerd Fonts icons and any font installed in the system. These changes have not been checked in the running program yet.
