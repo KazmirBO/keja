@@ -261,15 +261,6 @@ async fn sync_pull_locked(
             let data = remote
                 .as_deref()
                 .ok_or_else(|| sync::Error::RemoteMissing.to_string())?;
-            // The file was locked while the remote file was being read: without the key the pulled
-            // file could not be authenticated, so it is not pulled.
-            if guard.is_none() {
-                return Err(lang::pick(
-                    "The hosts file is locked",
-                    "Plik z hostami jest zablokowany",
-                )
-                .into());
-            }
             // A structural check, and when the file has the same key as the unlocked vault (the
             // same salt and KDF parameters), also full authentication: a file truncated in the
             // ciphertext is rejected.
