@@ -2,7 +2,14 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
-## Unreleased
+## 0.2.1-rc4 - 2026-12-13
+
+A pre-release, the fourth candidate for version 0.2.1: the packages are unsigned. It turns on hardware acceleration by default, with the processor as the fallback. On Windows the Media Foundation software decoder was checked on a test stream in CI; decoding on a real graphics card (AMD, Intel, NVIDIA) and H.264 from a real Windows server have not been checked yet.
+
+### Before updating
+
+- The Linux package now depends on GStreamer (`libgstreamer1.0-0`, `gstreamer1.0-plugins-base`); for decoding H.264 install also `gstreamer1.0-plugins-bad` (VA-API, NVDEC) and `gstreamer1.0-libav` (the software decoder).
+- When the window stays blank after the update (seen with some graphics drivers, e.g. NVIDIA with WebKitGTK), start the program with `WEBKIT_DISABLE_DMABUF_RENDERER=1` or set `"hardware_acceleration": false` in `config.json`, as the README describes.
 
 ### Changes
 
@@ -11,6 +18,12 @@ Description of the releases. The section of a version goes into the description 
 - Settings, Appearance: "Hardware acceleration (graphics card)". Turning it off makes RDP sessions decode H.264 in software at once, and after a restart the window draws without the graphics card (WebKitGTK policy `Never`, WebView2 `--disable-gpu`; when on, both keep their defaults), the terminal uses the DOM renderer and RDP the 2D canvas. Meant for drivers that show a blank window or a broken image.
 - The Linux packages depend on GStreamer (`libgstreamer1.0-0`, `gstreamer1.0-plugins-base`) and recommend `gstreamer1.0-plugins-bad` and `gstreamer1.0-libav` for the decoders.
 - The protocol between the application and the RDP process has version 5: a process from an older version is rejected with a readable error.
+
+### Packages
+
+- `keja_0.2.1-rc4_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.1-rc4_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `SHA256SUMS` - checksums of the packages.
 
 ## 0.2.1-rc3 - 2026-12-13
 
