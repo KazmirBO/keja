@@ -69,12 +69,14 @@ pub struct Grabs {
     gate: tokio::sync::Mutex<()>,
     holder: Mutex<Option<Holder>>,
     /// Capture generation counter (grows with every `set`).
+    #[cfg_attr(not(any(target_os = "linux", windows, test)), allow(dead_code))]
     next_generation: AtomicU64,
 }
 
 impl Grabs {
     /// Remembers the session's capture; the previous one (if any) is released first. Returns the
     /// generation number of this capture.
+    #[cfg_attr(not(any(target_os = "linux", windows, test)), allow(dead_code))]
     pub fn set(&self, session: Uuid, release: Release) -> u64 {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let old = self.holder.lock().expect("keys").replace(Holder {

@@ -1,4 +1,6 @@
 //! Test data shared by the decoder backends (`gst` on Linux, `mf` on Windows).
+// Only the platform decoders (Linux, Windows) decode it; macOS uses only the stream itself.
+#![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 
 use super::Backend;
 

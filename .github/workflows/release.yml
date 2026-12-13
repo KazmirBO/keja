@@ -1,5 +1,5 @@
 name: release
-# Builds the installation packages (deb and the NSIS installer) with the scripts/build-release.sh
+# Builds the installation packages (deb, the NSIS installer and the macOS disk image) with the scripts/build-release.sh
 # script. Run by hand from the main branch it creates the tag v<version> and a GitHub release with
 # the files, the SHA256SUMS checksums, a provenance attestation and a description from CHANGELOG.md;
 # the version comes from crates/app/tauri.conf.json. In a pull request that changes packaging it
@@ -19,6 +19,7 @@ on:
       - scripts/build-release.sh
       - packaging/**
       - crates/app/tauri.conf.json
+      - crates/app/Info.plist
       - tools/rdp/rdp-worker/build.rs
 permissions:
   contents: read
@@ -37,6 +38,10 @@ jobs:
             bundle: deb
           - os: windows-latest
             bundle: nsis
+          # Apple silicon. The image is not signed or notarized (no Apple Developer certificate),
+          # so Gatekeeper asks before the first start (README).
+          - os: macos-latest
+            bundle: dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,6 +79,7 @@ jobs:
           case "${{ matrix.bundle }}" in
             deb) cp target/release/bundle/deb/*.deb "dist/keja_${version}_amd64.deb" ;;
             nsis) cp target/release/bundle/nsis/*.exe "dist/keja_${version}_x64-setup.exe" ;;
+            dmg) cp target/release/bundle/dmg/*.dmg "dist/keja_${version}_aarch64.dmg" ;;
           esac
           ls -l dist
       # The deb package must declare libudev1 (the binary has NEEDED libudev.so.1), libssl3 (the RDP
@@ -125,6 +131,32 @@ jobs:
             if ($deps -match 'mfplat|mfreadwrite|mf\.dll') { $bad += "$f (Media Foundation)" }
           }
           if ($bad.Count -gt 0) { throw "The binaries require Visual C++ or Media Foundation libraries at load time: $($bad -join ', ')" }
+      # A Mac without Homebrew has only the system libraries: the binaries in the bundle must not
+      # link anything outside /System and /usr/lib (OpenSSL of the RDP process is built in, the
+      # `vendored` feature). They are read from the disk image itself, because Tauri removes
+      # bundle/macos/Keja.app when only the dmg is asked for.
+      - name: Check the linked libraries (macOS)
+        if: matrix.bundle == 'dmg'
+        shell: bash
+        run: |
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" dist/*.dmg
+          trap 'hdiutil detach "$mnt"' EXIT
+          shopt -s nullglob
+          files=("$mnt"/Keja.app/Contents/MacOS/*)
+          if [ "${#files[@]}" -lt 2 ]; then
+            echo "Expected the application and the RDP process in Keja.app, found: ${files[*]}" >&2
+            exit 1
+          fi
+          bad=0
+          for f in "${files[@]}"; do
+            otool -L "$f"
+            if otool -L "$f" | tail -n +2 | grep -vE '^[[:space:]]+(/System/|/usr/lib/)'; then
+              echo "$f links a library outside the system" >&2
+              bad=1
+            fi
+          done
+          exit "$bad"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.bundle }}
