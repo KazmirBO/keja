@@ -100,6 +100,10 @@ pub struct Status {
     max_area: u64,
     /// A picture larger than `max_area` was already logged.
     too_large_logged: bool,
+    /// Number of the last H.264 stream (one per chain, for the log).
+    streams: u32,
+    /// Pictures of the graphics pipeline by codec: the codec, pictures and pixels.
+    codecs: Vec<(String, u64, u64)>,
 }
 
 /// State shared by the decoders of a session (one per surface) and the main loop.
@@ -113,7 +117,7 @@ impl Shared {
         f(&mut guard)
     }
 
-    fn log(&self, message: String) {
+    pub(crate) fn log(&self, message: String) {
         self.with(|s| s.log.push(message));
     }
 
@@ -162,6 +166,52 @@ impl Shared {
                 ));
             }
             ok
+        })
+    }
+
+    fn next_stream(&self) -> u32 {
+        self.with(|s| {
+            s.streams += 1;
+            s.streams
+        })
+    }
+
+    /// A picture of the graphics pipeline painted with `codec`. The first picture of every codec
+    /// goes to the log, so the log shows which codecs the server really sends (a negotiated AVC
+    /// does not mean that the server uses it).
+    pub fn codec_used(&self, codec: &str, width: u16, height: u16) {
+        let pixels = u64::from(width) * u64::from(height);
+        self.with(|s| {
+            if let Some(entry) = s.codecs.iter_mut().find(|(c, ..)| c == codec) {
+                entry.1 += 1;
+                entry.2 += pixels;
+            } else {
+                s.codecs.push((codec.to_owned(), 1, pixels));
+                s.log.push(format!(
+                    "graphics pipeline: first picture in {codec} ({width}x{height})"
+                ));
+            }
+        });
+    }
+
+    /// Pictures of the graphics pipeline by codec, for the end of the session; `None` when the
+    /// pipeline painted nothing (a server without it uses bitmaps and RemoteFX).
+    pub fn codec_summary(&self) -> Option<String> {
+        self.with(|s| {
+            if s.codecs.is_empty() {
+                return None;
+            }
+            let parts: Vec<String> = s
+                .codecs
+                .iter()
+                .map(|(codec, pictures, pixels)| {
+                    format!("{codec} {pictures} ({} kpx)", pixels / 1000)
+                })
+                .collect();
+            Some(format!(
+                "graphics pipeline: pictures by codec: {}",
+                parts.join(", ")
+            ))
         })
     }
 
@@ -237,6 +287,21 @@ pub struct Chain {
     /// The planes of the last picture: `decode` (RGBA) is not used by the pipeline, because the
     /// chain returns planes (`supports_yuv420`), but the trait requires it.
     scratch: Option<Yuv420Frame>,
+    /// Number of the stream in the session, for the log.
+    stream: u32,
+    /// The current decoder already decoded a picture (its first one goes to the log).
+    first_logged: bool,
+    /// Counters of the current stream, logged when it ends.
+    stats: StreamStats,
+}
+
+/// What happened to the access units of one stream.
+#[derive(Default)]
+struct StreamStats {
+    decoded: u64,
+    /// Skipped while a decoder waited for a key frame.
+    skipped: u64,
+    errors: u64,
 }
 
 impl Chain {
@@ -247,6 +312,7 @@ impl Chain {
             .filter(|c| !failed.contains(&c.name))
             .collect();
         shared.with(|s| s.chains += 1);
+        let stream = shared.next_stream();
         Self {
             current: None,
             rest: all.clone().into(),
@@ -258,16 +324,21 @@ impl Chain {
             coded: None,
             shared,
             scratch: None,
+            stream,
+            first_logged: false,
+            stats: StreamStats::default(),
         }
     }
 
-    /// Starts the next candidate in the order; false when none is left.
-    fn start_next(&mut self) -> bool {
+    /// Starts the next candidate in the order; false when none is left. `why` says in the log what
+    /// the decoder starts for.
+    fn start_next(&mut self, why: &str) -> bool {
         while let Some(candidate) = self.rest.pop_front() {
             match candidate.open() {
                 Ok(backend) => {
                     self.shared.log(format!(
-                        "H.264: decoder {} ({})",
+                        "H.264 stream {}: decoder {} ({}) started {why}",
+                        self.stream,
                         candidate.name,
                         if candidate.hardware {
                             "graphics card"
@@ -278,16 +349,29 @@ impl Chain {
                     self.current = Some((candidate, backend));
                     self.failures = 0;
                     self.need_key = true;
+                    self.first_logged = false;
                     return true;
                 }
                 Err(e) => self.shared.log(format!(
-                    "H.264: decoder {} did not start: {e}",
-                    candidate.name
+                    "H.264 stream {}: decoder {} did not start: {e}",
+                    self.stream, candidate.name
                 )),
             }
         }
         self.current = None;
         false
+    }
+
+    /// Logs the counters of the stream that ends (when anything came in it) and zeroes them.
+    fn log_stats(&mut self) {
+        let stats = std::mem::take(&mut self.stats);
+        if stats.decoded + stats.skipped + stats.errors == 0 {
+            return;
+        }
+        self.shared.log(format!(
+            "H.264 stream {}: ended: pictures decoded {}, skipped while waiting for a key frame {}, decoding errors {}",
+            self.stream, stats.decoded, stats.skipped, stats.errors
+        ));
     }
 
     /// Remembers the parameter sets of the access unit and checks the coded size; false when the
@@ -331,7 +415,7 @@ impl Chain {
     }
 
     fn decode_planes(&mut self, data: &[u8]) -> DecoderResult<Yuv420Frame> {
-        if self.current.is_none() && !self.start_next() {
+        if self.current.is_none() && !self.start_next("for the first picture of the stream") {
             return Err(DecoderError::msg("no H.264 decoder is available"));
         }
         let access_unit = annex_b(data);
@@ -344,6 +428,7 @@ impl Chain {
             match self.key_unit(&access_unit) {
                 Some(unit) => Cow::Owned(unit.into_owned()),
                 None => {
+                    self.stats.skipped += 1;
                     self.shared.want_key_frame();
                     return Err(DecoderError::msg("the H.264 decoder waits for a key frame"));
                 }
@@ -361,11 +446,23 @@ impl Chain {
             Ok(picture) => {
                 self.failures = 0;
                 self.need_key = false;
+                self.stats.decoded += 1;
                 self.shared.decoded_by(&candidate.name, candidate.hardware);
+                if !self.first_logged {
+                    self.first_logged = true;
+                    let size = self
+                        .coded
+                        .map_or_else(|| "size unknown".to_owned(), |(w, h)| format!("{w}x{h}"));
+                    self.shared.log(format!(
+                        "H.264 stream {}: first picture ({size}) decoded by {}",
+                        self.stream, candidate.name
+                    ));
+                }
                 Ok(picture)
             }
             Err(e) => {
                 self.failures += 1;
+                self.stats.errors += 1;
                 let name = candidate.name.clone();
                 if self.failures >= FAILURES_BEFORE_SWITCH {
                     self.switch(&name, &e);
@@ -381,8 +478,8 @@ impl Chain {
     fn switch(&mut self, name: &str, error: &str) {
         if self.rest.is_empty() {
             self.shared.log(format!(
-                "H.264: decoder {name} failed {} times in a row ({error}), no other decoder, waiting for a key frame",
-                self.failures
+                "H.264 stream {}: decoder {name} failed {} times in a row ({error}), no other decoder, waiting for a key frame",
+                self.stream, self.failures
             ));
             self.failures = 0;
             self.need_key = true;
@@ -390,14 +487,14 @@ impl Chain {
             return;
         }
         self.shared.log(format!(
-            "H.264: decoder {name} failed {} times in a row ({error}), switching to the next one",
-            self.failures
+            "H.264 stream {}: decoder {name} failed {} times in a row ({error}), switching to the next one",
+            self.stream, self.failures
         ));
         self.shared.mark_failed(name);
         if let Some((_, backend)) = self.current.take() {
             discard(backend);
         }
-        if self.start_next() {
+        if self.start_next(&format!("in place of {name}")) {
             self.shared.want_key_frame();
         } else {
             self.shared
@@ -423,6 +520,7 @@ fn discard(backend: Box<dyn Backend>) {
 
 impl Drop for Chain {
     fn drop(&mut self) {
+        self.log_stats();
         self.shared.with(|s| s.chains = s.chains.saturating_sub(1));
         if let Some((_, backend)) = self.current.take() {
             discard(backend);
@@ -446,11 +544,16 @@ impl H264Decoder for Chain {
         true
     }
 
+    // The pipeline asks when its channel opens (the first decoder: whether to advertise AVC) and
+    // for every further surface that sends H.264 (a decoder from the factory).
     fn wait_until_ready(&mut self) -> bool {
-        self.current.is_some() || self.start_next()
+        self.current.is_some() || self.start_next("when the stream was opened")
     }
 
+    // The pipeline resets the decoder of a surface that was deleted and all decoders at Reset
+    // Graphics (also after a change of the desktop size) and at a reset of the channel.
     fn reset(&mut self) {
+        self.log_stats();
         // A new stream starts with a key frame: the same decoder is started again from scratch,
         // without the reference pictures of the previous stream. When none was left, the order
         // starts over (minus the decoders that failed in this session).
@@ -470,7 +573,7 @@ impl H264Decoder for Chain {
             }
             None => {}
         }
-        self.start_next();
+        self.start_next("after a reset of the stream (a deleted surface or Reset Graphics)");
     }
 }
 
@@ -717,6 +820,50 @@ mod tests {
             "after the IDR P pictures go through"
         );
         assert_eq!(shared.take_report(), Some(("gpu".into(), true)));
+    }
+
+    #[test]
+    fn the_log_tells_why_a_decoder_starts_and_what_a_stream_did() {
+        let shared = Shared::default();
+        let mut chain = Chain::new(
+            vec![Candidate::new("gpu", true, open_working)],
+            shared.clone(),
+        );
+        assert!(chain.wait_until_ready());
+        assert!(chain.decode_yuv420(P).is_err());
+        assert!(chain.decode_yuv420(IDR).is_ok());
+        chain.reset();
+        drop(chain);
+        let log = shared.take_log();
+        assert_eq!(
+            log,
+            [
+                "H.264 stream 1: decoder gpu (graphics card) started when the stream was opened",
+                "H.264 stream 1: first picture (size unknown) decoded by gpu",
+                "H.264 stream 1: ended: pictures decoded 1, skipped while waiting for a key frame 1, decoding errors 0",
+                "H.264 stream 1: decoder gpu (graphics card) started after a reset of the stream (a deleted surface or Reset Graphics)",
+            ]
+        );
+    }
+
+    #[test]
+    fn codecs_are_logged_once_and_summed_for_the_end_of_the_session() {
+        let shared = Shared::default();
+        assert_eq!(shared.codec_summary(), None);
+        shared.codec_used("AVC420", 1920, 1080);
+        shared.codec_used("AVC420", 64, 64);
+        shared.codec_used("Planar", 100, 10);
+        assert_eq!(
+            shared.take_log(),
+            [
+                "graphics pipeline: first picture in AVC420 (1920x1080)",
+                "graphics pipeline: first picture in Planar (100x10)",
+            ]
+        );
+        assert_eq!(
+            shared.codec_summary().as_deref(),
+            Some("graphics pipeline: pictures by codec: AVC420 2 (2077 kpx), Planar 1 (1 kpx)")
+        );
     }
 
     #[test]

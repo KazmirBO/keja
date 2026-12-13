@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use model::{Id, Protocol, TrustedKey};
 use serde::Serialize;
@@ -645,6 +645,35 @@ fn build_hop(
     Ok((hop(methods), skipped))
 }
 
+/// End of a session that the program closed: the tab was closed, the hosts file was locked or the
+/// interface was reloaded (the entries of a lock and of a reload come separately).
+pub(crate) const CLOSED_IN_PROGRAM: &str =
+    "closed in the program (tab closed, hosts file locked or interface reloaded)";
+
+/// End of an SSH session whose channel ended without a report from the server.
+const CHANNEL_ENDED: &str = "the channel ended";
+
+/// Short tag of a session for the diagnostic log: the beginning of its identifier, the same as in
+/// the name of the session log file.
+pub(crate) fn session_tag(id: Uuid) -> String {
+    let mut tag = id.simple().to_string();
+    tag.truncate(8);
+    tag
+}
+
+/// Duration for the diagnostic log: milliseconds below 10 s, then seconds, and from 10 minutes
+/// minutes and seconds.
+pub(crate) fn duration_text(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 10 {
+        format!("{} ms", d.as_millis())
+    } else if secs < 600 {
+        format!("{secs} s")
+    } else {
+        format!("{} min {} s", secs / 60, secs % 60)
+    }
+}
+
 /// Message for a connection interrupted by a file lock or an interface reload.
 pub fn interrupted_message(locked: bool) -> &'static str {
     if locked {
@@ -779,6 +808,11 @@ pub async fn connect_ssh(
             ))
         })
         .await?;
+    // The session identifier from the start, so that every log entry of the session carries its tag
+    // (the same as in the name of the session log file) and entries of two sessions to one host can
+    // be told apart.
+    let id = Uuid::new_v4();
+    let who = format!("{host_name} [{}]", session_tag(id));
     // The password given when connecting and the key passphrase concern only the target and are not
     // saved anywhere.
     let asked_password = password.is_some();
@@ -815,35 +849,36 @@ pub async fn connect_ssh(
     .map_err(|e| e.to_string())?
     .inspect_err(|e| {
         if !e.starts_with("NEEDS_KEY_PASSPHRASE:") {
-            state.log(format!("SSH: {host_name}: {e}"));
+            state.log(format!("SSH: {who}: {e}"));
         } else if let Some(reason) = e.strip_prefix("NEEDS_KEY_PASSPHRASE:") {
             let path = target_key_path.as_deref().unwrap_or("");
             // Told apart by the beginning of the text in both languages: the error code is the same
             // for both reasons.
             if reason.starts_with("Wrong") || reason.starts_with("Nieprawidłowe") {
-                state.log(format!("SSH: {host_name}: wrong passphrase for key {path}"));
+                state.log(format!("SSH: {who}: wrong passphrase for key {path}"));
             } else {
-                state.log(format!("SSH: {host_name}: key {path} needs a passphrase"));
+                state.log(format!("SSH: {who}: key {path} needs a passphrase"));
             }
         }
     })?;
     let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) = built.into_iter().unzip();
     let skipped: Vec<String> = skipped.into_iter().flatten().collect();
     for note in &skipped {
-        state.log(format!("SSH: {host_name}: {note}"));
+        state.log(format!("SSH: {who}: {note}"));
     }
     let hop_addrs: Vec<String> = hops
         .iter()
         .map(|h| format!("{}:{}", h.host, h.port))
         .collect();
+    let connect_started = Instant::now();
     if cli {
-        state.log(format!("SSH: connecting to {host_name} (CLI console)"));
+        state.log(format!("SSH: connecting to {who} (CLI console)"));
     } else {
-        state.log(format!("SSH: connecting to {host_name}"));
+        state.log(format!("SSH: connecting to {who}"));
     }
     if legacy_hops > 0 {
         state.log(format!(
-            "SSH: {host_name}: legacy algorithms allowed (hops: {legacy_hops})"
+            "SSH: {who}: legacy algorithms allowed (hops: {legacy_hops})"
         ));
     }
 
@@ -862,7 +897,7 @@ pub async fn connect_ssh(
     let session = match ssh::Session::connect_interactive(&hops, verifier, responder).await {
         Ok(s) => s,
         Err(e) => {
-            state.log(format!("SSH: {host_name}: {e}"));
+            state.log(format!("SSH: {who}: {e}"));
             // No agent, no keys or the keys rejected: the frontend will ask for the password and
             // try again. A server that does not accept a password (neither directly nor through
             // keyboard-interactive) gets no question, because the password would not be sent
@@ -873,7 +908,7 @@ pub async fn connect_ssh(
                 // The previous entry looks like a failure, and it is the ordinary course of things
                 // when logging in with a password.
                 state.log(format!(
-                    "SSH: {host_name}: no login method without a password, the program asks for the password and will connect again"
+                    "SSH: {who}: no login method without a password, the program asks for the password and will connect again"
                 ));
             }
             // A skipped key file is sometimes the real cause of the failure, so the message names
@@ -897,14 +932,17 @@ pub async fn connect_ssh(
     let (shell, rx) = match opened {
         Ok(v) => v,
         Err(e) => {
-            state.log(format!("SSH: {host_name}: {e}"));
+            state.log(format!("SSH: {who}: {e}"));
             session.disconnect().await;
             return Err(e.to_string());
         }
     };
-    state.log(format!("SSH: connected to {host_name}"));
+    state.log(format!(
+        "SSH: connected to {who} in {}",
+        duration_text(connect_started.elapsed())
+    ));
     for note in session.notes() {
-        state.log(format!("SSH: {host_name}: {note}"));
+        state.log(format!("SSH: {who}: {note}"));
     }
     for (i, used) in session.auth_used().iter().enumerate() {
         let hop = hop_addrs.get(i).map(String::as_str).unwrap_or("?");
@@ -932,9 +970,8 @@ pub async fn connect_ssh(
             AuthUsed::Interactive => "with answers to the server's questions".to_string(),
             AuthUsed::None => "without authentication (the server did not require it)".to_string(),
         };
-        state.log(format!("SSH: {host_name}: {hop}: authenticated {how}"));
+        state.log(format!("SSH: {who}: {hop}: authenticated {how}"));
     }
-    let id = Uuid::new_v4();
     let live = Arc::new(Live {
         session,
         shell,
@@ -971,18 +1008,15 @@ pub async fn connect_ssh(
     // Command after login (target only). Its content never goes to the log.
     if let Some(cmd) = login_command {
         match live.shell.send_line(&cmd) {
-            Ok(()) => state.log(format!("SSH: {host_name}: command after login sent")),
-            Err(e) => state.log(format!(
-                "SSH: {host_name}: command after login not sent: {e}"
-            )),
+            Ok(()) => state.log(format!("SSH: {who}: command after login sent")),
+            Err(e) => state.log(format!("SSH: {who}: command after login not sent: {e}")),
         }
     }
 
     let app3 = app.clone();
     let log_sessions = state.config.lock().expect("config").log_sessions;
     let mut session_log = if log_sessions {
-        let tag = id.simple().to_string();
-        match session_log::open(&state.data_dir, &host_name, &tag[..8]) {
+        match session_log::open(&state.data_dir, &host_name, &session_tag(id)) {
             Ok(f) => Some(f),
             Err(e) => {
                 state.log(format!(
@@ -994,6 +1028,7 @@ pub async fn connect_ssh(
     } else {
         None
     };
+    let opened_at = Instant::now();
     tokio::spawn(async move {
         let alive = || {
             app3.state::<AppState>()
@@ -1003,10 +1038,13 @@ pub async fn connect_ssh(
                 .contains_key(&id)
         };
         let mut events = Batcher::new(rx);
+        // Why the loop ended, for the log.
+        let mut ended = CHANNEL_ENDED;
         while let Some(ev) = events.next().await {
             // A session taken out of the map (closing the tab, a file lock) no longer sends
             // anything to the interface, also when its closing still waits for the network.
             if !alive() {
+                ended = CLOSED_IN_PROGRAM;
                 break;
             }
             let mut counted = false;
@@ -1027,18 +1065,32 @@ pub async fn connect_ssh(
                     counted = true;
                     InvokeResponseBody::Raw(d)
                 }
-                ShellEvent::Exit(code) => control(&format!(r#"{{"t":"exit","code":{code}}}"#)),
-                ShellEvent::Closed => control(r#"{"t":"closed"}"#),
+                ShellEvent::Exit(code) => {
+                    app3.state::<AppState>().log(format!(
+                        "SSH: {who}: the remote shell or command exited with code {code}"
+                    ));
+                    control(&format!(r#"{{"t":"exit","code":{code}}}"#))
+                }
+                ShellEvent::Closed => {
+                    ended = "the server closed the channel";
+                    control(r#"{"t":"closed"}"#)
+                }
             };
             if on_event.send(body).is_err() {
+                ended = "the interface no longer receives the session";
                 break;
             }
             // After the window is exceeded we stop taking events from the `ssh` crate: its queue
             // fills up and the channel reader stops, and with it the receiving from the network.
             // The end of the session (closing the tab, a file lock) interrupts the wait.
             if counted && !flow.wait(alive).await {
+                ended = CLOSED_IN_PROGRAM;
                 break;
             }
+        }
+        // A session closed in the program ends its event stream without an event from the server.
+        if ended == CHANNEL_ENDED && !alive() {
+            ended = CLOSED_IN_PROGRAM;
         }
         app3.state::<AppState>()
             .ssh_flow
@@ -1059,8 +1111,10 @@ pub async fn connect_ssh(
         if let Some(live) = live {
             live.session.disconnect().await;
         }
-        app3.state::<AppState>()
-            .log(format!("SSH: session with {host_name} ended"));
+        app3.state::<AppState>().log(format!(
+            "SSH: session with {who} ended after {}: {ended}",
+            duration_text(opened_at.elapsed())
+        ));
     });
     Ok(id)
 }

@@ -16,8 +16,10 @@ use ironrdp_connector::{BitmapConfig, ConnectionResult, Credentials, Sequence as
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
-use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
-use ironrdp_egfx::pdu::CapabilitySet;
+use ironrdp_egfx::client::{
+    BitmapUpdate, GraphicsPipelineClient, GraphicsPipelineHandler, Surface,
+};
+use ironrdp_egfx::pdu::{CapabilitySet, Codec1Type};
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::pointer::{DecodedPointer, PointerError};
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
@@ -189,15 +191,72 @@ fn main() {
             Ok(_) => {}
         }
     };
-    match run(params, &rx) {
-        Ok(reason) => emit(&FromWorker::Closed { reason }),
-        Err(e) => emit(&FromWorker::Error {
-            message: format!("{e:#}"),
-        }),
+    // H.264 decoders of the graphics pipeline report the decoder in use, log entries and the need
+    // for a key frame through `video`; the main loop passes them on. It outlives the session, so
+    // that the summary of the streams (logged when the decoders are dropped together with the
+    // session) still reaches the log.
+    let video = h264::Shared::default();
+    let started = Instant::now();
+    let result = run(params, &rx, &video);
+    report_video(&video);
+    if let Some(summary) = video.codec_summary() {
+        log(summary);
+    }
+    match result {
+        Ok(reason) => {
+            log(format!(
+                "session closed after {}: {}",
+                elapsed(started),
+                reason.log
+            ));
+            emit(&FromWorker::Closed {
+                reason: reason.text,
+            });
+        }
+        Err(e) => {
+            log(format!("session failed after {}", elapsed(started)));
+            emit(&FromWorker::Error {
+                message: format!("{e:#}"),
+            });
+        }
     }
 }
 
-fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String> {
+/// Why the session ended: the text for the user, in the language of the session, and the same in
+/// English for the log.
+struct Ended {
+    text: String,
+    log: String,
+}
+
+impl Ended {
+    fn new(text: impl Fn() -> String) -> Self {
+        Self {
+            text: text(),
+            log: lang::with(lang::Lang::En, &text),
+        }
+    }
+}
+
+/// Time for the log: milliseconds below 10 s, whole seconds below 10 min, then minutes and
+/// seconds.
+fn elapsed(since: Instant) -> String {
+    let d = since.elapsed();
+    let secs = d.as_secs();
+    if secs < 10 {
+        format!("{} ms", d.as_millis())
+    } else if secs < 600 {
+        format!("{secs} s")
+    } else {
+        format!("{} min {} s", secs / 60, secs % 60)
+    }
+}
+
+fn run(
+    params: ConnectParams,
+    rx: &Receiver<ToWorker>,
+    video: &h264::Shared,
+) -> anyhow::Result<Ended> {
     let config = build_config(&params);
     let kerberos = if params.kerberos {
         Some(
@@ -258,10 +317,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             channels
         }
     };
-    // H.264 decoders of the graphics pipeline report the decoder in use, log entries and the need
-    // for a key frame through `video`; the main loop passes them on.
-    let video = h264::Shared::default();
-    let dynamic = dynamic_channels(&params, webauthn_listener, &video);
+    let dynamic = dynamic_channels(&params, webauthn_listener, video);
     let (result, mut framed) = connect(&config, &params, kerberos, rx, clip_tx, dynamic, smartcard)
         .context(lang::pick("connecting", "połączenie"))?;
     set_polling(&mut framed)?;
@@ -327,9 +383,9 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                             }
                         }
                     }
-                    return Ok(
-                        lang::pick("closed by the user", "zamknięto przez użytkownika").into(),
-                    );
+                    return Ok(Ended::new(|| {
+                        lang::pick("closed by the user", "zamknięto przez użytkownika").into()
+                    }));
                 }
                 Ok(ToWorker::Resize { width, height }) => {
                     // The width must be even and fit in 200..=8192.
@@ -512,7 +568,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                     last_key_request = Some(Instant::now());
                     request_key_frame(&mut stage, &image, redraw, &mut framed)?;
                 }
-                report_video(&video);
+                report_video(video);
                 if reactivate_needed {
                     let (w, h, new_share_id, new_redraw) = reactivate(
                         &mut framed,
@@ -523,6 +579,7 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
                     )?;
                     share_id = new_share_id;
                     redraw = new_redraw;
+                    log(format!("reactivation: desktop {w}x{h}"));
                     // A new processor has an empty shape cache, so we do not know what cursor the
                     // server shows: until a new shape the local cursor is the default one.
                     pointer.set(PointerShape::Default);
@@ -549,11 +606,13 @@ fn run(params: ConnectParams, rx: &Receiver<ToWorker>) -> anyhow::Result<String>
             }
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                 flush_all(&image, &mut dirty, &mut pointer);
-                return Ok(lang::pick(
-                    "the server closed the connection",
-                    "serwer zamknął połączenie",
-                )
-                .into());
+                return Ok(Ended::new(|| {
+                    lang::pick(
+                        "the server closed the connection",
+                        "serwer zamknął połączenie",
+                    )
+                    .into()
+                }));
             }
             Err(e) => {
                 return Err(anyhow::Error::new(e)
@@ -804,10 +863,16 @@ fn dynamic_channels(
     webauthn: Option<webauthn::Listener>,
     video: &h264::Shared,
 ) -> DrdynvcClient {
+    let events = || {
+        Box::new(GfxEvents {
+            video: video.clone(),
+        })
+    };
     let gfx = match h264::pipeline_decoders(p.hardware_decoding, video) {
-        Some((first, factory)) => GraphicsPipelineClient::new(Box::new(GfxEvents), Some(first))
-            .with_h264_decoder_factory(factory),
-        None => GraphicsPipelineClient::new(Box::new(GfxEvents), None),
+        Some((first, factory)) => {
+            GraphicsPipelineClient::new(events(), Some(first)).with_h264_decoder_factory(factory)
+        }
+        None => GraphicsPipelineClient::new(events(), None),
     };
     let mut dynamic = DrdynvcClient::new()
         .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
@@ -819,18 +884,60 @@ fn dynamic_channels(
 }
 
 /// Events of the graphics pipeline. The image is composited by `ActiveStage` itself (it drains the
-/// pipeline after every PDU); the events only go to the diagnostic log.
-struct GfxEvents;
+/// pipeline after every PDU); the events only go to the diagnostic log. The entries go through
+/// `video` like those of the H.264 decoders, so that both keep their order in the log.
+struct GfxEvents {
+    video: h264::Shared,
+}
 
 impl GraphicsPipelineHandler for GfxEvents {
     fn on_capabilities_confirmed(&mut self, caps: &CapabilitySet) {
-        log(format!("graphics pipeline: the server confirmed {caps:?}"));
+        self.video
+            .log(format!("graphics pipeline: the server confirmed {caps:?}"));
+    }
+
+    fn on_reset_graphics(&mut self, width: u32, height: u32) {
+        self.video.log(format!(
+            "graphics pipeline: Reset Graphics, output {width}x{height}"
+        ));
     }
 
     fn on_reset_graphics_rejected(&mut self, width: u32, height: u32) {
-        log(format!(
+        self.video.log(format!(
             "graphics pipeline: rejected an output size of {width}x{height}"
         ));
+    }
+
+    fn on_surface_created(&mut self, surface: &Surface) {
+        self.video.log(format!(
+            "graphics pipeline: surface {} created ({}x{})",
+            surface.id, surface.width, surface.height
+        ));
+    }
+
+    fn on_surface_deleted(&mut self, surface_id: u16) {
+        self.video
+            .log(format!("graphics pipeline: surface {surface_id} deleted"));
+    }
+
+    // Called for every painted update (H.264 too), so it only counts; the first picture of each
+    // codec goes to the log.
+    fn on_bitmap_updated(&mut self, update: &BitmapUpdate) {
+        self.video
+            .codec_used(codec_name(update.codec_id), update.width, update.height);
+    }
+}
+
+fn codec_name(codec: Codec1Type) -> &'static str {
+    match codec {
+        Codec1Type::Uncompressed => "uncompressed or RemoteFX Progressive",
+        Codec1Type::RemoteFx => "RemoteFX",
+        Codec1Type::ClearCodec => "ClearCodec",
+        Codec1Type::Planar => "Planar",
+        Codec1Type::Avc420 => "AVC420",
+        Codec1Type::Alpha => "Alpha",
+        Codec1Type::Avc444 => "AVC444",
+        Codec1Type::Avc444v2 => "AVC444v2",
     }
 }
 
@@ -885,7 +992,7 @@ fn handle_one(
     framed: &mut Framed,
     dirty: &mut Dirty,
     pointer: &mut PointerState,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<Ended>> {
     match out {
         ActiveStageOutput::ResponseFrame(frame) => framed
             .write_all(&frame)
@@ -901,17 +1008,19 @@ fn handle_one(
         // cursor at the server's request would give jumps and lag).
         ActiveStageOutput::PointerPosition { .. } => {}
         ActiveStageOutput::Terminate(reason) => {
-            return Ok(Some(lang::tr!(
-                "the server ended the session: {reason:?}",
-                "serwer zakończył sesję: {reason:?}"
-            )));
+            return Ok(Some(Ended::new(|| {
+                lang::tr!(
+                    "the server ended the session: {reason:?}",
+                    "serwer zakończył sesję: {reason:?}"
+                )
+            })));
         }
         // The server now waits for a disconnect and a new connection to another target; we do not
         // support that.
         ActiveStageOutput::ServerRedirection(_) => {
-            return Ok(Some(
-                lang::pick("the server redirected the session to another host (redirections are not supported)", "serwer przekierował sesję na inny host (przekierowania nie są obsługiwane)").into(),
-            ));
+            return Ok(Some(Ended::new(|| {
+                lang::pick("the server redirected the session to another host (redirections are not supported)", "serwer przekierował sesję na inny host (przekierowania nie są obsługiwane)").into()
+            })));
         }
         _ => {}
     }
@@ -1479,6 +1588,7 @@ fn connect(
     dynamic: DrdynvcClient,
     smartcard: Option<(scard::Channel, scard::Sound)>,
 ) -> anyhow::Result<(ConnectionResult, Framed)> {
+    let started = Instant::now();
     let addrs: Vec<_> = (p.host.as_str(), p.port)
         .to_socket_addrs()
         .with_context(|| {
@@ -1489,6 +1599,16 @@ fn connect(
             )
         })?
         .collect();
+    log(format!(
+        "connection: {} resolved to {} in {}",
+        p.host,
+        addrs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+        elapsed(started)
+    ));
     let tcp = open_tcp(&addrs)?;
     let client_addr = tcp.local_addr()?;
     let mut connector = ironrdp_connector::ClientConnector::new(config.clone(), client_addr)
@@ -1516,8 +1636,12 @@ fn connect(
             ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("negotiation")?;
         let stream = framed.into_inner_no_leftover();
         let Some(rustls_error) = first_failure.take() else {
+            let tls_started = Instant::now();
             match tls_handshake(stream, &p.host) {
-                Ok((tls, cert)) => break (should_upgrade, tls, cert),
+                Ok((tls, cert)) => {
+                    log(format!("TLS: handshake done in {}", elapsed(tls_started)));
+                    break (should_upgrade, tls, cert);
+                }
                 Err(e) if tls::wants_system_tls(&e) => {
                     log(format!(
                         "TLS: handshake failed ({e}); the server may lack modern ciphers, second attempt through {}",
@@ -1558,6 +1682,7 @@ fn connect(
     let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_blocking::Framed::new(tls);
     let mut network = ReqwestNetworkClient;
+    let nla_started = Instant::now();
     // An error of this stage does not have to concern NLA: it also covers licensing and activation,
     // and the source of the error (e.g. which PDU element failed to decode) shows only in the chain
     // of causes.
@@ -1576,6 +1701,13 @@ fn connect(
             "uwierzytelnianie (NLA) i licencjonowanie",
         ))
     })?;
+    log(format!(
+        "connection: authentication (NLA), licensing and activation done in {}; connected {} after the start, desktop {}x{}",
+        elapsed(nla_started),
+        elapsed(started),
+        result.desktop_size.width,
+        result.desktop_size.height
+    ));
     Ok((result, framed))
 }
 
@@ -1630,12 +1762,17 @@ fn open_tcp(addrs: &[std::net::SocketAddr]) -> anyhow::Result<TcpStream> {
     let mut last_err = None;
     let mut tcp = None;
     for addr in addrs {
+        let started = Instant::now();
         match TcpStream::connect_timeout(addr, Duration::from_secs(10)) {
             Ok(s) => {
+                log(format!("TCP: connected to {addr} in {}", elapsed(started)));
                 tcp = Some(s);
                 break;
             }
-            Err(e) => last_err = Some(e),
+            Err(e) => {
+                log(format!("TCP: {addr}: {e} (after {})", elapsed(started)));
+                last_err = Some(e);
+            }
         }
     }
     let tcp = match (tcp, last_err) {
