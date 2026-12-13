@@ -12,6 +12,8 @@
 //!   depends on the installed plugins and on the driver, so the choice happens at run time.
 //! - Windows: Media Foundation (`mf` module), with a D3D11 device (DXVA, any vendor) or without it
 //!   (the software decoder of the system).
+//! - macOS: no decoder yet (VideoToolbox would be the counterpart), so the pipeline advertises no
+//!   AVC and the server sends the other codecs.
 //!
 //! A hardware decoder that fails during a session is replaced by the next one in the order. The new
 //! decoder starts without reference pictures, so it waits for a key frame (an IDR picture) and the
@@ -58,6 +60,8 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
+    // Only the platform modules and the tests make candidates; macOS has none yet.
+    #[cfg_attr(not(any(target_os = "linux", windows, test)), allow(dead_code))]
     pub(crate) fn new(
         name: impl Into<String>,
         hardware: bool,
