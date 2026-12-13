@@ -341,9 +341,9 @@ fn nv12_to_i420(
         let line = data
             .get(start..start + 2 * chroma_width)
             .ok_or_else(short)?;
-        for pair in line.chunks_exact(2) {
-            u.push(pair[0]);
-            v.push(pair[1]);
+        for &[cb, cr] in line.as_chunks::<2>().0 {
+            u.push(cb);
+            v.push(cr);
         }
     }
     Yuv420Frame::new(g.width, g.height, y, width, u, v, chroma_width).map_err(|e| e.to_string())
