@@ -590,6 +590,9 @@ pub struct Settings {
     /// Terminal font family.
     #[serde(default)]
     pub terminal_font: TerminalFont,
+    /// Name of an installed font family for `TerminalFont::Custom` (see `valid_font_family`).
+    #[serde(default)]
+    pub terminal_font_custom: String,
     #[serde(default)]
     pub terminal_cursor: CursorShape,
     #[serde(default = "default_true")]
@@ -641,6 +644,23 @@ pub enum TerminalFont {
     Bundled,
     /// System fixed-width font (`monospace`).
     System,
+    /// Iosevka Term Nerd Font Mono bundled with the program (a subset with the Nerd Fonts icons).
+    Iosevka,
+    /// A font installed in the system, named in `Settings::terminal_font_custom`.
+    Custom,
+}
+
+/// A family name for `Settings::terminal_font_custom`: 1 to 64 characters without spaces at the ends,
+/// without control characters and without the characters that would close the name or start another
+/// family in the CSS `font-family` list (quotes, backslash, comma, semicolon, braces, angle brackets).
+/// The interface puts the name in quotes, so only one family can come out of it.
+pub fn valid_font_family(name: &str) -> bool {
+    let len = name.chars().count();
+    (1..=64).contains(&len)
+        && name.trim() == name
+        && !name.chars().any(|c| {
+            c.is_control() || matches!(c, '\'' | '"' | '\\' | ',' | ';' | '{' | '}' | '<' | '>')
+        })
 }
 
 /// Shape of the terminal cursor (names as in `cursorStyle` of xterm.js).
@@ -708,6 +728,7 @@ impl Default for Settings {
             rdp_profile: LinkProfile::default(),
             rdp_keys: RdpKeys::default(),
             terminal_font: TerminalFont::default(),
+            terminal_font_custom: String::new(),
             terminal_cursor: CursorShape::default(),
             terminal_cursor_blink: true,
             terminal_scrollback: default_scrollback(),
@@ -1249,10 +1270,49 @@ mod tests {
         };
         let json = serde_json::to_string(&st).unwrap();
         assert!(json.contains(r#""terminal_font":"system""#));
+        assert_eq!(
+            serde_json::from_str::<TerminalFont>(r#""iosevka""#).unwrap(),
+            TerminalFont::Iosevka
+        );
+        assert_eq!(
+            serde_json::from_str::<TerminalFont>(r#""custom""#).unwrap(),
+            TerminalFont::Custom
+        );
+        assert_eq!(old.terminal_font_custom, "");
         assert!(json.contains(r#""terminal_cursor":"underline""#));
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), st);
         assert!(serde_json::from_str::<Settings>(r#"{}"#).is_err());
         assert!(serde_json::from_str::<Document>(r#"{"settings":{}}"#).is_err());
+    }
+
+    #[test]
+    fn font_family_names() {
+        for ok in [
+            "FiraCode Nerd Font",
+            "Iosevka",
+            "Zażółć 2.0 (Mono)",
+            "Ubuntu Mono-Bold",
+        ] {
+            assert!(valid_font_family(ok), "{ok}");
+        }
+        let long = "a".repeat(65);
+        for bad in [
+            "",
+            " Iosevka",
+            "Iosevka ",
+            "a'b",
+            "a\"b",
+            "a\\b",
+            "Iosevka, monospace",
+            "a;b",
+            "a{b}",
+            "<b>",
+            "a\nb",
+            long.as_str(),
+        ] {
+            assert!(!valid_font_family(bad), "{bad:?}");
+        }
+        assert!(valid_font_family(&"ż".repeat(64)));
     }
 
     #[test]

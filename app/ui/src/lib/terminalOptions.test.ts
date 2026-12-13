@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultSettings, emptyFields, type FolderView, type HostView } from './api';
-import { FONT_STACKS, terminalOptions } from './terminalOptions';
+import { FONT_STACKS, fontStack, loadTerminalFont, terminalOptions } from './terminalOptions';
 
 const folder = (id: string, parent: string | null, patch: Partial<ReturnType<typeof emptyFields>> = {}): FolderView => ({
   id, name: id, parent, fields: { ...emptyFields(), ...patch },
@@ -36,5 +36,44 @@ describe('terminalOptions', () => {
     expect(o.cursorStyle).toBe('bar');
     expect(o.cursorBlink).toBe(false);
     expect(o.scrollback).toBe(0);
+  });
+
+  it('the Iosevka choice gives the bundled family first, with JetBrains Mono as the fallback', () => {
+    const o = terminalOptions({ ...defaultSettings(), terminal_font: 'iosevka' }, undefined, []);
+    expect(o.fontFamily).toBe(FONT_STACKS.iosevka);
+    expect(o.fontFamily.startsWith("'Keja Iosevka Term'")).toBe(true);
+    expect(o.fontFamily).toContain("'JetBrains Mono'");
+  });
+});
+
+describe('fontStack', () => {
+  it('puts a custom font in quotes before the bundled fallback', () => {
+    expect(fontStack({ terminal_font: 'custom', terminal_font_custom: 'FiraCode Nerd Font' })).toBe(`'FiraCode Nerd Font', ${FONT_STACKS.bundled}`);
+  });
+  it('gives the bundled font for an empty or invalid custom name', () => {
+    expect(fontStack({ terminal_font: 'custom', terminal_font_custom: '' })).toBe(FONT_STACKS.bundled);
+    expect(fontStack({ terminal_font: 'custom', terminal_font_custom: "x', serif" })).toBe(FONT_STACKS.bundled);
+  });
+  it('ignores the custom name for the other choices', () => {
+    expect(fontStack({ terminal_font: 'iosevka', terminal_font_custom: 'FiraCode Nerd Font' })).toBe(FONT_STACKS.iosevka);
+  });
+});
+
+describe('loadTerminalFont', () => {
+  const fakeFonts = (fail = false) => {
+    const asked: string[] = [];
+    const set = { load: (font: string) => (asked.push(font), fail ? Promise.reject(new Error('x')) : Promise.resolve([])) };
+    return { asked, set: set as unknown as FontFaceSet };
+  };
+
+  it('loads the regular and the bold face of the first family', async () => {
+    const f = fakeFonts();
+    await loadTerminalFont(FONT_STACKS.iosevka, 14, f.set);
+    expect(f.asked).toEqual(["14px 'Keja Iosevka Term'", "bold 14px 'Keja Iosevka Term'"]);
+  });
+
+  it('resolves without a font set and after a failed load', async () => {
+    await expect(loadTerminalFont(FONT_STACKS.iosevka, 14, undefined)).resolves.toBeUndefined();
+    await expect(loadTerminalFont(FONT_STACKS.iosevka, 14, fakeFonts(true).set)).resolves.toBeUndefined();
   });
 });

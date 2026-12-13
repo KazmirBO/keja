@@ -13,6 +13,7 @@ export const hosts = {
   'hosts.validation.backup_count': 'The number of backups must be a number from 1 to 20.',
   'hosts.validation.term': 'The default terminal type can be at most 64 characters: letters, digits and - _ . + (e.g. xterm-256color).',
   'hosts.validation.scrollback': 'Scrollback must be a number of lines from 0 to 100000.',
+  'hosts.validation.font_family': 'The font name can have at most 64 characters, without quotes, backslashes, commas, semicolons, braces and angle brackets.',
   'hosts.validation.keepalive': 'The SSH keepalive interval must be a number from 0 to 3600 seconds.',
   'hosts.validation.auto_lock': 'The auto-lock time must be a number from 0 to 1440 minutes.',
 

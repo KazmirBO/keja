@@ -1,0 +1,20 @@
+/* Iosevka Term Nerd Font Mono (Nerd Fonts v3.5.1, Iosevka 34.8.0), a subset made by
+   scripts/subset-iosevka-term-nerd.sh. The family name is our own, so an installed copy of the font
+   in another version does not take the place of this subset. Each face carries the text and the
+   icons in one file: loading it for the cell measurement also loads the icons, and xterm keeps
+   glyphs drawn with a fallback font in its atlas. */
+@font-face {
+  font-family: 'Keja Iosevka Term';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('./IosevkaTermNerdFontMono-Regular.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Keja Iosevka Term';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url('./IosevkaTermNerdFontMono-Bold.woff2') format('woff2');
+}

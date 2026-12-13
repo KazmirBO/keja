@@ -25,7 +25,7 @@ Sprawdzone w działaniu: sesje SSH (także przez bastion), sesje RDP z NLA, zmia
 - **Logowanie SSH z dodatkowym pytaniem serwera** (keyboard-interactive): kod jednorazowy po haśle albo po kluczu (np. `AuthenticationMethods publickey,keyboard-interactive`) wpisuje się w oknie z pytaniem serwera; odpowiedzi nie są zapisywane.
 - **Synchronizacja** zaszyfrowanego pliku przez wskazany folder (np. Syncthing, Nextcloud, dysk sieciowy) z wykrywaniem konfliktów i podglądem różnic między wersją lokalną a tą z folderu.
 - **Eksport i import hostów**: osobny plik zaszyfrowany hasłem, z wyborem danych (np. bez haseł i kluczy) przy eksporcie i przy imporcie. Import scala po identyfikatorach: nowe hosty dodaje, a istniejące pomija albo aktualizuje, zostawiając niezaznaczone dane bez zmian. Importuje też zwykłą listę hostów w CSV, np. zrzuconą z Active Directory (opis niżej).
-- Ikona w zasobniku, blokada pliku (także automatyczna po bezczynności), ustawienia podzielone na kategorie z wyborem czcionki, kursora i historii terminala, edytowalne skróty, motyw jasny i ciemny, dziennik diagnostyczny bez sekretów. Lista zaufanych kluczy hostów i certyfikatów z wyszukiwaniem i usuwaniem (Ustawienia, Bezpieczeństwo).
+- Ikona w zasobniku, blokada pliku (także automatyczna po bezczynności), ustawienia podzielone na kategorie z wyborem czcionki (także wbudowanej Iosevka Term z ikonami Nerd Fonts dla promptów takich jak Starship czy Powerlevel10k albo dowolnej czcionki zainstalowanej w systemie, po nazwie), kursora i historii terminala, edytowalne skróty, motyw jasny i ciemny, dziennik diagnostyczny bez sekretów. Lista zaufanych kluczy hostów i certyfikatów z wyszukiwaniem i usuwaniem (Ustawienia, Bezpieczeństwo).
 
 Poza zakresem: zmiana i usuwanie plików na serwerze (SFTP służy do wysyłania, pobierania i przeglądania), tunele, import z mRemoteNG. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
 
@@ -135,3 +135,5 @@ Więcej: [CLAUDE.md](CLAUDE.md) (architektura i pułapki, pisane dla asystenta k
 ## Licencja
 
 Do wyboru: [MIT](LICENSE-MIT) albo [Apache-2.0](LICENSE-APACHE).
+
+Wbudowana czcionka terminala Iosevka Term Nerd Font Mono (podzbiór, w `app/ui/src/fonts/iosevka-term-nerd`) jest na licencji SIL Open Font License 1.1, a licencje zestawów ikon wymienia jej README.

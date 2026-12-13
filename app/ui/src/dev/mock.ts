@@ -2,6 +2,7 @@
 // /mock.html). The data lives in the page memory. The parameter ?seed=1 fills in sample hosts,
 // ?state=locked starts locked.
 import { defaultSettings, emptyFields, type DocView, type FieldsIo, type FolderView, type HostView, type Settings } from '../lib/api';
+import { validFontFamily } from '../lib/validation';
 
 type Handler = (args: Record<string, any>, ctx: { headers?: Record<string, string>; raw?: Uint8Array }) => unknown;
 
@@ -63,6 +64,7 @@ function checkTerminalFields(f: any, rdp: boolean) {
 /** Like `validate_settings` in the backend (identical error texts). */
 function checkSettings(s: Settings) {
   if (!(s.terminal_font_size >= 9 && s.terminal_font_size <= 32)) throw FONT_ERROR;
+  if ((s.terminal_font === 'custom' || s.terminal_font_custom) && !validFontFamily(s.terminal_font_custom)) throw 'The font name can have at most 64 characters, without quotes, backslashes, commas, semicolons, braces and angle brackets.';
   if (!/^[A-Za-z0-9_.+-]{1,64}$/.test(s.ssh_term)) throw 'The default terminal type can have at most 64 characters: letters, digits and - _ . + (e.g. xterm-256color).';
   if (!(s.terminal_scrollback >= 0 && s.terminal_scrollback <= 100_000)) throw 'The scrollback history must be a number from 0 to 100000 lines.';
   if (!(s.ssh_keepalive_secs >= 0 && s.ssh_keepalive_secs <= 3600)) throw 'The SSH keepalive interval must be a number from 0 to 3600 seconds.';

@@ -1,10 +1,38 @@
 import { defaultSettings, type CursorShape, type FolderView, type HostView, type Settings, type TerminalFont } from './api';
 import { inherited } from './tree';
+import { validFontFamily } from './validation';
 
-export const FONT_STACKS: Record<TerminalFont, string> = {
+export const FONT_STACKS: Record<Exclude<TerminalFont, 'custom'>, string> = {
   bundled: "'JetBrains Mono', ui-monospace, monospace",
   system: 'monospace',
+  // Faces in `fonts/iosevka-term-nerd/iosevka-term-nerd.css`; the name differs from the installed
+  // "IosevkaTerm Nerd Font Mono", so a system copy in another version does not replace the subset.
+  iosevka: "'Keja Iosevka Term', 'JetBrains Mono', ui-monospace, monospace",
 };
+
+/**
+ * Font stack of the settings. A custom font goes in quotes before JetBrains Mono, which supplies the
+ * characters it lacks; a missing or invalid name gives the bundled font.
+ */
+export function fontStack(s: Pick<Settings, 'terminal_font' | 'terminal_font_custom'>): string {
+  if (s.terminal_font === 'custom') {
+    return validFontFamily(s.terminal_font_custom) ? `'${s.terminal_font_custom}', ${FONT_STACKS.bundled}` : FONT_STACKS.bundled;
+  }
+  return FONT_STACKS[s.terminal_font] ?? FONT_STACKS.bundled;
+}
+
+/**
+ * Loads the regular and the bold face of the first family of the stack. The promise always
+ * resolves (a generic family such as `monospace` or a missing font gives nothing to load).
+ */
+export function loadTerminalFont(fontFamily: string, fontSize: number, fonts: FontFaceSet | undefined = globalThis.document?.fonts): Promise<void> {
+  const first = fontFamily.split(',')[0].trim();
+  if (!fonts || !first) return Promise.resolve();
+  return Promise.all([fonts.load(`${fontSize}px ${first}`), fonts.load(`bold ${fontSize}px ${first}`)]).then(
+    () => undefined,
+    () => undefined,
+  );
+}
 
 export interface TerminalOpts {
   fontFamily: string;
@@ -29,7 +57,7 @@ export function terminalOptions(settings: Settings | undefined, host: HostView |
     (host ? (inherited(folders, host.folder, 'terminal_scheme')?.value as string | undefined) : undefined) ??
     s.terminal_scheme;
   return {
-    fontFamily: FONT_STACKS[s.terminal_font] ?? FONT_STACKS.bundled,
+    fontFamily: fontStack(s),
     fontSize,
     cursorStyle: s.terminal_cursor,
     cursorBlink: s.terminal_cursor_blink,
