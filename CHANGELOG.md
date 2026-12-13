@@ -2,6 +2,29 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.1-rc6 - 2026-12-13
+
+A pre-release, the sixth candidate for version 0.2.1: the packages are unsigned. It brings the fixes of a maintenance and security review of the code; no critical or high severity problem was found. The fixes were checked by the tests in CI, not yet in the running program.
+
+### Changes
+
+- Trusted RDP certificates: the certificate algorithm was stored in the interface language, so after a language switch, or in a hosts file synced with a computer in another language, a trusted certificate was reported as changed. It is now stored as a fixed identifier, and the Polish label of older files is read as the same identifier.
+- Bastions: checking the bastion chains after a change no longer grows with the square of the chain length. Importing a file with a chain of thousands of bastions stopped the program for minutes, and every later edit was slow.
+- Sync: reading a file from the sync folder checks that the opened file is the one that was checked (on Linux and macOS), so a link swapped in at that moment cannot copy another file of the user into the shared folder. The automatic upload after a save reads each side once and does not overwrite a remote file that changed during the upload. A sync folder that does not respond holds at most four waiting operations.
+- Sessions: a connection that was still being set up while the hosts file was locked and unlocked again is closed, as after a plain lock, instead of running without a tab.
+- Diagnostic log: control characters and characters that change the direction of text in entries (e.g. names sent by a server) are shown as escapes, and an entry is cut at 4 KiB. A session log file stops growing at 1 GiB.
+- RDP: a server that keeps sending auto-detection messages while connecting can no longer keep the connecting going without end. The size limit of H.264 pictures follows a Reset Graphics at once.
+- Host tree: in the custom order, dropping a row on itself no longer moves it to the end.
+- macOS: "Open the releases page" uses the system `open` command.
+- The window accepts `http://tauri.localhost` as the application page only on Windows.
+
+### Packages
+
+- `keja_0.2.1-rc6_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.1-rc6_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.1-rc6_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.1-rc5 - 2026-12-13
 
 A pre-release, the fifth candidate for version 0.2.1: the packages are unsigned. It adds a disk image for macOS and a more detailed diagnostic log. On macOS the application was built in CI and started to the first run screen; SSH and RDP sessions there have not been checked yet. The new log entries were checked by the tests of the RDP process, not with a real server.
