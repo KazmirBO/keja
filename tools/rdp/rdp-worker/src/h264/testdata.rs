@@ -34,8 +34,10 @@ pub fn check_stream(decoder: Box<dyn Backend>) {
 
 /// [`check_stream`] for a changed copy of the stream (the same pictures).
 pub fn check_units(mut decoder: Box<dyn Backend>, units: &[&[u8]]) {
-    for (au, (y, u, v)) in units.iter().zip(EXPECTED) {
-        let p = decoder.decode(au).unwrap();
+    for (i, (au, (y, u, v))) in units.iter().zip(EXPECTED).enumerate() {
+        let p = decoder
+            .decode(au)
+            .unwrap_or_else(|e| panic!("access unit {i}: {e}"));
         assert_eq!((p.width(), p.height()), (66, 50));
         for row in 0..50 {
             assert!(

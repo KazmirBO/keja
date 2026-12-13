@@ -138,6 +138,7 @@ struct Mfplat {
     create_sample: unsafe extern "system" fn(Out) -> HRESULT,
     create_media_type: unsafe extern "system" fn(Out) -> HRESULT,
     create_memory_buffer: unsafe extern "system" fn(u32, Out) -> HRESULT,
+    create_aligned_memory_buffer: unsafe extern "system" fn(u32, u32, Out) -> HRESULT,
     create_dxgi_device_manager: unsafe extern "system" fn(*mut u32, Out) -> HRESULT,
 }
 
@@ -175,6 +176,12 @@ impl Mfplat {
                     unsafe extern "system" fn() -> isize,
                     unsafe extern "system" fn(u32, Out) -> HRESULT,
                 >(find(s!("MFCreateMemoryBuffer"))?),
+                create_aligned_memory_buffer: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(u32, u32, Out) -> HRESULT,
+                >(find(s!(
+                    "MFCreateAlignedMemoryBuffer"
+                ))?),
                 create_dxgi_device_manager: std::mem::transmute::<
                     unsafe extern "system" fn() -> isize,
                     unsafe extern "system" fn(*mut u32, Out) -> HRESULT,
@@ -240,6 +247,14 @@ fn create_memory_buffer(len: u32) -> windows::core::Result<IMFMediaBuffer> {
     let mf = mfplat().map_err(mf_error)?;
     // SAFETY: MFCreateMemoryBuffer writes an owned IMFMediaBuffer.
     unsafe { created(|out| (mf.create_memory_buffer)(len, out)) }
+}
+
+/// A memory buffer whose start is a multiple of `alignment` (a power of two).
+fn create_aligned_memory_buffer(len: u32, alignment: u32) -> windows::core::Result<IMFMediaBuffer> {
+    let mf = mfplat().map_err(mf_error)?;
+    // SAFETY: MFCreateAlignedMemoryBuffer writes an owned IMFMediaBuffer; it takes the alignment
+    // minus one (the MF_<n>_BYTE_ALIGNMENT constants).
+    unsafe { created(|out| (mf.create_aligned_memory_buffer)(len, alignment - 1, out)) }
 }
 
 /// The visible part of the decoded picture inside the coded one.
@@ -398,14 +413,36 @@ fn h264_input_type() -> windows::core::Result<IMFMediaType> {
 }
 
 /// An output sample with an empty memory buffer, for a decoder that does not allocate its own.
-fn output_sample(size: u32) -> windows::core::Result<IMFSample> {
+fn output_sample(size: u32, alignment: u32) -> windows::core::Result<IMFSample> {
     // SAFETY: plain calls creating and connecting new objects.
     unsafe {
-        let buffer = create_memory_buffer(size)?;
+        let buffer = create_aligned_memory_buffer(size, alignment)?;
         let sample = create_sample()?;
         sample.AddBuffer(&buffer)?;
         Ok(sample)
     }
+}
+
+/// The alignment of our output buffers: what the decoder asks for (`cbAlignment`, a power of two
+/// or 0), and at least 16 bytes, as the picture copy routines of the decoder use SIMD.
+fn output_alignment(asked: u32) -> u32 {
+    asked.max(16).checked_next_power_of_two().unwrap_or(16)
+}
+
+/// The size of an output buffer for an NV12 picture: the rows of the stride (or the coded width)
+/// with the width and the height rounded up to whole macroblocks, as the decoder can write its
+/// padded picture, and at least what the decoder asks for (`cbSize`).
+fn output_buffer_size(g: &Geometry, stride: Option<usize>, asked: u32) -> Result<u32, String> {
+    let pitch = stride
+        .unwrap_or(g.coded_width)
+        .max(g.coded_width.next_multiple_of(16));
+    let rows = g.coded_height.next_multiple_of(16);
+    let nv12 = pitch
+        .checked_mul(rows + rows / 2)
+        .ok_or("output picture too large")?;
+    Ok(u32::try_from(nv12)
+        .map_err(|_| "output picture too large".to_string())?
+        .max(asked))
 }
 
 /// The negotiated NV12 output of the decoder.
@@ -416,6 +453,11 @@ struct Format {
     stride: Option<usize>,
     /// The decoder allocates output samples (always on the DXVA path).
     provides_samples: bool,
+    /// `cbSize` and `cbAlignment` of the output stream information, for error messages.
+    info_size: u32,
+    info_alignment: u32,
+    /// The size of our output buffer (0 when the decoder provides samples).
+    buffer_size: u32,
 }
 
 /// The Direct3D 11 device given to the decoder and the readback of its pictures.
@@ -742,19 +784,23 @@ impl MfDecoder {
                 as u32
             != 0;
         self.out_sample = None;
+        let mut buffer_size = 0;
         if !provides_samples {
-            let nv12 = stride.unwrap_or(geometry.coded_width)
-                * (geometry.coded_height + geometry.coded_height.div_ceil(2));
-            let size = u32::try_from(nv12)
-                .map_err(|_| "output picture too large".to_string())?
-                .max(info.cbSize);
-            self.out_sample =
-                Some(output_sample(size).map_err(|e| win_err("allocating the output sample", &e))?);
+            let size = output_buffer_size(&geometry, stride, info.cbSize)?;
+            let alignment = output_alignment(info.cbAlignment);
+            self.out_sample = Some(
+                output_sample(size, alignment)
+                    .map_err(|e| win_err("allocating the output sample", &e))?,
+            );
+            buffer_size = size;
         }
         self.format = Some(Format {
             geometry,
             stride,
             provides_samples,
+            info_size: info.cbSize,
+            info_alignment: info.cbAlignment,
+            buffer_size,
         });
         Ok(())
     }
@@ -796,7 +842,30 @@ impl MfDecoder {
                 self.negotiate_output()?;
                 Ok(Step::Nothing)
             }
-            Err(e) => Err(win_err("decoding", &e)),
+            Err(e) => Err(format!("{} ({})", win_err("decoding", &e), self.describe())),
+        }
+    }
+
+    /// The state of the decoder for an error message: no picture data, only sizes and flags.
+    fn describe(&self) -> String {
+        let units = self.time / SAMPLE_DURATION;
+        match &self.format {
+            Some(f) => format!(
+                "{units} access units passed, drained {}, picture {} x {} in {} x {} at ({}, {}), stride {:?}, decoder samples {}, buffer {} bytes, stream info {} bytes aligned to {}",
+                self.drained,
+                f.geometry.width,
+                f.geometry.height,
+                f.geometry.coded_width,
+                f.geometry.coded_height,
+                f.geometry.x,
+                f.geometry.y,
+                f.stride,
+                f.provides_samples,
+                f.buffer_size,
+                f.info_size,
+                f.info_alignment,
+            ),
+            None => format!("{units} access units passed, no output type"),
         }
     }
 
@@ -1018,6 +1087,18 @@ mod tests {
         assert_eq!(p.luma_row(2).unwrap(), &[34, 35, 36]);
         assert_eq!(p.u_row(0).unwrap(), &[101, 102]);
         assert_eq!(p.v_row(1).unwrap(), &[211, 212]);
+    }
+
+    #[test]
+    fn output_buffers_cover_whole_macroblocks_and_are_aligned() {
+        let g = Geometry::new(frame_size(66, 50), None).unwrap();
+        // 80 x 64 rows of NV12, more than the 66 x 50 picture needs.
+        assert_eq!(output_buffer_size(&g, None, 0), Ok(80 * 96));
+        assert_eq!(output_buffer_size(&g, Some(128), 0), Ok(128 * 96));
+        assert_eq!(output_buffer_size(&g, None, 100_000), Ok(100_000));
+        assert_eq!(output_alignment(0), 16);
+        assert_eq!(output_alignment(1), 16);
+        assert_eq!(output_alignment(64), 64);
     }
 
     #[test]
