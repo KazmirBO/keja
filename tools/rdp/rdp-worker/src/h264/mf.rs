@@ -456,7 +456,7 @@ struct Format {
     /// `cbSize` and `cbAlignment` of the output stream information, for error messages.
     info_size: u32,
     info_alignment: u32,
-    /// The size of our output buffer (0 when the decoder provides samples).
+    /// The size of our output buffers (0 when the decoder provides samples).
     buffer_size: u32,
 }
 
@@ -646,8 +646,6 @@ struct MfDecoder {
     transform: IMFTransform,
     gpu: Option<Gpu>,
     format: Option<Format>,
-    /// Output sample for a decoder that does not allocate its own (software path).
-    out_sample: Option<IMFSample>,
     time: i64,
     /// The thread of a single-threaded apartment the decoder was created in.
     owner: Option<ThreadId>,
@@ -702,7 +700,6 @@ impl MfDecoder {
             transform,
             gpu,
             format: None,
-            out_sample: None,
             time: 0,
             owner: (apartment == Apartment::Single).then(|| std::thread::current().id()),
             drained: false,
@@ -783,17 +780,11 @@ impl MfDecoder {
             & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
                 as u32
             != 0;
-        self.out_sample = None;
-        let mut buffer_size = 0;
-        if !provides_samples {
-            let size = output_buffer_size(&geometry, stride, info.cbSize)?;
-            let alignment = output_alignment(info.cbAlignment);
-            self.out_sample = Some(
-                output_sample(size, alignment)
-                    .map_err(|e| win_err("allocating the output sample", &e))?,
-            );
-            buffer_size = size;
-        }
+        let buffer_size = if provides_samples {
+            0
+        } else {
+            output_buffer_size(&geometry, stride, info.cbSize)?
+        };
         self.format = Some(Format {
             geometry,
             stride,
@@ -808,10 +799,15 @@ impl MfDecoder {
     /// One `ProcessOutput` call.
     fn output_once(&mut self) -> Result<Step, String> {
         let format = self.format.ok_or("the decoder has no output type")?;
+        // A new sample for every call: the software decoder fails to copy its second picture
+        // into a sample it has already filled ("CopyDecodedFrame failed", E_FAIL).
         let sample = if format.provides_samples {
             None
         } else {
-            Some(self.out_sample.clone().ok_or("no output sample")?)
+            Some(
+                output_sample(format.buffer_size, output_alignment(format.info_alignment))
+                    .map_err(|e| win_err("allocating the output sample", &e))?,
+            )
         };
         let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
             dwStreamID: 0,
