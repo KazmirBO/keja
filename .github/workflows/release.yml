@@ -133,13 +133,23 @@ jobs:
           if ($bad.Count -gt 0) { throw "The binaries require Visual C++ or Media Foundation libraries at load time: $($bad -join ', ')" }
       # A Mac without Homebrew has only the system libraries: the binaries in the bundle must not
       # link anything outside /System and /usr/lib (OpenSSL of the RDP process is built in, the
-      # `vendored` feature).
+      # `vendored` feature). They are read from the disk image itself, because Tauri removes
+      # bundle/macos/Keja.app when only the dmg is asked for.
       - name: Check the linked libraries (macOS)
         if: matrix.bundle == 'dmg'
         shell: bash
         run: |
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" dist/*.dmg
+          trap 'hdiutil detach "$mnt"' EXIT
+          shopt -s nullglob
+          files=("$mnt"/Keja.app/Contents/MacOS/*)
+          if [ "${#files[@]}" -lt 2 ]; then
+            echo "Expected the application and the RDP process in Keja.app, found: ${files[*]}" >&2
+            exit 1
+          fi
           bad=0
-          for f in target/release/bundle/macos/Keja.app/Contents/MacOS/*; do
+          for f in "${files[@]}"; do
             otool -L "$f"
             if otool -L "$f" | tail -n +2 | grep -vE '^[[:space:]]+(/System/|/usr/lib/)'; then
               echo "$f links a library outside the system" >&2
