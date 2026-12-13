@@ -2,6 +2,27 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.1-rc5 - 2026-12-13
+
+A pre-release, the fifth candidate for version 0.2.1: the packages are unsigned. It adds a disk image for macOS and a more detailed diagnostic log. On macOS the application was built in CI and started to the first run screen; SSH and RDP sessions there have not been checked yet. The new log entries were checked by the tests of the RDP process, not with a real server.
+
+### Before updating
+
+- macOS: the disk image is neither signed nor notarized. Before the first start remove the quarantine attribute (`xattr -dr com.apple.quarantine /Applications/Keja.app`) or allow the program in System Settings, Privacy & Security.
+
+### Changes
+
+- macOS (Apple silicon, 11 or newer): an application bundle and a disk image, built in CI and in the `release` workflow (contributed by ssawicz in #89). `ssh://` and `rdp://` links are registered in the bundle, Cmd+Q and the Quit item of the application menu ask about open sessions like closing the window, and clicking the Dock icon shows the hidden window again. ECDSA keys work with the LibreSSL of macOS, and OpenSSL for the RDP process is built from source and linked statically. There is no H.264 decoder on macOS yet: the server sends the other codecs, decoded by the processor, and only the drawing uses WebGL. The hardware key and capturing system keys in RDP are not implemented on macOS.
+- Diagnostic log: SSH and RDP entries name the host together with the session tag (the 8 hex digits from the name of the session log file), so two sessions to one host can be told apart. The end of a session gives its duration and reason (the server closed the channel, the session was closed in the program, an error), and SSH gives the exit code of the remote shell or command.
+- Diagnostic log of RDP sessions: the connection stages with their times (name resolution, TCP per address, TLS, authentication, licensing and activation), Reset Graphics, surfaces of the graphics pipeline, every H.264 stream (why a decoder starts, the first picture and who decoded it, pictures decoded and skipped, errors at the end) and, at the end of the session, how many pictures each codec of the graphics pipeline painted. This shows whether the server really sent H.264.
+
+### Packages
+
+- `keja_0.2.1-rc5_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.1-rc5_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.1-rc5_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.1-rc4 - 2026-12-13
 
 A pre-release, the fourth candidate for version 0.2.1: the packages are unsigned. It turns on hardware acceleration by default, with the processor as the fallback. On Windows the Media Foundation software decoder was checked on a test stream in CI; decoding on a real graphics card (AMD, Intel, NVIDIA) and H.264 from a real Windows server have not been checked yet.
