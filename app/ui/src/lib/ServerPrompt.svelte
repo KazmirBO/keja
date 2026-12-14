@@ -59,6 +59,9 @@
 </Modal>
 
 <style>
+  form { animation: sp-fade var(--dur) var(--ease-out); }
+  .server, .field { animation: sp-fade var(--dur-slow) var(--ease-out) backwards; }
+  @keyframes sp-fade { from { opacity: 0; } }
   .head { display: flex; gap: 16px; align-items: flex-start; }
   .head p { margin: 0 0 16px; }
   .server { margin: 0 0 16px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-control); font-size: 13px; overflow-wrap: anywhere; }

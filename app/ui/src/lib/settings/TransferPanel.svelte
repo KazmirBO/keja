@@ -162,4 +162,7 @@
   .result, .error { margin-top: 12px; font-size: 13px; display: flex; gap: 6px; align-items: flex-start; overflow-wrap: anywhere; }
   .result :global(svg), .error :global(svg) { flex: none; margin-top: 2px; }
   @media (max-width: 700px) { .two { grid-template-columns: 1fr; } }
+  /* Short enter fade for notes and rows that appear after an action. */
+  .state, .result, .error { animation: fade-in var(--dur) var(--ease-out); }
+  @keyframes fade-in { from { opacity: 0; } }
 </style>

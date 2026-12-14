@@ -39,7 +39,7 @@
     </div>
     <ul role="listbox">
       {#if isLink}
-        <li role="option" aria-selected="true">
+        <li role="option" aria-selected="true" class="in">
           <button class="sel" onclick={() => { onlink(query.trim()); onclose(); }}>
             <Icon name="link" size={16} />
             <span class="name">{t('shell.quick.open_link')}</span>
@@ -48,7 +48,7 @@
         </li>
       {/if}
       {#each results as h, i (h.id)}
-        <li role="option" aria-selected={i === index}>
+        <li role="option" aria-selected={i === index} class="in" style:animation-delay="{i < 6 ? i * 25 : 0}ms">
           <button class:sel={i === index} onclick={() => choose(h)} onmousemove={() => (index = i)}>
             <span class="badge {h.protocol}">{h.protocol.toUpperCase()}</span>
             <span class="name">{h.name}</span>
@@ -65,12 +65,17 @@
 
 <style>
   .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; justify-content: center; padding-top: 12vh; z-index: 60; }
+  .backdrop { animation: qc-fade var(--dur-fast) var(--ease-out); }
   .box { width: min(560px, 94vw); height: fit-content; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window); box-shadow: var(--shadow-float); overflow: hidden; }
   .search { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--border); }
   .search input { border: none; background: transparent; height: 48px; padding: 0; outline: none; }
   ul { list-style: none; margin: 0; padding: 6px; max-height: 50vh; overflow: auto; }
   li button { width: 100%; height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 10px; background: transparent; border: none; border-radius: var(--radius-control); text-align: left; }
+  li button { transition: background-color var(--dur-fast) var(--ease-out); }
   li button.sel { background: var(--hover); }
+  /* Backwards fill keeps staggered items hidden until their delay ends; no fill after, so nothing lingers. */
+  li.in { animation: qc-fade var(--dur) var(--ease-out) backwards; }
+  @keyframes qc-fade { from { opacity: 0; } }
   .name { font-weight: 500; }
   .recent { display: inline-flex; }
   .addr { margin-left: auto; }

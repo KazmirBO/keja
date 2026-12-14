@@ -148,6 +148,8 @@
 </Modal>
 
 <style>
+  @keyframes fade-in { from { opacity: 0; } }
+  .error { animation: fade-in var(--dur) var(--ease-out); }
   .link-note { font-size: 12px; margin: 0 0 14px; display: flex; gap: 6px; align-items: flex-start; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 </style>

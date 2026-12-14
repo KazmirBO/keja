@@ -1,8 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, type FolderView, type HostView, type Id, type TreeSort } from './api';
+  import { slide } from 'svelte/transition';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
+  import { DUR, duration } from './motion';
   import { pieces, t, tn } from './i18n/index.svelte';
   import { notify, openHost, refresh, ui } from './store.svelte';
   import { buildTree, compareText, descendantIds, dropSpot, edgeScrollSpeed, matches, placeAmong, siblingOrder, type FolderNode } from './tree';
@@ -353,12 +355,14 @@
       oncontextmenu={(e) => openMenu(e, { kind: 'folder', id: n.folder.id })}
       onkeydown={(e) => rowKey(e, 'folder', n.folder.id, e.currentTarget)}
     >
-      <span class="chev"><Icon name={open ? 'chevron-down' : 'chevron-right'} size={14} /></span>
+      <span class="chev" class:open><Icon name="chevron-right" size={14} /></span>
       <Icon name={open ? 'folder-open' : 'folder'} size={16} />
       <span class="label name">{n.folder.name}</span>
     </div>
     {#if open}
-      <div role="group">
+      <!-- Folders only open by click, key or reveal, never during a drag; still no slide while
+           dragging or filtering, so rows are not left mid-move under the pointer. -->
+      <div role="group" transition:slide={{ duration: duration(dragging || filtering ? 0 : DUR) }}>
         {#each n.folders as c (c.folder.id)}{@render folderRow(c, depth + 1)}{/each}
         {#each n.hosts.filter((h) => matches(h, query)) as h (h.id)}{@render hostRow(h, depth + 1)}{/each}
       </div>
@@ -515,7 +519,7 @@
   .tree { flex: 1; overflow: auto; padding: 4px 6px; }
   .tree.drop { outline: 2px dashed var(--border-strong); outline-offset: -4px; }
   .section { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); padding: 10px 10px 4px; }
-  .row { height: 32px; display: flex; align-items: center; gap: 8px; border-radius: var(--radius-control); cursor: default; user-select: none; padding-right: 8px; }
+  .row { transition: background-color var(--dur-fast) var(--ease-out); height: 32px; display: flex; align-items: center; gap: 8px; border-radius: var(--radius-control); cursor: default; user-select: none; padding-right: 8px; }
   .row:hover { background: var(--hover); }
   .row.sel { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border-strong); }
   .row.drop { background: var(--hover); outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -524,21 +528,25 @@
   .row.after { box-shadow: inset 0 -2px 0 var(--accent); }
   .check { width: 14px; display: inline-flex; }
   .row:focus-visible { outline-offset: -2px; }
-  .chev { width: 14px; display: inline-flex; flex-shrink: 0; }
+  .chev { width: 14px; display: inline-flex; flex-shrink: 0; transition: transform var(--dur) var(--ease-out); }
+  .chev.open { transform: rotate(90deg); }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   .star { color: var(--text-muted); display: inline-flex; }
   /* Note preview: like a menu (panel, border, shadow), read only; it does not capture the mouse. */
-  .peek { position: fixed; z-index: 60; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
+  .peek { animation: fade-in var(--dur-fast) var(--ease-out); position: fixed; z-index: 60; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
   .peek-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
   .peek-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .peek-addr { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
   .peek-note { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: hidden; }
-  .empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 12px; color: var(--text-muted); text-align: center; }
+  .empty { animation: fade-in var(--dur) var(--ease-out); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 12px; color: var(--text-muted); text-align: center; }
   .empty p { margin: 0; }
   .empty .hint { font-size: 12px; }
   .sync { position: relative; }
-  .dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); border: 1px solid var(--panel); }
+  .dot { animation: dot-in var(--dur) var(--ease-out); position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); border: 1px solid var(--panel); }
   .foot { display: flex; gap: 4px; padding: 8px 12px; border-top: 1px solid var(--border); }
+
+  @keyframes fade-in { from { opacity: 0; } }
+  @keyframes dot-in { from { opacity: 0; transform: scale(0.4); } }
 
   /* Below 900 px the sidebar collapses to icons. */
   @media (max-width: 899px) {

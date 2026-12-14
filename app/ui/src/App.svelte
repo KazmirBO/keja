@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { flip } from 'svelte/animate';
+  import { fade } from 'svelte/transition';
+  import { DUR, duration, easeOut } from './lib/motion';
   import { listen } from '@tauri-apps/api/event';
   import type { FolderView, HostView, Id, QuitRequest, ServerPromptRequest, TrustRequest } from './lib/api';
   import type { SettingsCategory } from './lib/settings/categories';
@@ -371,7 +374,7 @@
 />
 
 {#if ui.phase === 'loading'}
-  <div class="center muted">{t('shell.app.loading')}</div>
+  <div class="center muted fade-in">{t('shell.app.loading')}</div>
 {:else if ui.phase !== 'unlocked'}
   <Unlock />
 {:else}
@@ -396,6 +399,7 @@
           <div class="tab" class:active={ui.activeTab === tb.id} class:in-pane={paneNo > 0} class:dragged={dragTab === tb.id}
             class:drop-before={dropMark?.id === tb.id && !dropMark.after} class:drop-after={dropMark?.id === tb.id && dropMark.after}
             role="presentation" data-tab={tb.id} draggable="true"
+            animate:flip={{ duration: duration(DUR), easing: easeOut }}
             ondragstart={(e) => tabDragStart(e, tb.id)} ondragend={tabDragEnd}
             ondragenter={(e) => tabDragOver(e, tb.id)} ondragover={(e) => tabDragOver(e, tb.id)} ondrop={tabDrop}
             oncontextmenu={(e) => openTabMenu(e, tb.id)}
@@ -430,7 +434,7 @@
         {/each}
         <SplitOverlay stage={stageEl} {stageSize} {dragTab} zones={stageDrag} onDropped={tabDragEnd} />
         {#if ui.tabs.length === 0}
-          <div class="welcome muted">
+          <div class="welcome muted fade-in">
             <Icon name="terminal" size={28} />
             {#if (ui.doc?.hosts.length ?? 0) === 0}
               <!-- Without hosts the hint about double-clicking has nothing to refer to. -->
@@ -563,10 +567,17 @@
 
 {#if ui.notice}
   <!-- An error is told apart by the icon (shape), not color alone. -->
-  <div class="toast" role={ui.noticeError ? 'alert' : 'status'}><Icon name={ui.noticeError ? 'alert' : 'info'} size={14} /> {ui.notice}</div>
+  <!-- Only opacity leaves the element on exit, so the translateX centering stays intact. -->
+  <div class="toast" role={ui.noticeError ? 'alert' : 'status'} out:fade={{ duration: duration(DUR) }}><Icon name={ui.noticeError ? 'alert' : 'info'} size={14} /> {ui.notice}</div>
 {/if}
 
 <style>
+  /* Opacity only: no transform or z-index near the session area. */
+  .fade-in { animation: fade-in var(--dur-slow) var(--ease-out); }
+  @keyframes fade-in { from { opacity: 0; } }
+  /* A new tab slides in a few pixels; no fill, so no transform stays on it. */
+  .tab { animation: tab-in var(--dur) var(--ease-out); }
+  @keyframes tab-in { from { opacity: 0; transform: translateX(-6px); } }
   .center { height: 100%; display: grid; place-items: center; }
   .link-q { margin: 0; overflow-wrap: anywhere; }
   .shell { display: flex; height: 100%; }
@@ -578,7 +589,7 @@
   .tabs::-webkit-scrollbar { display: none; }
   /* Tabs narrow down to a fixed minimum width (badge, a few characters of the name, close button); the
      name is cut with an ellipsis and the tooltip shows it in full. */
-  .tab { display: flex; align-items: center; flex: 0 1 auto; min-width: 9.5rem; border-right: 1px solid var(--border); padding-right: 4px; }
+  .tab { display: flex; align-items: center; flex: 0 1 auto; min-width: 9.5rem; border-right: 1px solid var(--border); padding-right: 4px; transition: background var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out); }
   .tab > button[role='tab'] { background: transparent; border: none; height: 100%; padding: 0 8px 0 12px; display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; max-width: 220px; white-space: nowrap; }
   .tab > button[role='tab'] > .badge { flex-shrink: 0; }
   .tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -609,5 +620,7 @@
   .status { height: 26px; background: var(--panel); border-top: 1px solid var(--border); display: flex; gap: 16px; align-items: center; padding: 0 12px; flex-shrink: 0; }
   .bell { margin-left: auto; background: none; border: none; display: inline-flex; gap: 4px; align-items: center; color: var(--text-muted); padding: 0 4px; height: 100%; }
   .bell:hover { color: var(--text); }
-  .toast { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); z-index: 80; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 10px 14px; box-shadow: var(--shadow-float); display: flex; gap: 8px; align-items: center; max-width: 90vw; }
+  .toast { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); z-index: 80; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 10px 14px; box-shadow: var(--shadow-float); display: flex; gap: 8px; align-items: center; max-width: 90vw; animation: toast-in var(--dur) var(--ease-out); }
+  /* The keyframes keep translateX(-50%), the centering of the toast. */
+  @keyframes toast-in { from { opacity: 0; transform: translateX(-50%) translateY(8px); } }
 </style>
