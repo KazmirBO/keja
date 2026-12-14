@@ -2,6 +2,35 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.1 - 2026-12-14
+
+A stable release. It gathers the changes from the pre-releases 0.2.1-rc1 to 0.2.1-rc6, described in detail below. The code is the same as in rc6, only the version number changes. The packages are unsigned, so Windows warns about an unknown publisher during installation and macOS asks before the first start. The order of the host tree and the pre-release notifications were confirmed in use by the reporter of #54 and #55 (a larger drop area asked for in #55 is left for a later version); the other changes were checked by the tests in CI, not yet in the running program.
+
+### Before updating
+
+- The custom order of the tree and the two new terminal fonts are saved in the hosts file. Version 0.2.0 drops the order when it saves such a file, and versions older than 0.2.1-rc2 will not open a file in which one of the new fonts is chosen (they report a wrong master password or a damaged file). When syncing, update the program on all computers before arranging the tree or choosing one of the new fonts.
+- The Linux package now depends on GStreamer (`libgstreamer1.0-0`, `gstreamer1.0-plugins-base`); for decoding H.264 install also `gstreamer1.0-plugins-bad` (VA-API, NVDEC) and `gstreamer1.0-libav` (the software decoder).
+- When the window stays blank after the update (seen with some graphics drivers, e.g. NVIDIA with WebKitGTK), start the program with `WEBKIT_DISABLE_DMABUF_RENDERER=1` or set `"hardware_acceleration": false` in `config.json`, as the README describes.
+- The option "Also notify about pre-releases (rc)" (Settings, Tools) is off by default, so a user of a pre-release hears only about stable releases unless they turn it on.
+- macOS: the disk image is neither signed nor notarized. Before the first start remove the quarantine attribute (`xattr -dr com.apple.quarantine /Applications/Keja.app`) or allow the program in System Settings, Privacy & Security.
+
+### Changes since 0.2.0
+
+- Host tree: the order by name A-Z, by name Z-A or a custom order set by dragging, chosen with a button in the sidebar header; the choice travels with the hosts file (rc1, suggestion #55).
+- Update check: the option of pre-release notifications also applies to a pre-release in use (rc1, suggestion #54).
+- Terminal: a bundled font Iosevka Term with the Nerd Fonts icons and a custom font installed in the system; after a change of the font the terminal waits for it to load (rc2). Scrambled text after switching back to an earlier tab, brought in by rc2, is fixed (rc3).
+- Hardware acceleration, on by default: the RDP graphics pipeline (EGFX) with H.264 decoded on the graphics card (GStreamer on Linux, Media Foundation on Windows) and the processor as the fallback, the RDP image drawn with WebGL2, and a switch in Settings, Appearance; the protocol between the application and the RDP process has version 5 (rc4).
+- macOS (Apple silicon, 11 or newer): an unsigned application bundle and disk image (contributed by ssawicz in #89); there is no H.264 decoder on macOS yet, and the hardware key and capturing system keys in RDP are not implemented there (rc5).
+- Diagnostic log: session tags, durations and end reasons of SSH and RDP sessions, the connection stages of RDP with their times, H.264 streams and the codecs the graphics pipeline painted with (rc5).
+- Fixes of a maintenance and security review: trusted RDP certificates after a language switch, checking long bastion chains, reading the sync folder and the automatic upload, connections set up during a lock, escaping and limits in the diagnostic and session logs, auto-detection messages while connecting RDP, dropping a tree row on itself, and opening the releases page on macOS (rc6).
+
+### Packages
+
+- `keja_0.2.1_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.1_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.1_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.1-rc6 - 2026-12-13
 
 A pre-release, the sixth candidate for version 0.2.1: the packages are unsigned. It brings the fixes of a maintenance and security review of the code; no critical or high severity problem was found. The fixes were checked by the tests in CI, not yet in the running program.
