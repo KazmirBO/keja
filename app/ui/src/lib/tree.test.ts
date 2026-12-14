@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTree, descendantIds, dropSpot, inherited, inheritsPassword, inheritsSshKey, matches, placeAmong, EDGE_SCROLL_MAX, edgeScrollSpeed } from './tree';
+import { baseTop, buildTree, descendantIds, dropSpot, inherited, inheritsPassword, inheritsSshKey, matches, placeAmong, EDGE_SCROLL_MAX, edgeScrollSpeed } from './tree';
 import { emptyFields, type FolderView, type HostView } from './api';
 
 const folder = (id: string, name: string, parent: string | null, patch: Partial<ReturnType<typeof emptyFields>> = {}): FolderView => ({
@@ -70,10 +70,33 @@ describe('dropSpot', () => {
     expect(dropSpot(115, 100, 32, false)).toBe('before');
     expect(dropSpot(117, 100, 32, false)).toBe('after');
   });
-  it('gives a folder row a middle part for dropping inside', () => {
-    expect(dropSpot(105, 100, 32, true)).toBe('before');
-    expect(dropSpot(116, 100, 32, true)).toBe('into');
-    expect(dropSpot(130, 100, 32, true)).toBe('after');
+  it('gives a folder row a middle third for dropping inside', () => {
+    expect(dropSpot(105, 100, 30, true)).toBe('before');
+    expect(dropSpot(109, 100, 30, true)).toBe('before');
+    expect(dropSpot(111, 100, 30, true)).toBe('into');
+    expect(dropSpot(119, 100, 30, true)).toBe('into');
+    expect(dropSpot(121, 100, 30, true)).toBe('after');
+  });
+  it('puts a drop below an expanded folder row inside the folder', () => {
+    expect(dropSpot(105, 100, 30, true, true)).toBe('before');
+    expect(dropSpot(128, 100, 30, true, true)).toBe('into');
+    expect(dropSpot(128, 100, 30, false, true)).toBe('after');
+  });
+});
+
+describe('baseTop', () => {
+  it('takes away the gap height when the gap is above the row', () => {
+    expect(baseTop(112, { top: 100, height: 12 })).toBe(100);
+  });
+  it('keeps the row top when the gap is below the row or missing', () => {
+    expect(baseTop(100, { top: 132, height: 12 })).toBe(100);
+    expect(baseTop(100, null)).toBe(100);
+  });
+  it('keeps a place stable when the gap appears above the row', () => {
+    // Pointer 14 px into a 32 px host row starting at 100: before. The gap (12 px) above the row
+    // moves it to 112; in the layout without the gap the pointer is still in the upper half.
+    expect(dropSpot(114, 100, 32, false)).toBe('before');
+    expect(dropSpot(114, baseTop(112, { top: 100, height: 12 }), 32, false)).toBe('before');
   });
 });
 

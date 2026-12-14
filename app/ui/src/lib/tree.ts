@@ -48,12 +48,23 @@ export function placeAmong(siblings: Id[], moved: Id, anchor: Id, after: boolean
 /**
  * Where a drop on a row lands in the custom order, from the pointer height `y` in a row starting at
  * `top` with `height`: a host row is split in halves (before, after), a folder row has a middle
- * part that puts the element inside the folder.
+ * third that puts the element inside the folder. An expanded folder with visible content has no
+ * `after` part: the place right below its row is inside it, and the place after the whole subtree is
+ * reached through the next row (#55).
  */
-export function dropSpot(y: number, top: number, height: number, folder: boolean): 'before' | 'after' | 'into' {
+export function dropSpot(y: number, top: number, height: number, folder: boolean, open = false): 'before' | 'after' | 'into' {
   const at = (y - top) / height;
   if (!folder) return at < 0.5 ? 'before' : 'after';
-  return at < 0.25 ? 'before' : at > 0.75 ? 'after' : 'into';
+  return at < 1 / 3 ? 'before' : at > 2 / 3 && !open ? 'after' : 'into';
+}
+
+/**
+ * Top of a row as if the drop gap were not shown. The gap moves the rows below it, so the place is
+ * computed in the layout without it: otherwise showing or hiding the gap would move the row under
+ * the pointer and the place would jump between before, inside and after (#55).
+ */
+export function baseTop(rowTop: number, gap: { top: number; height: number } | null): number {
+  return gap && gap.top < rowTop ? rowTop - gap.height : rowTop;
 }
 
 /** Builds the tree from flat lists; elements with a damaged parent go to the root. */

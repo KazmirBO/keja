@@ -5,7 +5,7 @@
   import Modal from './Modal.svelte';
   import { pieces, t, tn } from './i18n/index.svelte';
   import { notify, openHost, refresh, ui } from './store.svelte';
-  import { buildTree, compareText, descendantIds, dropSpot, edgeScrollSpeed, matches, placeAmong, siblingOrder, type FolderNode } from './tree';
+  import { baseTop, buildTree, compareText, descendantIds, dropSpot, edgeScrollSpeed, matches, placeAmong, siblingOrder, type FolderNode } from './tree';
 
   let {
     onNewHost, onNewFolder, onEditHost, onDuplicateHost, onEditFolder, onExportFolder, onSettings, onSync, onLock, onImport,
@@ -59,8 +59,10 @@
   let menu = $state<{ x: number; y: number; target: Sel } | null>(null);
   let confirm = $state<{ kind: 'host' | 'folder'; id: Id; name: string; count: number } | null>(null);
   let dropTarget = $state<Id | 'root' | null>(null);
-  // In the custom order: a line before or after the row on which the dragged element would land.
-  let dropLine = $state<{ id: Id; after: boolean } | null>(null);
+  // In the custom order: an empty gap before or after the row next to which the dragged element
+  // would land (in the tree, not among the favorites, which are always sorted by name).
+  type Gap = { kind: 'host' | 'folder'; id: Id; parent: Id | null; after: boolean };
+  let gap = $state<Gap | null>(null);
   let sortMenu = $state<{ x: number; y: number } | null>(null);
 
   const EXPANDED_KEY = 'mrm.expanded';
@@ -165,8 +167,11 @@
 
   // Dragging: a host or a folder onto a folder (or onto the background = the root). A drop on a
   // host means its folder. A folder cannot be dropped on itself or on its own descendant. In the
-  // custom order a host dropped on the upper or lower half of a host row lands before or after it,
-  // and a folder dropped on the edge of a folder row lands before or after that folder (#55).
+  // custom order a host dragged over the upper or lower half of a host row, or a folder over the
+  // upper or lower third of a folder row, opens a gap before or after that row, and a drop on the
+  // row or on the gap puts it there (#55). The gap moves the rows below it, so the place is computed
+  // in the layout without the gap (`baseTop`), and leaving a row does not close the gap: the
+  // pointer then is in the gap itself or on the next row.
   let dragging: { kind: 'host' | 'folder'; id: Id; blocked: Set<Id> } | null = null;
   function dragStart(e: DragEvent, kind: 'host' | 'folder', id: Id) {
     e.dataTransfer?.setData('text/plain', JSON.stringify({ kind, id }));
@@ -176,37 +181,42 @@
   function dragEnd() {
     dragging = null;
     dropTarget = null;
-    dropLine = null;
+    gap = null;
     scrollSpeed = 0;
   }
 
   /**
-   * Dragging over a row in the custom order: a line before or after it when the dragged element is
+   * Dragging over a row: in the custom order a gap before or after it when the dragged element is
    * of the same kind and the pointer is at that part of the row, otherwise the usual move into a
-   * folder (`into`).
+   * folder (`into`). `open` means an expanded folder with content (no gap right below its row),
+   * `fav` a row among the favorites (no gap).
    */
-  function rowDragOver(e: DragEvent, kind: 'host' | 'folder', id: Id, parent: Id | null) {
-    // Over its own row the element has nowhere to go: no line and no drop (the event does not reach
+  function rowDragOver(e: DragEvent, kind: 'host' | 'folder', id: Id, parent: Id | null, open = false, fav = false) {
+    // Over its own row the element has nowhere to go: no gap and no drop (the event does not reach
     // the folder below either, which would take it as a move into that folder).
     if (dragging?.kind === kind && dragging.id === id) {
       e.stopPropagation();
-      dropLine = null;
+      gap = null;
       dropTarget = null;
       return;
     }
-    const spot = sort === 'custom' && dragging?.kind === kind
-      ? dropSpot(e.clientY, (e.currentTarget as HTMLElement).getBoundingClientRect().top, (e.currentTarget as HTMLElement).offsetHeight, kind === 'folder')
-      : 'into';
+    const row = e.currentTarget as HTMLElement;
+    let spot: 'before' | 'after' | 'into' = 'into';
+    if (sort === 'custom' && !fav && dragging?.kind === kind) {
+      const shown = treeEl.querySelector('.gap')?.getBoundingClientRect();
+      const top = baseTop(row.getBoundingClientRect().top, shown ? { top: shown.top, height: shown.height } : null);
+      spot = dropSpot(e.clientY, top, row.offsetHeight, kind === 'folder', open);
+    }
     // A folder cannot land next to its own descendant (that would put it inside itself).
     if (spot === 'into' || (parent && dragging?.blocked.has(parent))) {
-      dropLine = null;
       dragOver(e, kind === 'folder' ? id : parent ?? 'root');
       return;
     }
     e.stopPropagation();
     e.preventDefault();
     dropTarget = null;
-    dropLine = { id, after: spot === 'after' };
+    const after = spot === 'after';
+    if (gap?.kind !== kind || gap.id !== id || gap.after !== after) gap = { kind, id, parent, after };
   }
 
   function rowDrop(e: DragEvent, kind: 'host' | 'folder', id: Id, parent: Id | null) {
@@ -216,23 +226,37 @@
       dragEnd();
       return;
     }
-    const line = dropLine?.id === id ? dropLine : null;
-    if (!line || !dragging) {
-      dropLine = null;
-      return drop(e, kind === 'folder' ? id : parent ?? 'root');
-    }
+    if (gap?.kind === kind && gap.id === id) return gapDrop(e);
+    gap = null;
+    return drop(e, kind === 'folder' ? id : parent ?? 'root');
+  }
+
+  // The gap keeps its place while the pointer is over it.
+  function gapDragOver(e: DragEvent) {
+    if (!gap) return;
     e.preventDefault();
     e.stopPropagation();
-    const moved = dragging.id;
-    dragEnd();
-    const order = siblingOrder('custom');
-    if (kind === 'host') {
-      const siblings = hosts.filter((h) => h.folder === parent).sort(order).map((h) => h.id);
-      return run(() => api.placeHost(moved, parent, placeAmong(siblings, moved, id, line.after)));
-    }
-    const siblings = folders.filter((f) => f.parent === parent).sort(order).map((f) => f.id);
-    return run(() => api.placeFolder(moved, parent, placeAmong(siblings, moved, id, line.after)));
+    dropTarget = null;
   }
+
+  function gapDrop(e: DragEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const g = gap;
+    const moved = dragging?.kind === g?.kind ? dragging?.id : undefined;
+    dragEnd();
+    if (!g || !moved) return;
+    const order = siblingOrder('custom');
+    if (g.kind === 'host') {
+      const siblings = hosts.filter((h) => h.folder === g.parent).sort(order).map((h) => h.id);
+      return run(() => api.placeHost(moved, g.parent, placeAmong(siblings, moved, g.id, g.after)));
+    }
+    const siblings = folders.filter((f) => f.parent === g.parent).sort(order).map((f) => f.id);
+    return run(() => api.placeFolder(moved, g.parent, placeAmong(siblings, moved, g.id, g.after)));
+  }
+
+  /** Whether the gap stands before (`after` false) or after the given row. */
+  const gapAt = (kind: 'host' | 'folder', id: Id, after: boolean) => gap?.kind === kind && gap.id === id && gap.after === after;
 
   // Scrolling the list while dragging: the browser does not deliver mouse wheel events then, so the
   // list moves by itself when the dragged element is at its top or bottom edge.
@@ -255,6 +279,7 @@
   }
   function dragOver(e: DragEvent, target: Id | 'root') {
     e.stopPropagation();
+    gap = null;
     if (target !== 'root' && dragging?.blocked.has(target)) {
       // Without preventDefault the browser shows that dropping is not allowed here.
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
@@ -268,7 +293,7 @@
     e.preventDefault();
     e.stopPropagation();
     dropTarget = null;
-    dropLine = null;
+    gap = null;
     dragging = null;
     scrollSpeed = 0;
     let payload: { kind: 'host' | 'folder'; id: Id };
@@ -314,7 +339,14 @@
 <!-- The right button anywhere closes an open menu (capture phase) before a tree element opens a new one. -->
 <svelte:window onclick={closeMenu} oncontextmenucapture={closeMenu} onkeydown={(e) => { if (e.key === 'Escape') { closeMenu(); hidePeek(); } }} />
 
-{#snippet hostRow(h: HostView, depth: number)}
+{#snippet dropGap(depth: number)}
+  <!-- An empty place where the dragged element will land; it takes the drop too (#55). -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="gap" style="margin-left:{8 + depth * 16}px" ondragover={gapDragOver} ondrop={gapDrop}></div>
+{/snippet}
+
+{#snippet hostRow(h: HostView, depth: number, fav = false)}
+  {#if !fav && gapAt('host', h.id, false)}{@render dropGap(depth)}{/if}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div
     class="row" data-host={h.id} class:sel={selected?.kind === 'host' && selected.id === h.id}
@@ -324,8 +356,7 @@
     onmouseenter={(e) => showPeek(h, e.currentTarget, PEEK_DELAY_MS)} onmouseleave={hidePeek}
     onfocus={(e) => e.currentTarget.matches(':focus-visible') && showPeek(h, e.currentTarget, 0)} onblur={hidePeek}
     draggable="true" ondragstart={(e) => { hidePeek(); dragStart(e, 'host', h.id); }} ondragend={dragEnd}
-    class:before={dropLine?.id === h.id && !dropLine.after} class:after={dropLine?.id === h.id && dropLine.after}
-    ondragover={(e) => rowDragOver(e, 'host', h.id, h.folder)} ondragleave={() => { dropTarget = null; dropLine = null; }} ondrop={(e) => rowDrop(e, 'host', h.id, h.folder)}
+    ondragover={(e) => rowDragOver(e, 'host', h.id, h.folder, false, fav)} ondragleave={() => (dropTarget = null)} ondrop={(e) => rowDrop(e, 'host', h.id, h.folder)}
     onclick={() => (selected = { kind: 'host', id: h.id })} ondblclick={() => openHost(h)}
     oncontextmenu={(e) => { hidePeek(); openMenu(e, { kind: 'host', id: h.id }); }}
     onkeydown={(e) => rowKey(e, 'host', h.id, e.currentTarget)}
@@ -336,19 +367,21 @@
     {#if h.notes.trim()}<span class="label star" aria-label={t('shell.sidebar.has_note')} role="img"><Icon name="file-text" size={12} /></span>{/if}
     {#if h.favorite}<span class="label star"><Icon name="star" size={12} /></span>{/if}
   </div>
+  {#if !fav && gapAt('host', h.id, true)}{@render dropGap(depth)}{/if}
 {/snippet}
 
 {#snippet folderRow(n: FolderNode, depth: number)}
   {#if !filtering || subtreeHasMatch(n)}
     {@const open = isOpen(n.folder.id)}
+    {@const full = open && (n.folders.length > 0 || n.hosts.length > 0)}
+    {#if gapAt('folder', n.folder.id, false)}{@render dropGap(depth)}{/if}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div
       class="row" class:sel={selected?.kind === 'folder' && selected.id === n.folder.id} class:drop={dropTarget === n.folder.id}
       role="treeitem" aria-expanded={open} aria-selected={selected?.kind === 'folder' && selected.id === n.folder.id} tabindex="0"
       style="padding-left:{8 + depth * 16}px" title={n.folder.name}
       draggable="true" ondragstart={(e) => dragStart(e, 'folder', n.folder.id)} ondragend={dragEnd}
-      class:before={dropLine?.id === n.folder.id && !dropLine.after} class:after={dropLine?.id === n.folder.id && dropLine.after}
-      ondragover={(e) => rowDragOver(e, 'folder', n.folder.id, n.folder.parent)} ondragleave={() => { dropTarget = null; dropLine = null; }} ondrop={(e) => rowDrop(e, 'folder', n.folder.id, n.folder.parent)}
+      ondragover={(e) => rowDragOver(e, 'folder', n.folder.id, n.folder.parent, full)} ondragleave={() => (dropTarget = null)} ondrop={(e) => rowDrop(e, 'folder', n.folder.id, n.folder.parent)}
       onclick={() => { selected = { kind: 'folder', id: n.folder.id }; toggle(n.folder.id); }}
       oncontextmenu={(e) => openMenu(e, { kind: 'folder', id: n.folder.id })}
       onkeydown={(e) => rowKey(e, 'folder', n.folder.id, e.currentTarget)}
@@ -363,6 +396,7 @@
         {#each n.hosts.filter((h) => matches(h, query)) as h (h.id)}{@render hostRow(h, depth + 1)}{/each}
       </div>
     {/if}
+    {#if gapAt('folder', n.folder.id, true)}{@render dropGap(depth)}{/if}
   {/if}
 {/snippet}
 
@@ -390,7 +424,12 @@
     class="tree" class:drop={dropTarget === 'root'} role="tree" tabindex="-1" bind:this={treeEl}
     onscroll={hidePeek}
     ondragovercapture={dragScroll}
-    ondragover={(e) => dragOver(e, 'root')} ondragleave={() => (dropTarget = null)} ondrop={(e) => drop(e, 'root')}
+    ondragover={(e) => dragOver(e, 'root')} ondrop={(e) => drop(e, 'root')}
+    ondragleave={(e) => {
+      dropTarget = null;
+      // The gap closes when the pointer leaves the list, not when it passes between its rows.
+      if (e.relatedTarget instanceof Node && !treeEl.contains(e.relatedTarget)) gap = null;
+    }}
     oncontextmenu={(e) => e.target === e.currentTarget && openMenu(e, null)}
   >
     {#if hosts.length === 0 && folders.length === 0}
@@ -416,7 +455,7 @@
              too. -->
         <div class="fav">
           <div class="section label">{t('shell.sidebar.favorites')}</div>
-          {#each favorites as h (h.id)}{@render hostRow(h, 0)}{/each}
+          {#each favorites as h (h.id)}{@render hostRow(h, 0, true)}{/each}
           <div class="section label">{t('shell.sidebar.all')}</div>
         </div>
       {/if}
@@ -519,9 +558,9 @@
   .row:hover { background: var(--hover); }
   .row.sel { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border-strong); }
   .row.drop { background: var(--hover); outline: 2px solid var(--accent); outline-offset: -2px; }
-  /* Place in the custom order: a line at the top or bottom edge of the row (shape, not color). */
-  .row.before { box-shadow: inset 0 2px 0 var(--accent); }
-  .row.after { box-shadow: inset 0 -2px 0 var(--accent); }
+  /* Place in the custom order: an empty dotted gap between the rows (shape, not color), indented
+     like the row it stands next to. Its height moves the rows below it (`baseTop`). */
+  .gap { height: 12px; margin-right: 8px; box-sizing: border-box; border: 2px dotted var(--accent); border-radius: var(--radius-control); }
   .check { width: 14px; display: inline-flex; }
   .row:focus-visible { outline-offset: -2px; }
   .chev { width: 14px; display: inline-flex; flex-shrink: 0; }
