@@ -28,7 +28,11 @@
 
 <style>
   ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-control); max-height: 50vh; overflow: auto; }
-  li { display: flex; gap: 12px; padding: 10px 12px; align-items: baseline; }
+  li { animation: nd-fade var(--dur) var(--ease-out) backwards; display: flex; gap: 12px; padding: 10px 12px; align-items: baseline; }
+  li:nth-child(2) { animation-delay: 25ms; }
+  li:nth-child(3) { animation-delay: 50ms; }
+  li:nth-child(n+4) { animation-delay: 75ms; }
+  @keyframes nd-fade { from { opacity: 0; } }
   li + li { border-top: 1px solid var(--border); }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px; text-align: center; }
   .empty p { margin: 0; }
