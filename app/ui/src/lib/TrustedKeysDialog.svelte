@@ -104,6 +104,10 @@
 </Modal>
 
 <style>
+  @keyframes fade-in { from { opacity: 0; } }
+  tbody tr { animation: fade-in var(--dur) var(--ease-out); }
+  td { transition: background var(--dur-fast) var(--ease-out); }
+  .error { animation: fade-in var(--dur) var(--ease-out); }
   .note { margin: 0 0 12px; font-size: 13px; }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px 0; }
   .empty p { margin: 0; }
