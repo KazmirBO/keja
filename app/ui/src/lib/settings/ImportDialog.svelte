@@ -140,4 +140,7 @@
   .parts .check { margin-bottom: 10px; }
   .state { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 12px; margin-bottom: 14px; font-size: 13px; }
   .result { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
+  /* Short enter fade for notes and rows that appear after an action. */
+  .state, .result, .note { animation: fade-in var(--dur) var(--ease-out); }
+  @keyframes fade-in { from { opacity: 0; } }
 </style>
