@@ -170,9 +170,6 @@
 {/if}
 
 {#snippet panel(id: string)}
-  <!-- A new element per category, so the panel content fades in on every switch. -->
-  {#key id}
-  <div class="panel-in">
   {#if id === 'appearance'}
     <div class="field">
       <label for="s-theme">{t('settings.appearance.theme')}</label>
@@ -357,8 +354,6 @@
       {/if}
     {/if}
   {/if}
-  </div>
-  {/key}
 {/snippet}
 
 <style>
@@ -372,8 +367,7 @@
   .trusted { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
   .trusted .form-note { margin: 0; }
   .trusted .btn { display: inline-flex; align-items: center; gap: 6px; }
-  /* Category switch: a short fade with a small rise; no fill, so no transform stays behind. */
-  .panel-in { animation: panel-in 150ms var(--ease-out); }
+  /* No fill, so no transform stays behind. The category switch itself fades in Tabs.svelte. */
   @keyframes panel-in { from { opacity: 0; transform: translateY(4px); } }
   .update-result { animation: panel-in var(--dur) var(--ease-out); }
 </style>

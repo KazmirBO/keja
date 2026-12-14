@@ -37,11 +37,11 @@
 
   // The staggered entrance of the first children runs only for the first paint; blocks added later
   // (error, rescue notes, the next step) get just the plain fade.
-  let intro = $state(true);
+  let entering = $state(true);
 
   onMount(() => {
     loadRescue();
-    const timer = setTimeout(() => (intro = false), 600);
+    const timer = setTimeout(() => (entering = false), 600);
     return () => clearTimeout(timer);
   });
 
@@ -223,7 +223,7 @@
 </script>
 
 <main>
-  <form onsubmit={submit} class:intro>
+  <form onsubmit={submit} class:entering>
     <div class="logo"><Icon name={icon} size={28} /></div>
     <h1>{title}</h1>
     <p class="muted">{intro}</p>
@@ -317,10 +317,10 @@
   form { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-window); padding: 32px; display: flex; flex-direction: column; position: relative; animation: card-in var(--dur-slow) var(--ease-out) backwards; }
   /* No fill-mode forwards: a transform left on the card would become the containing block of fixed descendants. */
   form > :global(*) { animation: child-in var(--dur) var(--ease-out) backwards; }
-  .intro > :global(:nth-child(1)) { animation-delay: 40ms; }
-  .intro > :global(:nth-child(2)) { animation-delay: 80ms; }
-  .intro > :global(:nth-child(3)) { animation-delay: 120ms; }
-  .intro > :global(:nth-child(n+4)) { animation-delay: 160ms; }
+  .entering > :global(:nth-child(1)) { animation-delay: 40ms; }
+  .entering > :global(:nth-child(2)) { animation-delay: 80ms; }
+  .entering > :global(:nth-child(3)) { animation-delay: 120ms; }
+  .entering > :global(:nth-child(n+4)) { animation-delay: 160ms; }
   @keyframes card-in { from { opacity: 0; transform: translateY(8px); } }
   @keyframes child-in { from { opacity: 0; transform: translateY(4px); } }
   /* One short shake of the field and the message: movement adds to the border and the icon, not color. */

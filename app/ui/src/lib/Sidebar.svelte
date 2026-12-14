@@ -170,6 +170,10 @@
   // custom order a host dropped on the upper or lower half of a host row lands before or after it,
   // and a folder dropped on the edge of a folder row lands before or after that folder (#55).
   let dragging: { kind: 'host' | 'folder'; id: Id; blocked: Set<Id> } | null = null;
+
+  // Folder expand slide; none while dragging (the drop position math assumes rows stand still) or
+  // filtering (every matching folder would animate at once). Read when the transition starts.
+  const slideDuration = () => duration(dragging || filtering ? 0 : DUR);
   function dragStart(e: DragEvent, kind: 'host' | 'folder', id: Id) {
     e.dataTransfer?.setData('text/plain', JSON.stringify({ kind, id }));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
@@ -362,7 +366,7 @@
     {#if open}
       <!-- Folders only open by click, key or reveal, never during a drag; still no slide while
            dragging or filtering, so rows are not left mid-move under the pointer. -->
-      <div role="group" transition:slide={{ duration: duration(dragging || filtering ? 0 : DUR) }}>
+      <div role="group" transition:slide={{ duration: slideDuration() }}>
         {#each n.folders as c (c.folder.id)}{@render folderRow(c, depth + 1)}{/each}
         {#each n.hosts.filter((h) => matches(h, query)) as h (h.id)}{@render hostRow(h, depth + 1)}{/each}
       </div>
