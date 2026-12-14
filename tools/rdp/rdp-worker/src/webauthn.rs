@@ -12,16 +12,19 @@
 //! The server is untrusted: an invalid request is skipped with a log entry and does not end the
 //! session, and the user confirms every key operation in the system window.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ironrdp_core::{Encode, EncodeResult, WriteCursor};
 use ironrdp_dvc::{
     DvcChannelListener, DvcClientProcessor, DvcEncode, DvcMessage, DvcProcessor, DynamicChannelId,
 };
 use ironrdp_pdu::PduResult;
-use ironrdp_rdpewa::{CHANNEL_NAME, RdpewaClient, RdpewaClientHandler, RdpewaResponseSender};
+use ironrdp_rdpewa::{
+    CHANNEL_NAME, RdpewaClient, RdpewaClientHandler, RdpewaRequest, RdpewaResponse,
+    RdpewaResponseSender, RpcCommand, WebAuthnSubcommand,
+};
 use ironrdp_svc::{ChannelFlags, SvcMessage};
 
 /// A response ready after a while: the user confirmed or rejected the operation in the system
@@ -40,11 +43,17 @@ pub(crate) type HandlerFactory = Box<dyn FnMut() -> Box<dyn RdpewaClientHandler>
 pub(crate) struct Listener {
     replies: Sender<Reply>,
     handler: HandlerFactory,
+    /// The first query of the session went to the log (later ones do not: see `Channel::process`).
+    query_logged: Arc<AtomicBool>,
 }
 
 impl Listener {
     pub(crate) fn new(replies: Sender<Reply>, handler: HandlerFactory) -> Self {
-        Self { replies, handler }
+        Self {
+            replies,
+            handler,
+            query_logged: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
@@ -57,6 +66,7 @@ impl DvcChannelListener for Listener {
         Some(Box::new(Channel::new(
             (self.handler)(),
             self.replies.clone(),
+            Arc::clone(&self.query_logged),
         )))
     }
 }
@@ -66,15 +76,25 @@ struct Channel {
     client: RdpewaClient,
     /// Channel identifier, known since `start`; needed by responses sent after a while.
     id: Arc<AtomicU32>,
+    query_logged: Arc<AtomicBool>,
+    /// The key operation waiting for an answer, for the log entry with its result.
+    pending: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Channel {
-    fn new(handler: Box<dyn RdpewaClientHandler>, replies: Sender<Reply>) -> Self {
+    fn new(
+        handler: Box<dyn RdpewaClientHandler>,
+        replies: Sender<Reply>,
+        query_logged: Arc<AtomicBool>,
+    ) -> Self {
         let id = Arc::new(AtomicU32::new(0));
-        let reply_id = Arc::clone(&id);
+        let pending = Arc::new(Mutex::new(None));
+        let (reply_id, reply_pending) = (Arc::clone(&id), Arc::clone(&pending));
         let client = RdpewaClient::new(handler).with_response_sender_factory(move || {
             let (id, replies) = (Arc::clone(&reply_id), replies.clone());
+            let pending = Arc::clone(&reply_pending);
             RdpewaResponseSender::new(move |data| {
+                log_result(&pending, &data);
                 // The session may have ended before the user answered: the response is dropped.
                 let _ = replies.send(Reply {
                     channel_id: id.load(Ordering::Acquire),
@@ -82,8 +102,59 @@ impl Channel {
                 });
             })
         });
-        Self { client, id }
+        Self {
+            client,
+            id,
+            query_logged,
+            pending,
+        }
     }
+}
+
+/// What the server asks for, for the log: the name and whether it is an operation on a key (a
+/// window on this computer) or a query that browsers repeat on many pages. Never the content of
+/// the request (the site, the user, the challenge). `None` for a request the library will not
+/// decode either: it logs that itself (`convert`).
+fn describe(payload: &[u8]) -> Option<(&'static str, bool)> {
+    let request = RdpewaRequest::decode(payload).ok()?;
+    Some(match request.command {
+        RpcCommand::WebAuthn => match request.webauthn_body().map(|body| body.subcommand) {
+            Ok(WebAuthnSubcommand::MakeCredential) => ("registering a key (MakeCredential)", true),
+            Ok(WebAuthnSubcommand::GetAssertion) => ("signing in with a key (GetAssertion)", true),
+            Err(_) => ("a key operation", true),
+        },
+        RpcCommand::CancelCurOp => ("cancelling the key operation", true),
+        RpcCommand::ApiVersion => ("the API version", false),
+        RpcCommand::Iuvpaa => ("whether Windows Hello is available", false),
+        RpcCommand::GetCredentials => ("the list of credentials", false),
+        RpcCommand::GetAuthenticatorList => ("the list of authenticators", false),
+    })
+}
+
+/// A readable result of a response (`HRESULT`).
+fn outcome(hresult: u32) -> String {
+    match hresult {
+        0 => "done".to_owned(),
+        // HRESULT_FROM_WIN32(ERROR_CANCELLED) and NTE_USER_CANCELLED: the window was closed.
+        0x8007_04C7 | 0x8009_0036 => format!("cancelled (code {hresult:#010x})"),
+        _ => format!("error (code {hresult:#010x})"),
+    }
+}
+
+/// Writes the result of the pending key operation to the log, if there is one.
+fn log_result(pending: &Mutex<Option<&'static str>>, response: &[u8]) {
+    let Some(name) = pending
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    else {
+        return;
+    };
+    let result = RdpewaResponse::decode(response).map_or_else(
+        |_| "an answer the log cannot read".to_owned(),
+        |r| outcome(r.hresult),
+    );
+    crate::log(format!("WebAuthn: {name}: {result}"));
 }
 
 ironrdp_core::impl_as_any!(Channel);
@@ -99,10 +170,36 @@ impl DvcProcessor for Channel {
     }
 
     fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
-        Ok(convert(self.client.process(channel_id, payload)))
+        match describe(payload) {
+            Some((name, true)) => {
+                crate::log(format!("WebAuthn: the server asks for {name}"));
+                *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(name);
+            }
+            // Windows opens the channel for every query, so only the first one in the session
+            // goes to the log: it shows that the remote system uses the redirection at all.
+            Some((name, false)) if !self.query_logged.swap(true, Ordering::AcqRel) => {
+                crate::log(format!(
+                    "WebAuthn: the server uses the channel (first query: {name})"
+                ));
+            }
+            Some(_) | None => {}
+        }
+        let out = convert(self.client.process(channel_id, payload));
+        // An answer right away (usually an error); otherwise it comes later through the sender.
+        if let Some(first) = out.first()
+            && let Ok(bytes) = ironrdp_core::encode_vec(first.as_ref())
+        {
+            log_result(&self.pending, &bytes);
+        }
+        Ok(out)
     }
 
     fn close(&mut self, channel_id: u32) {
+        if let Some(name) = *self.pending.lock().unwrap_or_else(PoisonError::into_inner) {
+            crate::log(format!(
+                "WebAuthn: the server closed the channel before the answer to {name}"
+            ));
+        }
         self.client.close(channel_id);
     }
 }
@@ -198,6 +295,86 @@ mod tests {
         let response = RdpewaResponse::decode(&bytes(&out[0])).expect("decoding");
         assert_eq!(response.hresult, S_OK);
         assert_eq!(response.payload_u32().expect("version"), 7);
+    }
+
+    fn request(command: RpcCommand, request_body: Vec<u8>) -> Vec<u8> {
+        RdpewaRequest {
+            command,
+            flags: 0,
+            rp_id: None,
+            timeout_ms: 0,
+            transaction_id: Vec::new(),
+            client_data_json: None,
+            webauthn_para: None,
+            request_body,
+            raw: Default::default(),
+        }
+        .encode()
+        .expect("request")
+    }
+
+    fn logs() -> Vec<String> {
+        crate::EMITTED
+            .with(|e| std::mem::take(&mut *e.borrow_mut()))
+            .into_iter()
+            .filter_map(|event| match event {
+                rdp_proto::FromWorker::Log { message } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn queries_go_to_the_log_once_and_operations_with_their_result() {
+        logs();
+        let mut listener = listener();
+        // Windows opens the channel for every query: only the first one in the session is logged.
+        for id in [1, 2] {
+            let mut channel = listener.create(id).expect("channel");
+            channel.start(id).expect("start");
+            channel
+                .process(id, &request(RpcCommand::ApiVersion, Vec::new()))
+                .expect("response");
+        }
+        assert_eq!(
+            logs(),
+            ["WebAuthn: the server uses the channel (first query: the API version)"]
+        );
+        // A key operation is always logged, with its result (the stub refuses at once), but
+        // without the content of the request.
+        let mut channel = listener.create(3).expect("channel");
+        channel.start(3).expect("start");
+        channel
+            .process(3, &request(RpcCommand::WebAuthn, vec![0x02, 0xA0]))
+            .expect("response");
+        let lines = logs();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "WebAuthn: the server asks for signing in with a key (GetAssertion)"
+        );
+        assert!(
+            lines[1].starts_with("WebAuthn: signing in with a key (GetAssertion): error (code 0x"),
+            "{lines:?}"
+        );
+        // The answer was given, so closing the channel adds nothing.
+        channel.close(3);
+        assert!(logs().is_empty());
+    }
+
+    #[test]
+    fn late_answer_and_closing_without_an_answer_are_logged() {
+        let pending = Mutex::new(Some("registering a key (MakeCredential)"));
+        log_result(
+            &pending,
+            &RdpewaResponse::from_hresult(0x8009_0036).to_bytes(),
+        );
+        log_result(&pending, &[0, 0, 0, 0]);
+        assert_eq!(
+            logs(),
+            ["WebAuthn: registering a key (MakeCredential): cancelled (code 0x80090036)"]
+        );
+        assert_eq!(outcome(0), "done");
     }
 
     #[test]
