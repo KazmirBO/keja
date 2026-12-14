@@ -277,7 +277,7 @@
           oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); focused = r.path; openMenu(e.clientX, e.clientY, r.path, r.kind); }}
           ondragenter={(e) => dragOver(e, targetOf(r))} ondragover={(e) => dragOver(e, targetOf(r))} ondrop={(e) => drop(e, targetOf(r))}
         >
-          <span class="chev">{#if dir}<Icon name={r.expanded ? 'chevron-down' : 'chevron-right'} size={12} />{/if}</span>
+          <span class="chev" class:open={dir && r.expanded}>{#if dir}<Icon name="chevron-right" size={12} />{/if}</span>
           <Icon name={dir ? (r.expanded ? 'folder-open' : 'folder') : r.kind === 'link' ? 'link' : 'file-text'} size={14} />
           <span class="name">{displayName(r.name)}</span>
           {#if r.kind === 'link_dir'}<Icon name="link" size={12} />{/if}
@@ -285,7 +285,7 @@
           {#if r.size !== null}<span class="size muted">{formatSize(r.size, dateLocale())}</span>{/if}
         </div>
       {:else}
-        <div class="info muted" class:error={r.type === 'error'} style="padding-left:{26 + r.depth * 14}px" role={r.type === 'error' ? 'alert' : undefined}>
+        <div class="info muted" class:loading={r.type === 'loading'} class:error={r.type === 'error'} style="padding-left:{26 + r.depth * 14}px" role={r.type === 'error' ? 'alert' : undefined}>
           {#if r.type === 'loading'}{t('shell.files.loading')}
           {:else if r.type === 'empty'}{t('shell.files.empty')}
           {:else if r.type === 'more'}{tn('shell.files.more', r.count ?? 0)}
@@ -319,15 +319,23 @@
   .cwd { padding: 6px 12px; border-bottom: 1px solid var(--border); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--text-muted); }
   .cwd span { direction: ltr; unicode-bidi: plaintext; }
   .tree { flex: 1; overflow: auto; padding: 4px; }
-  .row { height: 26px; display: flex; align-items: center; gap: 6px; border-radius: var(--radius-control); cursor: default; user-select: none; padding-right: 8px; font-size: 13px; }
+  .row { height: 26px; display: flex; align-items: center; gap: 6px; border-radius: var(--radius-control); cursor: default; user-select: none; padding-right: 8px; font-size: 13px; transition: background var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), outline-color var(--dur-fast) var(--ease-out); animation: row-in var(--dur) var(--ease-out); }
+  /* Only newly mounted rows (an expanded directory) animate; cheap: opacity and a 3 px shift, and no
+     fill, so no transform is left on the row. */
+  @keyframes row-in { from { opacity: 0; transform: translateY(-3px); } }
   .row:hover { background: var(--hover); }
   .row.current { box-shadow: inset 0 0 0 1px var(--border-strong); font-weight: 600; }
   .row.drop { background: var(--hover); outline: 2px solid var(--accent); outline-offset: -2px; }
   .row:focus-visible { outline-offset: -2px; }
-  .chev { width: 12px; flex: none; display: inline-flex; }
+  .chev { width: 12px; flex: none; display: inline-flex; transition: transform var(--dur-fast) var(--ease-out); }
+  .chev.open { transform: rotate(90deg); }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tag { display: inline-flex; }
   .size { font-size: 11px; flex: none; }
   .info { font-size: 12px; min-height: 22px; display: flex; align-items: center; gap: 6px; padding-right: 8px; overflow-wrap: anywhere; }
+  .info.loading { animation-delay: 150ms; }
   .info.error { color: var(--text); }
+  /* The delay keeps a fast read from flashing "Loading"; the backwards fill hides the row until then. */
+  .info { animation: info-in var(--dur) var(--ease-out) backwards; }
+  @keyframes info-in { from { opacity: 0; } }
 </style>

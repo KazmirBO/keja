@@ -105,3 +105,8 @@
     <button class="btn primary" type="submit" form="folder-form" disabled={busy}>{t('common.save')}</button>
   {/snippet}
 </Modal>
+
+<style>
+  @keyframes fade-in { from { opacity: 0; } }
+  .error { animation: fade-in var(--dur) var(--ease-out); }
+</style>

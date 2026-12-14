@@ -48,6 +48,8 @@
 {/if}
 
 <style>
+  form { animation: pp-fade var(--dur) var(--ease-out); }
+  @keyframes pp-fade { from { opacity: 0; } }
   .reason { margin: 0 0 16px; font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: center; }
 </style>

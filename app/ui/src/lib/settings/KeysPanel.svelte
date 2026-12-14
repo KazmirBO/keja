@@ -169,4 +169,7 @@
   .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
   .note { font-size: 12px; }
   .error { margin-top: 12px; font-size: 13px; display: flex; gap: 6px; align-items: flex-start; overflow-wrap: anywhere; }
+  /* Short enter fade for notes and rows that appear after an action. */
+  .status, .keys li, .state, .error { animation: fade-in var(--dur) var(--ease-out); }
+  @keyframes fade-in { from { opacity: 0; } }
 </style>

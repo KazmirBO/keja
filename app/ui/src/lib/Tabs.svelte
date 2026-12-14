@@ -69,6 +69,7 @@
   .tab {
     display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; flex-shrink: 0;
     background: transparent; border: none; border-radius: var(--radius-control); text-align: left; white-space: nowrap;
+    transition: background var(--dur-fast) var(--ease-out), box-shadow var(--dur) var(--ease-out);
   }
   .vertical .tab { width: 100%; }
   .tab:hover { background: var(--hover); }
@@ -79,6 +80,9 @@
   .horizontal .bad { margin-left: 0; }
   .panels { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px; }
   [role='tabpanel'][hidden] { display: none; }
+  /* Opacity only (no transform) so that fixed descendants keep the viewport as their containing block. */
+  [role='tabpanel']:not([hidden]) { animation: panel-in var(--dur) var(--ease-out); }
+  @keyframes panel-in { from { opacity: 0; } }
   /* Low window (minimum 480 px): a tighter vertical list, so that all settings categories are
      visible without scrolling the list. */
   @media (max-height: 520px) {

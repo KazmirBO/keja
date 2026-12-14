@@ -367,4 +367,7 @@
   .trusted { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
   .trusted .form-note { margin: 0; }
   .trusted .btn { display: inline-flex; align-items: center; gap: 6px; }
+  /* No fill, so no transform stays behind. The category switch itself fades in Tabs.svelte. */
+  @keyframes panel-in { from { opacity: 0; transform: translateY(4px); } }
+  .update-result { animation: panel-in var(--dur) var(--ease-out); }
 </style>

@@ -88,7 +88,7 @@
   </div>
 
   {#if ui.sync?.folder}
-    <div class="state" role="status">
+    <div class="state" class:busy role="status">
       <Icon name={ui.sync.status === 'conflict' ? 'alert' : ui.sync.status === 'in_sync' ? 'check-circle' : 'sync'} size={20} />
       <span>{ui.sync.error ?? (ui.sync.status ? texts[ui.sync.status] : '')}</span>
     </div>
@@ -174,4 +174,11 @@
   .changes li { font-size: 12px; color: var(--text-muted); padding: 1px 0; overflow-wrap: anywhere; }
   .changes li::before { content: '- '; }
   .error { margin-top: 12px; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+  /* Fade-in of the status, diff and errors. */
+  .state, .diff, .actions, .error { animation: fade-in var(--dur) var(--ease-out); }
+  .diff-note { animation: fade-in var(--dur) var(--ease-out); }
+  /* Calm pulse of the icon only while a check or sync is running. */
+  .state.busy :global(svg) { animation: calm 1.2s ease-in-out infinite; }
+  @keyframes calm { 50% { opacity: 0.4; } }
+  @keyframes fade-in { from { opacity: 0; } }
 </style>

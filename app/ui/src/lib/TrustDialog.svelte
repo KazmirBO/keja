@@ -54,6 +54,11 @@
 </Modal>
 
 <style>
+  .head, dl { animation: tr-fade var(--dur-slow) var(--ease-out); }
+  .head + dl { animation-delay: 40ms; animation-fill-mode: backwards; }
+  @keyframes tr-fade { from { opacity: 0; } }
+  /* The buttons enable softly after the 500 ms guard period. */
+  button.btn { transition: opacity var(--dur-slow) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
   .head { display: flex; gap: 16px; align-items: flex-start; }
   .head p { margin: 0 0 16px; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; }

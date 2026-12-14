@@ -527,7 +527,9 @@
   .findbar {
     position: absolute; top: 6px; z-index: 2; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 26px);
     padding: 3px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--panel);
+    animation: bar-in var(--dur) var(--ease-out);
   }
+  @keyframes bar-in { from { opacity: 0; transform: translateY(-4px); } }
   .findbar input { height: 28px; width: 200px; min-width: 60px; flex: 1 1 auto; font-size: 13px; }
   .findbar .miss { font-size: 12px; color: var(--text-muted); white-space: nowrap; padding: 0 4px; }
   .findbar .icon-btn { flex: none; }
@@ -542,7 +544,10 @@
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
   .link-hint .how { color: var(--text-muted); }
-  .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--terminal) 80%, transparent); }
+  .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--terminal) 80%, transparent); animation: fade-in var(--dur-slow) var(--ease-out); }
+  @keyframes fade-in { from { opacity: 0; } }
+  .card { animation: card-in var(--dur-slow) var(--ease-out); }
+  @keyframes card-in { from { opacity: 0; transform: translateY(6px); } }
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(460px, calc(100% - 66px)); text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
   .card p { margin: 0; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
