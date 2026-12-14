@@ -35,7 +35,15 @@
     api.backupRescue().then((r) => (rescue = r)).catch(() => (rescue = null));
   }
 
-  onMount(loadRescue);
+  // The staggered entrance of the first children runs only for the first paint; blocks added later
+  // (error, rescue notes, the next step) get just the plain fade.
+  let intro = $state(true);
+
+  onMount(() => {
+    loadRescue();
+    const timer = setTimeout(() => (intro = false), 600);
+    return () => clearTimeout(timer);
+  });
 
   async function pickExisting(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
@@ -215,7 +223,7 @@
 </script>
 
 <main>
-  <form onsubmit={submit}>
+  <form onsubmit={submit} class:intro>
     <div class="logo"><Icon name={icon} size={28} /></div>
     <h1>{title}</h1>
     <p class="muted">{intro}</p>
@@ -300,12 +308,29 @@
       <label for="unlock-lang" class="muted">{t('common.language')}</label>
       <LanguageSelect id="unlock-lang" labelled />
     </div>
+    {#if busy}<div class="progress" aria-hidden="true"><span></span></div>{/if}
   </form>
 </main>
 
 <style>
   main { height: 100%; display: grid; place-items: center; padding: 16px; }
-  form { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-window); padding: 32px; display: flex; flex-direction: column; }
+  form { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-window); padding: 32px; display: flex; flex-direction: column; position: relative; animation: card-in var(--dur-slow) var(--ease-out) backwards; }
+  /* No fill-mode forwards: a transform left on the card would become the containing block of fixed descendants. */
+  form > :global(*) { animation: child-in var(--dur) var(--ease-out) backwards; }
+  .intro > :global(:nth-child(1)) { animation-delay: 40ms; }
+  .intro > :global(:nth-child(2)) { animation-delay: 80ms; }
+  .intro > :global(:nth-child(3)) { animation-delay: 120ms; }
+  .intro > :global(:nth-child(n+4)) { animation-delay: 160ms; }
+  @keyframes card-in { from { opacity: 0; transform: translateY(8px); } }
+  @keyframes child-in { from { opacity: 0; transform: translateY(4px); } }
+  /* One short shake of the field and the message: movement adds to the border and the icon, not color. */
+  input.invalid { animation: shake 300ms var(--ease-out); }
+  form > .error { animation: child-in var(--dur) var(--ease-out) backwards, shake 300ms var(--ease-out); }
+  @keyframes shake { 20% { transform: translateX(-4px); } 40% { transform: translateX(4px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
+  /* Calm indeterminate bar, present only while the backend works (Argon2id, key touch). */
+  form > .progress { position: absolute; top: 0; left: 16px; right: 16px; height: 2px; overflow: hidden; animation: none; }
+  .progress span { display: block; height: 100%; width: 40%; background: var(--text); opacity: 0.6; animation: slide 1.1s var(--ease-in-out) infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
   .logo { width: 56px; height: 56px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-menu); margin-bottom: 16px; }
   h1 { font-size: 20px; margin: 0 0 8px; font-weight: 600; }
   p { margin: 0 0 20px; font-size: 13px; }
