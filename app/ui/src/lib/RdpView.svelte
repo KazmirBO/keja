@@ -552,22 +552,29 @@
         <Icon name="ctrl-alt-del" size={18} />
       </button>
       <!-- Where the image is decoded and drawn: text, not color, carries the state. -->
-      <span class="accel" title={accelTitle} aria-label={accelTitle}>{video?.hardware ? 'GPU' : 'CPU'}</span>
+      {#key video?.hardware}
+        <span class="accel" title={accelTitle} aria-label={accelTitle}>{video?.hardware ? 'GPU' : 'CPU'}</span>
+      {/key}
     </div>
   {:else}
     <div class="overlay" role="status">
       <div class="card">
-        {#if status === 'connecting'}
-          <Icon name="plug" size={28} />
-          <p>{t('shell.session.connecting')}</p>
-        {:else}
-          <Icon name={status === 'error' ? 'alert' : 'link-off'} size={28} />
-          <p>{message}</p>
-          <div class="actions">
-            <button class="btn primary" onclick={() => reconnect(tabId)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
-            <button class="btn" onclick={() => closeTab(tabId)}>{t('shell.close_tab')}</button>
-          </div>
-        {/if}
+        <!-- Keyed, so the content fades in again when connecting turns into an error. -->
+        {#key status}
+          {#if status === 'connecting'}
+            <Icon name="plug" size={28} />
+            <p>{t('shell.session.connecting')}</p>
+            <!-- Indeterminate: runs only while connecting, the element is gone afterwards. -->
+            <div class="progress" aria-hidden="true"></div>
+          {:else}
+            <Icon name={status === 'error' ? 'alert' : 'link-off'} size={28} />
+            <p>{message}</p>
+            <div class="actions">
+              <button class="btn primary" onclick={() => reconnect(tabId)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
+              <button class="btn" onclick={() => closeTab(tabId)}>{t('shell.close_tab')}</button>
+            </div>
+          {/if}
+        {/key}
       </div>
     </div>
   {/if}
@@ -585,8 +592,13 @@
   /* No `max-width`: the image is always 1:1. */
   canvas { display: block; outline-offset: -2px; background: #000; cursor: default; }
   /* The position of the panel (edges and distances) is set by the element style, see `barStyle`. */
-  .bar { position: absolute; display: flex; gap: 4px; padding: 4px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-control); opacity: 0.35; transition: opacity 0.15s; }
+  .bar { position: absolute; display: flex; gap: 4px; padding: 4px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-control); opacity: 0.35; transition: opacity var(--dur) var(--ease-out); animation: rdp-fade var(--dur-slow) var(--ease-out); }
   /* On state: filled with the accent and a thicker border, not color alone. */
+  /* Overlay children only (never the canvas or `.wrap`): opacity and a short lift, no lingering
+     transform (no `forwards` fill). */
+  .bar .icon-btn { transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+  .bar .icon-btn:hover:not(:disabled) { transform: translateY(-1px); }
+  .bar .icon-btn:active:not(:disabled) { transform: none; }
   .icon-btn.toggle.on { background: var(--accent); color: var(--on-accent); border-color: var(--text); box-shadow: inset 0 0 0 1px var(--on-accent); }
   .icon-btn.toggle.on:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
   .bar:hover, .bar:focus-within, .bar.dragging { opacity: 1; }
@@ -602,5 +614,14 @@
   .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--terminal) 80%, transparent); }
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(460px, calc(100% - 66px)); text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
   .card p { margin: 0; overflow-wrap: anywhere; }
+  .overlay { animation: rdp-fade var(--dur) var(--ease-out); }
+  .card { animation: rdp-rise var(--dur-slow) var(--ease-out); }
+  .card > :global(*) { animation: rdp-fade var(--dur) var(--ease-out); }
+  .accel { animation: rdp-fade var(--dur) var(--ease-out); }
+  .progress { position: relative; width: 120px; height: 2px; overflow: hidden; background: var(--border-strong); border-radius: 1px; }
+  .progress::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 40%; background: var(--text-muted); animation: rdp-sweep 1.2s var(--ease-in-out) infinite; }
+  @keyframes rdp-fade { from { opacity: 0; } }
+  @keyframes rdp-rise { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes rdp-sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 </style>
