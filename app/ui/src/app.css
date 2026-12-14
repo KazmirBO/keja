@@ -79,3 +79,16 @@ input.invalid { border-color: var(--text); }
 .check input { margin-top: 2px; }
 .form-note { font-size: 12px; color: var(--text-muted); margin: 0 0 14px; overflow-wrap: anywhere; }
 .section-title { font-size: 14px; font-weight: 600; margin: 20px 0 12px; }
+
+/* Reduced motion: every CSS animation and transition ends at once. The interface still shows
+   every state, only without the movement. Svelte transitions read the same query in motion.ts. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}
