@@ -20,7 +20,7 @@
 //! process asks the server for a new stream.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use ironrdp_egfx::decode::{
@@ -287,6 +287,9 @@ pub struct Chain {
     pps: Option<Vec<u8>>,
     /// Coded size from the last SPS.
     coded: Option<(u32, u32)>,
+    /// Coded size of every SPS the decoder got, by its identifier: a later access unit may refer to
+    /// any of them, so all of them are checked against the desktop.
+    coded_by_id: HashMap<u32, (u32, u32)>,
     shared: Shared,
     /// The planes of the last picture: `decode` (RGBA) is not used by the pipeline, because the
     /// chain returns planes (`supports_yuv420`), but the trait requires it.
@@ -326,6 +329,7 @@ impl Chain {
             sps: None,
             pps: None,
             coded: None,
+            coded_by_id: HashMap::new(),
             shared,
             scratch: None,
             stream,
@@ -381,16 +385,28 @@ impl Chain {
     /// Remembers the parameter sets of the access unit and checks the coded size; false when the
     /// picture is too large to decode.
     fn note_parameter_sets(&mut self, access_unit: &[u8]) -> bool {
-        let (sps, pps) = sps::parameter_sets(access_unit);
-        if let Some(sps) = sps {
-            self.coded = sps::parse(sps).map(|s| (s.coded_width, s.coded_height));
-            self.sps = Some(sps.to_vec());
+        // Every SPS of the access unit goes to the decoder, not only the last one, and one that
+        // cannot be read could hide any size: such an access unit is not decoded.
+        for nal in sps::nal_units(access_unit).filter(|n| sps::nal_type(n) == sps::NAL_SPS) {
+            let Some(parsed) = sps::parse(nal) else {
+                return false;
+            };
+            let size = (parsed.coded_width, parsed.coded_height);
+            if !self.shared.size_allowed(size.0, size.1) {
+                return false;
+            }
+            self.coded_by_id.insert(parsed.id, size);
+            self.coded = Some(size);
+            self.sps = Some(nal.to_vec());
         }
+        let (_, pps) = sps::parameter_sets(access_unit);
         if let Some(pps) = pps {
             self.pps = Some(pps.to_vec());
         }
-        self.coded
-            .is_none_or(|(w, h)| self.shared.size_allowed(w, h))
+        // The desktop may have shrunk since an SPS was accepted.
+        self.coded_by_id
+            .values()
+            .all(|&(w, h)| self.shared.size_allowed(w, h))
     }
 
     /// The access unit for a decoder that waits for a key frame: `None` without an IDR picture,
@@ -425,7 +441,7 @@ impl Chain {
         let access_unit = annex_b(data);
         if !self.note_parameter_sets(&access_unit) {
             return Err(DecoderError::msg(
-                "the H.264 picture is larger than the desktop",
+                "the H.264 parameters are unreadable or the picture is larger than the desktop",
             ));
         }
         let access_unit = if self.need_key {
@@ -926,6 +942,22 @@ mod tests {
                 .contains("larger than the desktop")
         );
         shared.set_desktop(66, 50);
+        assert!(chain.decode_yuv420(testdata::STREAM[0]).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_sps_does_not_reach_the_decoder() {
+        let shared = Shared::default();
+        let mut chain = Chain::new(
+            vec![Candidate::new("cpu", false, open_working)],
+            shared.clone(),
+        );
+        // An SPS cut after its first byte, before an IDR slice.
+        let unit = [0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x65, 0x88];
+        assert!(chain.decode_yuv420(&unit).is_err());
+        assert_eq!(chain.failures, 0, "not an error of the decoder");
+        assert_eq!(chain.stats.decoded, 0);
+        // A readable stream still works.
         assert!(chain.decode_yuv420(testdata::STREAM[0]).is_ok());
     }
 

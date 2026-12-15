@@ -57,10 +57,10 @@ pub fn valid_file_name(name: &str) -> bool {
 
 /// Turns a directory path given by the user into a path for the server: `~` and `~/...` mean the
 /// home directory (an SFTP server resolves relative paths from it). `None` for a path that is
-/// empty, too long or has control characters.
+/// empty (also only spaces), too long or has control characters. Spaces at the ends are part of
+/// the name on the server, so they are not cut.
 pub fn remote_dir(dir: &str) -> Option<String> {
-    let dir = dir.trim();
-    if dir.is_empty() || dir.len() > MAX_DIR_LEN || dir.chars().any(char::is_control) {
+    if dir.trim().is_empty() || dir.len() > MAX_DIR_LEN || dir.chars().any(char::is_control) {
         return None;
     }
     let dir = if dir == "~" {
@@ -184,7 +184,15 @@ impl Session {
     /// server refused it.
     async fn sftp_channel(&self) -> Result<Option<russh::Channel<russh::client::Msg>>> {
         let target = self.handles.last().expect("at least one hop");
-        let mut channel = target.channel_open_session().await?;
+        // A server that never confirms the channel must not hold the first upload or the file
+        // panel without a limit.
+        let mut channel = tokio::time::timeout(SUBSYSTEM_TIMEOUT, target.channel_open_session())
+            .await
+            .map_err(|_| {
+                Error::Timeout(
+                    lang::pick("opening the SFTP channel", "otwieranie kanału SFTP").into(),
+                )
+            })??;
         channel.request_subsystem(true, "sftp").await?;
         // The answer to the subsystem request comes through the channel; other messages may come
         // before it.
@@ -556,7 +564,9 @@ mod tests {
     #[test]
     fn remote_dirs() {
         assert_eq!(remote_dir("~").as_deref(), Some("."));
-        assert_eq!(remote_dir(" ~/ ").as_deref(), Some("."));
+        assert_eq!(remote_dir("~/").as_deref(), Some("."));
+        // A name with spaces at the ends is a different directory.
+        assert_eq!(remote_dir("/srv/a ").as_deref(), Some("/srv/a "));
         assert_eq!(remote_dir("~/srv/a").as_deref(), Some("srv/a"));
         assert_eq!(remote_dir("~//srv").as_deref(), Some("srv"));
         assert_eq!(remote_dir("/tmp").as_deref(), Some("/tmp"));

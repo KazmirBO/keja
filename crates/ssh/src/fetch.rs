@@ -103,7 +103,7 @@ impl Sftp {
     /// resolved, and links inside the directory are skipped (no loops and no leaving the
     /// directory). A tree that is too big (`MAX_FETCH_ITEMS`, `MAX_FETCH_DEPTH`) gives an error.
     pub async fn scan(&self, path: &str) -> Result<Tree> {
-        let path = path.trim();
+        // Without `trim`: spaces at the ends are part of a file name on the server.
         if !path.starts_with('/') || path.chars().any(char::is_control) {
             return Err(Error::Sftp(
                 lang::pick(
@@ -515,6 +515,7 @@ pub async fn fetch_to(
         windows,
         done: FetchOutcome::default(),
         last: Instant::now(),
+        budget: read_limit(tree.size),
     };
     let res = run.all(tree, target).await;
     run.done.cancelled = run.cancelled();
@@ -535,6 +536,9 @@ struct Copy<'a> {
     windows: bool,
     done: FetchOutcome,
     last: Instant,
+    /// Most bytes of the whole download: the margin of `read_limit` once for the whole tree, not
+    /// for every file, so a server whose files all grow a little cannot fill the disk either.
+    budget: u64,
 }
 
 impl Copy<'_> {
@@ -550,6 +554,10 @@ impl Copy<'_> {
     }
 
     async fn all(&mut self, tree: &Tree, target: &Path) -> std::result::Result<(), Fail> {
+        // A download cancelled before it started (e.g. the session closed) creates nothing.
+        if self.cancelled() {
+            return Ok(());
+        }
         if path_taken(target) {
             return Err(fail(
                 "target taken",
@@ -728,6 +736,16 @@ impl Copy<'_> {
                         "{} jest na serwerze znacznie większy, niż podał przegląd; pobieranie przerwano, żeby nie zapełnić dysku.",
                         path.display()
                     ),
+                ));
+            }
+            if self.done.bytes.saturating_add(n as u64) > self.budget {
+                return Err(fail(
+                    "download larger than in the scan",
+                    lang::pick(
+                        "The files on the server are much larger than the scan reported; the download was stopped so that the disk does not fill up.",
+                        "Pliki na serwerze są znacznie większe, niż podał przegląd; pobieranie przerwano, żeby nie zapełnić dysku.",
+                    )
+                    .to_string(),
                 ));
             }
             out.write_all(&buf[..n]).await.map_err(write_err)?;

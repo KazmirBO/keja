@@ -54,7 +54,7 @@ pub enum Error {
 /// Categories of data chosen at export and import. Names, addresses, the protocol and the folder
 /// structure are always carried over.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "PartsIo")]
 pub struct Parts {
     /// User names and domains.
     pub usernames: bool,
@@ -65,8 +65,13 @@ pub struct Parts {
     /// Paths of SSH key files (machine dependent).
     pub key_paths: bool,
     /// Connection options: port, bastion, terminal type, legacy algorithms, RDP options, terminal
-    /// scheme and font size.
+    /// scheme and font size. Without the RDP sign-in settings, which are `rdp_auth`.
     pub options: bool,
+    /// RDP sign-in settings: Kerberos with the KDC address and the redirection of card readers and
+    /// security keys. A separate category, because a file could point Kerberos at a KDC of its
+    /// author or give a server the user's card or security key; the interface leaves it unchecked
+    /// by default on import.
+    pub rdp_auth: bool,
     /// Command after login.
     pub login_command: bool,
     /// Host notes.
@@ -82,6 +87,7 @@ impl Parts {
         ssh_keys: true,
         key_paths: true,
         options: true,
+        rdp_auth: true,
         login_command: true,
         notes: true,
         trusted_keys: true,
@@ -95,9 +101,44 @@ impl Parts {
             ssh_keys: self.ssh_keys && other.ssh_keys,
             key_paths: self.key_paths && other.key_paths,
             options: self.options && other.options,
+            rdp_auth: self.rdp_auth && other.rdp_auth,
             login_command: self.login_command && other.login_command,
             notes: self.notes && other.notes,
             trusted_keys: self.trusted_keys && other.trusted_keys,
+        }
+    }
+}
+
+/// `Parts` as written in a file or sent by the interface. Files from before the `rdp_auth`
+/// category held the RDP sign-in settings under `options`, so a missing `rdp_auth` means the same
+/// as `options`: such a file still offers these settings, and the import takes them only when the
+/// user chooses the category.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PartsIo {
+    usernames: bool,
+    passwords: bool,
+    ssh_keys: bool,
+    key_paths: bool,
+    options: bool,
+    rdp_auth: Option<bool>,
+    login_command: bool,
+    notes: bool,
+    trusted_keys: bool,
+}
+
+impl From<PartsIo> for Parts {
+    fn from(p: PartsIo) -> Self {
+        Self {
+            usernames: p.usernames,
+            passwords: p.passwords,
+            ssh_keys: p.ssh_keys,
+            key_paths: p.key_paths,
+            options: p.options,
+            rdp_auth: p.rdp_auth.unwrap_or(p.options),
+            login_command: p.login_command,
+            notes: p.notes,
+            trusted_keys: p.trusted_keys,
         }
     }
 }
@@ -148,11 +189,11 @@ fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
         jump_host: pick(parts.options, &local.jump_host, jump_host),
         terminal_scheme: pick(parts.options, &local.terminal_scheme, terminal_scheme),
         rdp_multimon: pick(parts.options, &local.rdp_multimon, rdp_multimon),
-        rdp_kerberos: pick(parts.options, &local.rdp_kerberos, rdp_kerberos),
-        rdp_kdc: pick(parts.options, &local.rdp_kdc, rdp_kdc),
+        rdp_kerberos: pick(parts.rdp_auth, &local.rdp_kerberos, rdp_kerberos),
+        rdp_kdc: pick(parts.rdp_auth, &local.rdp_kdc, rdp_kdc),
         rdp_profile: pick(parts.options, &local.rdp_profile, rdp_profile),
-        rdp_webauthn: pick(parts.options, &local.rdp_webauthn, rdp_webauthn),
-        rdp_smartcard: pick(parts.options, &local.rdp_smartcard, rdp_smartcard),
+        rdp_webauthn: pick(parts.rdp_auth, &local.rdp_webauthn, rdp_webauthn),
+        rdp_smartcard: pick(parts.rdp_auth, &local.rdp_smartcard, rdp_smartcard),
         terminal_font_size: pick(parts.options, &local.terminal_font_size, terminal_font_size),
         ssh_login_command: pick(
             parts.login_command,
@@ -179,16 +220,18 @@ pub enum FieldPart {
     SshKeys,
     KeyPaths,
     Options,
+    RdpAuth,
     LoginCommand,
 }
 
 impl FieldPart {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Usernames,
         Self::Passwords,
         Self::SshKeys,
         Self::KeyPaths,
         Self::Options,
+        Self::RdpAuth,
         Self::LoginCommand,
     ];
 
@@ -200,6 +243,7 @@ impl FieldPart {
             Self::SshKeys => p.ssh_keys = true,
             Self::KeyPaths => p.key_paths = true,
             Self::Options => p.options = true,
+            Self::RdpAuth => p.rdp_auth = true,
             Self::LoginCommand => p.login_command = true,
         }
         p
@@ -502,6 +546,21 @@ pub struct Report {
 /// file are the value of a local folder, of a folder from the package for which the import left the
 /// local value of this category (it is not in `from_file` or the category is not chosen), and of
 /// the default settings of the tree (a package does not have them).
+/// Own RDP sign-in settings of an item (category `rdp_auth`).
+fn has_rdp_auth(f: &Fields) -> bool {
+    f.rdp_kerberos.is_some()
+        || f.rdp_kdc.is_some()
+        || f.rdp_webauthn.is_some()
+        || f.rdp_smartcard.is_some()
+}
+
+fn clear_rdp_auth(f: &mut Fields) {
+    f.rdp_kerberos = None;
+    f.rdp_kdc = None;
+    f.rdp_webauthn = None;
+    f.rdp_smartcard = None;
+}
+
 fn inherits_local_secret(
     folders: &[Folder],
     defaults: &Fields,
@@ -665,10 +724,11 @@ pub fn import(
                 }
                 let before = local.clone();
                 let address = h.address.trim();
-                // The password, key and key path belonged to the old address. A file that changes
-                // the address or protocol of a host must not point them at another server, so the
-                // own local values of these categories are lost (values from the file, if chosen,
-                // stay). A value inherited from a local folder or from the default settings cannot
+                // The password, key and key path belonged to the old address, and so did the RDP
+                // sign-in settings (Kerberos with its KDC, card and security key redirection). A
+                // file that changes the address or protocol of a host must not point them at another
+                // server, so the own local values of these categories are lost (values from the
+                // file, if chosen, stay). A value inherited from a local folder or from the default settings cannot
                 // be removed (it belongs to other hosts), so such a host stays with the old address
                 // and protocol.
                 let mut base = local.fields.clone();
@@ -678,6 +738,7 @@ pub fn import(
                     cleared.password = None;
                     cleared.ssh_key = None;
                     cleared.ssh_key_path = None;
+                    clear_rdp_auth(&mut cleared);
                     keep_address = inherits_local_secret(
                         &doc.tree.folders,
                         &doc.tree.defaults,
@@ -693,6 +754,7 @@ pub fn import(
                         if (!parts.passwords && base.password.is_some())
                             || (!parts.ssh_keys && base.ssh_key.is_some())
                             || (!parts.key_paths && base.ssh_key_path.is_some())
+                            || (!parts.rdp_auth && has_rdp_auth(&base))
                         {
                             report.secrets_cleared += 1;
                         }
@@ -896,6 +958,10 @@ mod tests {
                 ..Default::default()
             },
             Parts {
+                rdp_auth: true,
+                ..Default::default()
+            },
+            Parts {
                 login_command: true,
                 ..Default::default()
             },
@@ -930,7 +996,7 @@ mod tests {
         assert_eq!(differing(&all, &b), vec![FieldPart::Usernames]);
         assert_eq!(
             serde_json::to_string(&FieldPart::ALL).unwrap(),
-            r#"["usernames","passwords","ssh_keys","key_paths","options","login_command"]"#
+            r#"["usernames","passwords","ssh_keys","key_paths","options","rdp_auth","login_command"]"#
         );
     }
 
@@ -1561,5 +1627,130 @@ mod tests {
         assert_eq!(min.parts, Parts::default());
         assert!(min.folders.is_empty() && min.hosts.is_empty() && min.trusted_keys.is_empty());
         assert_eq!(min.root, None);
+    }
+
+    /// RDP sign-in settings for a folder or a host: Kerberos with a KDC and both redirections.
+    fn rdp_auth(f: &mut Fields, kdc: &str) {
+        f.rdp_kerberos = Some(true);
+        f.rdp_kdc = Some(kdc.into());
+        f.rdp_webauthn = Some(true);
+        f.rdp_smartcard = Some(crate::CardRedirect::On);
+    }
+
+    #[test]
+    fn rdp_sign_in_settings_come_only_with_their_own_category() {
+        let s = sample();
+        let mut src = s.doc.clone();
+        let prod = src
+            .tree
+            .folders
+            .iter_mut()
+            .find(|f| f.id == s.prod)
+            .unwrap();
+        rdp_auth(&mut prod.fields, "https://kdc.file.example/KdcProxy");
+        prod.fields.rdp_multimon = Some(true);
+        let db = src.tree.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        rdp_auth(&mut db.fields, "tcp://kdc.file.example:88");
+        let pkg = export(&src, None, Parts::ALL).unwrap();
+
+        // New items: options without the category bring no sign-in settings.
+        let options = Parts {
+            options: true,
+            ..Default::default()
+        };
+        let mut doc = Document::default();
+        import(&mut doc, &pkg, options, Existing::Skip).unwrap();
+        let f = doc.tree.folder(s.prod).unwrap();
+        assert_eq!(f.fields.rdp_multimon, Some(true));
+        assert!(!has_rdp_auth(&f.fields));
+        assert!(!has_rdp_auth(&host(&doc, s.db).fields));
+
+        // An update of an existing folder keeps the local settings that the hosts outside the file
+        // inherit too.
+        let mut doc = s.doc.clone();
+        let local = doc
+            .tree
+            .folders
+            .iter_mut()
+            .find(|f| f.id == s.prod)
+            .unwrap();
+        local.fields.rdp_kdc = Some("tcp://kdc.local:88".into());
+        import(&mut doc, &pkg, options, Existing::Update).unwrap();
+        let f = doc.tree.folder(s.prod).unwrap();
+        assert_eq!(f.fields.rdp_kdc.as_deref(), Some("tcp://kdc.local:88"));
+        assert_eq!(f.fields.rdp_smartcard, None);
+        assert_eq!(f.fields.rdp_multimon, Some(true));
+
+        // Chosen on purpose: the values from the file.
+        let mut doc = s.doc.clone();
+        let parts = Parts {
+            rdp_auth: true,
+            ..options
+        };
+        import(&mut doc, &pkg, parts, Existing::Update).unwrap();
+        let f = doc.tree.folder(s.prod).unwrap();
+        assert_eq!(
+            f.fields.rdp_kdc.as_deref(),
+            Some("https://kdc.file.example/KdcProxy")
+        );
+        assert_eq!(f.fields.rdp_smartcard, Some(crate::CardRedirect::On));
+        assert_eq!(
+            host(&doc, s.db).fields.rdp_kdc.as_deref(),
+            Some("tcp://kdc.file.example:88")
+        );
+
+        // An export without the category does not carry them.
+        let partial = export(&src, None, options).unwrap();
+        assert!(!partial.parts.rdp_auth);
+        assert!(partial.folders.iter().all(|f| !has_rdp_auth(&f.fields)));
+        assert!(partial.hosts.iter().all(|h| !has_rdp_auth(&h.fields)));
+    }
+
+    #[test]
+    fn update_with_new_address_drops_local_rdp_sign_in_settings() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        let db = local.tree.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        rdp_auth(&mut db.fields, "tcp://kdc.local:88");
+        let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+        pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap().address = "foreign.example".into();
+        let options = Parts {
+            options: true,
+            passwords: true,
+            ssh_keys: true,
+            key_paths: true,
+            ..Default::default()
+        };
+        let mut doc = local.clone();
+        let r = import(&mut doc, &pkg, options, Existing::Update).unwrap();
+        assert_eq!(r.secrets_cleared, 1);
+        let h = host(&doc, s.db);
+        assert_eq!(h.address, "foreign.example");
+        assert!(!has_rdp_auth(&h.fields));
+        // The same address keeps them.
+        let mut same = pkg.clone();
+        same.hosts
+            .iter_mut()
+            .find(|h| h.id == s.db)
+            .unwrap()
+            .address = "10.0.0.5".into();
+        let mut doc = local.clone();
+        import(&mut doc, &same, options, Existing::Update).unwrap();
+        assert_eq!(
+            host(&doc, s.db).fields.rdp_kdc.as_deref(),
+            Some("tcp://kdc.local:88")
+        );
+    }
+
+    #[test]
+    fn files_from_before_the_rdp_sign_in_category_hold_it_under_options() {
+        let old: Parts = serde_json::from_str(r#"{"usernames":true,"options":true}"#).unwrap();
+        assert!(old.options && old.rdp_auth && old.usernames && !old.passwords);
+        let old: Parts = serde_json::from_str(r#"{"options":false}"#).unwrap();
+        assert!(!old.rdp_auth);
+        let new: Parts = serde_json::from_str(r#"{"options":true,"rdp_auth":false}"#).unwrap();
+        assert!(new.options && !new.rdp_auth);
+        let json = serde_json::to_string(&Parts::ALL).unwrap();
+        assert_eq!(serde_json::from_str::<Parts>(&json).unwrap(), Parts::ALL);
     }
 }

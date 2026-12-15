@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -129,6 +129,10 @@ pub struct AppState {
     /// included. A folder that hangs keeps them all; past `MAX_FOLDER_WAITING` the next operation
     /// is refused at once instead of adding another blocked thread.
     pub sync_pending: Arc<AtomicUsize>,
+    /// Directories in which commands may create files without asking (`picker::confirm_write_dir`):
+    /// the ones chosen in the system folder dialog and the ones the user confirmed in the system
+    /// question, for the run of the program.
+    pub write_dirs: Mutex<HashSet<PathBuf>>,
 }
 
 /// Most operations on the sync folder that may wait for it at the same time (`folder_io`).
@@ -231,6 +235,7 @@ impl AppState {
             sync_io: Arc::new(Mutex::new(())),
             sync_checking: Arc::new(AtomicBool::new(false)),
             sync_pending: Arc::new(AtomicUsize::new(0)),
+            write_dirs: Mutex::new(HashSet::new()),
         };
         if let Some(w) = warning {
             state.log(w);

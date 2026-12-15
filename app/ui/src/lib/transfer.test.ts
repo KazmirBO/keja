@@ -16,13 +16,13 @@ describe('defaultParts', () => {
     expect(d.passwords).toBe(false);
     expect(d.ssh_keys).toBe(false);
     expect(d.key_paths).toBe(false);
-    expect(d.usernames && d.options && d.login_command && d.notes && d.trusted_keys).toBe(true);
+    expect(d.usernames && d.options && d.rdp_auth && d.login_command && d.notes && d.trusted_keys).toBe(true);
   });
   it('on import does not check a category the file does not have', () => {
     const d = defaultParts({ ...all(false), usernames: true, passwords: true });
     expect(d).toEqual({ ...all(false), usernames: true });
   });
-  it('on import the command after login and trusted keys have to be checked by hand', () => {
+  it('on import the command after login, RDP sign-in and trusted keys have to be checked by hand', () => {
     const d = defaultParts(all(true));
     expect(d).toEqual({ ...all(false), usernames: true, options: true, notes: true });
   });
@@ -81,7 +81,7 @@ describe('texts', () => {
     expect(reportText({ ...none, hosts_updated: 1, unchanged: 4, trusted_added: 2, trusted_conflicts: 1, jumps_dropped: 1 }))
       .toBe('Zaktualizowano 1 host i 0 katalogów. Bez zmian: 4. Dodano zaufane klucze: 2. Pominięto zaufane klucze: 1 (masz już dla tych hostów inny zaufany klucz). Usunięto odwołania do bastionów, których nie ma na liście: 1.');
     expect(reportText({ ...none, hosts_updated: 1, secrets_cleared: 1 }))
-      .toBe('Zaktualizowano 1 host i 0 katalogów. Hosty, którym plik zmienił adres albo protokół: 1. Ich zapisane hasła i klucze usunięto, żeby nie trafiły do innego serwera.');
+      .toBe('Zaktualizowano 1 host i 0 katalogów. Hosty, którym plik zmienił adres albo protokół: 1. Ich zapisane hasła, klucze i ustawienia logowania RDP usunięto, żeby nie trafiły do innego serwera.');
     expect(reportText({ ...none, unchanged: 1, addresses_kept: 1 }))
       .toBe('Bez zmian: 1. Hosty, które zostały przy dotychczasowym adresie i protokole, bo używają hasła albo klucza z lokalnego katalogu lub ustawień domyślnych: 1. Jeśli nowy adres z pliku jest właściwy, zmień go ręcznie.');
   });

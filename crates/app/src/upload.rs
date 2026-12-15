@@ -246,28 +246,15 @@ pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> R
 /// Finishes the upload: waits until all data is written and gives the file its real name.
 #[tauri::command]
 pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(), String> {
-    let p = state
-        .uploads
-        .lock()
-        .expect("uploads")
-        .remove(&upload)
-        .ok_or(lang::pick(
-            "The upload was interrupted.",
-            "Wysyłka została przerwana.",
-        ))?;
-    let up = p.upload.lock().await.take().ok_or(lang::pick(
-        "The upload was interrupted.",
-        "Wysyłka została przerwana.",
-    ))?;
-    if up.written() != p.size {
-        up.abort().await;
-        return Err(lang::pick(
-            "The file changed while it was being uploaded (it is shorter than at the start).",
-            "Plik zmienił się w trakcie wysyłania (jest krótszy niż na początku).",
-        )
-        .into());
-    }
-    match up.finish().await {
+    let p = pending(&state, upload)?;
+    // The lock of the upload is held until the end of `finish`, and the entry stays in the map, so
+    // closing the session (`take_session_uploads`, `abort_pending`) waits for the naming and does
+    // not disconnect in the middle of it.
+    let mut guard = p.upload.lock().await;
+    let res = finish_locked(&p, guard.take()).await;
+    drop(guard);
+    state.uploads.lock().expect("uploads").remove(&upload);
+    match res {
         Ok(()) => {
             state.log(format!(
                 "SFTP: {}: file uploaded ({} B in {:.1} s)",
@@ -277,11 +264,40 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
             ));
             Ok(())
         }
-        Err(e) => {
-            state.log(format!("SFTP: {}: upload failed: {}", p.host, log_text(&e)));
-            Err(message(&e))
+        Err((message, Some(log))) => {
+            state.log(format!("SFTP: {}: upload failed: {log}", p.host));
+            Err(message)
         }
+        Err((message, None)) => Err(message),
     }
+}
+
+/// The checks and the naming of `upload_finish` under the lock of the upload. The error has the
+/// message and, for a server error, the text for the log.
+async fn finish_locked(
+    p: &Pending,
+    up: Option<ssh::Upload>,
+) -> Result<(), (String, Option<String>)> {
+    let up = up.ok_or_else(|| {
+        (
+            lang::pick("The upload was interrupted.", "Wysyłka została przerwana.").to_string(),
+            None,
+        )
+    })?;
+    if up.written() != p.size {
+        up.abort().await;
+        return Err((
+            lang::pick(
+                "The file changed while it was being uploaded (it is shorter than at the start).",
+                "Plik zmienił się w trakcie wysyłania (jest krótszy niż na początku).",
+            )
+            .to_string(),
+            None,
+        ));
+    }
+    up.finish()
+        .await
+        .map_err(|e| (message(&e), Some(log_text(&e))))
 }
 
 /// Aborts the upload at the interface's request (cancel, closing a tab). An unknown upload is not

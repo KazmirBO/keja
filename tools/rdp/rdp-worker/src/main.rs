@@ -111,8 +111,25 @@ pub(crate) fn emit(ev: &FromWorker) {
 /// file names.
 pub(crate) fn log(message: impl Into<String>) {
     emit(&FromWorker::Log {
-        message: message.into(),
+        message: clip_log(message.into()),
     });
+}
+
+/// Longest log entry sent to the application, in bytes (the application cuts at the same length).
+/// Entries quote texts from the server, so a long one is cut already here and does not travel
+/// through the pipe in full.
+const MAX_LOG_ENTRY: usize = 4096;
+
+fn clip_log(mut message: String) -> String {
+    if message.len() > MAX_LOG_ENTRY {
+        let mut end = MAX_LOG_ENTRY;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+        message.push_str(" [...]");
+    }
+    message
 }
 
 #[cfg(test)]
@@ -1922,6 +1939,15 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCert {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_log_entries_are_cut_on_a_character_boundary() {
+        assert_eq!(clip_log("short".into()), "short");
+        let long = "ż".repeat(MAX_LOG_ENTRY);
+        let cut = clip_log(long);
+        assert!(cut.ends_with(" [...]"));
+        assert!(cut.len() <= MAX_LOG_ENTRY + " [...]".len());
+    }
 
     #[test]
     fn language_comes_from_the_argument_and_defaults_to_english() {

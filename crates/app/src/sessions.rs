@@ -1115,7 +1115,7 @@ pub async fn connect_ssh(
             .lock()
             .expect("flow")
             .remove(&id);
-        let uploads = crate::upload::take_session_uploads(&app3.state::<AppState>(), Some(id));
+        let mut uploads = crate::upload::take_session_uploads(&app3.state::<AppState>(), Some(id));
         crate::download::drop_session_downloads(&app3.state::<AppState>(), id);
         let live = app3
             .state::<AppState>()
@@ -1123,6 +1123,12 @@ pub async fn connect_ssh(
             .lock()
             .expect("sessions")
             .remove(&id);
+        // An upload started between the first take and the removal of the session is in the map
+        // already (`upload_start` checks the session only after inserting).
+        uploads.extend(crate::upload::take_session_uploads(
+            &app3.state::<AppState>(),
+            Some(id),
+        ));
         // We abort the uploads before disconnecting, so that the temporary files disappear from the
         // server.
         crate::upload::abort_pending(uploads).await;

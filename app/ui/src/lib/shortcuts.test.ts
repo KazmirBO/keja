@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIONS, allowedWithModal, binding, comboFromEvent, findConflict, matchAction, validCombo, OFF, REQUIRED_ACTIONS, tabNumber, matchAppAction } from './shortcuts';
+import { ACTIONS, allowedWithModal, binding, comboFromEvent, findConflict, isReloadKey, matchAction, validCombo, OFF, REQUIRED_ACTIONS, tabNumber, matchAppAction } from './shortcuts';
 import { defaultSettings, type Settings } from './api';
 
 const ev = (code: string, mods: Partial<Record<'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey', boolean>> = {}) => ({
@@ -7,6 +7,18 @@ const ev = (code: string, mods: Partial<Record<'ctrlKey' | 'metaKey' | 'altKey' 
 });
 const settings = (shortcuts: Record<string, string>): Settings => ({
   ...defaultSettings(), theme: 'dark', shortcuts,
+});
+
+describe('isReloadKey', () => {
+  it('recognises the reload keys of the web view only', () => {
+    expect(isReloadKey(ev('F5'))).toBe(true);
+    expect(isReloadKey(ev('F5', { ctrlKey: true }))).toBe(true);
+    expect(isReloadKey(ev('KeyR', { ctrlKey: true }))).toBe(true);
+    expect(isReloadKey(ev('KeyR', { ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(isReloadKey(ev('KeyR'))).toBe(false);
+    expect(isReloadKey(ev('F5', { altKey: true }))).toBe(false);
+    expect(isReloadKey(ev('F6'))).toBe(false);
+  });
 });
 
 describe('comboFromEvent', () => {

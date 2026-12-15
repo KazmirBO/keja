@@ -34,6 +34,29 @@ pub type Downloads = Mutex<HashMap<Uuid, Arc<Job>>>;
 
 /// Target path from the form field: absolute, in an existing directory, not taken yet.
 fn target_path(raw: &str) -> Result<PathBuf, String> {
+    let path = target_text(raw)?;
+    match path.parent() {
+        Some(p) if p.is_dir() => {}
+        _ => {
+            return Err(lang::pick(
+                "The folder in which the file is to be created does not exist.",
+                "Katalog, w którym ma powstać plik, nie istnieje.",
+            )
+            .into());
+        }
+    }
+    if ssh::path_taken(&path) {
+        return Err(lang::tr!(
+            "{} already exists. Enter a different name; the program does not overwrite anything.",
+            "{} już istnieje. Podaj inną nazwę; program niczego nie nadpisuje.",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+/// The checks of `target_path` that do not touch the disk.
+fn target_text(raw: &str) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(lang::pick("Enter the save path.", "Podaj ścieżkę zapisu.").into());
@@ -52,23 +75,6 @@ fn target_path(raw: &str) -> Result<PathBuf, String> {
             "Ścieżka zapisu musi być pełną ścieżką z nazwą pliku albo katalogu.",
         )
         .into());
-    }
-    match path.parent() {
-        Some(p) if p.is_dir() => {}
-        _ => {
-            return Err(lang::pick(
-                "The folder in which the file is to be created does not exist.",
-                "Katalog, w którym ma powstać plik, nie istnieje.",
-            )
-            .into());
-        }
-    }
-    if ssh::path_taken(&path) {
-        return Err(lang::tr!(
-            "{} already exists. Enter a different name; the program does not overwrite anything.",
-            "{} już istnieje. Podaj inną nazwę; program niczego nie nadpisuje.",
-            path.display()
-        ));
     }
     Ok(path)
 }
@@ -164,11 +170,7 @@ pub async fn download_prepare(
         .scan(&path)
         .await
         .map_err(|e| message(&e))?;
-    let dir = app
-        .path()
-        .download_dir()
-        .or_else(|_| app.path().home_dir())
-        .unwrap_or_default();
+    let dir = crate::picker::default_dir(&app).unwrap_or_default();
     let is_dir = tree.kind == ssh::TreeKind::Dir;
     let name = ssh::local_name(&tree.name, cfg!(windows)).unwrap_or_else(|| "download".into());
     let default_path = ssh::unique_path(&dir.join(&name), is_dir)
@@ -215,12 +217,17 @@ pub async fn download_prepare(
 #[tauri::command]
 pub async fn download_start(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     token: Uuid,
     target: String,
     on_event: Channel<Event>,
 ) -> Result<(), String> {
     let job = job(&state, token)?;
+    if let Some(dir) = target_text(&target)?.parent() {
+        let defaults: Vec<PathBuf> = crate::picker::default_dir(&app).into_iter().collect();
+        crate::picker::confirm_write_dir(&window, &state, dir, &defaults).await?;
+    }
     let target = target_path(&target)?;
     let sftp = sftp(&state, job.session).await?;
     let tree = job.tree.lock().expect("tree").take().ok_or(lang::pick(

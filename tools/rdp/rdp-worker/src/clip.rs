@@ -483,6 +483,10 @@ impl ClipState {
             }
             ClipEvent::RemoteFormats(formats) => {
                 self.remote = RemoteFormats::from_list(&formats);
+                // The server took over the clipboard: our announced files are no longer its
+                // contents, so it gets none of them by index any more.
+                self.local_files.clear();
+                self.listing = self.listing.wrapping_add(1);
                 // New contents of the remote clipboard invalidate the previous file list, the
                 // download in progress and the expected response (otherwise we would decode e.g. an
                 // image as text).
@@ -515,6 +519,12 @@ impl ClipState {
             },
             ClipEvent::DataResponse(data) => self.on_data_response(data),
             ClipEvent::RemoteFiles(files) => {
+                // A file list is accepted only as the answer to our request for it; otherwise the
+                // server could swap the list under a download planned from the previous one.
+                if !matches!(self.pending, Some((Pending::Files, _))) {
+                    crate::log("clipboard: skipped a file list the program did not ask for");
+                    return Ok(());
+                }
                 self.pending = None;
                 let list = describe_remote(&files);
                 self.remote_files = files;
@@ -559,11 +569,13 @@ impl ClipState {
     ) -> anyhow::Result<bool> {
         match cmd {
             ToWorker::ClipAnnounce { kinds } => {
+                self.drop_download_for_local_change();
                 self.announced = Some(Announced::Formats(kinds.clone()));
                 self.in_sync = false;
                 self.flush_announcement(stage, out)?;
             }
             ToWorker::ClipAnnounceFiles { paths } => {
+                self.drop_download_for_local_change();
                 self.announced = Some(Announced::Files(paths.clone()));
                 self.in_sync = false;
                 self.flush_announcement(stage, out)?;
@@ -761,12 +773,25 @@ impl ClipState {
         ) {
             send(stage, out, msgs)?;
         } else {
+            // The server did not get the list, so it must not get the files by index either.
+            self.local_files.clear();
             notice(lang::pick(
                 "The server does not support file transfer through the clipboard.",
                 "Serwer nie obsługuje przesyłania plików przez schowek.",
             ));
         }
         Ok(())
+    }
+
+    /// A newer local clipboard ends the download of files from the server: its result would replace
+    /// what the user has just copied.
+    fn drop_download_for_local_change(&mut self) {
+        if self.download.is_some() {
+            self.abort_download(lang::pick(
+                "The local clipboard changed, the file download was interrupted.",
+                "Schowek lokalny się zmienił, przerwano pobieranie plików.",
+            ));
+        }
     }
 
     /// Whether to pass the server's request for data to the application. Another request before the

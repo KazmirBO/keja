@@ -20,7 +20,7 @@
   import TrustDialog from './lib/TrustDialog.svelte';
   import ServerPrompt from './lib/ServerPrompt.svelte';
   import Unlock from './lib/Unlock.svelte';
-  import { allowedWithModal, binding, matchAppAction, tabNumber } from './lib/shortcuts';
+  import { allowedWithModal, binding, isReloadKey, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
   import { edgeScrollSpeed } from './lib/tree';
   import SplitOverlay from './lib/SplitOverlay.svelte';
@@ -166,6 +166,8 @@
   });
 
   function keydown(e: KeyboardEvent) {
+    // A reload closes every session; in development (`pnpm dev`) it keeps working.
+    if (import.meta.env.PROD && isReloadKey(e)) e.preventDefault();
     if (ui.phase !== 'unlocked') return;
     const action = matchAppAction(ui.doc?.settings, e);
     if (!action) return;

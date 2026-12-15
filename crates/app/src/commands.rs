@@ -111,7 +111,17 @@ pub async fn create_vault(state: State<'_, AppState>, password: String) -> Resul
         )
         .into());
     }
-    let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
+    // The document lock for the whole creation, as in `adopt_in`: `Vault::create` checks that the
+    // file does not exist and then writes it, and an adoption or a backup restore must not put a
+    // file there in between (the new one would replace it).
+    let mut inner = state.inner.lock().await;
+    if inner.is_some() {
+        return Err(lang::pick(
+            "The hosts file is unlocked; a new one was not created.",
+            "Plik z hostami jest odblokowany; nowego nie utworzono.",
+        )
+        .into());
+    }
     let path = state.path.clone();
     let doc = Document::default();
     let (vault, doc) = tokio::task::spawn_blocking(move || {
@@ -122,9 +132,6 @@ pub async fn create_vault(state: State<'_, AppState>, password: String) -> Resul
     .map_err(vault_err)?;
     let mut vault = vault;
     vault.set_backup_count(state.config.lock().expect("config").backup_count);
-    let Some(mut inner) = unlock_guard(&state, locks).await else {
-        return Err(unlock_interrupted().into());
-    };
     *inner = Some(Unlocked { vault, doc });
     drop(inner);
     state.touch_activity();
@@ -375,6 +382,8 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
     let mut uploads = crate::upload::take_session_uploads(state, None);
     crate::download::cancel_all(state);
     let ssh: Vec<_> = state.sessions.lock().expect("sessions").drain().collect();
+    // An upload started between the first take and the removal of the sessions.
+    uploads.extend(crate::upload::take_session_uploads(state, None));
     let rdp: Vec<_> = state
         .rdp
         .lock()
