@@ -20,6 +20,8 @@ button:disabled { opacity: 0.45; cursor: default; }
   height: 36px; padding: 0 16px; border-radius: var(--radius-control);
   border: 1px solid var(--border-strong); background: var(--surface); font-weight: 500;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out), filter var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 .btn:hover:not(:disabled) { background: var(--hover); }
 .btn:active:not(:disabled) { background: var(--hover); filter: brightness(0.92); }
@@ -27,10 +29,14 @@ button:disabled { opacity: 0.45; cursor: default; }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.1); background: var(--accent); }
 .btn.danger { border-color: var(--text); background: transparent; }
 .btn.danger:hover:not(:disabled) { background: var(--text); color: var(--bg); }
+/* Press feedback only while the button is held, so no transform lingers on it. */
+.btn:active:not(:disabled), .icon-btn:active:not(:disabled) { transform: scale(0.97); }
 .btn.compact { height: 28px; padding: 0 10px; font-size: 13px; }
 .icon-btn {
   width: 28px; height: 28px; border-radius: var(--radius-control); border: 1px solid transparent;
   background: transparent; display: inline-flex; align-items: center; justify-content: center;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 .icon-btn:hover:not(:disabled) { background: var(--hover); }
 
@@ -40,7 +46,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .field .error { font-size: 12px; display: flex; gap: 6px; align-items: center; }
 input[type='text'], input[type='password'], input[type='number'], select, textarea {
   height: 36px; padding: 0 10px; border-radius: var(--radius-control);
-  border: 1px solid var(--border-strong); background: var(--surface); width: 100%;
+  border: 1px solid var(--border-strong); background-color: var(--surface); width: 100%;
+  transition: border-color var(--dur) var(--ease-out), background-color var(--dur) var(--ease-out);
 }
 textarea { height: auto; padding: 8px 10px; resize: vertical; min-height: 64px; }
 /* WebKitGTK draws a native select in the GTK theme (light background) and ignores `background`,
@@ -62,9 +69,13 @@ input.invalid { border-color: var(--text); }
 .badge.ssh { background: var(--accent); color: var(--on-accent); }
 .badge.rdp { background: transparent; color: var(--accent); }
 
-/* Context menu (hosts tree, session tabs). */
-.menu { position: fixed; z-index: 70; min-width: 200px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 4px; display: flex; flex-direction: column; }
-.menu button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; background: transparent; border: none; border-radius: var(--radius-control); text-align: left; }
+/* Context menu (hosts tree, session tabs). The enter animation has no fill, so no transform stays
+   on the menu after it ends. */
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+}
+.menu { animation: menu-in var(--dur-fast) var(--ease-out); transform-origin: top left; position: fixed; z-index: 70; min-width: 200px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 4px; display: flex; flex-direction: column; }
+.menu button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; background: transparent; border: none; border-radius: var(--radius-control); text-align: left; transition: background-color var(--dur-fast) var(--ease-out); }
 .menu button:hover:not(:disabled) { background: var(--hover); }
 .menu button:disabled { color: var(--text-muted); }
 .menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
@@ -73,9 +84,23 @@ input.invalid { border-color: var(--text); }
 .form-fill { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 /* Save error in the window footer: a frame in the text color and bold, as on the unlock screen
    (the meaning is carried by the border, icon and lightness, not by color). */
-.form-error { flex: 1 1 auto; min-width: 0; margin-right: auto; font-size: 13px; font-weight: 500; display: flex; gap: 8px; align-items: flex-start; overflow-wrap: anywhere; max-height: 5.5em; overflow: auto; border: 1px solid var(--text); border-radius: var(--radius-control); padding: 8px 10px; }
+@keyframes fade-in { from { opacity: 0; } }
+.form-error { flex: 1 1 auto; min-width: 0; margin-right: auto; font-size: 13px; font-weight: 500; display: flex; gap: 8px; align-items: flex-start; overflow-wrap: anywhere; max-height: 5.5em; overflow: auto; border: 1px solid var(--text); border-radius: var(--radius-control); padding: 8px 10px; animation: fade-in var(--dur) var(--ease-out); }
 .form-error svg { flex: none; margin-top: 2px; }
 .check { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 14px; font-size: 13px; }
-.check input { margin-top: 2px; }
+.check input { margin-top: 2px; transition: filter var(--dur-fast) var(--ease-out); }
 .form-note { font-size: 12px; color: var(--text-muted); margin: 0 0 14px; overflow-wrap: anywhere; }
 .section-title { font-size: 14px; font-weight: 600; margin: 20px 0 12px; }
+
+/* Reduced motion: every CSS animation and transition ends at once. The interface still shows
+   every state, only without the movement. Svelte transitions read the same query in motion.ts. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}

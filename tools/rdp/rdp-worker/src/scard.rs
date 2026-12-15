@@ -78,7 +78,10 @@ pub(crate) const INFINITE: u32 = u32::MAX;
 const READER_TYPE_USB: u32 = 0x20;
 
 const MAX_CONTEXTS: usize = 64;
-const MAX_CARDS: usize = 32;
+/// Connected cards in one session. A program on the remote desktop can keep connecting without
+/// disconnecting (the handles stay until it releases its context), so the limit is generous: a
+/// handle costs one thread and one handle of the card service of this computer.
+const MAX_CARDS: usize = 256;
 const MAX_READER_STATES: usize = 16;
 /// The biggest card command and the biggest response (extended APDU: 65535 bytes of data plus
 /// extras).
@@ -483,6 +486,9 @@ enum CtxJob {
         handle: u32,
         jobs: Receiver<CardJob>,
         alive: Arc<AtomicBool>,
+        /// Cards connected in the session together with this one, for the log: a number that keeps
+        /// growing shows a program on the remote desktop that does not disconnect.
+        open: usize,
     },
 }
 
@@ -625,6 +631,7 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                 handle,
                 jobs,
                 alive,
+                open,
             } => {
                 let local = shared.names.local(&reader);
                 match guard(|| shared.ctx.connect(&local, share_mode, protocols)) {
@@ -635,7 +642,9 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                             .name("scard-card".into())
                             .spawn(move || card_loop(card, &jobs, &card_out, &names, &card_alive));
                         if spawned.is_ok() {
-                            crate::log(format!("cards: connected to the card in reader {reader}"));
+                            crate::log(format!(
+                                "cards: connected to the card in reader {reader} (connected cards: {open})"
+                            ));
                             Reply {
                                 req,
                                 body: Body::Connected(OK, context, handle, protocol),
@@ -833,7 +842,14 @@ fn card_loop<C: CardDev>(
         }
     };
     alive.store(false, Ordering::Release);
-    crate::log(format!("cards: card disconnected, commands: {commands}"));
+    crate::log(if disconnect.is_some() {
+        format!("cards: card disconnected by the server, commands: {commands}")
+    } else {
+        format!(
+            "cards: card disconnected by Keja, the server left it connected until it released the \
+             context or the session ended, commands: {commands}"
+        )
+    });
     match disconnect {
         Some((req, disposition)) => {
             let code = code_of(guard(move || card.disconnect(disposition)));
@@ -879,6 +895,7 @@ pub(crate) struct Engine<S: Service> {
     cache: HashMap<(Vec<u8>, String), (u32, Vec<u8>)>,
     unsupported_logged: u32,
     establish_failed_logged: bool,
+    card_limit_logged: bool,
 }
 
 impl<S: Service> Engine<S> {
@@ -894,6 +911,7 @@ impl<S: Service> Engine<S> {
             cache: HashMap::new(),
             unsupported_logged: 0,
             establish_failed_logged: false,
+            card_limit_logged: false,
         }
     }
 
@@ -1139,7 +1157,14 @@ impl<S: Service> Engine<S> {
                     // Interrupts waiting for a state change, so that the context's threads can end.
                     entry.shared.released.store(true, Ordering::Release);
                     let _ = guard(|| entry.shared.ctx.cancel());
+                    let before = self.live_cards();
                     self.cards.retain(|_, card| card.context != context);
+                    let left = before - self.live_cards();
+                    if left > 0 {
+                        crate::log(format!(
+                            "cards: the server released a context with cards still connected: {left}"
+                        ));
+                    }
                     OK
                 }
                 None => E_INVALID_HANDLE,
@@ -1166,6 +1191,13 @@ impl<S: Service> Engine<S> {
             return;
         }
         if self.cards.len() >= MAX_CARDS {
+            if !self.card_limit_logged {
+                self.card_limit_logged = true;
+                crate::log(format!(
+                    "cards: {MAX_CARDS} cards connected, the server did not disconnect them; \
+                     further connections refused (code {E_NO_MEMORY:#010x})"
+                ));
+            }
             self.reply(req, Body::Connected(E_NO_MEMORY, context, 0, 0));
             return;
         }
@@ -1191,8 +1223,30 @@ impl<S: Service> Engine<S> {
                 handle,
                 jobs: jobs_rx,
                 alive,
+                open: self.cards.len(),
             },
         );
+    }
+
+    /// Cards whose thread still works (connected or finishing a call).
+    fn live_cards(&self) -> usize {
+        self.cards
+            .values()
+            .filter(|card| card.alive.load(Ordering::Acquire))
+            .count()
+    }
+}
+
+impl<S: Service> Drop for Engine<S> {
+    /// At the end of the session: how many cards the server left connected (each card thread also
+    /// writes its own entry).
+    fn drop(&mut self) {
+        let left = self.live_cards();
+        if left > 0 {
+            crate::log(format!(
+                "cards: the session ends with cards the server did not disconnect: {left}"
+            ));
+        }
     }
 }
 
@@ -1928,6 +1982,52 @@ mod tests {
         );
     }
 
+    /// Log entries written on this thread (the engine runs on the test thread; card threads write
+    /// their own entries elsewhere).
+    fn logs() -> Vec<String> {
+        crate::EMITTED
+            .with(|e| std::mem::take(&mut *e.borrow_mut()))
+            .into_iter()
+            .filter_map(|event| match event {
+                rdp_proto::FromWorker::Log { message } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cards_left_connected_go_to_the_log() {
+        let mut rig = Rig::with_key(false);
+        let context = rig.establish();
+        let kept = rig.connected(context, YUBI);
+        let disconnected = rig.connected(context, YUBI);
+        rig.connected(context, YUBI);
+        assert_eq!(
+            rig.call(
+                ScardIoCtlCode::Disconnect,
+                card_call(context, disconnected, 0)
+            ),
+            Body::Long(OK)
+        );
+        let other = rig.establish();
+        rig.connected(other, YUBI);
+        logs();
+        assert_eq!(rig.release(context), Body::Long(OK));
+        assert!(logs().contains(
+            &"cards: the server released a context with cards still connected: 2".to_owned()
+        ));
+        // The card of the released context no longer exists.
+        assert_eq!(
+            rig.call(ScardIoCtlCode::StatusA, status_call(context, kept)),
+            Body::Status(E_INVALID_HANDLE, None)
+        );
+        // At the end of the session the card of the other context is still connected.
+        drop(rig);
+        assert!(logs().contains(
+            &"cards: the session ends with cards the server did not disconnect: 1".to_owned()
+        ));
+    }
+
     #[test]
     fn unknown_ids_and_oversized_requests_get_error_codes() {
         let mut rig = Rig::with_key(false);
@@ -2014,10 +2114,21 @@ mod tests {
         let cards: Vec<u32> = (0..MAX_CARDS)
             .map(|_| rig.connected(context, YUBI))
             .collect();
+        logs();
         assert_eq!(
             rig.connect(context, YUBI),
             Body::Connected(E_NO_MEMORY, context, 0, 0)
         );
+        assert_eq!(
+            rig.connect(context, YUBI),
+            Body::Connected(E_NO_MEMORY, context, 0, 0)
+        );
+        // The limit goes to the log once, not on every refused connection.
+        let limit: Vec<String> = logs()
+            .into_iter()
+            .filter(|line| line.contains("further connections refused"))
+            .collect();
+        assert_eq!(limit.len(), 1, "{limit:?}");
         // A disconnected card frees its slot.
         rig.call(ScardIoCtlCode::Disconnect, card_call(context, cards[0], 0));
         rig.connected(context, YUBI);

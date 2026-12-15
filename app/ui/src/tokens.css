@@ -21,6 +21,14 @@
   --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.5);
   --font-ui: 'IBM Plex Sans', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  /* Motion: short and quiet, only opacity and transform where possible. With
+     prefers-reduced-motion the durations collapse (app.css), and Svelte transitions read
+     `motion.ts`. */
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --dur-slow: 260ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 }
 :root[data-theme='light'] {
   color-scheme: light;

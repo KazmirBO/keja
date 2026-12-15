@@ -71,6 +71,8 @@
 </Modal>
 
 <style>
+  @keyframes fade-in { from { opacity: 0; } }
+  li, .restore, .error { animation: fade-in var(--dur) var(--ease-out); }
   .note { font-size: 12px; margin: 0 0 14px; }
   ul { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-control); }
   li { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; min-height: 48px; }

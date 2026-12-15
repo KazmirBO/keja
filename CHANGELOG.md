@@ -2,6 +2,37 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc2 - 2026-12-14
+
+A pre-release, the second candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc1 and makes the redirection of card readers and security keys in RDP easier to diagnose. The new log entries were checked by the tests, not yet with a real server and key.
+
+### Changes
+
+- RDP, card readers: a program on the remote desktop that connects to a card again and again without disconnecting keeps every handle until it releases its context. The limit of connected cards per session rises from 32 to 256, so such a program no longer gets an error after about three minutes, and reaching the limit goes to the diagnostic log. The log now gives the number of connected cards on every connection and tells a card disconnected by the server from one the server left connected and Keja closed when the context was released or the session ended.
+- RDP, security keys (WebAuthn): the diagnostic log shows the first query of the session, every operation on a key (registering, signing in, cancelling) with its result (done, cancelled or an error code) and a channel closed by the server before the answer. The content of a request (the site, the user) never goes to the log.
+
+### Packages
+
+- `keja_0.2.2-rc2_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc2_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc2_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
+## 0.2.2-rc1 - 2026-12-14
+
+A pre-release, the first candidate for version 0.2.2: the packages are unsigned. It adds short animations and effects to the interface so it feels less stiff. The animations were checked in a browser with a stand-in backend, not yet in the running program.
+
+### Changes
+
+- Interface motion: modal windows and context menus fade and rise in; folders in the host tree slide open and their arrows turn; new session tabs slide in and the others move aside when a tab is closed or moved; the toast rises in and fades out; the unlock screen enters in steps, shakes once on a wrong password and shows a moving bar while it works; overlays of SSH and RDP sessions, the terminal search bar, transfer progress, the split preview, the remote files panel, settings panels and dialog lists fade in; buttons, fields and rows change state smoothly. The effects last 120-260 ms, move only the interface around the sessions (never the terminal or the remote desktop image) and turn off with the system setting for reduced motion.
+
+### Packages
+
+- `keja_0.2.2-rc1_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc1_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc1_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.1 - 2026-12-14
 
 A stable release. It gathers the changes from the pre-releases 0.2.1-rc1 to 0.2.1-rc6, described in detail below. The code is the same as in rc6, only the version number changes. The packages are unsigned, so Windows warns about an unknown publisher during installation and macOS asks before the first start. The order of the host tree and the pre-release notifications were confirmed in use by the reporter of #54 and #55 (a larger drop area asked for in #55 is left for a later version); the other changes were checked by the tests in CI, not yet in the running program.

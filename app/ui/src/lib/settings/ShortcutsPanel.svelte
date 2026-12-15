@@ -122,4 +122,11 @@
   .error { font-size: 13px; display: flex; gap: 8px; align-items: center; margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--text); border-radius: var(--radius-control); }
   .error span { flex: 1; min-width: 0; }
   .error :global(svg) { flex: none; }
+  /* Recording: a soft ring settles into the border once; no endless animation. */
+  kbd { transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
+  kbd.capturing { animation: capture-in var(--dur-slow) var(--ease-out); }
+  @keyframes capture-in { from { border-color: var(--border-strong); box-shadow: 0 0 0 5px var(--border); } }
+  li { transition: box-shadow var(--dur) var(--ease-out); }
+  .error, .clash-note { animation: fade-in var(--dur) var(--ease-out); }
+  @keyframes fade-in { from { opacity: 0; } }
 </style>

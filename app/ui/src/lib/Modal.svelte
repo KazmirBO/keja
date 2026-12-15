@@ -73,8 +73,12 @@
 </div>
 
 <style>
-  .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 50; }
-  .dialog { background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window); box-shadow: var(--shadow-float); max-height: 92vh; display: flex; flex-direction: column; }
+  .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 50; animation: backdrop-in var(--dur) var(--ease-out); }
+  /* Enter only and without a fill: a lingering transform would make the dialog the containing
+     block of nested position:fixed windows and menus. */
+  .dialog { background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window); box-shadow: var(--shadow-float); max-height: 92vh; display: flex; flex-direction: column; animation: dialog-in var(--dur) var(--ease-out); }
+  @keyframes backdrop-in { from { opacity: 0; } }
+  @keyframes dialog-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
   header { display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; border-bottom: 1px solid var(--border); }
   h2 { margin: 0; font-size: 16px; font-weight: 600; }
   .body { padding: 20px 24px; overflow: auto; }

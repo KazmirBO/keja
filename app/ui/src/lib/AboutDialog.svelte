@@ -48,6 +48,9 @@
 </Modal>
 
 <style>
+  @keyframes fade-in { from { opacity: 0; } }
+  .about { animation: fade-in var(--dur-slow) var(--ease-out); }
+  .update, [role='alert'] { animation: fade-in var(--dur) var(--ease-out); }
   .about { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; }
   .logo { width: 56px; height: 56px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-menu); margin-bottom: 8px; }
   h3 { margin: 0; font-size: 18px; font-weight: 600; }

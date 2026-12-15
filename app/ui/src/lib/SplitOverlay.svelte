@@ -132,7 +132,9 @@
   <!-- Focused pane: an outline in two lightness levels (accent and background), so it is visible
     over a light and over a dark RDP desktop in both themes (lightness and thickness, not
     color). -->
-  <div class="pane-focus" style={paneStyle(focusRect)} aria-hidden="true"></div>
+  {#key ui.activeTab}
+    <div class="pane-focus" style={paneStyle(focusRect)} aria-hidden="true"></div>
+  {/key}
 {/if}
 {#each splitHandles as h (h.path)}
   {@const range = dividerRange(h)}
@@ -166,13 +168,15 @@
   /* A 2 px ring in the accent color and under it 2 px in the background color: one of the two
      lightness levels always stands out from the pane contents, also from a remote desktop whose
      lightness we do not know. */
-  .pane-focus { position: absolute; z-index: 4; pointer-events: none; box-shadow: inset 0 0 0 2px var(--accent), inset 0 0 0 4px var(--bg); }
+  .pane-focus { position: absolute; z-index: 4; pointer-events: none; box-shadow: inset 0 0 0 2px var(--accent), inset 0 0 0 4px var(--bg); animation: focus-in var(--dur) var(--ease-out); }
+  /* Re-created when the focus moves to another pane, so the outline fades in there (the panes themselves do not move). */
+  @keyframes focus-in { from { opacity: 0; } }
   .divider { position: absolute; z-index: 5; touch-action: none; }
   .divider.row { cursor: col-resize; }
   .divider.column { cursor: row-resize; }
   /* Boundary line in the middle of the handle strip (the strip lies in the gap between panes);
      while dragging and with focus it is thicker and lighter. */
-  .divider::after { content: ''; position: absolute; background: var(--border-strong); }
+  .divider::after { content: ''; position: absolute; background: var(--border-strong); transition: background-color var(--dur-fast) var(--ease-out), left var(--dur-fast) var(--ease-out), top var(--dur-fast) var(--ease-out), width var(--dur-fast) var(--ease-out), height var(--dur-fast) var(--ease-out); }
   .divider.row::after { top: 0; bottom: 0; left: 3px; width: 2px; }
   .divider.column::after { left: 0; right: 0; top: 3px; height: 2px; }
   .divider:hover::after, .divider.moving::after, .divider:focus-visible::after { background: var(--text); }
@@ -180,9 +184,12 @@
   .divider.column:focus-visible::after, .divider.column.moving::after { top: 2px; height: 4px; }
   .divider:focus { outline: none; }
   .drop-zones { position: absolute; inset: 0; z-index: 6; }
+  /* The hint is one element for the whole drag: moving between zones eases its rectangle (this layer
+     is separate from the panes), the first appearance fades in. */
+  @keyframes hint-in { from { opacity: 0; } }
   /* Preview of the tab position: a solid outline and dimming, and an unavailable zone a dashed outline
      and a description. */
-  .drop-hint { position: absolute; pointer-events: none; display: grid; place-items: center; box-sizing: border-box; border: 2px solid var(--text); border-radius: var(--radius-control); background: color-mix(in srgb, var(--panel) 55%, transparent); }
+  .drop-hint { position: absolute; pointer-events: none; display: grid; place-items: center; box-sizing: border-box; border: 2px solid var(--text); border-radius: var(--radius-control); background: color-mix(in srgb, var(--panel) 55%, transparent); animation: hint-in var(--dur-fast) var(--ease-out); transition: left var(--dur) var(--ease-out), top var(--dur) var(--ease-out), width var(--dur) var(--ease-out), height var(--dur) var(--ease-out), border-color var(--dur-fast), background-color var(--dur-fast); }
   .drop-hint.blocked { border-style: dashed; border-color: var(--text-muted); background: color-mix(in srgb, var(--terminal) 40%, transparent); }
   .drop-hint span { padding: 6px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--panel); }
 </style>

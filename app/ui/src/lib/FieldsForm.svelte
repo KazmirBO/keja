@@ -342,6 +342,9 @@
 {/if}
 
 <style>
+  /* Hints, errors and protocol-dependent groups fade in when they appear (opacity only, no lingering transform). */
+  @keyframes fade-in { from { opacity: 0; } }
+  .hint, .error, .field { animation: fade-in var(--dur) var(--ease-out); }
   .path-row { display: flex; gap: 8px; align-items: center; }
   .link { background: none; border: none; padding: 0; text-decoration: underline; color: var(--text); font-size: 12px; }
 </style>

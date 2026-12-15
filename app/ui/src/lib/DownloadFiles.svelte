@@ -187,9 +187,12 @@
     width: min(360px, 100%); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
     background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window);
   }
+  /* Enters from below; no fill mode, so no transform stays on it (it would trap fixed descendants). */
+  .progress { animation: progress-in var(--dur) var(--ease-out); }
+  @keyframes progress-in { from { opacity: 0; transform: translateY(6px); } }
   .line { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
   .bar { height: 6px; border: 1px solid var(--border-strong); border-radius: 3px; overflow: hidden; }
-  .fill { height: 100%; background: var(--text); transition: width 0.2s; }
+  .fill { height: 100%; background: var(--text); transition: width var(--dur) var(--ease-out); }
   .bytes { font-size: 12px; }
 </style>

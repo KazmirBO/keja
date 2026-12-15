@@ -36,3 +36,8 @@
 <button type="button" class="icon-btn" aria-label={label} title={label} disabled={disabled || busy} onclick={pick}>
   <Icon name="folder-open" />
 </button>
+
+<style>
+  button { transition: background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+  button:active:not(:disabled) { transform: scale(0.94); }
+</style>
