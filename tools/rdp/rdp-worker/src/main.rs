@@ -1,6 +1,10 @@
 //! RDP helper process. The stdio protocol is described by the `rdp-proto` crate; stdout serves only
 //! the protocol, diagnostics go to stderr and never contain the password.
 
+// `unsafe` only where it cannot be avoided: the counting allocator (`memlimit`) and Media Foundation
+// on Windows (`h264::mf`) allow it for themselves.
+#![deny(unsafe_code)]
+
 use std::io::{self, Write as _};
 use std::net::{TcpStream, ToSocketAddrs as _};
 use std::sync::Arc;
@@ -43,6 +47,7 @@ use tokio_rustls::rustls;
 mod clip;
 mod finalize;
 mod h264;
+#[allow(unsafe_code)]
 mod memlimit;
 // Outside Windows there is no card service, so there the module works only in tests.
 #[cfg_attr(not(windows), allow(dead_code))]

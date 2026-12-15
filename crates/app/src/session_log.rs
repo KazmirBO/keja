@@ -7,7 +7,8 @@ use std::path::Path;
 /// Largest session log file. Output past it is not written (the session goes on).
 pub const MAX_LOG: u64 = 1024 * 1024 * 1024;
 
-/// Turns a host name into a safe file name.
+/// Turns a host name into a safe file name. On Windows a name starting with a reserved device name
+/// (`con.corp` would open the console) gets a `_` in front, as names in downloads do.
 pub fn sanitize(name: &str) -> String {
     let s: String = name
         .chars()
@@ -21,10 +22,10 @@ pub fn sanitize(name: &str) -> String {
         .collect();
     let s = s.trim_matches('.').to_owned();
     if s.is_empty() {
-        "session".into()
-    } else {
-        s.chars().take(64).collect()
+        return "session".into();
     }
+    let s: String = s.chars().take(64).collect();
+    ssh::local_name(&s, cfg!(windows)).unwrap_or_else(|| "session".into())
 }
 
 /// Opens a new file `logs/<host>-<time>-<tag>.log` in the data directory. The tag (e.g. the
@@ -64,6 +65,11 @@ mod tests {
         assert_eq!(sanitize(""), "session");
         assert_eq!(sanitize("żółć host"), "żółć_host");
         assert!(sanitize(&"a".repeat(500)).len() <= 64);
+        #[cfg(windows)]
+        {
+            assert_eq!(sanitize("con.corp"), "_con.corp");
+            assert_eq!(sanitize("NUL"), "_NUL");
+        }
     }
 
     #[test]

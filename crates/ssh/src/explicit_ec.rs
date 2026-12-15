@@ -228,7 +228,11 @@ fn rewrite(der: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     }
     let (ec_version, ec_rest) = expect(ec_key.value, TAG_INTEGER)?;
     let (secret, mut ec_rest) = expect(ec_rest, TAG_OCTET_STRING)?;
-    let mut ec_body = Zeroizing::new(Vec::new());
+    // The buffers holding the secret get their whole size up front: a growing vector leaves copies
+    // of the old contents that `Zeroizing` does not clear. Every part is shorter than the input
+    // (the explicit parameters are dropped), and the margin covers longer length headers.
+    let cap = der.len() + 64;
+    let mut ec_body = Zeroizing::new(Vec::with_capacity(cap));
     ec_body.extend_from_slice(ec_version.raw);
     ec_body.extend_from_slice(secret.raw);
     while !ec_rest.is_empty() {
@@ -238,28 +242,29 @@ fn rewrite(der: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         }
         ec_rest = next;
     }
-    let mut ec_out = Zeroizing::new(Vec::new());
+    let mut ec_out = Zeroizing::new(Vec::with_capacity(cap));
     write(&mut ec_out, TAG_SEQUENCE, &ec_body);
 
     let mut alg = Vec::new();
     write(&mut alg, TAG_OID, OID_EC_PUBLIC_KEY);
     write(&mut alg, TAG_OID, curve.oid);
 
-    let mut body = Zeroizing::new(Vec::new());
+    let mut body = Zeroizing::new(Vec::with_capacity(cap));
     body.extend_from_slice(version.raw);
     write(&mut body, TAG_SEQUENCE, &alg);
     write(&mut body, TAG_OCTET_STRING, &ec_out);
     body.extend_from_slice(attributes_and_public);
 
-    let mut out = Zeroizing::new(Vec::new());
+    let mut out = Zeroizing::new(Vec::with_capacity(cap));
     write(&mut out, TAG_SEQUENCE, &body);
     Some(out)
 }
 
-/// Unencrypted PKCS#8 text (`PRIVATE KEY`) of the key with the curve named, when `text` is a PKCS#8
-/// key of P-256/P-384/P-521 with explicit parameters (an encrypted one is decrypted with
-/// `passphrase`). `None` in every other case, also for a wrong passphrase: the ordinary decoding
-/// then reports the error.
+/// Unencrypted PKCS#8 text (`PRIVATE KEY`) to decode instead of `text`: for a key of
+/// P-256/P-384/P-521 with explicit parameters the curve is named, and an encrypted PKCS#8 key of any
+/// kind comes back decrypted with `passphrase`, so that the slow key derivation runs once, not again
+/// in the ordinary decoding. `None` when nothing needs to change, and for a wrong passphrase: the
+/// ordinary decoding then reports the error.
 pub(crate) fn with_named_curve(text: &str, passphrase: Option<&str>) -> Option<Zeroizing<String>> {
     use pkcs8::der::Decode;
 
@@ -270,7 +275,7 @@ pub(crate) fn with_named_curve(text: &str, passphrase: Option<&str>) -> Option<Z
         "ENCRYPTED PRIVATE KEY" => {
             let info = pkcs8::EncryptedPrivateKeyInfoRef::from_der(&der).ok()?;
             let doc = info.decrypt(passphrase?).ok()?;
-            rewrite(doc.as_bytes())?
+            rewrite(doc.as_bytes()).unwrap_or_else(|| Zeroizing::new(doc.as_bytes().to_vec()))
         }
         _ => return None,
     };

@@ -289,7 +289,7 @@ fn clean_fields(f: &mut Fields) -> Result<bool, String> {
             return Err(command_error().into());
         }
     }
-    if f.port == Some(0) {
+    if f.port == Some(0) || f.cli_port == Some(0) {
         return Err(lang::pick(
             "The port must be a number from 1 to 65535.",
             "Port musi być liczbą od 1 do 65535.",
@@ -868,6 +868,8 @@ mod tests {
         let e = try_import(with(|f| f.terminal_font_size = Some(200)), "file-pass").await;
         assert!(e.contains("The terminal font size"), "{e}");
         let e = try_import(with(|f| f.port = Some(0)), "file-pass").await;
+        assert!(e.contains("The port must be"), "{e}");
+        let e = try_import(with(|f| f.cli_port = Some(0)), "file-pass").await;
         assert!(e.contains("The port must be"), "{e}");
         let e = try_import(
             with(|f| {

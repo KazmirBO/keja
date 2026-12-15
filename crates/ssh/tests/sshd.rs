@@ -1509,9 +1509,8 @@ async fn sftp_fetches_trees_to_local_disk() {
     assert!(err.message.contains("already exists"), "{}", err.message);
     assert_eq!(std::fs::read(&one).unwrap(), big);
 
-    // Cancellation: the temporary file already exists and must disappear, and the target is not
-    // created. The directory is created empty (files copied before the cancellation would stay in
-    // it).
+    // Cancellation before the start creates nothing: neither the file nor the directory (files
+    // copied before a later cancellation would stay in the directory).
     let stop = AtomicBool::new(true);
     let part = out.join("cancelled.bin");
     let done = ssh::fetch_to(&sftp, &file, &part, &stop, &progress, false)
@@ -1524,7 +1523,7 @@ async fn sftp_fetches_trees_to_local_disk() {
         .await
         .unwrap();
     assert!(done.cancelled && done.files == 0, "{done:?}");
-    assert_eq!(std::fs::read_dir(&part_dir).unwrap().count(), 0);
+    assert!(!part_dir.exists());
     assert_eq!(temp_leftovers(&out), Vec::<PathBuf>::new());
     session.disconnect().await;
 }

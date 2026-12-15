@@ -1058,6 +1058,21 @@ pub async fn connect_ssh(
             let mut counted = false;
             let body = match ev {
                 ShellEvent::Data(d) => {
+                    // Turning the session log off in Settings also ends writing for the sessions
+                    // already open.
+                    if session_log.is_some()
+                        && !app3
+                            .state::<AppState>()
+                            .config
+                            .lock()
+                            .expect("config")
+                            .log_sessions
+                    {
+                        app3.state::<AppState>().log(format!(
+                            "session log: writing for {host_name} stopped, the log was turned off"
+                        ));
+                        session_log = None;
+                    }
                     if session_log.is_some() {
                         logged += d.len() as u64;
                         if logged > session_log::MAX_LOG {

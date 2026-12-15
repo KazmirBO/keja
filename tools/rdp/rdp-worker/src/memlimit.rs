@@ -3,7 +3,9 @@
 //! The global allocator counts the current sum of allocated bytes: once the hard threshold is
 //! exceeded an allocation returns null (the process ends through the standard allocation error
 //! path), and the soft threshold is checked by the main loop (`check_soft`), to end the session
-//! with a readable error. This is the only module with `unsafe` (`GlobalAlloc` requires it).
+//! with a readable error. It and `h264::mf` (Windows) are the only modules with `unsafe`
+//! (`GlobalAlloc` requires it), the rest of the process denies `unsafe_code`. Memory allocated by
+//! GStreamer and Media Foundation goes through their own allocators and is not counted here.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};

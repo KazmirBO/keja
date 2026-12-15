@@ -30,6 +30,7 @@ use ironrdp_egfx::decode::{
 #[cfg(target_os = "linux")]
 mod gst;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod mf;
 mod sps;
 #[cfg(test)]
@@ -444,9 +445,15 @@ impl Chain {
                 "the H.264 parameters are unreadable or the picture is larger than the desktop",
             ));
         }
-        let access_unit = if self.need_key {
+        // The key unit borrows the access unit when it already has its parameter sets, so it is
+        // copied only when they are put in front.
+        let keyed;
+        let access_unit: &[u8] = if self.need_key {
             match self.key_unit(&access_unit) {
-                Some(unit) => Cow::Owned(unit.into_owned()),
+                Some(unit) => {
+                    keyed = unit;
+                    &keyed
+                }
                 None => {
                     self.stats.skipped += 1;
                     self.shared.want_key_frame();
@@ -454,11 +461,11 @@ impl Chain {
                 }
             }
         } else {
-            access_unit
+            &access_unit
         };
         // Every picture comes out at once also from decoders that would hold one back (see
         // `sps`); the pictures stay the same.
-        let access_unit = sps::low_delay(&access_unit);
+        let access_unit = sps::low_delay(access_unit);
         let Some((candidate, backend)) = self.current.as_mut() else {
             return Err(DecoderError::msg("no H.264 decoder is available"));
         };

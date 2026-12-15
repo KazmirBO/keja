@@ -724,7 +724,7 @@ impl<'a> JumpIndex<'a> {
 }
 
 /// Trusted SSH host key or RDP certificate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TrustedKey {
     pub protocol: Protocol,
     pub host: String,

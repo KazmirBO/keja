@@ -400,7 +400,54 @@ pub fn check(pkg: &Package) -> Result<(), Error> {
     {
         return Err(Error::BadName);
     }
+    if too_deep(pkg) {
+        return Err(Error::TooDeep);
+    }
     Ok(())
+}
+
+/// Whether the folders of the package alone are nested deeper than `MAX_DEPTH` (a folder whose
+/// parent is outside the package counts as a top one). Every folder is walked once. A cycle is not
+/// an error here: the import reports it as `FolderCycle`, together with cycles from the merge. The
+/// depth after the merge is checked again by the import.
+fn too_deep(pkg: &Package) -> bool {
+    enum State {
+        Depth(usize),
+        Cycle,
+    }
+    let parent: HashMap<Id, Option<Id>> = pkg.folders.iter().map(|f| (f.id, f.parent)).collect();
+    let mut state: HashMap<Id, State> = HashMap::with_capacity(pkg.folders.len());
+    for f in &pkg.folders {
+        let mut chain = Vec::new();
+        let mut on_chain = HashSet::new();
+        let mut cur = Some(f.id);
+        let base = loop {
+            let Some(id) = cur.filter(|id| parent.contains_key(id)) else {
+                break Some(0);
+            };
+            match state.get(&id) {
+                Some(State::Depth(d)) => break Some(*d),
+                Some(State::Cycle) => break None,
+                None => {}
+            }
+            if !on_chain.insert(id) {
+                break None;
+            }
+            chain.push(id);
+            cur = parent[&id];
+        };
+        for (i, id) in chain.iter().rev().enumerate() {
+            let s = match base {
+                Some(b) => State::Depth(b + i + 1),
+                None => State::Cycle,
+            };
+            state.insert(*id, s);
+        }
+        if matches!(state.get(&f.id), Some(State::Depth(d)) if *d > MAX_DEPTH) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Import preview: what the package holds and how much of it is already in the document.
@@ -1567,6 +1614,28 @@ mod tests {
             Some(Error::FolderCycle)
         );
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn check_rejects_a_package_nested_too_deep() {
+        assert_eq!(check(&package_of(chain(MAX_DEPTH, None))), Ok(()));
+        assert_eq!(
+            check(&package_of(chain(MAX_DEPTH + 1, None))),
+            Err(Error::TooDeep)
+        );
+        // A parent outside the package counts as the top: the depth after the merge is checked
+        // by the import.
+        assert_eq!(
+            check(&package_of(chain(MAX_DEPTH, Some(Id::new_v4())))),
+            Ok(())
+        );
+        // A cycle is left to the import, which names it.
+        let mut cyc = chain(MAX_ITEMS / 2, None);
+        let last = cyc.last().unwrap().id;
+        cyc[0].parent = Some(last);
+        let start = std::time::Instant::now();
+        assert_eq!(check(&package_of(cyc)), Ok(()));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
