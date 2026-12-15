@@ -126,5 +126,5 @@ export const hosts = {
   'hosts.fields.smartcard': 'Smart cards (RDP)',
   'hosts.fields.smartcard_on': 'Redirect readers',
   'hosts.fields.smartcard_neutral': 'Redirect under neutral names',
-  'hosts.fields.smartcard_note': 'The remote desktop then sees the card readers of this computer, including a security key with a smart card interface (e.g. a YubiKey with CCID enabled). Neutral names are for programs that skip readers with “YubiKey” in the name (KeePassXC). The server can send any command to the card, so enable only for trusted servers. Works in the Windows app, applies to new connections.',
+  'hosts.fields.smartcard_note': 'The remote desktop then sees the card readers of this computer, including a security key with a smart card interface (e.g. a YubiKey with CCID enabled). Neutral names are for KeePassXC: it skips readers with “YubiKey” in the name, and a YubiKey connected over USB computes its challenge-response only through the USB keyboard interface, so with neutral names Keja answers those commands through that interface (one key at a time). The server can send any command to the card and, with neutral names, compute challenge-response with the key's slots, so enable only for trusted servers. Works in the Windows app, applies to new connections.',
 };

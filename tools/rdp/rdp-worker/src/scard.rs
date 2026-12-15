@@ -16,6 +16,9 @@
 //!   implementation (the Windows card service) is in `scard_pcsc`, and tests use a stand-in.
 //! - `Names` optionally shows the readers to the server under neutral names. KeePassXC skips
 //!   readers with "yubikey" in the name, so otherwise it would not see a key connected over USB.
+//! - In the neutral mode the OTP bridge (`otp_bridge`) answers the commands for the OTP
+//!   application of a YubiKey through its HID interface, because a key connected over USB does
+//!   not compute HMAC-SHA1 over the card interface (KeePassXC unlocking a database).
 //!
 //! The server is untrusted: the number of contexts, cards, reader states and the buffer sizes are
 //! limited, an unknown identifier gives an error code, and a message the library cannot decode is
@@ -48,6 +51,8 @@ use ironrdp_rdpdr::pdu::esc::{
 use ironrdp_rdpdr::{Rdpdr, RdpdrBackend};
 use ironrdp_rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
 use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
+
+use crate::otp_bridge::{Bridge, CardBridge};
 
 /// Return code of the card interface (`SCARD_*` values from WinSCard); zero means success.
 pub(crate) type Code = u32;
@@ -551,6 +556,7 @@ impl CardJob {
 struct Shared<X> {
     ctx: X,
     names: Arc<Names>,
+    otp: Option<Arc<Bridge>>,
     /// The context was released: waiting for a state change should end.
     released: AtomicBool,
 }
@@ -638,9 +644,12 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                     Ok((card, protocol)) => {
                         let (card_out, card_alive) = (out.clone(), Arc::clone(&alive));
                         let names = Arc::clone(&shared.names);
-                        let spawned = std::thread::Builder::new()
-                            .name("scard-card".into())
-                            .spawn(move || card_loop(card, &jobs, &card_out, &names, &card_alive));
+                        let otp = CardBridge::new(shared.otp.clone());
+                        let spawned = std::thread::Builder::new().name("scard-card".into()).spawn(
+                            move || {
+                                card_loop(card, &jobs, &card_out, &names, &card_alive, otp);
+                            },
+                        );
                         if spawned.is_ok() {
                             crate::log(format!(
                                 "cards: connected to the card in reader {reader} (connected cards: {open})"
@@ -686,8 +695,19 @@ fn spawn_context<X: Ctx>(shared: &Arc<Shared<X>>, out: &Sender<Reply>) -> Option
         .map(|_| jobs)
 }
 
-fn transmit_reply(card: &impl CardOps, req: Req, send: &[u8], max_recv: usize) -> Reply {
-    match guard(|| card.transmit(send, max_recv)) {
+fn transmit_reply(
+    card: &impl CardOps,
+    otp: &mut CardBridge,
+    req: Req,
+    send: &[u8],
+    max_recv: usize,
+) -> Reply {
+    // A command for the OTP application of a YubiKey may be answered by the bridge.
+    let result = guard(|| match otp.transmit(card, send, max_recv) {
+        Some(result) => result,
+        None => card.transmit(send, max_recv),
+    });
+    match result {
         Ok(data) => Reply {
             req,
             body: Body::Transmitted(OK, data),
@@ -735,6 +755,7 @@ fn in_transaction<C: CardDev>(
     out: &Sender<Reply>,
     names: &Names,
     commands: &mut u64,
+    otp: &mut CardBridge,
 ) -> TxEnd {
     // We count nested begins ourselves: the real transaction ends with the last end.
     let mut nested = 0u32;
@@ -769,7 +790,7 @@ fn in_transaction<C: CardDev>(
             }
             CardJob::Transmit(req, send, max_recv) => {
                 *commands += 1;
-                transmit_reply(&tx, req, &send, max_recv)
+                transmit_reply(&tx, otp, req, &send, max_recv)
             }
             CardJob::Status(req) => status_reply(&tx, req, names),
             CardJob::Disconnect(req, disposition) => {
@@ -791,6 +812,7 @@ fn card_loop<C: CardDev>(
     out: &Sender<Reply>,
     names: &Names,
     alive: &AtomicBool,
+    mut otp: CardBridge,
 ) {
     // The number of commands goes to the log on disconnect: it shows whether the program talked to
     // the card at all.
@@ -814,7 +836,7 @@ fn card_loop<C: CardDev>(
                             let _ = guard(move || C::end(tx, LEAVE_CARD));
                             break None;
                         }
-                        match in_transaction::<C>(tx, jobs, out, names, &mut commands) {
+                        match in_transaction::<C>(tx, jobs, out, names, &mut commands, &mut otp) {
                             TxEnd::Ended => continue,
                             TxEnd::Disconnect(req, disposition) => break Some((req, disposition)),
                             TxEnd::Closed => break None,
@@ -832,7 +854,7 @@ fn card_loop<C: CardDev>(
             },
             CardJob::Transmit(req, send, max_recv) => {
                 commands += 1;
-                transmit_reply(&card, req, &send, max_recv)
+                transmit_reply(&card, &mut otp, req, &send, max_recv)
             }
             CardJob::Status(req) => status_reply(&card, req, names),
             CardJob::Disconnect(req, disposition) => break Some((req, disposition)),
@@ -887,6 +909,8 @@ pub(crate) struct Engine<S: Service> {
     service: S,
     out: Sender<Reply>,
     names: Arc<Names>,
+    /// The OTP bridge, only in the neutral mode.
+    otp: Option<Arc<Bridge>>,
     contexts: HashMap<u32, ContextEntry<S::Ctx>>,
     cards: HashMap<u32, CardEntry>,
     next_id: u32,
@@ -905,6 +929,7 @@ impl<S: Service> Engine<S> {
             service,
             out,
             names: Arc::new(Names::new(neutral_names)),
+            otp: None,
             contexts: HashMap::new(),
             cards: HashMap::new(),
             next_id: 0,
@@ -913,6 +938,12 @@ impl<S: Service> Engine<S> {
             establish_failed_logged: false,
             card_limit_logged: false,
         }
+    }
+
+    /// Commands for the OTP application of a YubiKey go to `bridge` (`otp_bridge`).
+    pub(crate) fn with_otp_bridge(mut self, bridge: Arc<Bridge>) -> Self {
+        self.otp = Some(bridge);
+        self
     }
 
     /// A new context or card identifier; never zero and never one in use.
@@ -1131,6 +1162,7 @@ impl<S: Service> Engine<S> {
         let shared = Arc::new(Shared {
             ctx,
             names: Arc::clone(&self.names),
+            otp: self.otp.clone(),
             released: AtomicBool::new(false),
         });
         let Some(jobs) = spawn_context(&shared, &self.out) else {
@@ -1388,10 +1420,12 @@ mod tests {
     };
 
     use super::*;
+    use crate::otp_bridge::tests::{FakeKeys, YUBIKEY_ATR, keepassxc_challenge, select_otp};
+    use crate::otp_hid::tests::{FakeKey, Touch};
 
     const WAIT: Duration = Duration::from_secs(5);
     const YUBI: &str = "Yubico YubiKey OTP+FIDO+CCID 0";
-    const ATR: [u8; 4] = [0x3b, 0xfd, 0x13, 0x00];
+    const ATR: [u8; 23] = YUBIKEY_ATR;
 
     /// Stand-in card service: records what happened to it and lets the wait be controlled.
     #[derive(Default)]
@@ -1556,6 +1590,23 @@ mod tests {
             let (tx, replies) = channel();
             Self {
                 engine: Engine::new(MockService(Arc::clone(&world)), tx, neutral),
+                replies,
+                world,
+                next: 0,
+            }
+        }
+
+        /// A key in neutral mode with the OTP bridge to a stand-in HID interface.
+        fn with_otp_bridge(key: Arc<Mutex<FakeKey>>) -> Self {
+            let world = Arc::new(World {
+                readers: vec![YUBI.to_owned()],
+                ..World::default()
+            });
+            let (tx, replies) = channel();
+            let bridge = Arc::new(Bridge::new(Box::new(FakeKeys::new(key))));
+            Self {
+                engine: Engine::new(MockService(Arc::clone(&world)), tx, true)
+                    .with_otp_bridge(bridge),
                 replies,
                 world,
                 next: 0,
@@ -1794,6 +1845,59 @@ mod tests {
         let plain = Names::new(false);
         assert_eq!(plain.remote(YUBI), YUBI);
         assert_eq!(plain.local("Smart Card Reader 1"), "Smart Card Reader 1");
+    }
+
+    #[test]
+    fn otp_bridge_answers_the_otp_application_and_passes_the_rest() {
+        let key = Arc::new(Mutex::new(FakeKey::new(None, Some(Touch::Never))));
+        let mut rig = Rig::with_otp_bridge(Arc::clone(&key));
+        let context = rig.establish();
+        // Neutral names are given when the server lists the readers.
+        rig.list(context);
+        let handle = rig.connected(context, "Smart Card Reader 1");
+        let transmit = |rig: &mut Rig, apdu: Vec<u8>| match rig.call(
+            ScardIoCtlCode::Transmit,
+            transmit_call(context, handle, apdu, 258),
+        ) {
+            Body::Transmitted(OK, data) => data,
+            other => panic!("transmit: {other:?}"),
+        };
+        // Outside a transaction: the selection is answered with the status of the key.
+        assert_eq!(
+            transmit(&mut rig, select_otp()),
+            [5, 4, 3, 7, 0x03, 0, 0x90, 0x00]
+        );
+        // Inside a transaction, as KeePassXC sends it: selection and challenge.
+        assert_eq!(
+            rig.call(
+                ScardIoCtlCode::BeginTransaction,
+                card_call(context, handle, 0)
+            ),
+            Body::Long(OK)
+        );
+        transmit(&mut rig, select_otp());
+        let apdu = keepassxc_challenge(0x38, &[0x5A; 32]);
+        let response = transmit(&mut rig, apdu.clone());
+        assert_eq!(&response[..20], FakeKey::fake_hmac(0x38, &apdu[5..]));
+        assert_eq!(&response[20..], [0x90, 0x00]);
+        // Another application goes to the card.
+        let piv = vec![0x00, 0xA4, 0x04, 0x00, 5, 0xA0, 0x00, 0x00, 0x03, 0x08];
+        transmit(&mut rig, piv);
+        assert_eq!(
+            rig.call(
+                ScardIoCtlCode::EndTransaction,
+                card_call(context, handle, 0)
+            ),
+            Body::Long(OK)
+        );
+        let sent: Vec<String> = rig
+            .world
+            .events()
+            .into_iter()
+            .filter(|event| event.contains("transmit"))
+            .collect();
+        assert_eq!(sent, ["tx transmit 10 258"]);
+        assert_eq!(key.lock().unwrap().frames, [0x38]);
     }
 
     #[test]
