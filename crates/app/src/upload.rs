@@ -277,7 +277,7 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
 async fn finish_locked(
     p: &Pending,
     up: Option<ssh::Upload>,
-) -> Result<(), (String, Option<String>)> {
+) -> Result<(), (String, Option<&'static str>)> {
     let up = up.ok_or_else(|| {
         (
             lang::pick("The upload was interrupted.", "Wysyłka została przerwana.").to_string(),
