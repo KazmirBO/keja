@@ -2,6 +2,21 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc3 - 2026-12-15
+
+A pre-release, the third candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc2 and gives a larger drop area when arranging the host tree by dragging (suggestion #55). The change was checked by the tests and in a browser with a stand-in backend, not yet in the running program.
+
+### Changes
+
+- Host tree, custom order: while dragging, an empty dotted gap opens between the rows where the element will land, instead of a thin line at the edge of a row, and a drop on the gap places the element too. The edges of a folder row that place an element before or after the folder are wider (a third of the row each). Right below an expanded folder with content an element goes inside it, and the rows among the favorites, sorted by name, no longer change the order.
+
+### Packages
+
+- `keja_0.2.2-rc3_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc3_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc3_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc2 - 2026-12-14
 
 A pre-release, the second candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc1 and makes the redirection of card readers and security keys in RDP easier to diagnose. The new log entries were checked by the tests, not yet with a real server and key.
