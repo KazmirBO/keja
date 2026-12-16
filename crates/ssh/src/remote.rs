@@ -76,9 +76,17 @@ impl Session {
         timeout: Duration,
     ) -> Result<(Vec<u8>, Option<u32>)> {
         let target = self.handles.last().expect("at least one hop");
-        let mut channel = target.channel_open_session().await?;
-        channel.exec(true, command).await?;
+        let timed_out = || {
+            Error::Timeout(lang::pick("the command on the server", "polecenie na serwerze").into())
+        };
+        // The limit covers opening the channel too: a server that never confirms it must not hold
+        // the caller (e.g. the file panel waiting for the directory of the shell).
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut channel = tokio::time::timeout_at(deadline, target.channel_open_session())
+            .await
+            .map_err(|_| timed_out())??;
         let run = async {
+            channel.exec(true, command).await?;
             let mut out = Vec::new();
             let mut code = None;
             while let Some(msg) = channel.wait().await {
@@ -103,13 +111,12 @@ impl Session {
             }
             Ok((out, code))
         };
-        match tokio::time::timeout(timeout, run).await {
+        let res = tokio::time::timeout_at(deadline, run).await;
+        match res {
             Ok(res) => res,
             Err(_) => {
                 let _ = channel.close().await;
-                Err(Error::Timeout(
-                    lang::pick("the command on the server", "polecenie na serwerze").into(),
-                ))
+                Err(timed_out())
             }
         }
     }

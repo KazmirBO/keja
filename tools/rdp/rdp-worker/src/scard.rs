@@ -98,6 +98,9 @@ const MAX_CACHE_ITEM: usize = 64 * 1024;
 const MAX_CACHE_NAME: usize = 256;
 /// This many readers get a neutral name and this many names go into one response.
 const MAX_READERS: usize = 32;
+/// Longest reader name accepted from the server, in bytes. Real names are short; a longer one would
+/// only travel to the system and to the log.
+const MAX_READER_NAME: usize = 256;
 /// This many times a call the library does not support goes to the log (the server can be
 /// insistent).
 const MAX_UNSUPPORTED_LOGGED: u32 = 20;
@@ -1015,7 +1018,9 @@ impl<S: Service> Engine<S> {
                 self.send_to_context(call.context.value(), CtxJob::ListReaders(req));
             }
             ScardCall::GetStatusChangeCall(call) => {
-                if call.states.len() > MAX_READER_STATES {
+                if call.states.len() > MAX_READER_STATES
+                    || call.states.iter().any(|s| s.reader.len() > MAX_READER_NAME)
+                {
                     self.reply(req, Body::States(E_INVALID_PARAMETER, Vec::new()));
                     return;
                 }
@@ -1220,6 +1225,10 @@ impl<S: Service> Engine<S> {
             .retain(|_, card| card.alive.load(Ordering::Acquire));
         if !self.contexts.contains_key(&context) {
             self.reply(req, Body::Connected(E_INVALID_HANDLE, context, 0, 0));
+            return;
+        }
+        if reader.len() > MAX_READER_NAME {
+            self.reply(req, Body::Connected(E_INVALID_PARAMETER, context, 0, 0));
             return;
         }
         if self.cards.len() >= MAX_CARDS {
@@ -2186,6 +2195,19 @@ mod tests {
         }
         assert_eq!(
             rig.call(ScardIoCtlCode::GetStatusChangeA, many),
+            Body::States(E_INVALID_PARAMETER, Vec::new())
+        );
+        // Reader names longer than any real one.
+        let long = "R".repeat(MAX_READER_NAME + 1);
+        assert_eq!(
+            rig.connect(context, &long),
+            Body::Connected(E_INVALID_PARAMETER, context, 0, 0)
+        );
+        assert_eq!(
+            rig.call(
+                ScardIoCtlCode::GetStatusChangeA,
+                wait_call(context, 0, &long, 0)
+            ),
             Body::States(E_INVALID_PARAMETER, Vec::new())
         );
         assert_eq!(

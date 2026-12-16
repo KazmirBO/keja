@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use crate::transfer::{FieldPart, differing};
-use crate::{Document, Folder, Host, Id, Protocol, Tree};
+use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey};
 
 /// On which side the item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -254,6 +254,9 @@ pub fn diff(local: &Document, remote: &Document) -> DocDiff {
     }
     sort(&mut hosts);
 
+    // Sets instead of `contains` on the lists: both lists can hold thousands of keys.
+    let local_keys: HashSet<&TrustedKey> = local.trusted_keys.iter().collect();
+    let remote_keys: HashSet<&TrustedKey> = remote.trusted_keys.iter().collect();
     DocDiff {
         folders,
         hosts,
@@ -261,12 +264,12 @@ pub fn diff(local: &Document, remote: &Document) -> DocDiff {
         trusted_local_only: local
             .trusted_keys
             .iter()
-            .filter(|k| !remote.trusted_keys.contains(k))
+            .filter(|k| !remote_keys.contains(k))
             .count(),
         trusted_remote_only: remote
             .trusted_keys
             .iter()
-            .filter(|k| !local.trusted_keys.contains(k))
+            .filter(|k| !local_keys.contains(k))
             .count(),
         settings_differ: local.settings != remote.settings,
         mfa_differ: local.mfa != remote.mfa,

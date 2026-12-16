@@ -151,3 +151,16 @@ export function findConflict(settings: Settings | undefined, id: string, combo: 
 export function allowedWithModal(action: string): boolean {
   return action === 'lock';
 }
+
+/**
+ * The page reload keys of the web view (F5, Ctrl+F5, Ctrl+R, Ctrl+Shift+R). In the built program a
+ * reload closes every session (`reset_after_reload`), so their default action is cancelled. A key
+ * that a terminal or a remote desktop takes for itself still reaches it: only the default action
+ * of the window is cancelled.
+ */
+export function isReloadKey(e: KeyLike): boolean {
+  const mods = e.altKey || e.metaKey;
+  if (mods) return false;
+  if (e.code === 'F5') return !e.shiftKey || e.ctrlKey;
+  return e.code === 'KeyR' && e.ctrlKey;
+}

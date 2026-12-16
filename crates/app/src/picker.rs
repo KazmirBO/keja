@@ -5,13 +5,25 @@
 //! `save`, `message`) have no permissions in `capabilities`, so the program window cannot call
 //! them; the only way is `pick_path`, which reads and writes nothing and returns only the path the
 //! user pointed at. Paths do not go to the diagnostic log.
+//!
+//! The commands that create files at a path from the interface (download, export, sync folder) call
+//! `confirm_write_dir` before they touch that path: a directory chosen in the folder dialog during
+//! this run, or the default one, passes at once, any other one only after the user confirms it in a
+//! system question that the window cannot answer by itself. Without this, code injected into the
+//! window could write a file from a server to e.g. the autostart directory, or send the hosts to a
+//! network share (on Windows merely checking such a path also sends the user's NTLM credentials).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
-use tauri_plugin_dialog::DialogExt;
+use tauri::State;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use crate::dto::is_network_path;
+use crate::state::AppState;
 
 /// What the user is choosing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -47,6 +59,10 @@ fn start_dir(current: &str, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     if current.is_empty() || current.len() > MAX_START || current.chars().any(char::is_control) {
         return None;
     }
+    // On Windows checking a network path connects to that server with the user's credentials.
+    if is_network_path(current) {
+        return None;
+    }
     let path = Path::new(current);
     if !path.is_absolute() {
         return None;
@@ -57,6 +73,99 @@ fn start_dir(current: &str, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty() && is_dir(p))
         .map(Path::to_owned)
+}
+
+/// Whether files may be created in `dir` without asking: it was chosen in the dialog or confirmed
+/// earlier (`approved`), or it is one of the program's own defaults (`defaults`, e.g. the downloads
+/// directory). The comparison is by path components and does not touch the disk.
+fn allowed(dir: &Path, approved: &HashSet<PathBuf>, defaults: &[PathBuf]) -> bool {
+    approved.iter().any(|a| a == dir) || defaults.iter().any(|d| d == dir)
+}
+
+/// A path for the system question: characters that could hide or reverse a part of it are shown as
+/// escapes, so that the user sees the real target.
+fn shown_path(path: &Path) -> String {
+    let mut out = String::new();
+    for c in path.to_string_lossy().chars() {
+        let hidden = c.is_control()
+            || matches!(
+                c,
+                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+            );
+        if hidden {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The program's own default directory for new files (downloads, export): the downloads directory
+/// of the system or, without one, the home directory.
+pub fn default_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    app.path()
+        .download_dir()
+        .or_else(|_| app.path().home_dir())
+        .ok()
+}
+
+/// Checks the directory in which a command is about to create a file (or which it is about to use
+/// as the sync folder). See the module description. Call it before any other check of the path.
+pub async fn confirm_write_dir(
+    window: &tauri::WebviewWindow,
+    state: &AppState,
+    dir: &Path,
+    defaults: &[PathBuf],
+) -> Result<(), String> {
+    if allowed(dir, &state.write_dirs.lock().expect("write_dirs"), defaults) {
+        return Ok(());
+    }
+    if OPEN.swap(true, Ordering::SeqCst) {
+        return Err(lang::pick(
+            "The selection dialog is already open.",
+            "Okno wyboru jest już otwarte.",
+        )
+        .into());
+    }
+    let _open = OpenGuard;
+    let shown = shown_path(dir);
+    let mut text = lang::tr!(
+        "This folder was not chosen in the folder selection dialog:\n\n{}\n\nSave there?",
+        "Tego folderu nie wybrano w oknie wyboru folderu:\n\n{}\n\nZapisać tam?",
+        shown
+    );
+    if is_network_path(&dir.to_string_lossy()) {
+        text.push_str(lang::pick(
+            "\n\nIt is a network location: connecting to it sends the sign-in data of your account to that server.",
+            "\n\nTo lokalizacja sieciowa: połączenie z nią wysyła temu serwerowi dane logowania Twojego konta.",
+        ));
+    }
+    let dialog = window
+        .dialog()
+        .message(text)
+        .title(lang::pick("Save location", "Miejsce zapisu"))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            lang::pick("Save", "Zapisz").into(),
+            lang::pick("Cancel", "Anuluj").into(),
+        ));
+    #[cfg(any(windows, target_os = "macos"))]
+    let dialog = dialog.parent(window);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    dialog.show(move |yes| {
+        let _ = tx.send(yes);
+    });
+    if !rx.await.unwrap_or(false) {
+        return Err(lang::pick("Saving was cancelled.", "Zapis anulowano.").into());
+    }
+    state
+        .write_dirs
+        .lock()
+        .expect("write_dirs")
+        .insert(dir.to_owned());
+    Ok(())
 }
 
 /// Dialog title from the interface: without control characters and at most `MAX_TITLE` characters.
@@ -74,6 +183,7 @@ fn clean_title(title: &str) -> String {
 #[tauri::command]
 pub async fn pick_path(
     window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
     kind: PickKind,
     title: String,
     current: Option<String>,
@@ -130,6 +240,13 @@ pub async fn pick_path(
         )
         .to_string()
     })?;
+    if kind == PickKind::Folder {
+        state
+            .write_dirs
+            .lock()
+            .expect("write_dirs")
+            .insert(path.clone());
+    }
     match path.to_str() {
         Some(text) => Ok(Some(text.to_owned())),
         None => Err(lang::pick(
@@ -177,6 +294,44 @@ mod tests {
         );
         assert_eq!(start_dir(&"x".repeat(MAX_START + 1), |_| true), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn network_paths_do_not_start_the_dialog() {
+        // `is_dir` would connect to the server; it must not even be called.
+        let touched = std::cell::Cell::new(false);
+        let probe = |_: &Path| {
+            touched.set(true);
+            true
+        };
+        assert_eq!(start_dir("\\\\attacker.example\\share\\x", probe), None);
+        assert_eq!(start_dir("//attacker.example/share/x", probe), None);
+        assert!(!touched.get());
+    }
+
+    #[test]
+    fn only_chosen_and_default_directories_pass_without_asking() {
+        let root = std::env::temp_dir();
+        let picked = root.join("picked");
+        let downloads = root.join("Downloads");
+        let approved = HashSet::from([picked.clone()]);
+        let defaults = [downloads.clone()];
+        assert!(allowed(&picked, &approved, &defaults));
+        assert!(allowed(&downloads, &approved, &defaults));
+        // The same directory written with a trailing separator is the same path.
+        let slash = PathBuf::from(format!("{}/", picked.display()));
+        assert!(allowed(&slash, &approved, &defaults));
+        // A subdirectory or a parent directory is not the chosen one.
+        assert!(!allowed(&picked.join("autostart"), &approved, &defaults));
+        assert!(!allowed(&root, &approved, &defaults));
+        assert!(!allowed(&root.join("other"), &HashSet::new(), &[]));
+    }
+
+    #[test]
+    fn shown_path_reveals_hidden_characters() {
+        let p = PathBuf::from("/home/u/\u{202e}txt.exe");
+        assert_eq!(shown_path(&p), "/home/u/\\u{202e}txt.exe");
+        assert_eq!(shown_path(Path::new("/home/u/Pobrane")), "/home/u/Pobrane");
     }
 
     #[test]

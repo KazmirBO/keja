@@ -1058,6 +1058,21 @@ pub async fn connect_ssh(
             let mut counted = false;
             let body = match ev {
                 ShellEvent::Data(d) => {
+                    // Turning the session log off in Settings also ends writing for the sessions
+                    // already open.
+                    if session_log.is_some()
+                        && !app3
+                            .state::<AppState>()
+                            .config
+                            .lock()
+                            .expect("config")
+                            .log_sessions
+                    {
+                        app3.state::<AppState>().log(format!(
+                            "session log: writing for {host_name} stopped, the log was turned off"
+                        ));
+                        session_log = None;
+                    }
                     if session_log.is_some() {
                         logged += d.len() as u64;
                         if logged > session_log::MAX_LOG {
@@ -1115,7 +1130,7 @@ pub async fn connect_ssh(
             .lock()
             .expect("flow")
             .remove(&id);
-        let uploads = crate::upload::take_session_uploads(&app3.state::<AppState>(), Some(id));
+        let mut uploads = crate::upload::take_session_uploads(&app3.state::<AppState>(), Some(id));
         crate::download::drop_session_downloads(&app3.state::<AppState>(), id);
         let live = app3
             .state::<AppState>()
@@ -1123,6 +1138,12 @@ pub async fn connect_ssh(
             .lock()
             .expect("sessions")
             .remove(&id);
+        // An upload started between the first take and the removal of the session is in the map
+        // already (`upload_start` checks the session only after inserting).
+        uploads.extend(crate::upload::take_session_uploads(
+            &app3.state::<AppState>(),
+            Some(id),
+        ));
         // We abort the uploads before disconnecting, so that the temporary files disappear from the
         // server.
         crate::upload::abort_pending(uploads).await;

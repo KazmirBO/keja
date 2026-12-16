@@ -16,7 +16,7 @@
   import RemoteFiles from './RemoteFiles.svelte';
   import DownloadFiles from './DownloadFiles.svelte';
   import { droppedFiles, hasFiles } from './upload';
-  import { decodeOsc7 } from './remoteTree';
+  import { decodeOsc7, linkHintParts } from './remoteTree';
   import { hasControl, sanitizePaste } from './paste';
   import { releaseFocusInside } from './focus';
   import { t } from './i18n/index.svelte';
@@ -477,8 +477,10 @@
     </button>
   {/if}
   {#if linkHint !== null && status === 'connected'}
+    {@const parts = linkHintParts(linkHint)}
     <div class="link-hint" aria-hidden="true" style:max-width={filesOpen ? 'calc(100% - var(--files-w) - 16px)' : 'calc(100% - 16px)'}>
-      <span class="how">{t('shell.term.link_hint')}</span> <span class="url">{linkHint}</span>
+      <span class="how">{t('shell.term.link_hint')}</span>
+      <span class="host">{parts.head}</span><span class="rest">{parts.tail}</span>
     </div>
   {/if}
   {#if dropping}
@@ -541,9 +543,12 @@
   .link-hint {
     position: absolute; left: 8px; bottom: 8px; z-index: 2; pointer-events: none; padding: 3px 8px; font-size: 12px;
     border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel);
-    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    display: flex; gap: 0; white-space: nowrap; overflow: hidden;
   }
-  .link-hint .how { color: var(--text-muted); }
+  .link-hint .how { color: var(--text-muted); margin-right: 0.5ch; flex-shrink: 0; }
+  /* The host stays whole; only the rest of the address gives way. */
+  .link-hint .host { flex-shrink: 0; }
+  .link-hint .rest { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .overlay { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--terminal) 80%, transparent); animation: fade-in var(--dur-slow) var(--ease-out); }
   @keyframes fade-in { from { opacity: 0; } }
   .card { animation: card-in var(--dur-slow) var(--ease-out); }

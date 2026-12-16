@@ -135,6 +135,10 @@ fn is_modifier(sc: u8, ext: bool) -> bool {
 pub struct Logic {
     release: Option<Combo>,
     pressed: KeySet,
+    /// Keys the system saw pressed before the capture started (`held_by_system`). Their release
+    /// always goes to the system too: a key held when the capture started and repeated during it
+    /// would otherwise stay pressed in the system after the capture ends.
+    system_held: KeySet,
     capturing: bool,
 }
 
@@ -143,8 +147,14 @@ impl Logic {
         Self {
             release,
             pressed: KeySet::default(),
+            system_held: KeySet::default(),
             capturing: true,
         }
+    }
+
+    /// Marks a key as pressed in the system at the start of the capture.
+    pub fn held_by_system(&mut self, sc: u8, ext: bool) {
+        self.system_held.insert(sc, ext);
     }
 
     /// Whether we still hold keys back.
@@ -175,15 +185,18 @@ impl Logic {
             // The release of a key that the session did not see as pressed (pressed before the
             // capture was turned on or before the shortcut) goes to the system: the system does not
             // know this key as released, because its press escaped it too or happened before us.
-            if self.pressed.remove(sc, ext) {
+            let in_session = self.pressed.remove(sc, ext);
+            if in_session {
                 emit(Event::Key(Key {
                     scancode: sc,
                     extended: ext,
                     down: false,
                 }));
-                return Action::Swallow;
             }
-            return Action::Pass;
+            if self.system_held.remove(sc, ext) || !in_session {
+                return Action::Pass;
+            }
+            return Action::Swallow;
         }
         if self.matches_release(sc, ext) {
             self.release_all(Released::Combo, emit);
@@ -595,6 +608,34 @@ mod tests {
             ]
         );
         assert!(!l.capturing());
+    }
+
+    #[test]
+    fn a_modifier_held_before_the_capture_is_released_in_the_system_too() {
+        // Ctrl held when the capture starts; its repeats go to the session, and its release goes
+        // to both, so that the system does not keep Ctrl pressed after the capture.
+        let mut l = Logic::new(None);
+        l.held_by_system(0x1D, false);
+        let (acts, ev) = run(
+            &mut l,
+            &[
+                down(0xA2, 0x1D, false),
+                down(0xA2, 0x1D, false),
+                up(0xA2, 0x1D, false),
+            ],
+        );
+        assert_eq!(acts, [Action::Swallow, Action::Swallow, Action::Pass]);
+        assert_eq!(
+            ev,
+            [
+                k(0x1D, false, true),
+                k(0x1D, false, true),
+                k(0x1D, false, false)
+            ]
+        );
+        // The next press and release of the same key belong to the session alone.
+        let (acts, _) = run(&mut l, &[down(0xA2, 0x1D, false), up(0xA2, 0x1D, false)]);
+        assert_eq!(acts, [Action::Swallow, Action::Swallow]);
     }
 
     #[test]

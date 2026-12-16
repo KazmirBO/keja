@@ -1,11 +1,17 @@
 name: ci
 # Pushes only to main: a working branch gets its run from its pull request, so it is not built twice
 # (once for the push and once for the pull request), which also halves the demand for the scarce
-# macOS runners. The release workflow needs a successful push run on main for its commit.
+# macOS runners. The release workflow needs a successful push run on main for its commit, so pushes
+# are not filtered by path. A pull request that changes only documentation or design boards runs
+# nothing.
 on:
   push:
     branches: [main]
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'design/**'
+      - 'LICENSE*'
 # Read-only job token: code of hundreds of dependencies runs in CI (build.rs, macros, tests, npm
 # packages).
 permissions:
@@ -86,7 +92,9 @@ jobs:
       - run: cargo test --locked --workspace
   # Security advisories (RustSec) for both Cargo.lock files. "unmaintained" and "unsound" reports
   # are only warnings; a vulnerability is an error. The ignored identifier concerns `rsa`, whose
-  # version is set by `sspi` and `picky` in `tools/rdp`.
+  # version is set by `sspi` and `picky` in `tools/rdp`. A newer `sspi` cannot come in on its own:
+  # ironrdp-connector 0.12 requires sspi 0.23 and pins picky =7.0.0-rc.26, so the exception stays
+  # until an IronRDP update.
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 30

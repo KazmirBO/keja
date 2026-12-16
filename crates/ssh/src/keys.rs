@@ -365,13 +365,18 @@ mod tests {
         (std::fs::read_to_string(&p).unwrap(), fp)
     }
 
-    /// Keys encrypted with the passphrase `PASS` in three formats: OpenSSH, PKCS#5 PEM, PKCS#8.
+    /// Keys encrypted with the passphrase `PASS` in three formats: OpenSSH, PKCS#5 PEM, PKCS#8 (one
+    /// decryption for a good passphrase, `explicit_ec::with_named_curve`).
     fn encrypted(kg: &Path, dir: &Path) -> Vec<(&'static str, String, String)> {
         [
             ("enc", vec!["-t", "ed25519", "-N", PASS]),
             (
                 "rsa_pem_enc",
                 vec!["-t", "rsa", "-b", "2048", "-m", "PEM", "-N", PASS],
+            ),
+            (
+                "rsa_p8_enc",
+                vec!["-t", "rsa", "-b", "2048", "-m", "PKCS8", "-N", PASS],
             ),
             (
                 "ecdsa_p8_enc",

@@ -56,17 +56,26 @@ fn default_name() -> String {
 /// one, the home directory.
 #[tauri::command]
 pub fn export_default_path(app: tauri::AppHandle) -> String {
-    let dir = app
-        .path()
-        .download_dir()
-        .or_else(|_| app.path().home_dir())
-        .unwrap_or_default();
+    let dir = crate::picker::default_dir(&app).unwrap_or_default();
     dir.join(default_name()).to_string_lossy().into_owned()
 }
 
 /// Target path from the form field: absolute, in an existing directory, with the `.mrmx` extension
 /// (appended when missing).
 fn export_path(raw: &str) -> Result<PathBuf, String> {
+    let path = export_text(raw)?;
+    match path.parent() {
+        Some(dir) if dir.is_dir() => Ok(path),
+        _ => Err(lang::pick(
+            "The folder of the export file does not exist.",
+            "Katalog pliku eksportu nie istnieje.",
+        )
+        .into()),
+    }
+}
+
+/// The checks of `export_path` that do not touch the disk.
+fn export_text(raw: &str) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(lang::pick(
@@ -105,14 +114,7 @@ fn export_path(raw: &str) -> Result<PathBuf, String> {
         name.push(format!(".{EXTENSION}"));
         path.set_file_name(name);
     }
-    match path.parent() {
-        Some(dir) if dir.is_dir() => Ok(path),
-        _ => Err(lang::pick(
-            "The folder of the export file does not exist.",
-            "Katalog pliku eksportu nie istnieje.",
-        )
-        .into()),
-    }
+    Ok(path)
 }
 
 /// Writes a new file: it does not overwrite an existing one and does not follow a link
@@ -213,12 +215,20 @@ async fn export_to(
 /// Exports the whole list (`folder == None`) or one folder with its contents to a new file.
 #[tauri::command]
 pub async fn export_hosts(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     path: String,
     password: String,
     parts: Parts,
     folder: Option<Id>,
 ) -> Result<ExportDone, String> {
+    let target = export_text(&path)?;
+    if let Some(dir) = target.parent() {
+        let defaults: Vec<PathBuf> = crate::picker::default_dir(window.app_handle())
+            .into_iter()
+            .collect();
+        crate::picker::confirm_write_dir(&window, &state, dir, &defaults).await?;
+    }
     export_to(
         &state,
         &path,
@@ -279,7 +289,7 @@ fn clean_fields(f: &mut Fields) -> Result<bool, String> {
             return Err(command_error().into());
         }
     }
-    if f.port == Some(0) {
+    if f.port == Some(0) || f.cli_port == Some(0) {
         return Err(lang::pick(
             "The port must be a number from 1 to 65535.",
             "Port musi być liczbą od 1 do 65535.",
@@ -464,7 +474,7 @@ async fn import_as(
     ));
     if report.secrets_cleared > 0 {
         state.log(format!(
-            "import: the file changed the address or protocol of {} hosts, their local passwords and keys were removed",
+            "import: the file changed the address or protocol of {} hosts, their local passwords, keys and RDP sign-in settings were removed",
             report.secrets_cleared
         ));
     }
@@ -858,6 +868,8 @@ mod tests {
         let e = try_import(with(|f| f.terminal_font_size = Some(200)), "file-pass").await;
         assert!(e.contains("The terminal font size"), "{e}");
         let e = try_import(with(|f| f.port = Some(0)), "file-pass").await;
+        assert!(e.contains("The port must be"), "{e}");
+        let e = try_import(with(|f| f.cli_port = Some(0)), "file-pass").await;
         assert!(e.contains("The port must be"), "{e}");
         let e = try_import(
             with(|f| {

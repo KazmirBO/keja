@@ -102,6 +102,7 @@ pub async fn sync_status(state: State<'_, AppState>) -> Result<SyncView, String>
 
 #[tauri::command]
 pub async fn sync_set_folder(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     folder: Option<String>,
 ) -> Result<SyncView, String> {
@@ -118,6 +119,17 @@ pub async fn sync_set_folder(
             )
             .into());
         }
+        if f.as_os_str().len() > 4096 || f.to_string_lossy().chars().any(char::is_control) {
+            return Err(lang::pick(
+                "The folder path contains characters that are not allowed.",
+                "Ścieżka folderu zawiera niedozwolone znaki.",
+            )
+            .into());
+        }
+        // The folder already in use needs no question; any other one is confirmed before it is
+        // touched (the files go there on every save).
+        let current = state.config.lock().expect("config").sync_folder.clone();
+        crate::picker::confirm_write_dir(&window, &state, f, current.as_slice()).await?;
         let dir = f.clone();
         if !state
             .folder_io(FOLDER_TIMEOUT, move || dir.is_dir())
@@ -181,16 +193,24 @@ fn removed_factor(
     };
     let ours = local.and_then(|d| vault::header_info(d).ok());
     let local_key = unlocked.is_some_and(|u| !u.vault.keys().is_empty())
-        || ours.is_some_and(|i| i.hardware_key);
+        || ours.as_ref().is_some_and(|i| i.hardware_key);
     // Version 2 without a key list is written only for a file with an additional factor in the
     // document.
     let local_codes = unlocked.is_some_and(|u| u.doc.mfa.totp.is_some())
-        || ours.is_some_and(|i| i.protected && !i.hardware_key);
+        || ours
+            .as_ref()
+            .is_some_and(|i| i.protected && !i.hardware_key);
     if local_key && !theirs.hardware_key {
         return Some(
             lang::pick("The remote file does not require the security key that protects the file on this computer, so it was not downloaded (it could be a planted older version). If the key was removed on purpose on another computer, remove it here too (Settings) and sync again.", "Zdalny plik nie wymaga klucza sprzętowego, którym jest chroniony plik na tym komputerze, \
              więc go nie pobrano (mogłaby to być podrzucona starsza wersja). Jeśli klucz usunięto \
              celowo na innym komputerze, usuń go także tutaj (Ustawienia) i zsynchronizuj ponownie.")
+                .into(),
+        );
+    }
+    if local_key && theirs.hardware_key && foreign_key(&theirs, ours.as_ref(), unlocked) {
+        return Some(
+            lang::pick("The remote file requires a security key that is not registered on this computer, with a different key list, so it was not downloaded (it could be a planted file). If the keys were replaced on purpose on another computer, register the same key here first or remove the keys here (Settings) and sync again.", "Zdalny plik wymaga klucza sprzętowego, którego nie zarejestrowano na tym komputerze, z inną listą kluczy, więc go nie pobrano (mógłby to być podrzucony plik). Jeśli klucze wymieniono celowo na innym komputerze, najpierw zarejestruj tutaj ten sam klucz albo usuń tu klucze (Ustawienia) i zsynchronizuj ponownie.")
                 .into(),
         );
     }
@@ -216,6 +236,31 @@ fn removed_factor(
          na innym komputerze, wyłącz je także tutaj (Ustawienia) i zsynchronizuj ponownie.")
             .into()
     })
+}
+
+/// Whether the remote file has a new key list (another challenge salt) with a credential that the
+/// local file does not know. Adding a key on another computer keeps the salt, and removing one
+/// gives a new salt with only known credentials; a new salt with an unknown credential means a list
+/// built from scratch, e.g. by someone who knows the password and wants the file to depend on their
+/// own key.
+fn foreign_key(
+    theirs: &vault::HeaderInfo,
+    ours: Option<&vault::HeaderInfo>,
+    unlocked: Option<&Unlocked>,
+) -> bool {
+    let local_salt = unlocked
+        .and_then(|u| u.vault.key_salt())
+        .or_else(|| ours.and_then(|i| i.key_salt));
+    if theirs.key_salt == local_salt {
+        return false;
+    }
+    let mut known: Vec<Vec<u8>> = unlocked
+        .map(|u| u.vault.keys().into_iter().map(|k| k.credential).collect())
+        .unwrap_or_default();
+    if let Some(i) = ours {
+        known.extend(i.credentials.iter().cloned());
+    }
+    theirs.credentials.iter().any(|c| !known.contains(c))
 }
 
 /// The actual sync on `AppState`, without `AppHandle` (which makes it testable). The remote file is
@@ -1373,6 +1418,71 @@ mod tests {
             .unwrap();
         assert!(out.pulled);
         assert_eq!(std::fs::read(&path).unwrap(), before_key);
+    }
+
+    #[tokio::test]
+    async fn remote_with_a_foreign_key_list_is_not_pulled() {
+        let (path, remote) = dirs("foreign-key");
+        let (state, _rx) = unlocked(path.clone()).await;
+        add_test_key(&state).await;
+        let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
+        let local = std::fs::read(&path).unwrap();
+        // Someone who knows the password builds a new file that depends on their own key.
+        let planted_path = path.with_file_name("planted.mrm");
+        let mut planted = Vault::create(
+            &planted_path,
+            "main-pass",
+            KdfParams::FAST_FOR_TESTS,
+            &doc_with("X"),
+        )
+        .unwrap();
+        let salt = Vault::new_key_salt().unwrap();
+        planted
+            .add_key(
+                &doc_with("X"),
+                "Evil",
+                b"evil",
+                &salt,
+                &[3; vault::KEY_SECRET_LEN],
+            )
+            .unwrap();
+        std::fs::copy(&planted_path, sync::remote_path(&remote)).unwrap();
+        let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
+            .await
+            .err()
+            .expect("refusal");
+        assert!(err.contains("not registered"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), local);
+        // Locked: the local header gives the known keys.
+        let saved = state.inner.lock().await.take();
+        let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
+            .await
+            .err()
+            .expect("refusal without unlocking");
+        assert!(err.contains("not registered"), "{err}");
+        *state.inner.lock().await = saved;
+    }
+
+    #[test]
+    fn key_lists_from_adding_and_removing_keys_are_not_foreign() {
+        let info = |salt: u8, creds: &[&[u8]]| vault::HeaderInfo {
+            hardware_key: true,
+            protected: true,
+            key_salt: Some([salt; vault::KEY_SECRET_LEN]),
+            credentials: creds.iter().map(|c| c.to_vec()).collect(),
+        };
+        let ours = info(1, &[b"a", b"b"]);
+        // A key added elsewhere keeps the salt.
+        assert!(!foreign_key(
+            &info(1, &[b"a", b"b", b"c"]),
+            Some(&ours),
+            None
+        ));
+        // A key removed elsewhere: a new salt, only known keys.
+        assert!(!foreign_key(&info(2, &[b"a"]), Some(&ours), None));
+        // A new salt with an unknown key.
+        assert!(foreign_key(&info(2, &[b"a", b"x"]), Some(&ours), None));
+        assert!(foreign_key(&info(2, &[b"x"]), Some(&ours), None));
     }
 
     #[tokio::test]

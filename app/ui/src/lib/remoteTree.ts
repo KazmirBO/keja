@@ -46,6 +46,16 @@ export function displayName(name: string): string {
   return name.replace(HIDDEN, (c) => `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`);
 }
 
+/**
+ * A link from the terminal output for the hint, split into the scheme with the host (shown in full)
+ * and the rest (cut with an ellipsis when it does not fit), both through `displayName`, so that a
+ * long path or hidden characters cannot push the real host out of sight.
+ */
+export function linkHintParts(uri: string): { head: string; tail: string } {
+  const m = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]*)([\s\S]*)$/i.exec(uri);
+  return m ? { head: displayName(m[1]), tail: displayName(m[2]) } : { head: displayName(uri), tail: '' };
+}
+
 export function isDir(kind: EntryKind): boolean {
   return kind === 'dir' || kind === 'link_dir';
 }

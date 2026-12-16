@@ -100,13 +100,33 @@ pub enum Error {
     BadKdfParams,
     #[error("{}", lang::tr!("encryption error", "błąd szyfrowania"))]
     Encrypt,
-    #[error("{}", lang::tr!("serialization error: {}", "błąd serializacji: {}", .0))]
+    #[error("{}", serde_text(.0))]
     Serde(#[from] serde_json::Error),
     #[error("{}", lang::tr!("random generator error: {}", "błąd losowania: {}", .0))]
     Random(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Text of a serialization error. The message of `serde_json` quotes values from the decrypted
+/// content (e.g. `invalid type: string "..."`), which could be a password, so only the kind of the
+/// error and its place are given.
+fn serde_text(e: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    let (en, pl) = match e.classify() {
+        Category::Io => ("read error", "błąd odczytu"),
+        Category::Syntax => ("damaged content", "uszkodzona treść"),
+        Category::Data => ("unexpected content", "nieoczekiwana treść"),
+        Category::Eof => ("truncated content", "ucięta treść"),
+    };
+    lang::tr!(
+        "serialization error: {} (line {}, column {})",
+        "błąd serializacji: {} (wiersz {}, kolumna {})",
+        lang::pick(en, pl),
+        e.line(),
+        e.column()
+    )
+}
 
 /// Argon2id parameters stored in the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1062,17 +1082,25 @@ impl Vault {
         if self.newest_backup_is_current() {
             return Ok(());
         }
-        let last = backup_path(&self.path, self.backups);
+        // The backups move only up to the first free number: the ones past a gap stay where they
+        // are, and the oldest one is removed only when every number is taken.
+        let gap = (1..=self.backups)
+            .find(|&n| !backup_path(&self.path, n).exists())
+            .unwrap_or(self.backups);
+        let last = backup_path(&self.path, gap);
         if last.exists() {
             fs::remove_file(&last)?;
         }
-        for n in (1..self.backups).rev() {
-            let from = backup_path(&self.path, n);
-            if from.exists() {
-                fs::rename(&from, backup_path(&self.path, n + 1))?;
-            }
+        for n in (1..gap).rev() {
+            fs::rename(backup_path(&self.path, n), backup_path(&self.path, n + 1))?;
         }
-        fs::copy(&self.path, backup_path(&self.path, 1))?;
+        // A hard link keeps the current file as the newest backup without copying it and without a
+        // half-written backup after a failure: the file is always replaced through `rename`, never
+        // written in place. A file system without links gets a copy.
+        let bak1 = backup_path(&self.path, 1);
+        if fs::hard_link(&self.path, &bak1).is_err() {
+            fs::copy(&self.path, &bak1)?;
+        }
         Ok(())
     }
 
@@ -1262,13 +1290,17 @@ pub fn backup_file(path: &Path, n: usize) -> PathBuf {
 }
 
 /// Opening factors visible in the file header, without the password.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderInfo {
     /// The file requires a security key (a list of keys in the header).
     pub hardware_key: bool,
     /// The file has version 2 of the format (a security key or an additional factor in the
     /// document). A file in version 1 stores only a document without an additional factor.
     pub protected: bool,
+    /// Challenge salt of the security keys (`None` without keys).
+    pub key_salt: Option<[u8; KEY_SECRET_LEN]>,
+    /// Credential identifiers of the registered security keys.
+    pub credentials: Vec<Vec<u8>>,
 }
 
 /// Reads from the header which factors are needed to open the file (the structure as in
@@ -1278,6 +1310,12 @@ pub fn header_info(data: &[u8]) -> Result<HeaderInfo> {
     Ok(HeaderInfo {
         hardware_key: h.keys.is_some(),
         protected: h.version == FORMAT_PROTECTED,
+        key_salt: h.keys.as_ref().map(|k| k.salt),
+        credentials: h
+            .keys
+            .as_ref()
+            .map(|k| k.slots.iter().map(|s| s.credential.clone()).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -1525,6 +1563,26 @@ mod tests {
         let b1: Doc = open_backup(&backup_file(&p, 1), "x").unwrap();
         let b2: Doc = open_backup(&backup_file(&p, 2), "x").unwrap();
         assert_eq!((b1, b2), (doc(2), doc(1)));
+    }
+
+    #[test]
+    fn rotation_stops_at_the_first_free_number() {
+        let p = tmp("bak-gap");
+        let mut v = Vault::create(&p, "x", KdfParams::FAST_FOR_TESTS, &doc(0)).unwrap();
+        v.set_backup_count(3);
+        for n in 1..=3 {
+            v.save(&doc(n)).unwrap();
+        }
+        // bak1 = doc(2), bak2 = doc(1), bak3 = doc(0); a gap at 2 is made by hand.
+        fs::remove_file(backup_file(&p, 2)).unwrap();
+        v.save(&doc(4)).unwrap();
+        let read = |n| open_backup::<Doc>(&backup_file(&p, n), "x").unwrap();
+        // The oldest backup past the gap was not removed.
+        assert_eq!((read(1), read(2), read(3)), (doc(3), doc(2), doc(0)));
+        // The newest backup is a separate file from the current one after the next save.
+        v.save(&doc(5)).unwrap();
+        assert_eq!(read(1), doc(4));
+        assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(5));
     }
 
     #[test]
@@ -2337,6 +2395,14 @@ mod tests {
     }
 
     #[test]
+    fn serialization_errors_do_not_quote_the_content() {
+        let e = serde_json::from_str::<u16>(r#""secret-password""#).unwrap_err();
+        let text = Error::Serde(e).to_string();
+        assert!(!text.contains("secret"), "{text}");
+        assert!(text.contains("unexpected content"), "{text}");
+    }
+
+    #[test]
     fn same_salt_file_without_keys_is_verified_with_password_key() {
         let p = tmp("no-keys-same-salt");
         let mut v = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
@@ -2347,7 +2413,9 @@ mod tests {
             info,
             HeaderInfo {
                 hardware_key: false,
-                protected: false
+                protected: false,
+                key_salt: None,
+                credentials: Vec::new(),
             }
         );
         let salt = Vault::new_key_salt().unwrap();
@@ -2359,7 +2427,10 @@ mod tests {
             &device_secret(1, b"cred", &salt),
         )
         .unwrap();
-        assert!(header_info(&fs::read(&p).unwrap()).unwrap().hardware_key);
+        let info = header_info(&fs::read(&p).unwrap()).unwrap();
+        assert!(info.hardware_key);
+        assert_eq!(info.key_salt, Some(salt));
+        assert_eq!(info.credentials, vec![b"cred".to_vec()]);
         // The version from before the key was added has the same salt: the key from the password
         // checks it.
         assert_eq!(v.verify_file(&before).unwrap(), Verified::SameKey);

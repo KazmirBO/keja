@@ -176,7 +176,7 @@ function emitEvent(event: string, payload: unknown) {
 }
 
 const IMPORT_PARTS = {
-  usernames: true, passwords: false, ssh_keys: false, key_paths: false, options: true, login_command: false, notes: true, trusted_keys: true,
+  usernames: true, passwords: false, ssh_keys: false, key_paths: false, options: true, rdp_auth: false, login_command: false, notes: true, trusted_keys: true,
 };
 /**
  * Like `open_package` in the backend: size limit, then the file marker and password or the CSV header.

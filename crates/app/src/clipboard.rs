@@ -193,7 +193,8 @@ impl RemoteAssembler {
 type SetResult = Result<(), String>;
 
 enum Req {
-    Snapshot(mpsc::Sender<Snapshot>),
+    /// `None`: the clipboard could not be read (no access, or another program holds it).
+    Snapshot(mpsc::Sender<Option<Snapshot>>),
     Item(Item, mpsc::Sender<SetResult>),
     Files(Vec<PathBuf>, mpsc::Sender<SetResult>),
     Text(mpsc::Sender<Option<String>>),
@@ -235,7 +236,7 @@ fn handle_req(cb: &mut Option<arboard::Clipboard>, req: Req) {
             let _ = reply.send(read_snapshot(c));
         }
         (Req::Snapshot(reply), None) => {
-            let _ = reply.send(Snapshot::default());
+            let _ = reply.send(None);
         }
         (Req::Item(item, reply), Some(c)) => {
             let _ = reply.send(write_item(c, item).map_err(|e| e.to_string()));
@@ -278,7 +279,7 @@ fn ask<T>(make: impl FnOnce(mpsc::Sender<T>) -> Req) -> Option<T> {
 
 /// Current contents of the system clipboard (blocking). `None` means no read.
 pub fn snapshot() -> Option<Snapshot> {
-    ask(Req::Snapshot)
+    ask(Req::Snapshot).flatten()
 }
 
 /// The longest text pasted from the clipboard by the interface.
@@ -346,34 +347,39 @@ impl Seen {
     }
 }
 
-fn read_snapshot(c: &mut arboard::Clipboard) -> Snapshot {
-    let files: Vec<PathBuf> = c
-        .get()
-        .file_list()
+/// A clipboard read of one format: `Ok(None)` when the clipboard does not have it, `Err` when it
+/// could not be read at all (another program holds it). A failed read must not look like an
+/// empty format: the snapshot would announce only part of the contents.
+fn read_format<T>(r: Result<T, arboard::Error>) -> Result<Option<T>, ()> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(arboard::Error::ClipboardOccupied) => Err(()),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Contents of the clipboard; `None` when it could not be read.
+fn read_snapshot(c: &mut arboard::Clipboard) -> Option<Snapshot> {
+    let files: Vec<PathBuf> = read_format(c.get().file_list())
+        .ok()?
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.exists())
         .take(MAX_FILES)
         .collect();
     if !files.is_empty() {
-        return Snapshot {
+        return Some(Snapshot {
             files,
             ..Default::default()
-        };
+        });
     }
-    Snapshot {
-        text: c
-            .get_text()
-            .ok()
-            .filter(|t| !t.is_empty() && t.len() <= TEXT_LIMIT),
-        html: c
-            .get()
-            .html()
-            .ok()
-            .filter(|h| !h.is_empty() && h.len() <= HTML_LIMIT),
-        image: c
-            .get_image()
-            .ok()
+    let text = read_format(c.get_text()).ok()?;
+    let html = read_format(c.get().html()).ok()?;
+    let image = read_format(c.get_image()).ok()?;
+    Some(Snapshot {
+        text: text.filter(|t| !t.is_empty() && t.len() <= TEXT_LIMIT),
+        html: html.filter(|h| !h.is_empty() && h.len() <= HTML_LIMIT),
+        image: image
             .filter(|i| i.bytes.len() <= IMAGE_LIMIT)
             .and_then(|i| {
                 Some(Rgba {
@@ -383,7 +389,7 @@ fn read_snapshot(c: &mut arboard::Clipboard) -> Snapshot {
                 })
             }),
         files: Vec::new(),
-    }
+    })
 }
 
 fn write_item(c: &mut arboard::Clipboard, item: Item) -> Result<(), arboard::Error> {
@@ -472,7 +478,14 @@ impl ClipSync {
     /// change wins.
     pub fn local_announcement(&self) -> Option<ToWorker> {
         let mut last = self.last.lock().expect("clip");
-        let snap = last.observe(snapshot())?;
+        let read = snapshot();
+        // The read can take seconds: when the window lost focus in the meantime, the contents may
+        // come from another program the user switched to, so they wait for focus to return
+        // (`last` is not updated, the next read sees them as new).
+        if !self.watching.load(Ordering::Relaxed) {
+            return None;
+        }
+        let snap = last.observe(read)?;
         let msg = snap.announcement();
         *self.announced.lock().expect("clip") = Some(snap);
         if msg.is_some() {
@@ -486,6 +499,9 @@ impl ClipSync {
     pub fn forget_announced(&self) {
         *self.announced.lock().expect("clip") = None;
         *self.last.lock().expect("clip") = Seen::default();
+        // Remote data waiting for focus would otherwise still be put into the local clipboard
+        // after the clipboard was turned off.
+        *self.pending.lock().expect("clip") = None;
     }
 
     /// Answer to the server's request for data: only the announced kinds from the announced

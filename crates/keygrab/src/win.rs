@@ -30,7 +30,10 @@ use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW, HC_ACTION,
     KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
@@ -76,8 +79,10 @@ pub fn start(window: isize, release: Option<Combo>, sink: Sink) -> Result<(), Er
     };
     // The state must exist before the hook is installed, because the hook may fire right after it
     // is installed.
+    let mut logic = Logic::new(release);
+    mark_held_modifiers(&mut logic);
     *STATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Hooked {
-        logic: Logic::new(release),
+        logic,
         sink,
         window,
         stats: Stats::default(),
@@ -111,6 +116,30 @@ pub fn start(window: isize, release: Option<Combo>, sink: Sink) -> Result<(), Er
         Err(e) => {
             clear_state();
             Err(e)
+        }
+    }
+}
+
+/// Modifiers that the system sees as pressed at the start of the capture, with their scancodes as
+/// `Logic` knows them.
+fn mark_held_modifiers(logic: &mut Logic) {
+    let modifiers = [
+        (VK_LCONTROL, 0x1D, false),
+        (VK_RCONTROL, 0x1D, true),
+        (VK_LSHIFT, 0x2A, false),
+        (VK_RSHIFT, 0x36, false),
+        (VK_LMENU, 0x38, false),
+        (VK_RMENU, 0x38, true),
+        (VK_LWIN, 0x5B, true),
+        (VK_RWIN, 0x5C, true),
+    ];
+    for (vk, sc, ext) in modifiers {
+        // SAFETY: GetAsyncKeyState takes a virtual key code by value and has no requirements on
+        // memory.
+        let state = unsafe { GetAsyncKeyState(i32::from(vk)) };
+        // The most significant bit: the key is down now.
+        if state < 0 {
+            logic.held_by_system(sc, ext);
         }
     }
 }

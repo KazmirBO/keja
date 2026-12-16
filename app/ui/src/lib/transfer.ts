@@ -4,7 +4,7 @@ import { t, tn } from './i18n/index.svelte';
 import { compareText } from './tree';
 
 export type PartId =
-  | 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'login_command' | 'notes' | 'trusted_keys';
+  | 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'rdp_auth' | 'login_command' | 'notes' | 'trusted_keys';
 /** Data categories; the same as `model::transfer::Parts` in the backend. */
 export type Parts = Record<PartId, boolean>;
 
@@ -43,7 +43,9 @@ export const MAX_IMPORT_FILE = 4 * 1024 * 1024;
 /**
  * Categories in display order. `secret` is data that is always unchecked by default. `trust` is data
  * unchecked by default on import: a command from the file would run on the server after connecting,
- * and a trusted key from the file turns off the host key question, so they are taken deliberately.
+ * a trusted key from the file turns off the host key question, and the RDP sign-in settings could
+ * point Kerberos at a KDC of the file's author or hand a server the user's card or security key, so
+ * they are taken deliberately.
  */
 export const PARTS: { id: PartId; label: string; secret?: boolean; trust?: boolean }[] = [
   { id: 'usernames', get label() { return t('data.transfer.part_usernames'); } },
@@ -51,6 +53,7 @@ export const PARTS: { id: PartId; label: string; secret?: boolean; trust?: boole
   { id: 'ssh_keys', get label() { return t('data.transfer.part_ssh_keys'); }, secret: true },
   { id: 'key_paths', get label() { return t('data.transfer.part_key_paths'); }, secret: true },
   { id: 'options', get label() { return t('data.transfer.part_options'); } },
+  { id: 'rdp_auth', get label() { return t('data.transfer.part_rdp_auth'); }, trust: true },
   { id: 'login_command', get label() { return t('data.transfer.part_login_command'); }, trust: true },
   { id: 'notes', get label() { return t('data.transfer.part_notes'); } },
   { id: 'trusted_keys', get label() { return t('data.transfer.part_trusted_keys'); }, trust: true },

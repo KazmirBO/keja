@@ -17,7 +17,7 @@ use std::borrow::Cow;
 
 /// NAL unit types (Table 7-1).
 const NAL_IDR: u8 = 5;
-const NAL_SPS: u8 = 7;
+pub(crate) const NAL_SPS: u8 = 7;
 const NAL_PPS: u8 = 8;
 
 /// The largest picture buffer the standard allows (A.3.1, `max_dec_frame_buffering`).
@@ -83,6 +83,8 @@ pub(crate) fn parameter_sets(access_unit: &[u8]) -> (Option<&[u8]>, Option<&[u8]
 /// What we need from an SPS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sps {
+    /// `seq_parameter_set_id`: a decoder keeps one SPS per identifier.
+    pub id: u32,
     /// Coded size in pixels (macroblocks times 16, before cropping).
     pub coded_width: u32,
     pub coded_height: u32,
@@ -98,6 +100,7 @@ pub(crate) fn parse(nal: &[u8]) -> Option<Sps> {
     let mut r = Reader::new(&rbsp);
     let fields = read_until_vui(&mut r)?;
     Some(Sps {
+        id: fields.id,
         coded_width: fields.width_mbs.checked_mul(16)?,
         coded_height: fields.height_mbs.checked_mul(16)?,
     })
@@ -132,6 +135,7 @@ pub(crate) fn low_delay(access_unit: &[u8]) -> Cow<'_, [u8]> {
 }
 
 struct SpsFields {
+    id: u32,
     width_mbs: u32,
     height_mbs: u32,
     max_num_ref_frames: u32,
@@ -145,7 +149,11 @@ fn read_until_vui(r: &mut Reader) -> Option<SpsFields> {
     let profile_idc = r.bits(8)?;
     r.bits(8)?; // constraint flags and reserved bits
     r.bits(8)?; // level_idc
-    r.ue()?; // seq_parameter_set_id
+    let id = r.ue()?; // seq_parameter_set_id
+    // At most 32 identifiers (H.264, 7.4.2.1.1).
+    if id > 31 {
+        return None;
+    }
     if matches!(
         profile_idc,
         100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
@@ -202,6 +210,7 @@ fn read_until_vui(r: &mut Reader) -> Option<SpsFields> {
         }
     }
     Some(SpsFields {
+        id,
         width_mbs,
         height_mbs: height_map_units.checked_mul(2 - frame_mbs_only)?,
         max_num_ref_frames,

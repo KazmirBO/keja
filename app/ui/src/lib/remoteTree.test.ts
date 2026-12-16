@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ancestors, childPath, decodeOsc7, displayName, openDirs, parentPath, refreshOrder, rows, sameListing, sortEntries, type DirState, type RemoteEntry } from './remoteTree';
+import { ancestors, childPath, decodeOsc7, displayName, linkHintParts, openDirs, parentPath, refreshOrder, rows, sameListing, sortEntries, type DirState, type RemoteEntry } from './remoteTree';
 
 const e = (name: string, kind: RemoteEntry['kind'] = 'file', size: number | null = null): RemoteEntry => ({ name, kind, size });
 
@@ -133,5 +133,20 @@ describe('displayName', () => {
     expect(displayName('a\u2066b\u2069\u200f')).toBe('a\\u2066b\\u2069\\u200F');
     expect(displayName('deploy.sh\x1b[201~x\r')).toBe('deploy.sh\\u001B[201~x\\u000D');
     expect(displayName('/srv/a\nb')).toBe('/srv/a\\u000Ab');
+  });
+});
+
+describe('linkHintParts', () => {
+  it('keeps the host apart from the rest', () => {
+    expect(linkHintParts('https://example.com:8443/a/b?c=1')).toEqual({ head: 'https://example.com:8443', tail: '/a/b?c=1' });
+    expect(linkHintParts('https://example.com')).toEqual({ head: 'https://example.com', tail: '' });
+    expect(linkHintParts('mailto:a@b')).toEqual({ head: 'mailto:a@b', tail: '' });
+  });
+
+  it('shows hidden characters in both parts', () => {
+    expect(linkHintParts('https://bank.example\u202e.evil/x\u200f')).toEqual({
+      head: 'https://bank.example\\u202E.evil',
+      tail: '/x\\u200F',
+    });
   });
 });

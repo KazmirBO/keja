@@ -83,8 +83,20 @@ fn delimiter(header: &str) -> char {
         .unwrap_or(',')
 }
 
-/// Splits the text into records and fields. A field in quotes may contain the separator, a line end
-/// and a doubled quote. Also returns the number of the file line in which the record starts.
+/// Most records `records` returns: the header, `MAX_ITEMS` hosts and one more, so that a longer
+/// file ends with `Error::TooMany` without collecting all of it.
+const MAX_RECORDS: usize = transfer::MAX_ITEMS + 2;
+
+/// Adds a record unless all its fields are blank (an empty line, a line of separators).
+fn push_record(out: &mut Vec<(usize, Vec<String>)>, start: usize, fields: Vec<String>) {
+    if fields.iter().any(|v| !v.trim().is_empty()) {
+        out.push((start, fields));
+    }
+}
+
+/// Splits the text into records and fields, skipping blank records and stopping after
+/// `MAX_RECORDS`. A field in quotes may contain the separator, a line end and a doubled quote. Also
+/// returns the number of the file line in which the record starts.
 fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> {
     let mut out = Vec::new();
     let mut fields = Vec::new();
@@ -117,7 +129,10 @@ fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> 
                     chars.next();
                 }
                 fields.push(std::mem::take(&mut field));
-                out.push((start, std::mem::take(&mut fields)));
+                push_record(&mut out, start, std::mem::take(&mut fields));
+                if out.len() >= MAX_RECORDS {
+                    return Ok(out);
+                }
                 line += 1;
                 start = line;
             }
@@ -133,7 +148,7 @@ fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> 
     }
     if !field.is_empty() || !fields.is_empty() {
         fields.push(field);
-        out.push((start, fields));
+        push_record(&mut out, start, fields);
     }
     Ok(out)
 }
@@ -190,9 +205,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         .find(|l| !l.trim().is_empty())
         .ok_or(Error::Empty)?;
     let delim = delimiter(header_line);
-    let mut rows = records(text, delim)?
-        .into_iter()
-        .filter(|(_, f)| f.iter().any(|v| !v.trim().is_empty()));
+    let mut rows = records(text, delim)?.into_iter();
     let (_, header) = rows.next().ok_or(Error::Empty)?;
     let name_col = find(&header, &["nazwa", "name"]).ok_or(Error::MissingColumn("name"))?;
     let addr_col =
@@ -566,6 +579,23 @@ mod tests {
                 reason: "the folder path has too many levels (32 at most)"
             })
         );
+    }
+
+    #[test]
+    fn blank_records_are_skipped_and_reading_stops_after_the_limit() {
+        let text = format!(
+            "name,address,protocol\n{}x,x.example,ssh\n,,\n",
+            "\n,,\n".repeat(1000)
+        );
+        let r = records(&text, ',').unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[1].0, 2002);
+        let mut text = String::from("name,address,protocol\n");
+        for i in 0..transfer::MAX_ITEMS + 10 {
+            text.push_str(&format!("h{i},h{i}.example,ssh\n"));
+        }
+        assert_eq!(records(&text, ',').unwrap().len(), MAX_RECORDS);
+        assert_eq!(package_from_csv(&text).err(), Some(Error::TooMany));
     }
 
     #[test]

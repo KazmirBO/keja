@@ -206,6 +206,13 @@ const RESERVED: [&str; 32] = [
     "LPT\u{b3}",
 ];
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 fn safe_component(c: &str) -> Option<String> {
     if c.is_empty() || c == "." || c == ".." || c.len() > 255 {
         return None;
@@ -219,6 +226,13 @@ fn safe_component(c: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
+    // Characters that change the direction of text would show a name like `invoice\u{202e}fdp.exe`
+    // as `invoiceexe.pdf` in the file manager; they become `_`, as in `ssh::local_name`.
+    let trimmed: String = trimmed
+        .chars()
+        .map(|ch| if is_bidi_control(ch) { '_' } else { ch })
+        .collect();
+    let trimmed = trimmed.as_str();
     // Windows skips the spaces at the end of a device name, so "CON .txt" is the console too.
     let stem = trimmed
         .split('.')
@@ -428,5 +442,10 @@ mod tests {
         );
         let deep = "d\\".repeat(40);
         assert_eq!(safe_relative_path(Some(&deep), "a"), None);
+        // Characters that reverse the direction of text are replaced.
+        assert_eq!(
+            safe_relative_path(Some("a\u{2066}b"), "invoice\u{202e}fdp.exe"),
+            Some(Path::new("a_b/invoice_fdp.exe").into())
+        );
     }
 }

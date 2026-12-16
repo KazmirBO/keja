@@ -182,10 +182,39 @@ fn no_common(
     Error::NoCommonAlgorithm {
         target,
         what,
-        theirs: theirs.join(", "),
+        theirs: algorithm_list(theirs),
         legacy,
         legacy_helps: !legacy && in_legacy,
     }
+}
+
+/// Longest algorithm name, and most names, quoted from the list of the server in a message.
+const MAX_ALGORITHM_NAME: usize = 64;
+const MAX_ALGORITHMS: usize = 32;
+
+/// The list of the server for a message and the diagnostic log: only printable ASCII names up to
+/// `MAX_ALGORITHM_NAME` bytes (algorithm names are ASCII, RFC 4251, 6), at most `MAX_ALGORITHMS` of
+/// them. The rest is counted, so a server cannot put arbitrary text into the message or make it
+/// endless.
+fn algorithm_list(theirs: &[String]) -> String {
+    let valid = |n: &&String| {
+        !n.is_empty() && n.len() <= MAX_ALGORITHM_NAME && n.bytes().all(|b| b.is_ascii_graphic())
+    };
+    let shown: Vec<&str> = theirs
+        .iter()
+        .filter(valid)
+        .take(MAX_ALGORITHMS)
+        .map(String::as_str)
+        .collect();
+    let mut out = shown.join(", ");
+    let rest = theirs.len() - shown.len();
+    if rest > 0 {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&lang::tr!("{rest} more", "{rest} innych"));
+    }
+    out
 }
 
 /// Whether any name from `ours` is on the list of the server.
@@ -1729,8 +1758,28 @@ impl Session {
             // We pass the exit code on only once: the server may repeat "exit-status" without end,
             // and every event would be a separate message to the interface.
             let mut exited = false;
+            // Answers to the two requests, in order: the PTY, then the shell or the command. A
+            // refused PTY still leaves a working session (e.g. `no-pty` in `authorized_keys`), a
+            // refused shell or command does not: without this the tab would wait for nothing.
+            let mut replies = 0u8;
             while let Some(msg) = reader.wait().await {
                 let ev = match msg {
+                    ChannelMsg::Success => {
+                        replies = replies.saturating_add(1);
+                        continue;
+                    }
+                    ChannelMsg::Failure => {
+                        replies = replies.saturating_add(1);
+                        if replies != 2 {
+                            continue;
+                        }
+                        let text = lang::pick(
+                            "\r\n[The server refused to start the shell or the command.]\r\n",
+                            "\r\n[Serwer odmówił uruchomienia powłoki albo polecenia.]\r\n",
+                        );
+                        let _ = tx.send(ShellEvent::Data(text.as_bytes().to_vec())).await;
+                        break;
+                    }
                     ChannelMsg::Data { data } => ShellEvent::Data(data.to_vec()),
                     ChannelMsg::ExtendedData { data, .. } => ShellEvent::Data(data.to_vec()),
                     ChannelMsg::ExitStatus { exit_status } if !exited => {
@@ -1906,6 +1955,22 @@ mod tests {
         assert_eq!(legacy.gex.min_group_size(), 2048);
         assert_eq!(legacy.gex.preferred_group_size(), 3072);
         assert_eq!(legacy.gex.max_group_size(), 8192);
+    }
+
+    #[test]
+    fn algorithm_list_from_the_server_is_filtered_and_bounded() {
+        let names = |v: &[&str]| -> Vec<String> { v.iter().map(|n| (*n).to_owned()).collect() };
+        assert_eq!(algorithm_list(&names(&["a", "b"])), "a, b");
+        // Names that are not algorithm names (spaces, control and non-ASCII characters, too long)
+        // are not quoted, only counted.
+        let forged = names(&["ok", "x\nfake entry", "\u{202e}rev", "a b", &"z".repeat(65)]);
+        assert_eq!(algorithm_list(&forged), "ok, 4 more");
+        let many: Vec<String> = (0..100).map(|i| format!("alg{i}")).collect();
+        let text = algorithm_list(&many);
+        assert!(
+            text.starts_with("alg0, alg1,") && text.ends_with("alg31, 68 more"),
+            "{text}"
+        );
     }
 
     #[test]
