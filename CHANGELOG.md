@@ -2,6 +2,27 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc5 - 2026-12-16
+
+A pre-release, the fifth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc4 and closes the rest of the maintenance and security review of 2026-12-13: the program asks before writing to a directory the user did not pick, the RDP sign-in settings come in an import only on request, and a series of smaller fixes. The changes were checked by the tests; the confirmation window, the release of a held modifier and the RDP clipboard on Windows were not yet checked in the running program.
+
+### Changes
+
+- Saving files: an export, a download and the sync folder go without a question only to a directory picked in the system dialog during this run or to a default one (downloads, home, the current sync folder). Any other directory gets a system warning window with the path, in which hidden characters are shown, and a note for network locations; network paths no longer open the dialog.
+- Import of hosts: Kerberos and KDC, card reader and security key settings are a separate category "RDP sign-in settings", unchecked by default. An update that changes the address or protocol of a host drops its RDP sign-in settings unless the category was chosen. Files exported by earlier versions keep these settings under the options.
+- Hosts file and sync: error messages do not quote the content of the file; the `.bakN` backups shift only up to the first free number and the newest is made with a hard link where the system allows it; creating a file cannot race with unlocking; a remote file with someone else's hardware key list is not pulled.
+- SSH and SFTP: time limits also cover opening a channel; a server that refuses the shell or the command ends the terminal with a message; the algorithm list of a server in an error is filtered and shortened; names with spaces at the edges are kept; a download stops when the files on the server are much larger than the scan reported, and a download cancelled before the start creates nothing; an encrypted PKCS#8 key is decrypted once; an upload is finished under its own lock and aborted also after the session ended.
+- RDP: the clipboard does not announce local contents read after the window lost focus, treats a clipboard held by another program as a failed read, drops waiting remote data when it is turned off, accepts a file list only on request and stops a download from the server when the local clipboard changes; file names with text direction characters are cleaned; long diagnostic entries and reader names are bounded; every H.264 parameter set is checked against the desktop and an unreadable one is rejected; on Windows a modifier held before key capture is also released in the system.
+- Interface: F5, Ctrl+R, Ctrl+Shift+R and Ctrl+F5 no longer reload the window (it closed the sessions); the link hint in the terminal keeps the host whole and shows hidden characters, also in the link window; turning the session log off ends writing for open sessions; session log names avoid names reserved on Windows.
+- CSV import skips blank lines and stops reading after the item limit; an imported CLI port 0 and a package nested too deep are rejected.
+
+### Packages
+
+- `keja_0.2.2-rc5_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc5_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc5_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc4 - 2026-12-16
 
 A pre-release, the fourth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc3 and lets KeePassXC on the remote desktop unlock a database with the challenge-response of a YubiKey through the redirected card reader. The change was checked by the tests, not yet with a real key and server.
