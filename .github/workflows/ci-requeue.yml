@@ -1,0 +1,65 @@
+name: ci-requeue
+# Re-runs the failed jobs of a ci or release run when every failure is a job that never got a
+# hosted runner: GitHub then cancels the job after about 15 minutes in the queue, without a single
+# step, with the annotation "The job was not acquired by Runner of type hosted even after multiple
+# attempts" (seen with the macOS arm64 runners since November 2026). A real failure (a job that ran
+# steps) is never re-run. At most two re-runs per run (attempts 2 and 3), each after a longer wait.
+#
+# The workflow does not check out or run code of the repository; it only reads the jobs and
+# annotations of the run named in the event and calls the re-run API, so it is safe also for runs of
+# pull requests from forks.
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  requeue:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Re-running the jobs of the run.
+      actions: write
+      # Reading the annotations of the jobs.
+      checks: read
+    steps:
+      - name: Re-run jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "\(.id) \(.steps | length) \(.name)"')"
+          if [ -z "$failed" ]; then
+            echo "No failed jobs"
+            exit 0
+          fi
+          while read -r id steps name; do
+            if [ "$steps" != 0 ]; then
+              echo "$name ran $steps steps: a real failure, no re-run"
+              exit 0
+            fi
+            if ! gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message' | grep -q 'was not acquired by Runner'; then
+              echo "$name failed without a step and without the not-acquired annotation; no re-run"
+              exit 0
+            fi
+            echo "$name never got a runner"
+          done <<< "$failed"
+          # The runner pool needs time; a re-run right away usually meets the same queue.
+          sleep $((ATTEMPT * 120))
+          # A re-run of a run that a newer one has replaced (a new push to the same pull request)
+          # would cancel the newer run through the concurrency group of ci.
+          latest="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -f per_page=1 --jq '.workflow_runs[0].id')"
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "Run $RUN_ID was replaced by $latest; no re-run"
+            exit 0
+          fi
+          echo "Re-running the failed jobs of run $RUN_ID (attempt $ATTEMPT)"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"

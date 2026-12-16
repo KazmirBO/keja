@@ -1,5 +1,11 @@
 name: ci
-on: [push, pull_request]
+# Pushes only to main: a working branch gets its run from its pull request, so it is not built twice
+# (once for the push and once for the pull request), which also halves the demand for the scarce
+# macOS runners. The release workflow needs a successful push run on main for its commit.
+on:
+  push:
+    branches: [main]
+  pull_request:
 # Read-only job token: code of hundreds of dependencies runs in CI (build.rs, macros, tests, npm
 # packages).
 permissions:
@@ -7,8 +13,8 @@ permissions:
 # Actions are pinned to full SHAs (the comment gives the version), and Rust to a specific version,
 # so that a moved tag or action branch does not replace what CI runs. Dependabot proposes SHA
 # updates (.github/dependabot.yml). The same SHAs and Rust version are in release.yml.
-# A newer push to the same pull request replaces the run in progress; runs on branches (main
-# included) all finish, because the release workflow needs a successful run for its commit.
+# A newer push to the same pull request replaces the run in progress; runs on main all finish,
+# because the release workflow needs a successful run for its commit.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -18,11 +24,18 @@ jobs:
       # A failure on one system does not stop the other: the result of each is needed separately.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The macOS label can be switched with the MACOS_RUNNER repository variable (Settings,
+        # Secrets and variables, Actions, Variables) without a commit, e.g. when the pool of
+        # macos-latest has no free runners.
+        os: [ubuntu-latest, windows-latest, "${{ vars.MACOS_RUNNER || 'macos-latest' }}"]
     runs-on: ${{ matrix.os }}
     # A hung test (e.g. one waiting for a server) ends the job instead of holding the runner for
     # the default six hours.
     timeout-minutes: 90
+    # Debug information limited to line tables: backtraces keep file and line, while the build
+    # writes, links and caches much less.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,6 +44,16 @@ jobs:
         with:
           toolchain: 1.100.1
           components: rustfmt, clippy
+      # Compiled dependencies of both workspaces (target and tools/rdp/target) and the cargo
+      # registry. Only runs on main save the cache; pull requests restore it, so one branch does not
+      # push out the cache of another (the limit is 10 GB per repository). The workspace crates
+      # themselves are always compiled.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            tools/rdp -> tools/rdp/target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/ui/package.json
@@ -74,6 +97,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
-      - run: cargo install cargo-audit --version 0.23.0 --locked
+      # A prebuilt binary (checksum from the manifest of install-action) instead of compiling
+      # cargo-audit, which took more than two minutes.
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-audit@0.23.0
+          fallback: none
       - run: cargo audit --file Cargo.lock
       - run: cargo audit --file tools/rdp/Cargo.lock --ignore RUSTSEC-2023-0071
