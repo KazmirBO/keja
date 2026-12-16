@@ -3,7 +3,11 @@ name: release
 # script. Run by hand from the main branch it creates the tag v<version> and a GitHub release with
 # the files, the SHA256SUMS checksums, a provenance attestation and a description from CHANGELOG.md;
 # the version comes from crates/app/tauri.conf.json. In a pull request that changes packaging it
-# only does a trial build, without a tag and a release. Actions are pinned to full SHAs (the comment
+# only does a trial build, without a tag and a release; release pull requests (branches
+# claude/release-*), which only raise the version, skip the trial build. The deb package and the
+# installer are required for a release, the disk image is not: hosted macOS runners are sometimes
+# not available at all, so the release is published without it, and "Re-run failed jobs" on the
+# same run (or the ci-requeue workflow) builds it later and adds it to the published release. Actions are pinned to full SHAs (the comment
 # gives the version), and Rust to a specific version, the same as in ci.yml; Dependabot proposes SHA
 # updates (.github/dependabot.yml).
 on:
@@ -23,50 +27,94 @@ on:
       - tools/rdp/rdp-worker/build.rs
 permissions:
   contents: read
+# A newer push to the same pull request replaces its trial build; manual runs (releases) all finish.
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
+    # A release pull request changes tauri.conf.json only to raise the version; the same packages
+    # are built again from main right after the merge.
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'claude/release-')
     strategy:
       # A failure on one system does not stop the other: the result of each is needed separately.
       fail-fast: false
       matrix:
         include:
           # The deb package is built on the oldest supported system, because the binaries require
-          # the glibc of the build system (22.04: 2.35, which is what bundle.linux.deb.depends
-          # declares). The image is pinned, not ubuntu-latest, so that the requirement does not grow
-          # by itself between releases.
-          - os: ubuntu-22.04
+          # the glibc of the build system (Ubuntu 22.04: 2.35, which is what
+          # bundle.linux.deb.depends declares). The runner image ubuntu-22.04 is being retired
+          # (runner-images #14254), so the build runs in an ubuntu:22.04 container pinned by digest
+          # on a newer runner; the requirement then does not grow by itself between releases. The
+          # digest is updated by hand.
+          - os: ubuntu-24.04
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
             bundle: deb
           - os: windows-latest
             bundle: nsis
           # Apple silicon. The image is not signed or notarized (no Apple Developer certificate),
-          # so Gatekeeper asks before the first start (README).
-          - os: macos-latest
+          # so Gatekeeper asks before the first start (README). The label can be switched with the
+          # MACOS_RUNNER repository variable without a commit.
+          - os: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
             bundle: dmg
     runs-on: ${{ matrix.os }}
+    # An empty value runs the job directly on the runner.
+    container: ${{ matrix.container || '' }}
     timeout-minutes: 120
     steps:
+      # Packaging (unlike compilation alone) needs the appindicator library visible through
+      # pkg-config: Tauri adds it to the dependencies of the deb package because of the tray icon.
+      # The bare container also lacks the tools that the runner image has (git for the checkout,
+      # curl for rustup, the compiler, binutils for objdump). An image with the LLVM
+      # libunwind-<version>-dev conflicts with libunwind-dev required by libgstreamer1.0-dev, so it
+      # is removed first when present. The step runs before the checkout, so that the checkout gets
+      # git; in the container the job runs as root, without sudo.
+      - name: Tauri system dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo=""
+          if [ "$(id -u)" != 0 ]; then sudo=sudo; fi
+          llvm_unwind=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'libunwind-*-dev' 2>/dev/null | awk '$1 == "installed" { print $2 }' || true)
+          if [ -n "$llvm_unwind" ]; then $sudo apt-get remove -y $llvm_unwind; fi
+          # The bare container uses archive.ubuntu.com, whose index files are briefly inconsistent
+          # while the mirror syncs ("File has unexpected size ... Mirror sync in progress?"); the
+          # runner images use the Azure mirror, so the container uses it too, and the index is
+          # fetched again a few times.
+          if [ -f /.dockerenv ] && [ -f /etc/apt/sources.list ]; then
+            $sudo sed -i 's#http://archive.ubuntu.com/#http://azure.archive.ubuntu.com/#g' /etc/apt/sources.list
+          fi
+          for attempt in 1 2 3; do
+            if $sudo apt-get -o Acquire::Retries=3 update; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep 30
+          done
+          $sudo apt-get -o Acquire::Retries=3 install -y ca-certificates curl git xz-utils build-essential cmake pkg-config file libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libudev-dev libssl-dev libayatana-appindicator3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
+      # Compiled dependencies of the release profile, saved only by runs from main (see ci.yml).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            tools/rdp -> tools/rdp/target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/ui/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      # Packaging (unlike compilation alone) needs the appindicator library visible through
-      # pkg-config: Tauri adds it to the dependencies of the deb package because of the tray icon.
-      # The Ubuntu 22.04 image has the LLVM libunwind-<version>-dev, which conflicts with
-      # libunwind-dev required by libgstreamer1.0-dev, so it is removed first when present.
-      - name: Tauri system dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          llvm_unwind=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'libunwind-*-dev' 2>/dev/null | awk '$1 == "installed" { print $2 }' || true)
-          if [ -n "$llvm_unwind" ]; then sudo apt-get remove -y $llvm_unwind; fi
-          sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libudev-dev libssl-dev libayatana-appindicator3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Build the package
         shell: bash
         run: bash scripts/build-release.sh --bundles ${{ matrix.bundle }}
@@ -164,8 +212,10 @@ jobs:
           path: dist/*
           if-no-files-found: error
   release:
-    # The tag and the release are created only on a manual run from the main branch.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    # The tag and the release are created only on a manual run from the main branch. The job also
+    # runs when a build failed or never started (the macOS one): the step "Required files" decides
+    # whether that is enough for a release.
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -199,6 +249,23 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The deb package and the installer are required; without the disk image the release goes
+      # out anyway, and a re-run of the failed macOS job adds it (the run then ends with a failure,
+      # which keeps the missing build visible).
+      - name: Required files
+        run: |
+          version="$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' crates/app/tauri.conf.json | head -n 1)"
+          test -n "$version"
+          ls -l dist
+          for f in "keja_${version}_amd64.deb" "keja_${version}_x64-setup.exe"; do
+            if [ ! -f "dist/$f" ]; then
+              echo "The required file $f was not built; release stopped" >&2
+              exit 1
+            fi
+          done
+          if [ ! -f "dist/keja_${version}_aarch64.dmg" ]; then
+            echo "::warning::The macOS disk image was not built; the release goes out without it. Re-run the failed jobs of this run to add it."
+          fi
       - name: Description and checksums
         run: |
           version="$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' crates/app/tauri.conf.json | head -n 1)"
@@ -259,14 +326,37 @@ jobs:
             echo "Tag $tag already exists and points at $existing, not at $GITHUB_SHA" >&2
             exit 1
           fi
+          # A published release (its tag already checked above) is only completed: a re-run after a
+          # failed macOS build adds the disk image and the new SHA256SUMS. A file that the release
+          # already has must have the same digest, so a re-run never replaces a published package.
+          if [ -n "$existing" ] && [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = "false" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | .name + " " + (.digest // "")' > assets.txt
+            missing=()
+            for f in dist/keja_*; do
+              name="${f#dist/}"
+              if ! awk -v n="$name" '$1 == n { found = 1 } END { exit !found }' assets.txt; then
+                missing+=("$f")
+                continue
+              fi
+              digest="$(awk -v n="$name" '$1 == n { print $2 }' assets.txt)"
+              if [ "$digest" != "sha256:$(sha256sum "$f" | cut -d ' ' -f 1)" ]; then
+                echo "$name in the published release $tag differs from the file of this run" >&2
+                exit 1
+              fi
+            done
+            if [ "${#missing[@]}" -eq 0 ]; then
+              echo "Release $tag is already published and complete"
+              exit 0
+            fi
+            echo "Adding to the published release $tag: ${missing[*]}"
+            gh release upload "$tag" "${missing[@]}"
+            gh release upload "$tag" dist/SHA256SUMS --clobber
+            exit 0
+          fi
           # The release is created as a draft and published only after all files are uploaded, so an
           # interrupted upload does not leave an incomplete release, and a re-run completes the
           # draft.
-          if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null)"; then
-            if [ "$draft" != "true" ]; then
-              echo "Release $tag is already published" >&2
-              exit 1
-            fi
+          if gh release view "$tag" --json isDraft > /dev/null 2>&1; then
             gh release edit "$tag" --target "$GITHUB_SHA" --title "Keja $version" \
               --notes-file notes.md --prerelease="$PRERELEASE"
           else
