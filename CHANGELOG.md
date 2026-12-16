@@ -2,6 +2,21 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc4 - 2026-12-16
+
+A pre-release, the fourth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc3 and lets KeePassXC on the remote desktop unlock a database with the challenge-response of a YubiKey through the redirected card reader. The change was checked by the tests, not yet with a real key and server.
+
+### Changes
+
+- RDP, card readers (Windows): KeePassXC asks a YubiKey for challenge-response through the smart card interface, but a key plugged into USB answers it only through its keyboard (HID) interface, which RDP does not redirect, and KeePassXC skips readers with "YubiKey" in the name. With neutral reader names Keja now answers the YubiKey OTP application itself: it takes the selection of that application, the serial number and the challenge-response commands for both slots from the card channel and performs them on the key through its HID interface, so KeePassXC sees the key and can unlock the database. All other commands go to the card as before. Only one YubiKey may be plugged in; writing the key configuration is refused. A slot that requires a touch answers the short probe of KeePassXC with "touch the key" at once and waits for the touch only on the real challenge. With real reader names nothing changes.
+
+### Packages
+
+- `keja_0.2.2-rc4_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc4_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc4_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc3 - 2026-12-15
 
 A pre-release, the third candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc2 and gives a larger drop area when arranging the host tree by dragging (suggestion #55). The change was checked by the tests and in a browser with a stand-in backend, not yet in the running program.
