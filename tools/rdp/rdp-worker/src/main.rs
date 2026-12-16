@@ -49,7 +49,11 @@ mod finalize;
 mod h264;
 #[allow(unsafe_code)]
 mod memlimit;
-// Outside Windows there is no card service, so there the module works only in tests.
+// Outside Windows there is no card service, so there these modules work only in tests.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod otp_bridge;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod otp_hid;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scard;
 #[cfg(windows)]
@@ -324,8 +328,12 @@ fn run(
             let channels = smartcard_channels(neutral, scard_tx);
             if channels.is_some() {
                 log(format!(
-                    "cards: reader redirection enabled for this session (names {})",
-                    if neutral { "neutral" } else { "real" }
+                    "cards: reader redirection enabled for this session ({})",
+                    if neutral {
+                        "names neutral, OTP bridge to the key's HID interface"
+                    } else {
+                        "names real"
+                    }
                 ));
             } else {
                 emit(&FromWorker::Notice {
@@ -1587,13 +1595,19 @@ fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
 }
 
 /// Card reader redirection channels: `rdpdr` with the Windows card service and the sound channel
-/// required next to it. `neutral` shows the readers to the server under neutral names.
+/// required next to it. `neutral` shows the readers to the server under neutral names and turns on
+/// the OTP bridge (KeePassXC with a YubiKey, `otp_bridge`).
 #[cfg(windows)]
 fn smartcard_channels(
     neutral: bool,
     replies: mpsc::Sender<scard::Reply>,
 ) -> Option<(scard::Channel, scard::Sound)> {
-    let engine = scard::Engine::new(scard_pcsc::System, replies, neutral);
+    let mut engine = scard::Engine::new(scard_pcsc::System, replies, neutral);
+    if neutral {
+        engine = engine.with_otp_bridge(Arc::new(otp_bridge::Bridge::new(Box::new(
+            otp_hid::HidKeys::new(),
+        ))));
+    }
     Some((
         scard::Channel::new(scard::Backend::new(engine), hostname()),
         scard::Sound::new(),

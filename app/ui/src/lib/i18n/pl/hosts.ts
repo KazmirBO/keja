@@ -126,5 +126,5 @@ export const hosts = {
   'hosts.fields.smartcard': 'Karty inteligentne (RDP)',
   'hosts.fields.smartcard_on': 'Przekierowuj czytniki',
   'hosts.fields.smartcard_neutral': 'Przekierowuj pod neutralnymi nazwami',
-  'hosts.fields.smartcard_note': 'Zdalny pulpit widzi wtedy czytniki kart tego komputera, także klucz sprzętowy z interfejsem kart (np. YubiKey z włączonym CCID). Neutralne nazwy są dla programów, które pomijają czytniki z „YubiKey” w nazwie (KeePassXC). Serwer może wysyłać do karty dowolne polecenia, więc włączaj tylko dla zaufanych serwerów. Działa w aplikacji na Windows, dotyczy nowych połączeń.',
+  'hosts.fields.smartcard_note': 'Zdalny pulpit widzi wtedy czytniki kart tego komputera, także klucz sprzętowy z interfejsem kart (np. YubiKey z włączonym CCID). Neutralne nazwy są dla KeePassXC: pomija on czytniki z „YubiKey” w nazwie, a YubiKey podłączony przez USB liczy challenge-response tylko przez interfejs klawiatury USB, więc przy neutralnych nazwach Keja odpowiada na te polecenia przez ten interfejs (jeden klucz naraz). Serwer może wysyłać do karty dowolne polecenia, a przy neutralnych nazwach także liczyć challenge-response slotami klucza, więc włączaj tylko dla zaufanych serwerów. Działa w aplikacji na Windows, dotyczy nowych połączeń.',
 };

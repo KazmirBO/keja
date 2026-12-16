@@ -1,6 +1,6 @@
 [package]
 name = "rdp-worker"
-version = "0.2.2-rc3"
+version = "0.2.2-rc4"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.94"
@@ -36,6 +36,9 @@ x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 # or Windows Hello). Smart card readers are handled by the Windows card service (WinSCard) through
 # the `pcsc` library.
 [target.'cfg(windows)'.dependencies]
+# The OTP interface of a YubiKey (HID feature reports) for the OTP bridge (`otp_hid`); the native
+# Windows backend, without the C library.
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 ironrdp-rdpewa-native = "0.2"
 pcsc = "2.9"
 schannel = "0.1"
