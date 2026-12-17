@@ -308,6 +308,14 @@ export const api = {
   remoteCwd: (id: string) => call<string | null>('remote_cwd', { id }),
   /** Contents of a directory on the server of the SSH session (SFTP). */
   remoteList: (id: string, path: string) => call<RemoteList>('remote_list', { id, path }),
+  /** Creates the folder `name` in `dir` on the server; returns its path. */
+  remoteMkdir: (id: string, dir: string, name: string) => call<string>('remote_mkdir', { id, dir, name }),
+  /** Gives the entry `path` the name `name` in the same directory; returns the new path. */
+  remoteRename: (id: string, path: string, name: string) => call<string>('remote_rename', { id, path, name }),
+  /** Counts what removing `path` would remove (the numbers for the question). */
+  remoteRemoveScan: (id: string, path: string) => call<RemovalPlan>('remote_remove_scan', { id, path }),
+  /** Removes `path` when it still has the confirmed numbers of items. */
+  remoteRemove: (id: string, path: string, files: number, dirs: number) => call<void>('remote_remove', { id, path, files, dirs }),
   /** Scans a file or directory on the server before a download. */
   downloadPrepare: (id: string, path: string) => call<DownloadPlan>('download_prepare', { id, path }),
   downloadCancel: (token: string) => call<void>('download_cancel', { token }),
@@ -353,6 +361,15 @@ export async function uploadChunk(upload: string, data: Uint8Array): Promise<voi
   }
 }
 
+/** What removing an entry on the server would remove: items other than directories (files, links,
+ *  special files) and directories, both with the entry itself. */
+export interface RemovalPlan {
+  name: string;
+  kind: 'file' | 'dir' | 'link' | 'other';
+  files: number;
+  dirs: number;
+}
+
 /** Cleanup of the document visibility listener for open SSH sessions (see `connectSsh`). */
 const sshStops = new Map<string, () => void>();
 
@@ -363,12 +380,15 @@ export function sshWrite(id: string, data: Uint8Array): Promise<void> {
 
 /**
  * Connects a terminal tab. `cli` opens the CLI console of an RDP host: SSH to the same address with
- * the port and shell from the `cli_port` and `cli_shell` fields (OpenSSH server on Windows).
+ * the port and shell from the `cli_port` and `cli_shell` fields (OpenSSH server on Windows). `files`
+ * opens a files tab: the same SSH connection without a shell, only SFTP (no data, only the
+ * `closed` message when the connection ends).
  */
 export async function connectSsh(
   hostId: Id, cols: number, rows: number, password: string | null, keyPassphrase: string | null,
   onData: (bytes: Uint8Array, done: () => void) => void, onControl: (c: ShellControl) => void,
   cli = false,
+  files = false,
 ): Promise<string> {
   const channel = new Channel<ArrayBuffer | ShellControl>();
   // Flow control: the backend pauses output after 4 MiB of unacknowledged bytes. `done` is called
@@ -401,7 +421,7 @@ export async function connectSsh(
     }
   };
   try {
-    id = await call<string>('connect_ssh', { hostId, cols, rows, password, keyPassphrase, cli, onEvent: channel });
+    id = await call<string>('connect_ssh', { hostId, cols, rows, password, keyPassphrase, cli, files, onEvent: channel });
   } catch (e) {
     stop();
     throw e;

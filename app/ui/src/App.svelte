@@ -17,6 +17,7 @@
   import Sidebar from './lib/Sidebar.svelte';
   import RdpView from './lib/RdpView.svelte';
   import Terminal from './lib/Terminal.svelte';
+  import FilesView from './lib/FilesView.svelte';
   import TrustDialog from './lib/TrustDialog.svelte';
   import ServerPrompt from './lib/ServerPrompt.svelte';
   import Unlock from './lib/Unlock.svelte';
@@ -188,7 +189,7 @@
       case 'reconnect_tab': if (ui.activeTab) reconnect(ui.activeTab); break;
       case 'duplicate_tab': {
         const host = tabs[i] && hostById(tabs[i].hostId);
-        if (host) openHost(host, { tab: tabs[i].id, stage: stageSize }, tabs[i].cli);
+        if (host) openHost(host, { tab: tabs[i].id, stage: stageSize }, tabs[i].cli, tabs[i].files);
         break;
       }
       case 'move_tab_left': if (ui.activeTab) moveTab(ui.activeTab, -1); break;
@@ -408,7 +409,7 @@
             oncontextmenu={(e) => openTabMenu(e, tb.id)}
             onmousedown={tabMiddleDown} onauxclick={(e) => tabMiddleClick(e, tb.id)}>
             <button role="tab" aria-selected={ui.activeTab === tb.id} title={tb.title} onclick={() => selectTab(tb.id)}>
-              <span class="badge {tb.protocol}">{tb.cli ? 'CLI' : tb.protocol.toUpperCase()}</span>
+              <span class="badge {tb.protocol}">{tb.cli ? 'CLI' : tb.files ? 'SFTP' : tb.protocol.toUpperCase()}</span>
               <!-- The number alone in the button name would be unclear to a screen reader, so it reads a
                    visually hidden description. -->
               {#if paneNo > 0}<span class="pane-mark mono" aria-hidden="true" title={t('shell.split.pane', { n: paneNo })}>{paneNo}</span><span class="sr-only">{t('shell.split.pane', { n: paneNo })}</span>{/if}
@@ -430,6 +431,8 @@
           {#key t.generation}
             {#if t.protocol === 'rdp'}
               <RdpView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
+            {:else if t.files}
+              <FilesView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {:else}
               <Terminal tabId={t.id} hostId={t.hostId} cli={t.cli ?? false} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {/if}
@@ -544,11 +547,13 @@
   {@const tab = menuTab}
   <div class="menu" role="menu" style="left:{tabMenu.x}px; top:{tabMenu.y}px">
     <button role="menuitem" onclick={() => reconnect(tab.id)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
-    <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost, { tab: tab.id, stage: stageSize }, tab.cli)}><Icon name="copy" /> {t('shell.app.tab_duplicate')}</button>
+    <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost, { tab: tab.id, stage: stageSize }, tab.cli, tab.files)}><Icon name="copy" /> {t('shell.app.tab_duplicate')}</button>
     {#if tab.protocol === 'ssh'}
       <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.pickUpload()}><Icon name="upload" /> {t('shell.upload.menu')}</button>
-      <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.toggleFiles()}><Icon name="folder" /> {t('shell.files.title')}</button>
-      <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.find()}><Icon name="search" /> {t('shell.term.search')}</button>
+      {#if !tab.files}
+        <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.toggleFiles()}><Icon name="folder" /> {t('shell.files.title')}</button>
+        <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.find()}><Icon name="search" /> {t('shell.term.search')}</button>
+      {/if}
     {/if}
     <hr />
     <!-- Split: the tab goes to a new pane next to the focused pane. -->

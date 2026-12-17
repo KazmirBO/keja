@@ -1427,6 +1427,85 @@ async fn sftp_scans_trees_and_reads_files() {
     session.disconnect().await;
 }
 
+#[tokio::test]
+async fn sftp_makes_renames_and_removes() {
+    use ssh::RemovalKind;
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let root = env.dir.join("manage");
+    std::fs::create_dir_all(root.join("tree/sub/deeper")).unwrap();
+    std::fs::write(root.join("tree/a.txt"), b"abc").unwrap();
+    std::fs::write(root.join("tree/sub/b.txt"), b"b").unwrap();
+    std::fs::write(root.join("keep.txt"), b"keep").unwrap();
+    // A link inside the tree points outside it: removing the tree must leave the target alone.
+    std::os::unix::fs::symlink(root.join("keep.txt"), root.join("tree/sub/to-keep")).unwrap();
+    std::os::unix::fs::symlink(root.join("keep.txt"), root.join("link")).unwrap();
+    let base = root.display().to_string();
+    let sftp = session.open_sftp().await.unwrap();
+
+    // New folder; a taken name and a bad name create nothing.
+    let made = sftp.make_dir(&base, "new dir").await.unwrap();
+    assert_eq!(made, format!("{base}/new dir"));
+    assert!(root.join("new dir").is_dir());
+    let err = sftp.make_dir(&base, "keep.txt").await.err().unwrap();
+    assert!(
+        matches!(err, Error::NameTaken(ref n) if n == "keep.txt"),
+        "{err:?}"
+    );
+    let err = sftp.make_dir(&base, "../x").await.err().unwrap();
+    assert!(matches!(err, Error::InvalidFileName), "{err:?}");
+
+    // Rename within the directory; a taken name is refused and nothing is replaced.
+    let renamed = sftp
+        .rename_entry(&format!("{base}/new dir"), "renamed")
+        .await
+        .unwrap();
+    assert_eq!(renamed, format!("{base}/renamed"));
+    assert!(root.join("renamed").is_dir() && !root.join("new dir").exists());
+    let err = sftp
+        .rename_entry(&format!("{base}/renamed"), "keep.txt")
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(err, Error::NameTaken(_)), "{err:?}");
+    assert_eq!(std::fs::read(root.join("keep.txt")).unwrap(), b"keep");
+
+    // Removal plan of a tree: files and links count as files, the root counts as a directory.
+    let tree = format!("{base}/tree");
+    let plan = sftp.plan_removal(&tree).await.unwrap();
+    assert_eq!(
+        (plan.kind, plan.name.as_str(), plan.files, plan.dirs),
+        (RemovalKind::Dir, "tree", 3, 3)
+    );
+    // Numbers that do not match (the contents changed) remove nothing.
+    assert!(sftp.remove(&tree, 2, 3).await.is_err());
+    assert!(root.join("tree/a.txt").exists());
+    sftp.remove(&tree, plan.files, plan.dirs).await.unwrap();
+    assert!(!root.join("tree").exists());
+    assert_eq!(std::fs::read(root.join("keep.txt")).unwrap(), b"keep");
+
+    // A link is removed itself, not its target.
+    let link = format!("{base}/link");
+    let plan = sftp.plan_removal(&link).await.unwrap();
+    assert_eq!(
+        (plan.kind, plan.files, plan.dirs),
+        (RemovalKind::Link, 1, 0)
+    );
+    sftp.remove(&link, 1, 0).await.unwrap();
+    assert!(std::fs::symlink_metadata(root.join("link")).is_err());
+    assert!(root.join("keep.txt").exists());
+
+    // The root directory and paths with `..` are refused.
+    assert!(sftp.plan_removal("/").await.is_err());
+    assert!(
+        sftp.plan_removal(&format!("{base}/renamed/.."))
+            .await
+            .is_err()
+    );
+    session.disconnect().await;
+}
+
 /// Temporary download files left anywhere in the tree.
 fn temp_leftovers(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

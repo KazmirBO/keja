@@ -14,6 +14,8 @@ export interface Tab {
   protocol: Protocol;
   /** CLI console of an RDP host (SSH to a Windows server), see `connectSsh`. */
   cli?: boolean;
+  /** Files tab of an SSH host: the SSH connection without a shell, only the files panel (SFTP). */
+  files?: boolean;
   title: string;
   /** Incremented on reconnect to recreate the terminal. */
   generation: number;
@@ -244,10 +246,12 @@ let tabSeq = 0;
  * Opens a new tab of a host. In a screen split the tab goes to the focused pane (like clicking a tab
  * outside the layout); with `beside` (duplicate of a tab visible in a pane) it first tries a new
  * pane to the right of that tab, and when there is no room, falls back to the usual way. `cli` opens
- * the CLI console of an RDP host (a terminal tab); it is ignored for SSH hosts.
+ * the CLI console of an RDP host (a terminal tab); it is ignored for SSH hosts. `files` opens a files
+ * tab of an SSH host; it is ignored for RDP hosts.
  */
-export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli = false) {
+export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli = false, files = false) {
   const asCli = cli && h.protocol === 'rdp';
+  const asFiles = files && h.protocol === 'ssh';
   ui.recent = pushRecent(ui.recent, h.id);
   saveRecent(ui.recent);
   const titles = new Set(ui.tabs.filter((t) => t.hostId === h.id).map((t) => t.title));
@@ -255,7 +259,7 @@ export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli
   for (let n = 2; titles.has(title); n++) title = `${h.name} (${n})`;
   const id = crypto.randomUUID();
   ui.tabs.push({
-    id, hostId: h.id, protocol: asCli ? 'ssh' : h.protocol, ...(asCli ? { cli: true } : {}),
+    id, hostId: h.id, protocol: asCli ? 'ssh' : h.protocol, ...(asCli ? { cli: true } : {}), ...(asFiles ? { files: true } : {}),
     title, generation: 0, live: false, seq: ++tabSeq,
   });
   if (beside && ui.layout && contains(ui.layout, beside.tab)) {

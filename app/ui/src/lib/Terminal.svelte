@@ -15,6 +15,7 @@
   import UploadFiles from './UploadFiles.svelte';
   import RemoteFiles from './RemoteFiles.svelte';
   import DownloadFiles from './DownloadFiles.svelte';
+  import RemoteChange from './RemoteChange.svelte';
   import { droppedFiles, hasFiles } from './upload';
   import { decodeOsc7, linkHintParts } from './remoteTree';
   import { hasControl, sanitizePaste } from './paste';
@@ -40,6 +41,7 @@
   let filesOpen = $state(false);
   let files = $state<ReturnType<typeof RemoteFiles>>();
   let downloader = $state<ReturnType<typeof DownloadFiles>>();
+  let changer = $state<ReturnType<typeof RemoteChange>>();
   /** Directory reported by the shell with the OSC 7 sequence (some shells do it after every
    *  change). */
   let oscCwd = $state<string | null>(null);
@@ -150,6 +152,13 @@
     const { files, folders } = droppedFiles(e.dataTransfer);
     if (folders) notify(t('shell.upload.folders_skipped', { n: folders }), !files.length);
     uploader?.start(files);
+  }
+
+  /** A change of files on the server asked for from the files panel (windows in `RemoteChange`). */
+  function manage(action: 'mkdir' | 'rename' | 'remove', path: string) {
+    if (action === 'mkdir') changer?.newFolder(path);
+    else if (action === 'rename') changer?.rename(path);
+    else changer?.remove(path);
   }
 
   function toggleFiles() {
@@ -447,11 +456,12 @@
       ondone={(dir) => files?.refresh(dir)}
     />
   </div>
+  <RemoteChange bind:this={changer} sessionId={status === 'connected' ? sessionId : null} ondone={(dir) => files?.refresh(dir)} />
   {#if filesOpen}
     <RemoteFiles
       bind:this={files} sessionId={status === 'connected' ? sessionId : null} cwdHint={oscCwd}
       onclose={toggleFiles} onupload={(f, dir) => uploader?.start(f, dir)} onpick={(dir) => uploader?.pick(dir)}
-      ondownload={(path) => downloader?.start(path)}
+      ondownload={(path) => downloader?.start(path)} onmanage={manage}
     />
   {:else if status === 'connected' && !searchOpen}
     <button class="files-btn corner-btn icon-btn" type="button" aria-label={t('shell.files.open')} title={t('shell.files.open')} onclick={toggleFiles}>

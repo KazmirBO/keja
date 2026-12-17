@@ -26,6 +26,8 @@ pub use fetch::{
 };
 mod remote;
 pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
+mod manage;
+pub use manage::{RemovalKind, RemovalPlan};
 mod sftp;
 pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, valid_file_name};
 
@@ -78,6 +80,9 @@ pub enum Error {
     SftpUnavailable,
     #[error("{}", lang::tr!("the file {0} already exists", "plik {0} już istnieje", .0))]
     FileExists(String),
+    /// A new folder or a new name that is already taken in the directory (`manage.rs`).
+    #[error("{}", lang::tr!("the name {0} is already taken in this folder", "nazwa {0} jest już zajęta w tym katalogu", .0))]
+    NameTaken(String),
     #[error("{}", lang::tr!("invalid file name (the characters / and \\, control characters and the names . and .. are not allowed)", "niepoprawna nazwa pliku (niedozwolone są znaki / i \\, znaki sterujące oraz nazwy . i ..)"))]
     InvalidFileName,
     #[error("{}", lang::tr!("the target directory {0} does not exist or is not a directory", "katalog docelowy {0} nie istnieje albo nie jest katalogiem", .0))]
@@ -1685,6 +1690,13 @@ impl Session {
             target,
             notes,
         })
+    }
+
+    /// Whether the connection has ended (the server closed it, the network broke or keepalive
+    /// found no answer). A session without a shell (the files tab) checks this, because it has no
+    /// channel whose end would say so.
+    pub fn is_closed(&self) -> bool {
+        self.handles.iter().any(|h| h.is_closed())
     }
 
     /// Notes from connecting meant for the log, e.g. a skipped group-exchange key exchange.

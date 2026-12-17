@@ -499,6 +499,8 @@
       <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name="terminal" /> {t('shell.connect')}</button>
       {#if menuHost.protocol === 'rdp'}
         <button role="menuitem" onclick={() => openHost(menuHost, undefined, true)}><Icon name="terminal" /> {t('shell.sidebar.connect_cli')}</button>
+      {:else}
+        <button role="menuitem" onclick={() => openHost(menuHost, undefined, false, true)}><Icon name="folder" /> {t('shell.sidebar.connect_files')}</button>
       {/if}
       <button role="menuitem" onclick={() => onEditHost(menuHost)}><Icon name="pencil" /> {t('common.edit')}</button>
       <button role="menuitem" onclick={() => onDuplicateHost(menuHost)}><Icon name="host" /> {t('shell.sidebar.duplicate')}</button>

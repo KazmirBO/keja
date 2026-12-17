@@ -767,11 +767,21 @@ pub async fn connect_ssh(
     password: Option<String>,
     key_passphrase: Option<String>,
     cli: Option<bool>,
+    files: Option<bool>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
     // CLI console of an RDP host: the same SSH connection, but to a Windows host (see
     // `cli_plan_for`).
     let cli = cli.unwrap_or(false);
+    // Files tab: the same SSH connection without a shell, only SFTP (see `files_watch`).
+    let files = files.unwrap_or(false);
+    if cli && files {
+        return Err(lang::pick(
+            "The CLI console has no files tab.",
+            "Konsola CLI nie ma karty plików.",
+        )
+        .into());
+    }
     // The reload counter must be read before the first `await`, otherwise a reload while waiting
     // for the document lock would escape the check done after the session is inserted.
     let reloads = state.reloads.load(Ordering::SeqCst);
@@ -876,6 +886,8 @@ pub async fn connect_ssh(
     let connect_started = Instant::now();
     if cli {
         state.log(format!("SSH: connecting to {who} (CLI console)"));
+    } else if files {
+        state.log(format!("SSH: connecting to {who} (files only)"));
     } else {
         state.log(format!("SSH: connecting to {who}"));
     }
@@ -928,16 +940,30 @@ pub async fn connect_ssh(
             });
         }
     };
-    let opened = match command {
-        Some(cmd) => session.open_command(&term, cols, rows, cmd).await,
-        None => session.open_shell(&term, cols, rows).await,
-    };
-    let (shell, rx) = match opened {
-        Ok(v) => v,
-        Err(e) => {
-            state.log(format!("SSH: {who}: {e}"));
-            session.disconnect().await;
-            return Err(e.to_string());
+    // A files tab opens no shell: the SFTP channel opens right away, so that a server without SFTP
+    // is reported when connecting, and an account limited to SFTP (`ForceCommand internal-sftp`),
+    // which refuses a shell, works too.
+    let (shell, rx, sftp) = if files {
+        match session.open_sftp().await {
+            Ok(sftp) => (None, None, Some(Arc::new(sftp))),
+            Err(e) => {
+                state.log(format!("SSH: {who}: {e}"));
+                session.disconnect().await;
+                return Err(e.to_string());
+            }
+        }
+    } else {
+        let opened = match command {
+            Some(cmd) => session.open_command(&term, cols, rows, cmd).await,
+            None => session.open_shell(&term, cols, rows).await,
+        };
+        match opened {
+            Ok((shell, rx)) => (Some(shell), Some(rx), None),
+            Err(e) => {
+                state.log(format!("SSH: {who}: {e}"));
+                session.disconnect().await;
+                return Err(e.to_string());
+            }
         }
     };
     state.log(format!(
@@ -979,7 +1005,7 @@ pub async fn connect_ssh(
         session,
         shell,
         name: host_name.clone(),
-        sftp: tokio::sync::OnceCell::new(),
+        sftp: tokio::sync::OnceCell::new_with(sftp),
     });
     state
         .sessions
@@ -1011,9 +1037,16 @@ pub async fn connect_ssh(
         }
         return Err(interrupted_message(locked).into());
     }
+    let opened_at = Instant::now();
+    let Some(rx) = rx else {
+        tokio::spawn(files_watch(app.clone(), id, live, who, opened_at, on_event));
+        return Ok(id);
+    };
     // Command after login (target only). Its content never goes to the log.
-    if let Some(cmd) = login_command {
-        match live.shell.send_line(&cmd) {
+    if let Some(cmd) = login_command
+        && let Some(shell) = &live.shell
+    {
+        match shell.send_line(&cmd) {
             Ok(()) => state.log(format!("SSH: {who}: command after login sent")),
             Err(e) => state.log(format!("SSH: {who}: command after login not sent: {e}")),
         }
@@ -1034,7 +1067,6 @@ pub async fn connect_ssh(
     } else {
         None
     };
-    let opened_at = Instant::now();
     tokio::spawn(async move {
         // Bytes of output written to the session log.
         let mut logged: u64 = 0;
@@ -1125,37 +1157,68 @@ pub async fn connect_ssh(
         if ended == CHANNEL_ENDED && !alive() {
             ended = CLOSED_IN_PROGRAM;
         }
-        app3.state::<AppState>()
-            .ssh_flow
-            .lock()
-            .expect("flow")
-            .remove(&id);
-        let mut uploads = crate::upload::take_session_uploads(&app3.state::<AppState>(), Some(id));
-        crate::download::drop_session_downloads(&app3.state::<AppState>(), id);
-        let live = app3
-            .state::<AppState>()
+        end_session(&app3, id, &who, opened_at, ended).await;
+    });
+    Ok(id)
+}
+
+/// End of an SSH session's loop (the terminal one and the files one): takes the session out of the
+/// map, aborts its uploads and downloads, disconnects and writes the end entry with the reason.
+async fn end_session(app: &AppHandle, id: Uuid, who: &str, opened_at: Instant, ended: &str) {
+    let state = app.state::<AppState>();
+    state.ssh_flow.lock().expect("flow").remove(&id);
+    let mut uploads = crate::upload::take_session_uploads(&state, Some(id));
+    crate::download::drop_session_downloads(&state, id);
+    let live = state.sessions.lock().expect("sessions").remove(&id);
+    // An upload started between the first take and the removal of the session is in the map
+    // already (`upload_start` checks the session only after inserting).
+    uploads.extend(crate::upload::take_session_uploads(&state, Some(id)));
+    // We abort the uploads before disconnecting, so that the temporary files disappear from the
+    // server.
+    crate::upload::abort_pending(uploads).await;
+    if let Some(live) = live {
+        live.session.disconnect().await;
+    }
+    state.log(format!(
+        "SSH: session with {who} ended after {}: {ended}",
+        duration_text(opened_at.elapsed())
+    ));
+}
+
+/// How often a files tab checks whether its connection is still alive. It has no shell channel
+/// whose end would report it; a dead link is found by keepalive, which closes the connection.
+const FILES_WATCH_EVERY: Duration = Duration::from_secs(1);
+
+/// Loop of a files tab (an SSH session without a shell): waits until the program closes the
+/// session or the connection ends, and in the latter case tells the interface with the `closed`
+/// message, like a terminal whose channel ended.
+async fn files_watch(
+    app: AppHandle,
+    id: Uuid,
+    live: Arc<Live>,
+    who: String,
+    opened_at: Instant,
+    on_event: Channel<InvokeResponseBody>,
+) {
+    let alive = || {
+        app.state::<AppState>()
             .sessions
             .lock()
             .expect("sessions")
-            .remove(&id);
-        // An upload started between the first take and the removal of the session is in the map
-        // already (`upload_start` checks the session only after inserting).
-        uploads.extend(crate::upload::take_session_uploads(
-            &app3.state::<AppState>(),
-            Some(id),
-        ));
-        // We abort the uploads before disconnecting, so that the temporary files disappear from the
-        // server.
-        crate::upload::abort_pending(uploads).await;
-        if let Some(live) = live {
-            live.session.disconnect().await;
+            .contains_key(&id)
+    };
+    let ended = loop {
+        tokio::time::sleep(FILES_WATCH_EVERY).await;
+        if !alive() {
+            break CLOSED_IN_PROGRAM;
         }
-        app3.state::<AppState>().log(format!(
-            "SSH: session with {who} ended after {}: {ended}",
-            duration_text(opened_at.elapsed())
-        ));
-    });
-    Ok(id)
+        if live.session.is_closed() {
+            let _ = on_event.send(control(r#"{"t":"closed"}"#));
+            break "the connection ended";
+        }
+    };
+    drop(live);
+    end_session(&app, id, &who, opened_at, ended).await;
 }
 
 fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
@@ -1189,9 +1252,10 @@ pub fn ssh_write(state: State<'_, AppState>, request: Request<'_>) -> Result<(),
             "Brak identyfikatora sesji.",
         ))?;
     let live = live(&state, id)?;
-    live.shell.write(data.clone()).map_err(|e| {
+    let shell = live.shell.as_ref().ok_or_else(no_terminal)?;
+    shell.write(data.clone()).map_err(|e| {
         // The server is not receiving data (the write queue is full): a log entry once per session.
-        if matches!(e, ssh::Error::WriteBacklog) && live.shell.first_backlog_report() {
+        if matches!(e, ssh::Error::WriteBacklog) && shell.first_backlog_report() {
             state.log(format!("SSH: {}: {e}", live.name));
         }
         e.to_string()
@@ -1219,8 +1283,15 @@ pub fn ssh_resize(
 ) -> Result<(), String> {
     live(&state, id)?
         .shell
+        .as_ref()
+        .ok_or_else(no_terminal)?
         .resize(cols, rows)
         .map_err(|e| e.to_string())
+}
+
+/// Error of a terminal command sent to a files tab, which has no shell.
+fn no_terminal() -> String {
+    lang::pick("This tab has no terminal.", "Ta karta nie ma terminala.").to_string()
 }
 
 /// The longest closing of the shell and disconnecting of an SSH session. Both only put a message
@@ -1239,7 +1310,9 @@ pub(crate) async fn close_live(
 ) -> Option<String> {
     crate::upload::abort_pending(uploads).await;
     let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
-        let _ = live.shell.close().await;
+        if let Some(shell) = &live.shell {
+            let _ = shell.close().await;
+        }
         live.session.disconnect().await;
     })
     .await;

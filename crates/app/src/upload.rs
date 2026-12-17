@@ -77,9 +77,10 @@ pub(crate) fn message(e: &ssh::Error) -> String {
 }
 
 /// Error description for the diagnostic log, without file names, paths and server texts.
-fn log_text(e: &ssh::Error) -> &'static str {
+pub(crate) fn log_text(e: &ssh::Error) -> &'static str {
     match e {
         ssh::Error::FileExists(_) => "file already exists",
+        ssh::Error::NameTaken(_) => "name already taken",
         ssh::Error::InvalidFileName => "invalid file name",
         ssh::Error::NotADirectory(_) => "target directory does not exist",
         ssh::Error::SftpUnavailable => "the server does not offer SFTP",

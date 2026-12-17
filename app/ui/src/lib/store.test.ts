@@ -57,6 +57,20 @@ describe('CLI console', () => {
   });
 });
 
+describe('files tab', () => {
+  it('an SSH host opens a files tab next to its terminal tab', () => {
+    openHost(host('s'), undefined, false, true);
+    openHost(host('s'));
+    expect(ui.tabs.map((t) => [t.protocol, t.files ?? false, t.title])).toEqual([['ssh', true, 's'], ['ssh', false, 's (2)']]);
+  });
+
+  it('files mode is ignored for an RDP host', () => {
+    openHost({ ...host('w'), protocol: 'rdp' as const }, undefined, false, true);
+    expect(ui.tabs[0].protocol).toBe('rdp');
+    expect(ui.tabs[0].files).toBeUndefined();
+  });
+});
+
 describe('lock', () => {
   it('closes all tabs, not every other one', async () => {
     for (const id of ['a', 'b', 'c', 'd']) openHost(host(id));

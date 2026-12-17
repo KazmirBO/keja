@@ -17,10 +17,12 @@ pub struct Unlocked {
 
 pub struct Live {
     pub session: ssh::Session,
-    pub shell: ssh::ShellHandle,
+    /// `None` in a files tab (SFTP only, no terminal).
+    pub shell: Option<ssh::ShellHandle>,
     /// Host name for the diagnostic log.
     pub name: String,
-    /// SFTP channel for uploading files, opened with the first upload (`upload.rs`).
+    /// SFTP channel for uploading files, opened with the first upload (`upload.rs`); in a files tab
+    /// opened when connecting.
     pub sftp: tokio::sync::OnceCell<Arc<ssh::Sftp>>,
 }
 

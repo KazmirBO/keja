@@ -10,18 +10,25 @@
   import { hasControl } from './paste';
 
   // Panel of files on the server: a tree from `/` expanded to the current directory of the
-  // terminal. Directories load only when expanded (SFTP). The panel only reads; dropping files on a
-  // directory or "Upload files here..." hands the upload to `UploadFiles` through `onupload` and
-  // `onpick`. SFTP does not report changes in directories, so the list refreshes on the header
+  // terminal. Directories load only when expanded (SFTP). Dropping files on a directory or "Upload
+  // files here..." hands the upload to `UploadFiles` through `onupload` and `onpick`, and a new
+  // folder, a new name and removal go to `RemoteChange` through `onmanage` (its windows must stand
+  // outside this panel, which has its own stacking context). In a files tab (`terminal` false) the
+  // panel fills the view, starts in the home directory and has no close button. SFTP does not report changes in directories, so the list refreshes on the header
   // button and by itself after terminal events that are usually followed by a change: after a sent
   // Enter (when the output goes quiet) and after a new prompt reported with the OSC 7 sequence.
   let {
-    sessionId, cwdHint, onclose, onupload, onpick, ondownload,
+    sessionId, cwdHint, onclose, onupload, onpick, ondownload, onmanage, terminal = true,
   }: {
     sessionId: string | null;
     /** Directory reported by the shell with the OSC 7 sequence (when the shell does that). */
     cwdHint: string | null;
-    onclose: () => void;
+    /** Closing the panel; without it (files tab) there is no close button. */
+    onclose?: () => void;
+    /** A change on the server: a new folder in a directory, a new name or removal of an entry. */
+    onmanage: (action: 'mkdir' | 'rename' | 'remove', path: string) => void;
+    /** The panel stands next to a terminal (`false`: a files tab without a shell). */
+    terminal?: boolean;
     onupload: (files: File[], dir: string) => void;
     onpick: (dir: string) => void;
     /** Download of a file or directory to the local disk. */
@@ -128,10 +135,10 @@
     const id = sessionId;
     if (!id || locating) return;
     locating = true;
-    let cwd = cwdHint ?? (await api.remoteCwd(id).catch(() => null));
+    let cwd = terminal ? cwdHint ?? (await api.remoteCwd(id).catch(() => null)) : null;
     if (!cwd) {
       cwd = await api.sftpHome(id).catch(() => null);
-      if (cwd) notify(t('shell.files.cwd_unknown'));
+      if (cwd && terminal) notify(t('shell.files.cwd_unknown'));
     }
     cwd ??= ROOT;
     current = cwd;
@@ -179,7 +186,9 @@
         openMenu(rect.left + 24, rect.bottom, r.path, r.kind);
         break;
       }
-      case 'Escape': onclose(); break;
+      case 'Escape': onclose?.(); break;
+      case 'Delete': if (r.path !== ROOT && sessionId) onmanage('remove', r.path); break;
+      case 'F2': if (r.path !== ROOT && sessionId) onmanage('rename', r.path); break;
       default: return;
     }
     e.preventDefault();
@@ -187,7 +196,7 @@
   }
 
   function openMenu(x: number, y: number, path: string, kind: EntryKind) {
-    menu = { x: Math.min(x, innerWidth - 220), y: Math.min(y, innerHeight - 180), path, dir: isDir(kind), kind };
+    menu = { x: Math.min(x, innerWidth - 220), y: Math.min(y, innerHeight - 300), path, dir: isDir(kind), kind };
   }
 
   function copyPath(path: string) {
@@ -235,15 +244,17 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <aside
-  class="panel" aria-label={t('shell.files.title')}
+  class="panel" class:full={!terminal} aria-label={t('shell.files.title')}
   ondragenter={(e) => dragOver(e, null)} ondragover={(e) => dragOver(e, null)}
   ondragleave={() => (dropTarget = null)} ondrop={(e) => drop(e, null)}
 >
   <header>
     <span class="title">{t('shell.files.title')}</span>
-    <button class="icon-btn" type="button" aria-label={t('shell.files.locate')} title={t('shell.files.locate')} disabled={locating} onclick={() => void locate()}>
-      <Icon name="terminal" size={14} />
-    </button>
+    {#if terminal}
+      <button class="icon-btn" type="button" aria-label={t('shell.files.locate')} title={t('shell.files.locate')} disabled={locating} onclick={() => void locate()}>
+        <Icon name="terminal" size={14} />
+      </button>
+    {/if}
     <button class="icon-btn" type="button" aria-label={t('shell.files.refresh_all')} title={t('shell.files.refresh_all')} disabled={!sessionId || refreshing} onclick={() => void refreshAll()}>
       <Icon name="refresh" size={14} />
     </button>
@@ -255,9 +266,11 @@
     >
       <Icon name={showHidden ? 'eye' : 'eye-off'} size={14} />
     </button>
-    <button class="icon-btn" type="button" aria-label={t('shell.files.close')} title={t('shell.files.close')} onclick={onclose}>
-      <Icon name="close" size={14} />
-    </button>
+    {#if onclose}
+      <button class="icon-btn" type="button" aria-label={t('shell.files.close')} title={t('shell.files.close')} onclick={onclose}>
+        <Icon name="close" size={14} />
+      </button>
+    {/if}
   </header>
   {#if current}
     <div class="cwd mono" title={displayName(current)}><span>{displayName(current)}</span></div>
@@ -281,7 +294,7 @@
           <Icon name={dir ? (r.expanded ? 'folder-open' : 'folder') : r.kind === 'link' ? 'link' : 'file-text'} size={14} />
           <span class="name">{displayName(r.name)}</span>
           {#if r.kind === 'link_dir'}<Icon name="link" size={12} />{/if}
-          {#if r.path === current}<span class="tag" aria-label={t('shell.files.current')} title={t('shell.files.current')}><Icon name="terminal" size={12} /></span>{/if}
+          {#if r.path === current && terminal}<span class="tag" aria-label={t('shell.files.current')} title={t('shell.files.current')}><Icon name="terminal" size={12} /></span>{/if}
           {#if r.size !== null}<span class="size muted">{formatSize(r.size, dateLocale())}</span>{/if}
         </div>
       {:else}
@@ -305,6 +318,9 @@
       <button role="menuitem" onclick={() => { expanded.add(m.path); void load(m.path, true); }}><Icon name="refresh" /> {t('shell.files.refresh')}</button>
     {/if}
     <button role="menuitem" onclick={() => copyPath(m.path)}><Icon name="copy" /> {t('shell.files.copy_path')}</button>
+    <button role="menuitem" disabled={!sessionId} onclick={() => onmanage('mkdir', m.dir ? m.path : parentPath(m.path))}><Icon name="plus" /> {t('shell.files.new_folder')}</button>
+    <button role="menuitem" disabled={!sessionId || m.path === ROOT} onclick={() => onmanage('rename', m.path)}><Icon name="pencil" /> {t('shell.files.rename')}</button>
+    <button role="menuitem" disabled={!sessionId || m.path === ROOT} onclick={() => onmanage('remove', m.path)}><Icon name="trash" /> {t('shell.files.delete')}</button>
   </div>
 {/if}
 
@@ -313,6 +329,9 @@
     position: absolute; top: 0; right: 0; bottom: 0; width: var(--files-w, 300px); z-index: 2;
     display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--border);
   }
+  /* Files tab: the panel is the whole view, without its own stacking context, so that the progress
+     bars of transfers placed after it in the document stay above it. */
+  .panel.full { width: auto; left: 0; border-left: none; z-index: auto; }
   header { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--border); }
   .title { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* A long path is cut from the left: its end matters more. */
