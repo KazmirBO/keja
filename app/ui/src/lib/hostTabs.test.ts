@@ -5,6 +5,7 @@ describe('visibleTabs', () => {
   it('hides tabs by protocol', () => {
     expect(visibleTabs('ssh')).toEqual(['general', 'login', 'connection', 'terminal']);
     expect(visibleTabs('rdp')).toEqual(['general', 'login', 'connection', 'redirects']);
+    expect(visibleTabs('ftp')).toEqual(['general', 'login', 'connection']);
     expect(visibleTabs(null)).toEqual(['general', 'login', 'connection', 'terminal', 'redirects']);
   });
 });

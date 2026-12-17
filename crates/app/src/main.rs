@@ -6,7 +6,9 @@ mod commands;
 mod config;
 mod download;
 mod dto;
+mod files;
 mod flow;
+mod ftp_sessions;
 mod hwkey;
 mod idle;
 mod keys;
@@ -204,6 +206,7 @@ fn main() {
             maintenance::set_backup_count,
             clipboard::read_clipboard_text,
             sessions::connect_ssh,
+            ftp_sessions::connect_ftp,
             sessions::ssh_write,
             sessions::ssh_resize,
             sessions::ssh_ack,

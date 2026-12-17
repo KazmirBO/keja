@@ -26,6 +26,7 @@ lang = { path = "../lang" }
 model = { path = "../model" }
 vault = { path = "../vault" }
 ssh = { path = "../ssh" }
+ftp = { path = "../ftp" }
 sync = { path = "../sync" }
 rdp = { path = "../rdp" }
 keygrab = { path = "../keygrab" }

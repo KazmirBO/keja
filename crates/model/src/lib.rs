@@ -39,6 +39,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Protocol {
     Ssh,
     Rdp,
+    /// Files only: explicit FTPS, or plain FTP with `ftp_plain`. A file with an FTP host cannot be
+    /// read by versions before 0.2.2.
+    Ftp,
 }
 
 impl Protocol {
@@ -46,6 +49,7 @@ impl Protocol {
         match self {
             Protocol::Ssh => 22,
             Protocol::Rdp => 3389,
+            Protocol::Ftp => 21,
         }
     }
 }
@@ -255,6 +259,9 @@ fields! {
     cli_port: u16,
     // Shell of the CLI console of an RDP host; without it `CliShell::default()`.
     cli_shell: CliShell,
+    // Plain FTP without TLS (the password and the files travel unencrypted); without it explicit
+    // FTPS.
+    ftp_plain: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

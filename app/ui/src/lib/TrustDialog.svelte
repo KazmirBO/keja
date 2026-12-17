@@ -7,7 +7,8 @@
 
   let { request, ondone }: { request: TrustRequest; ondone: () => void } = $props();
   const changed = $derived(request.previous !== null);
-  const rdp = $derived(request.protocol === 'rdp');
+  // RDP and FTPS show a TLS certificate, SSH a host key.
+  const rdp = $derived(request.protocol === 'rdp' || request.protocol === 'ftp');
   const text = $derived(t(`shell.trust.text_${rdp ? 'rdp' : 'ssh'}_${changed ? 'changed' : 'new'}` as const));
 
   // The next question appears in the same place, so for a moment after showing the buttons are

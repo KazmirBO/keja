@@ -106,6 +106,7 @@ pub async fn ask_trust(
     let subject = match protocol {
         Protocol::Ssh => format!("SSH: {}:{}: host key", info.host, info.port),
         Protocol::Rdp => format!("RDP {}:{}: certificate", info.host, info.port),
+        Protocol::Ftp => format!("FTP {}:{}: certificate", info.host, info.port),
     };
     state.log(format!(
         "{subject} {} ({}): trust question",
@@ -687,6 +688,11 @@ pub fn interrupted_message(locked: bool) -> &'static str {
             "Interfejs został przeładowany w trakcie łączenia.",
         )
     }
+}
+
+/// The `closed` control message: the connection of the session ended.
+pub(crate) fn closed_message() -> InvokeResponseBody {
+    control(r#"{"t":"closed"}"#)
 }
 
 fn control(json: &str) -> InvokeResponseBody {
@@ -1324,8 +1330,16 @@ pub(crate) async fn close_live(
     })
 }
 
+/// Closes an SSH session or an FTP files tab (the interface closes both the same way).
 #[tauri::command]
 pub async fn ssh_close(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
+    let ftp = state.ftp.lock().expect("ftp").remove(&id);
+    if let Some(f) = ftp {
+        let uploads = crate::upload::take_session_uploads(&state, Some(id));
+        crate::download::drop_session_downloads(&state, id);
+        crate::ftp_sessions::close_ftp(f, uploads).await;
+        return Ok(());
+    }
     let l = state.sessions.lock().expect("sessions").remove(&id);
     state.ssh_flow.lock().expect("flow").remove(&id);
     let uploads = crate::upload::take_session_uploads(&state, Some(id));

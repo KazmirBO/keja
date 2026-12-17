@@ -234,10 +234,11 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         let protocol = match get(proto_col).to_lowercase().as_str() {
             "ssh" => Protocol::Ssh,
             "rdp" => Protocol::Rdp,
+            "ftp" => Protocol::Ftp,
             _ => {
                 return Err(fail(lang::pick(
-                    "the protocol must be ssh or rdp",
-                    "protokół musi być ssh albo rdp",
+                    "the protocol must be ssh, rdp or ftp",
+                    "protokół musi być ssh, rdp albo ftp",
                 )));
             }
         };
@@ -492,7 +493,7 @@ mod tests {
             err("name,address,protocol\na,a.example,telnet\n"),
             Error::Row {
                 row: 2,
-                reason: "the protocol must be ssh or rdp"
+                reason: "the protocol must be ssh, rdp or ftp"
             }
         );
         assert_eq!(

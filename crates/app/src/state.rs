@@ -26,6 +26,13 @@ pub struct Live {
     pub sftp: tokio::sync::OnceCell<Arc<ssh::Sftp>>,
 }
 
+/// A files tab of an FTP host.
+pub struct FtpLive {
+    pub client: ftp::Client,
+    /// Host name for the diagnostic log.
+    pub name: String,
+}
+
 pub struct TrustAnswer {
     pub accept: bool,
     pub remember: bool,
@@ -95,6 +102,8 @@ pub struct AppState {
     /// One hardware key operation at a time (there is one device).
     pub key_op: tokio::sync::Mutex<()>,
     pub sessions: Mutex<HashMap<Uuid, Arc<Live>>>,
+    /// FTP sessions (files tabs of FTP hosts).
+    pub ftp: Mutex<HashMap<Uuid, Arc<FtpLive>>>,
     pub trust: Mutex<HashMap<Uuid, oneshot::Sender<TrustAnswer>>>,
     /// Open questions from SSH servers to the user (keyboard-interactive, e.g. a one-time code).
     pub prompts: Mutex<HashMap<Uuid, oneshot::Sender<PromptAnswer>>>,
@@ -221,6 +230,7 @@ impl AppState {
             authenticator: Mutex::new(None),
             key_op: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),
+            ftp: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),
             prompts: Mutex::new(HashMap::new()),
             rdp: Mutex::new(HashMap::new()),
@@ -245,9 +255,11 @@ impl AppState {
         state
     }
 
-    /// Number of SSH and RDP sessions in the maps.
+    /// Number of SSH, FTP and RDP sessions in the maps.
     pub fn live_sessions(&self) -> usize {
-        self.sessions.lock().expect("sessions").len() + self.rdp.lock().expect("rdp").len()
+        self.sessions.lock().expect("sessions").len()
+            + self.ftp.lock().expect("ftp").len()
+            + self.rdp.lock().expect("rdp").len()
     }
 
     /// Remembers that the user has just used something (idle timing).

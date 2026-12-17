@@ -247,11 +247,11 @@ let tabSeq = 0;
  * outside the layout); with `beside` (duplicate of a tab visible in a pane) it first tries a new
  * pane to the right of that tab, and when there is no room, falls back to the usual way. `cli` opens
  * the CLI console of an RDP host (a terminal tab); it is ignored for SSH hosts. `files` opens a files
- * tab of an SSH host; it is ignored for RDP hosts.
+ * tab of an SSH host; it is ignored for RDP hosts. An FTP host always opens a files tab.
  */
 export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli = false, files = false) {
   const asCli = cli && h.protocol === 'rdp';
-  const asFiles = files && h.protocol === 'ssh';
+  const asFiles = (files && h.protocol === 'ssh') || h.protocol === 'ftp';
   ui.recent = pushRecent(ui.recent, h.id);
   saveRecent(ui.recent);
   const titles = new Set(ui.tabs.filter((t) => t.hostId === h.id).map((t) => t.title));

@@ -69,6 +69,11 @@ describe('files tab', () => {
     expect(ui.tabs[0].protocol).toBe('rdp');
     expect(ui.tabs[0].files).toBeUndefined();
   });
+
+  it('an FTP host always opens a files tab', () => {
+    openHost({ ...host('f'), protocol: 'ftp' as const });
+    expect(ui.tabs.map((t) => [t.protocol, t.files ?? false])).toEqual([['ftp', true]]);
+  });
 });
 
 describe('lock', () => {

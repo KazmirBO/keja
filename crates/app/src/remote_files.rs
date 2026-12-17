@@ -1,14 +1,16 @@
-//! Panel of files on the server of an SSH session: the current directory of the shell, the
+//! Panel of files on the server of an SSH or FTP session: the current directory of the shell, the
 //! contents of directories and changes made from the panel (a new folder, a new name, removal),
-//! all over SFTP in a channel shared with file uploads (see `upload.rs`). Paths and names do not
-//! go to the diagnostic log, only the host, the kind of change and the numbers.
+//! over SFTP in a channel shared with file uploads (see `upload.rs`) or over FTP (`files.rs`).
+//! Paths and names do not go to the diagnostic log, only the host, the kind of change and the
+//! numbers.
 
 use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
 
+use crate::files::{Removal, files};
 use crate::state::AppState;
-use crate::upload::{live, log_text, message, sftp};
+use crate::upload::live;
 
 #[derive(Serialize)]
 pub struct EntryView {
@@ -60,11 +62,8 @@ pub async fn remote_list(
     id: Uuid,
     path: String,
 ) -> Result<ListView, String> {
-    let listing = sftp(&state, id)
-        .await?
-        .list(&path)
-        .await
-        .map_err(|e| message(&e))?;
+    let (files, _) = files(&state, id).await?;
+    let listing = files.list(&path).await.map_err(|e| e.message)?;
     Ok(ListView {
         path: listing.path,
         entries: listing
@@ -88,13 +87,14 @@ pub async fn remote_mkdir(
     dir: String,
     name: String,
 ) -> Result<String, String> {
-    let host = live(&state, id)?.name.clone();
-    let res = sftp(&state, id).await?.make_dir(&dir, &name).await;
+    let (files, host) = files(&state, id).await?;
+    let p = files.proto();
+    let res = files.make_dir(&dir, &name).await;
     match &res {
-        Ok(_) => state.log(format!("SFTP: {host}: folder created")),
-        Err(e) => state.log(format!("SFTP: {host}: folder not created: {}", log_text(e))),
+        Ok(_) => state.log(format!("{p}: {host}: folder created")),
+        Err(e) => state.log(format!("{p}: {host}: folder not created: {}", e.log)),
     }
-    res.map_err(|e| message(&e))
+    res.map_err(|e| e.message)
 }
 
 /// Gives the entry `path` on the server the name `name` in the same directory; returns the new
@@ -106,13 +106,14 @@ pub async fn remote_rename(
     path: String,
     name: String,
 ) -> Result<String, String> {
-    let host = live(&state, id)?.name.clone();
-    let res = sftp(&state, id).await?.rename_entry(&path, &name).await;
+    let (files, host) = files(&state, id).await?;
+    let p = files.proto();
+    let res = files.rename_entry(&path, &name).await;
     match &res {
-        Ok(_) => state.log(format!("SFTP: {host}: entry renamed")),
-        Err(e) => state.log(format!("SFTP: {host}: entry not renamed: {}", log_text(e))),
+        Ok(_) => state.log(format!("{p}: {host}: entry renamed")),
+        Err(e) => state.log(format!("{p}: {host}: entry not renamed: {}", e.log)),
     }
-    res.map_err(|e| message(&e))
+    res.map_err(|e| e.message)
 }
 
 #[derive(Serialize)]
@@ -126,15 +127,10 @@ pub struct RemovalView {
     dirs: usize,
 }
 
-fn removal_view(plan: &ssh::RemovalPlan) -> RemovalView {
+fn removal_view(plan: Removal) -> RemovalView {
     RemovalView {
-        name: plan.name.clone(),
-        kind: match plan.kind {
-            ssh::RemovalKind::File => "file",
-            ssh::RemovalKind::Dir => "dir",
-            ssh::RemovalKind::Link => "link",
-            ssh::RemovalKind::Other => "other",
-        },
+        name: plan.name,
+        kind: plan.kind,
         files: plan.files,
         dirs: plan.dirs,
     }
@@ -147,12 +143,9 @@ pub async fn remote_remove_scan(
     id: Uuid,
     path: String,
 ) -> Result<RemovalView, String> {
-    let plan = sftp(&state, id)
-        .await?
-        .plan_removal(&path)
-        .await
-        .map_err(|e| message(&e))?;
-    Ok(removal_view(&plan))
+    let (files, _) = files(&state, id).await?;
+    let plan = files.plan_removal(&path).await.map_err(|e| e.message)?;
+    Ok(removal_view(plan))
 }
 
 /// Removes `path` when it still has the numbers of items the user confirmed (`remote_remove_scan`).
@@ -164,14 +157,15 @@ pub async fn remote_remove(
     files: usize,
     dirs: usize,
 ) -> Result<(), String> {
-    let host = live(&state, id)?.name.clone();
-    let res = sftp(&state, id).await?.remove(&path, files, dirs).await;
+    let (session, host) = crate::files::files(&state, id).await?;
+    let p = session.proto();
+    let res = session.remove(&path, files, dirs).await;
     match &res {
-        Ok(p) => state.log(format!(
-            "SFTP: {host}: removed {} files and {} folders",
-            p.files, p.dirs
+        Ok(r) => state.log(format!(
+            "{p}: {host}: removed {} files and {} folders",
+            r.files, r.dirs
         )),
-        Err(e) => state.log(format!("SFTP: {host}: removal failed: {}", log_text(e))),
+        Err(e) => state.log(format!("{p}: {host}: removal failed: {}", e.log)),
     }
-    res.map(|_| ()).map_err(|e| message(&e))
+    res.map(|_| ()).map_err(|e| e.message)
 }
