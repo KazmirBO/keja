@@ -1,46 +1,129 @@
-# Keja - menedżer sesji SSH i RDP
+# Keja
+
+Sesje SSH, RDP i FTP w jednym drzewie hostów, a wszystkie hasła w pliku zaszyfrowanym Twoim hasłem głównym.
 
 Wersja angielska: [README.md](README.md).
 
-Desktopowa aplikacja do sesji SSH i RDP z drzewem hostów w stylu mRemoteNG: katalogi, dziedziczenie ustawień z katalogu na host, hasła w pliku zaszyfrowanym hasłem głównym. Rust + Tauri 2, interfejs w Svelte 5 z terminalem xterm.js, po angielsku albo po polsku (dziennik diagnostyczny jest zawsze po angielsku). Dopóki nie wybierzesz języka, program bierze język systemu, a gdy nie jest nim polski, angielski.
+Keja to desktopowy menedżer sesji w duchu mRemoteNG: katalogi, których ustawienia spływają na hosty, prawdziwy terminal, zdalny pulpit w karcie i do czterech sesji obok siebie. Jest dla osób, które opiekują się wieloma serwerami i maszynami z Windows i chcą ustawić użytkownika, domenę, hasło albo bastion raz na katalog, a nie osobno dla każdego hosta. To wolne oprogramowanie napisane w Rust z Tauri 2, na Linuksa, Windows i macOS, z interfejsem po angielsku albo po polsku. Keja w mowie żeglarzy to nabrzeże, przy którym się cumuje.
 
-Program nazywa się Keja (w mowie żeglarzy: nabrzeże, przy którym się cumuje), a polecenie to `keja`. Do wersji 0.1.1-rc3 nosił roboczą nazwę "Menedżer sesji" i polecenie `multiremotemanager`; katalog danych zachował dawny identyfikator `dev.multiremotemanager.client`, więc plik z hostami i ustawienia zostają na miejscu.
+![Keja z drzewem hostów, terminalem SSH i panelem plików na serwerze](design/screenshots/ssh.webp)
 
-## Stan projektu
-
-Wczesna wersja rozwojowa. Bieżące wydanie to stabilne 0.2.1, które względem 0.2.0 dodaje kolejność drzewa hostów według nazwy (A-Z, Z-A) albo własną, ustawianą przeciąganiem, wbudowaną czcionkę terminala Iosevka Term z ikonami Nerd Fonts oraz własną czcionkę zainstalowaną w systemie, domyślnie włączoną akcelerację sprzętową (H.264 w RDP dekodowane na karcie graficznej, obraz RDP rysowany przez WebGL), z procesorem jako zapasem, niepodpisany obraz dysku dla macOS (Apple silicon) i dokładniejszy dziennik diagnostyczny (znaczniki sesji, powody końca, etapy łączenia i strumienie H.264 w RDP), sprawia, że opcja informowania o wydaniach wstępnych działa także na zainstalowanym wydaniu wstępnym, oraz wprowadza poprawki z przeglądu konserwacyjnego i bezpieczeństwa (m.in. zaufane certyfikaty RDP po zmianie języka, długie łańcuchy bastionów i folder synchronizacji). Wydanie wstępne 0.2.2-rc1 dodaje krótkie animacje interfejsu (okna, menu, drzewo hostów, karty i nakładki), które wyłącza systemowe ustawienie ograniczenia ruchu, a 0.2.2-rc2 podnosi limit przekierowanych połączeń z kartami w RDP i dokładniej zapisuje w dzienniku połączenia z kartami oraz operacje na kluczach bezpieczeństwa, a 0.2.2-rc3 przy układaniu drzewa hostów przeciąganiem otwiera pustą szczelinę w miejscu upuszczenia, a 0.2.2-rc4 pozwala KeePassXC na zdalnym pulpicie użyć challenge-response klucza YubiKey przez przekierowany czytnik kart (neutralne nazwy czytników, Windows), a 0.2.2-rc5 pyta przed zapisem do katalogu niewybranego w oknie systemowym, importuje ustawienia logowania RDP tylko na życzenie i przynosi poprawki z reszty przeglądu konserwacyjnego i bezpieczeństwa. Wydanie stabilne 0.2.0 uczyniło angielski głównym językiem programu (polski zostaje drugim językiem interfejsu, a komunikaty programu idą za językiem interfejsu), a panel plików na serwerze odświeża się w nim po poleceniach. Wydanie stabilne 0.1.3 dodało względem 0.1.2 m.in. pytania serwera przy logowaniu SSH (kody jednorazowe), szukanie i odnośniki w terminalu, przyjęcie istniejącego pliku z hostami przy pierwszym uruchomieniu, listę zaufanych kluczy, systemowe okna wyboru ścieżek i proces RDP na nowszym stosie IronRDP oraz poprawiło łączenie RDP ze starszymi serwerami Windows i z serwerami usług pulpitu zdalnego, zrywanie długich sesji RDP na Windows i łączenie SSH ze starszymi urządzeniami sieciowymi; pakiety są niepodpisane: instalator dla Windows, deb i od 0.2.1-rc5 obraz dysku macOS; opis zmian jest w [CHANGELOG.md](CHANGELOG.md). Wcześniejsze wydania wstępne mają numery 0.0.0-0.0.5 (do 20.11.2026 nosiły numery 0.1.0-0.1.5 i ich instalatory nadal je zgłaszają). Rozwijana i używana na Linuksie (Gentoo, KDE na Waylandzie). Kod jest pisany także pod Windows: instalator był uruchamiany na Windows, a sesje RDP i przechwytywanie klawiszy (hak klawiatury, od 0.0.3) potwierdzono tam w 0.0.4, ale większość funkcji nie ma na Windows pełnego sprawdzenia. macOS (Apple silicon, 11 lub nowszy) ma niepodpisany obraz dysku budowany w CI; na macOS aplikacja została zbudowana i uruchomiona do ekranu pierwszego uruchomienia, ale sesji SSH i RDP, otwierania linków, klucza sprzętowego i przechwytywania klawiszy systemowych w RDP nie sprawdzono (dwóch ostatnich na macOS jeszcze nie ma).
-
-Sprawdzone w działaniu: sesje SSH (także przez bastion), sesje RDP z NLA, zmiana rozdzielczości pulpitu razem z oknem i schowek w obie strony. Niesprawdzone: Kerberos z prawdziwym KDC oraz dodane 16.11.2026 lokalny kursor RDP, profil łącza, przechwytywanie klawiszy na Linuksie (na Windows potwierdzone w 0.0.4) i renderer WebGL terminala.
+**[Pobierz najnowsze wydanie](https://github.com/KazmirBO/keja/releases/latest)** · [Wszystkie wydania i wydania wstępne](https://github.com/KazmirBO/keja/releases) · [Lista zmian](CHANGELOG.md)
 
 ## Możliwości
 
-- **Drzewo hostów** z katalogami, ulubionymi, wyszukiwaniem, przeciąganiem, kolejnością według nazwy (A-Z, Z-A) albo własną, ustawianą przeciąganiem, duplikowaniem hosta i podglądem notatki. Port, użytkownik, domena, hasło, bastion i schemat terminala dziedziczą się z katalogu, a host może każde pole nadpisać.
-- **Zaszyfrowany plik hostów**: Argon2id i XChaCha20-Poly1305, zapis atomowy, rotowane kopie zapasowe (domyślnie pięć, do 20) z przywracaniem. Hasła nie trafiają do warstwy interfejsu. Opcjonalnie klucz sprzętowy FIDO2 jako składnik szyfrowania i kod jednorazowy (TOTP) przy otwieraniu.
-- **SSH**: terminal w karcie z rendererem WebGL, uwierzytelnianie kluczem prywatnym (zapisanym w pliku hostów albo wskazanym ścieżką, także zaszyfrowanym), agentem SSH albo hasłem, bastiony (odpowiednik ProxyJump, także łańcuchy), typ terminala i starsze algorytmy SSH dla starych serwerów (np. AIX), zapamiętywanie kluczy hostów z ostrzeżeniem o zmianie, polecenie po zalogowaniu, podtrzymywanie połączenia, opcjonalny dziennik sesji, wysyłanie plików na serwer przez SFTP (przeciągnięciem na terminal albo z menu karty), wysuwany panel z drzewem plików na serwerze, rozwiniętym do bieżącego katalogu terminala, pobieranie plików i całych katalogów z tego panelu oraz, w jego menu, nowy katalog, zmiana nazwy i usuwanie (katalogu razem z zawartością, po pytaniu z liczbą elementów; dowiązania są usuwane, a nie otwierane). Karta plików ("Otwórz pliki (SFTP)" w menu hosta SSH) otwiera ten sam panel na całym widoku bez terminala, także dla kont ograniczonych do SFTP. Szukanie tekstu w buforze terminala (przycisk w rogu terminala, menu karty albo własny skrót) i adresy w terminalu, które Ctrl+klik kopiuje do schowka.
-- **RDP**: pulpit w karcie z uwierzytelnianiem NLA (CredSSP), rozdzielczość podążająca za rozmiarem okna, pełny ekran, Ctrl+Alt+Del, lokalny kursor, profil łącza (szybkie albo wolne, także dla katalogu i hosta), przechwytywanie klawiszy z ustawieniem i przyciskiem (także klawiszy systemowych, np. Win i Alt+Tab), schowek w obie strony (tekst, HTML, obrazy, pliki i katalogi), zapamiętywanie certyfikatów. Na Windows także przekierowanie kluczy bezpieczeństwa FIDO2/WebAuthn (np. YubiKey) do zdalnego pulpitu, włączane dla hosta albo katalogu; niesprawdzone z prawdziwym kluczem. Tak samo włącza się przekierowanie czytników kart inteligentnych (PIV, klucz sprzętowy z interfejsem kart), też niesprawdzone z prawdziwym czytnikiem. Przy neutralnych nazwach czytników Keja odpowiada też na challenge-response (HMAC-SHA1) KeePassXC przez interfejs klawiatury USB YubiKeya, bo klucz podłączony przez USB liczy go tylko tam; sprawdzone testami, jeszcze nie z prawdziwym kluczem. Serwer bez nowoczesnych szyfrów TLS (Windows Server 2012 R2 i starsze) dostaje drugą próbę z TLS biblioteki systemowej (Schannel na Windows, OpenSSL na Linuksie); niesprawdzone z prawdziwym serwerem.
-- **Akceleracja sprzętowa** (domyślnie włączona, można ją wyłączyć w Ustawieniach, Wygląd): sesje RDP korzystają z potoku graficznego (EGFX), więc serwer może wysyłać pulpit jako H.264, dekodowane na karcie graficznej: na Linuksie przez GStreamer (VA-API na AMD i Intel, NVDEC na NVIDIA), na Windows przez Media Foundation z Direct3D 11 (każdy producent). Bez dekodera sprzętowego H.264 dekoduje procesor (GStreamer `avdec_h264`, programowy dekoder Media Foundation), a bez żadnego dekodera H.264 serwer wysyła inne kodeki, jak dotąd. Obraz RDP i terminal są rysowane przez WebGL, z canvasem 2D albo DOM jako zapasem. Pasek sesji pokazuje GPU albo CPU. Windows w edycji N dekoduje H.264 dopiero z pakietem Media Feature Pack. Na macOS nie ma jeszcze dekodera H.264: serwer wysyła inne kodeki, dekodowane przez procesor, a WebGL służy tylko do rysowania. Gdy okno zostaje puste (na Linuksie zwykle sterownik NVIDIA z WebKitGTK), uruchom Keja z `WEBKIT_DISABLE_DMABUF_RENDERER=1` albo ustaw `"hardware_acceleration": false` w `config.json` w katalogu danych. Jeszcze niesprawdzone z prawdziwym serwerem ani kartą graficzną.
-- **Podział ekranu**: do czterech sesji obok siebie albo jedna nad drugą, przez przeciągnięcie karty na obszar sesji albo z menu karty, z powiększeniem pojedynczego panelu.
-- **Konsola CLI hostów Windows**: "Połącz do CLI" w menu hosta RDP otwiera terminal przez SSH (OpenSSH Server na Windows) z Windows PowerShell, PowerShell 7 albo cmd.
-- **Szybkie łączenie** (domyślnie Ctrl+Shift+K), które bez wpisanego tekstu zaczyna od ostatnio używanych hostów, i linki `ssh://` oraz `rdp://`. Link nigdy nie łączy sam: otwiera zapisany host z pytaniem albo formularz nowego.
-- **Powiadomienie o nowej wersji** po uruchomieniu, z linkiem do strony wydań (do wyłączenia w Ustawieniach).
-- **Logowanie SSH z dodatkowym pytaniem serwera** (keyboard-interactive): kod jednorazowy po haśle albo po kluczu (np. `AuthenticationMethods publickey,keyboard-interactive`) wpisuje się w oknie z pytaniem serwera; odpowiedzi nie są zapisywane.
-- **Synchronizacja** zaszyfrowanego pliku przez wskazany folder (np. Syncthing, Nextcloud, dysk sieciowy) z wykrywaniem konfliktów i podglądem różnic między wersją lokalną a tą z folderu.
-- **Eksport i import hostów**: osobny plik zaszyfrowany hasłem, z wyborem danych (np. bez haseł i kluczy) przy eksporcie i przy imporcie. Import scala po identyfikatorach: nowe hosty dodaje, a istniejące pomija albo aktualizuje, zostawiając niezaznaczone dane bez zmian. Importuje też zwykłą listę hostów w CSV, np. zrzuconą z Active Directory (opis niżej).
-- Ikona w zasobniku, blokada pliku (także automatyczna po bezczynności), ustawienia podzielone na kategorie z wyborem czcionki (także wbudowanej Iosevka Term z ikonami Nerd Fonts dla promptów takich jak Starship czy Powerlevel10k albo dowolnej czcionki zainstalowanej w systemie, po nazwie), kursora i historii terminala, edytowalne skróty, motyw jasny i ciemny, dziennik diagnostyczny bez sekretów. Lista zaufanych kluczy hostów i certyfikatów z wyszukiwaniem i usuwaniem (Ustawienia, Bezpieczeństwo).
+- **Drzewo hostów** z katalogami, ulubionymi, wyszukiwaniem, przeciąganiem, kolejnością według nazwy albo własną, duplikowaniem hosta i podglądem notatki. Port, użytkownik, domena, hasło, bastion i schemat terminala dziedziczą się z katalogu, a host może każde pole nadpisać.
+- **Terminal SSH** w karcie (xterm.js z WebGL): klucz prywatny z pliku hostów albo ze ścieżki, agent SSH albo hasło, łańcuchy bastionów (jak ProxyJump), kody jednorazowe, o które serwer pyta przy logowaniu, starsze algorytmy dla starych urządzeń (np. AIX), zapamiętane klucze hostów z ostrzeżeniem o zmianie, polecenie po zalogowaniu, opcjonalny dziennik sesji, szukanie w buforze i adresy w wyjściu, które Ctrl+klik kopiuje.
+- **Pliki na serwerze** przez SFTP: wysuwany panel obok terminala, który idzie za jego bieżącym katalogiem, albo karta plików bez terminala (także dla kont ograniczonych do SFTP). Wysyłanie przez upuszczenie plików na terminal, pobieranie plików i całych katalogów, tworzenie katalogów, zmiana nazwy i usuwanie.
+- **Hosty FTP** otwierają tę samą kartę plików. Domyślnie połączenie to jawne FTPS, a certyfikat serwera jest zaufany po odcisku; zwykłe FTP tylko wtedy, gdy je wybierzesz, z ostrzeżeniem.
+- **RDP w karcie** z NLA: rozdzielczość podąża za oknem, pełny ekran, Ctrl+Alt+Del, przechwytywanie klawiszy systemowych (Win, Alt+Tab), schowek w obie strony z tekstem, obrazami, plikami i katalogami, zapamiętane certyfikaty i profil łącza dla szybkich albo wolnych połączeń. Na Windows także przekierowanie kluczy bezpieczeństwa FIDO2 i czytników kart inteligentnych oraz challenge-response YubiKeya dla KeePassXC na zdalnym pulpicie.
+- **Akceleracja sprzętowa**: RDP korzysta z potoku graficznego (EGFX), więc serwer może wysyłać H.264, dekodowane na karcie graficznej przez GStreamer na Linuksie (VA-API, NVDEC) albo Media Foundation na Windows, z procesorem jako zapasem. Obraz RDP i terminal są rysowane przez WebGL.
+- **Podział ekranu** na maksymalnie cztery sesje obok siebie albo jedna nad drugą, przez przeciągnięcie karty na obszar sesji, z powiększaniem pojedynczego panelu.
+- **Konsola CLI hostów Windows**: "Połącz z CLI" na hoście RDP otwiera Windows PowerShell, PowerShell 7 albo cmd przez OpenSSH Server na tym samym koncie.
+- **Szybkie łączenie** (Ctrl+Shift+K), które zaczyna od ostatnio używanych hostów, oraz linki `ssh://` i `rdp://`, które otwierają zapisany host albo formularz nowego i nigdy nie łączą się bez pytania.
+- **Synchronizacja przez folder** (Syncthing, Nextcloud, udział sieciowy) z wykrywaniem konfliktów i podglądem różnic.
+- **Import i eksport**: zaszyfrowane pliki eksportu z wyborem danych (np. bez haseł) i zwykła lista hostów w CSV, na przykład zrzucona z Active Directory ([niżej](#import-listy-hostów-z-csv)).
+- Ikona w zasobniku, automatyczne blokowanie po bezczynności, jasny i ciemny motyw, edytowalne skróty, wybrana czcionka terminala (wbudowana Iosevka Term z ikonami Nerd Fonts dla promptów takich jak Starship), lista zaufanych kluczy hostów i certyfikatów, powiadomienia o nowych wersjach i dziennik diagnostyczny bez sekretów.
 
-Poza zakresem: edycja zawartości plików na serwerze i zmiana ich uprawnień, tunele, import z mRemoteNG. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
+## Zrzuty ekranu
 
-## Wymagania
+| Podział ekranu | Ustawienia, które spływają | Jasny motyw |
+|---|---|---|
+| ![Dwie sesje SSH obok siebie](design/screenshots/split.webp) | ![Właściwości hosta z wartościami dziedziczonymi z katalogów](design/screenshots/host.webp) | ![To samo okno w jasnym motywie z panelem plików](design/screenshots/light.webp) |
+| Do czterech paneli, przez przeciągnięcie karty albo z menu karty. | Host pokazuje, z którego katalogu pochodzi każda dziedziczona wartość. | Panel plików idzie za bieżącym katalogiem terminala. |
+
+Zrzuty pokazują interfejs po angielsku; po polsku wygląda tak samo.
+
+## Instalacja
+
+Każde wydanie na GitHubie ma pakiety budowane przez GitHub Actions z gałęzi `main`. Nie są jeszcze podpisane.
+
+- **Linux**: `keja_<wersja>_amd64.deb` dla Debiana 12, Ubuntu 22.04 lub nowszych. Do H.264 w RDP zainstaluj wtyczki GStreamera `gstreamer1.0-plugins-bad` (VA-API, NVDEC) i `gstreamer1.0-libav` (dekodowanie programowe); bez nich RDP działa z innymi kodekami.
+- **Gentoo**: pakiet `net-misc/keja-bin` w overlayu [KazmirBO/gentoo-overlay](https://github.com/KazmirBO/gentoo-overlay), robiony z pakietu deb. Wydania wstępne wymagają wpisu `net-misc/keja-bin **` w `package.accept_keywords`.
+- **Windows**: `keja_<wersja>_x64-setup.exe`, 64-bitowy instalator. Windows ostrzega o nieznanym wydawcy. Windows w edycji N dekoduje H.264 dopiero z pakietem Media Feature Pack.
+- **macOS**: `keja_<wersja>_aarch64.dmg` dla Apple silicon i macOS 11 lub nowszego. Przed pierwszym uruchomieniem zdejmij atrybut kwarantanny poleceniem `xattr -dr com.apple.quarantine /Applications/Keja.app` albo zezwól na program w Ustawieniach systemowych, Prywatność i ochrona.
+
+Każde wydanie ma plik `SHA256SUMS` i atestację pochodzenia buildu. W katalogu z pobranymi plikami:
+
+```
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify keja_<wersja>_x64-setup.exe --repo KazmirBO/keja
+```
+
+Gdy okno zostaje puste (na Linuksie zwykle sterownik NVIDIA z WebKitGTK), uruchom Keja z `WEBKIT_DISABLE_DMABUF_RENDERER=1` albo ustaw `"hardware_acceleration": false` w `config.json` w katalogu danych.
+
+## Pierwsze uruchomienie
+
+Przy pierwszym uruchomieniu ustawiasz hasło główne (co najmniej 8 znaków). Nie da się go odzyskać: bez niego pliku hostów nie można odszyfrować. Jeśli masz już plik z hostami z innego komputera, wybierz "Mam już plik z hostami..." i wskaż jego `hosts.mrm`; program kopiuje go do katalogu danych i pyta o jego hasło, nie zmieniając wskazanego pliku.
+
+Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/dev.multiremotemanager.client/`, na macOS `~/Library/Application Support/dev.multiremotemanager.client/` (identyfikator pochodzi z wczesnej roboczej nazwy programu i zostaje, żeby istniejące dane się odnalazły). Żeby wypróbować program bez dotykania własnych danych: `env XDG_DATA_HOME=/tmp/proba keja`.
+
+## Bezpieczeństwo
+
+- Plik hostów jest szyfrowany w całości algorytmem XChaCha20-Poly1305 kluczem wyprowadzonym z hasła głównego przez Argon2id. Odszyfrowuje go tylko backend w Rust, a hasła nigdy nie trafiają do warstwy interfejsu. Zapis jest atomowy, z rotowanymi kopiami zapasowymi (domyślnie pięć, do 20), które można przywrócić z programu.
+- Opcjonalnie **klucz sprzętowy FIDO2** staje się częścią szyfrowania (rozszerzenie hmac-secret): plik otwiera wtedy tylko hasło razem z jednym z maksymalnie czterech zarejestrowanych kluczy. Klucz musi mieć PIN. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu, bo kodu odzyskiwania nie ma. Kopie zapasowe sprzed dodania klucza nadal otwiera samo hasło.
+- Opcjonalnie przed otwarciem pliku wymagany jest **kod jednorazowy (TOTP)**, z kodami zapasowymi. To bramka w programie, a nie część szyfrowania. Plik z kluczem sprzętowym albo kodami ma nowszą wersję formatu, której starsze wersje programu nie otworzą.
+- Klucz prywatny SSH można zapisać w pliku hostów, pod ochroną hasła głównego, albo wskazać ścieżką.
+- Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie.
+- Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć w Ustawieniach.
+- Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs`. Dziennik diagnostyczny pomija sekrety.
+- Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia.
+
+## Stan
+
+Wczesna wersja rozwojowa, budowana i używana codziennie na Linuksie (Gentoo, KDE na Waylandzie). Każda zmiana wychodzi najpierw jako wydanie wstępne, a wydanie stabilne zbiera je, gdy się sprawdzą. Na Windows sprawdzono instalator, sesje RDP i przechwytywanie klawiszy, ale większość funkcji nie ma tam pełnego sprawdzenia. Na macOS program został tylko zbudowany i uruchomiony do ekranu pierwszego uruchomienia; przechwytywania klawiszy systemowych w RDP, klucza sprzętowego i dekodowania H.264 na macOS jeszcze nie ma.
+
+Sprawdzone w codziennym użyciu: sesje SSH (także przez bastion), RDP z NLA i rozmiarem pulpitu podążającym za oknem, schowek RDP w obie strony, połączenia z serwerami usług pulpitu zdalnego i długie sesje RDP na Windows.
+
+Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, challenge-response YubiKeya dla KeePassXC, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla Windows Server 2012 R2 i starszych, FTP z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
+
+Poza zakresem: edycja plików na serwerze i zmiana ich uprawnień, tunele, import z mRemoteNG. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
+
+## Import listy hostów z CSV
+
+Oprócz własnych plików eksportu Keja importuje zwykłą listę hostów w CSV (Ustawienia, "Import i eksport"). Plik ma wiersz nagłówka i kolumny:
+
+| Kolumna | Znaczenie |
+|---|---|
+| `name` | nazwa hosta w drzewie |
+| `address` | adres albo nazwa DNS |
+| `protocol` | `ssh`, `rdp` albo `ftp` |
+| `folder` | opcjonalnie: ścieżka katalogów rozdzielona ukośnikiem, np. `Serwery/Bazy` |
+
+Separatorem może być przecinek, średnik albo tabulator, pola mogą być w cudzysłowach, a plik musi być w UTF-8. Polskie nazwy kolumn z wersji do 0.1.x (`nazwa`, `adres`, `protokol`, `katalog`) są nadal przyjmowane. Lista niesie tylko nazwy, adresy, protokół i katalogi; loginy i hasła ustawia się w programie, np. raz we właściwościach katalogu.
+
+Identyfikator hosta wynika z jego adresu, a katalogu z jego ścieżki, więc import odświeżonej listy z opcją "Aktualizuj" zmienia te same hosty zamiast je dublować i zachowuje dane ustawione w programie. Import nie usuwa hostów, które zniknęły z listy.
+
+<details>
+<summary>Przykład: komputery z jednostki organizacyjnej Active Directory</summary>
+
+Jednostki podrzędne stają się podkatalogami (PowerShell z modułem ActiveDirectory; podstaw własną ścieżkę jednostki i sufiks DNS):
+
+```powershell
+$ou = "OU=Servers,DC=corp,DC=example"
+$suffix = "corp.example"
+Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
+  $parts = @($_.DistinguishedName -split '(?<!\\),' | Where-Object { $_ -like 'OU=*' } | ForEach-Object { $_.Substring(3) })
+  [array]::Reverse($parts)
+  [pscustomobject]@{ name = $_.Name; address = "$($_.Name).$suffix"; protocol = "rdp"; folder = $parts -join "/" }
+} | Export-Csv -Path servers.csv -NoTypeInformation -Encoding UTF8
+```
+
+Żeby pominąć wybrane jednostki, dodaj filtr zaraz po `Get-ADComputer`, np. `| Where-Object { $_.DistinguishedName -notmatch 'OU=(Disabled|Linux),' }`.
+
+</details>
+
+## Budowa ze źródeł
+
+Wymagania:
 
 - Rust 1.94 lub nowszy, Node.js 22 lub nowszy, pnpm.
-- Linux: biblioteki Tauri, czyli WebKitGTK 4.1, GTK 3 i libsoup 3 (w Debianie i Ubuntu pakiety `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`), biblioteka appindicator dla ikony w zasobniku oraz nagłówki libudev dla klucza sprzętowego (`libudev-dev`), nagłówki OpenSSL dla procesu RDP (`libssl-dev`) i nagłówki GStreamera do dekodowania H.264 (`libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`). W czasie działania dekodery pochodzą z wtyczek GStreamera: `gstreamer1.0-plugins-bad` (VA-API, NVDEC, parser H.264) i `gstreamer1.0-libav` (programowy); bez nich RDP działa bez H.264.
-- Windows: narzędzia MSVC (Visual Studio Build Tools z obsługą C++). Asembler NASM nie jest potrzebny: `.cargo/config.toml` pozwala bibliotece kryptograficznej użyć gotowych obiektów, gdy polecenia `nasm` nie ma w `PATH`.
-- macOS (11 lub nowszy): narzędzia wiersza poleceń Xcode (`xcode-select --install`). OpenSSL dla procesu RDP jest budowany ze źródeł i linkowany statycznie, więc nic więcej nie trzeba (Rust, Node.js i pnpm np. z Homebrew).
-- Do testów opcjonalnie: OpenSSH (`sshd`, `ssh-agent`) i `freerdp-shadow-cli`. Testy, które ich potrzebują, pomijają się, gdy ich nie ma.
+- Linux: WebKitGTK 4.1, GTK 3 i libsoup 3 (w Debianie i Ubuntu `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`), biblioteka appindicator dla ikony w zasobniku, `libudev-dev` dla klucza sprzętowego, `libssl-dev` dla procesu RDP oraz `libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev` dla H.264.
+- Windows: Visual Studio Build Tools z obsługą C++. NASM nie jest potrzebny: `.cargo/config.toml` pozwala bibliotece kryptograficznej użyć gotowych obiektów.
+- macOS 11 lub nowszy: narzędzia wiersza poleceń Xcode (`xcode-select --install`). OpenSSL dla procesu RDP jest budowany ze źródeł i linkowany statycznie.
+- Do testów opcjonalnie: OpenSSH (`sshd`, `ssh-agent`) i `freerdp-shadow-cli`; testy, które ich potrzebują, pomijają się, gdy ich nie ma.
 
-## Budowa i uruchomienie
-
-Polecenia uruchamia się z katalogu repozytorium; działają w bash i w fish.
+Z katalogu repozytorium (działa w bash i w fish):
 
 ```
 pnpm --dir app/ui install
@@ -52,55 +135,11 @@ cargo build -p app --features custom-protocol
 ./target/debug/keja
 ```
 
-Kilka rzeczy, które nie są oczywiste:
+- RDP działa w osobnym procesie (`tools/rdp`, własny workspace Cargo), bo zależności IronRDP nie mieszczą się w jednym `Cargo.lock` z biblioteką SSH. Aplikacja potrzebuje jego kopii w `crates/app/binaries`, także do `cargo clippy` i `cargo test` całego workspace. Na Windows plik ma rozszerzenie `.exe`.
+- Cecha `custom-protocol` wbudowuje interfejs w binarkę. Bez niej okno ładuje `http://localhost:1420` i potrzebuje działającego `pnpm --dir app/ui dev`.
+- Po zmianie interfejsu powtórz `pnpm --dir app/ui build` i budowę aplikacji, a po zmianie procesu RDP jego budowę.
 
-- Obsługa RDP jest osobnym procesem (`tools/rdp`, własny workspace Cargo), bo zależności IronRDP nie mieszczą się w jednym `Cargo.lock` z biblioteką SSH. Budowa aplikacji wymaga jego kopii w `crates/app/binaries`, stąd kroki `mkdir` i `cp`; bez niej nie przejdzie także `cargo clippy` ani `cargo test` dla całego workspace. Na Windows plik ma rozszerzenie `.exe`.
-- Cecha `custom-protocol` wbudowuje interfejs w binarkę. Bez niej okno ładuje `http://localhost:1420` i wymaga działającego `pnpm --dir app/ui dev`.
-- Po zmianie interfejsu trzeba ponowić `pnpm --dir app/ui build` i budowę aplikacji, a po zmianie procesu RDP jego budowę.
-
-Pakiet instalacyjny (deb) z procesem RDP w środku buduje `scripts/build-release.sh --bundles deb`, na macOS aplikację i obraz dysku `scripts/build-release.sh --bundles app,dmg`. Obraz dla macOS nie jest podpisany ani notaryzowany: przed pierwszym uruchomieniem zdejmij atrybut kwarantanny (`xattr -dr com.apple.quarantine /Applications/Keja.app`) albo zezwól na program w Ustawieniach systemowych, Prywatność i ochrona. Wydanie na GitHubie (tag, instalator NSIS, deb i obraz dysku dla macOS) robi workflow `release` uruchamiany ręcznie z gałęzi `main`; wersję bierze z `crates/app/tauri.conf.json`, a opis z `CHANGELOG.md`. Pakiety nie mają podpisu, ale każde wydanie ma plik `SHA256SUMS` i atestację pochodzenia z GitHub Actions: pobrany plik sprawdza `sha256sum -c --ignore-missing SHA256SUMS` (w katalogu z pobranymi plikami) albo `gh attestation verify keja_<wersja>_x64-setup.exe --repo KazmirBO/keja`.
-
-## Import listy hostów z CSV
-
-Oprócz własnych plików eksportu program importuje zwykłą listę hostów w CSV (Ustawienia, "Import i eksport", sekcja Import). Plik ma wiersz nagłówka i kolumny:
-
-| Kolumna | Znaczenie |
-|---|---|
-| `name` | nazwa hosta w drzewie |
-| `address` | adres albo nazwa DNS |
-| `protocol` | `ssh` albo `rdp` |
-| `folder` | opcjonalnie: ścieżka katalogów rozdzielona ukośnikiem, np. `Serwery/Bazy` |
-
-Separatorem może być przecinek, średnik albo tabulator, pola mogą być w cudzysłowach, a plik musi być zapisany w UTF-8. Polskie nazwy kolumn z wersji do 0.1.x (`nazwa`, `adres`, `protokol`, `katalog`) nadal są przyjmowane. Lista niesie tylko nazwy, adresy, protokół i strukturę katalogów; loginy i hasła ustawiasz w programie (np. raz, we właściwościach katalogu).
-
-Identyfikator hosta wynika z jego adresu, a katalogu ze ścieżki. Dzięki temu import odświeżonej listy z opcją "Zaktualizuj" zmienia te same hosty zamiast je dublować, a dane ustawione w programie zostają. Hostów, które z listy zniknęły, import nie usuwa.
-
-Przykład dla Active Directory: lista komputerów z jednostki organizacyjnej, z jej podjednostkami jako podkatalogami (PowerShell z modułem ActiveDirectory; podstaw własną ścieżkę jednostki i sufiks DNS):
-
-```powershell
-$ou = "OU=Serwery,DC=firma,DC=example"
-$sufiks = "firma.example"
-Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
-  $czesci = @($_.DistinguishedName -split '(?<!\\),' | Where-Object { $_ -like 'OU=*' } | ForEach-Object { $_.Substring(3) })
-  [array]::Reverse($czesci)
-  [pscustomobject]@{ name = $_.Name; address = "$($_.Name).$sufiks"; protocol = "rdp"; folder = $czesci -join "/" }
-} | Export-Csv -Path serwery.csv -NoTypeInformation -Encoding UTF8
-```
-
-Żeby pominąć wybrane podjednostki, dodaj filtr zaraz po `Get-ADComputer`, np. `| Where-Object { $_.DistinguishedName -notmatch 'OU=(Wylaczone|Linux),' }`.
-
-## Dane i bezpieczeństwo
-
-- Plik hostów `hosts.mrm` leży w katalogu danych aplikacji, na Linuksie w `~/.local/share/dev.multiremotemanager.client/`, na macOS w `~/Library/Application Support/dev.multiremotemanager.client/`. Do prób bez dotykania własnych danych: `env XDG_DATA_HOME=/tmp/proba ./target/debug/keja`.
-- Przy pierwszym uruchomieniu ustawiasz hasło główne (co najmniej 8 znaków). Nie da się go odzyskać: bez niego pliku nie można odszyfrować.
-- Masz już plik z hostami z innego komputera? Na ekranie pierwszego uruchomienia wybierz "Mam już plik z hostami..." i wskaż plik `hosts.mrm` (z katalogu danych tamtego komputera albo z folderu synchronizacji). Program sprawdza tylko, czy to plik z hostami, kopiuje go do katalogu danych i pyta o jego hasło główne (oraz klucz sprzętowy albo kod, jeśli plik ich wymaga). Wskazanego pliku nie zmienia. Jeśli hasło nie pasuje, "To nie ten plik" odkłada przyjętą kopię pod nazwę `hosts.mrm.rejected-<czas>` i wraca do pierwszego uruchomienia.
-- Plik możesz zabezpieczyć kluczem sprzętowym FIDO2 (Ustawienia, Bezpieczeństwo). Sekret, który klucz zwraca (rozszerzenie hmac-secret), jest częścią szyfrowania: plik otwiera wtedy hasło główne razem z kluczem, także w innym narzędziu. Każdy zarejestrowany klucz (do 4) otwiera plik sam, więc zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu; kodu odzyskiwania nie ma i po utracie jedynego klucza pliku nie da się otworzyć. Klucz musi mieć ustawiony PIN. Na Linuksie program pyta o PIN sam i rozmawia z kluczem po USB (dostęp do urządzenia dają zalogowanemu użytkownikowi reguły udev z systemd), na Windows pyta okno systemu. Kopie zapasowe pliku sprzed dodania klucza nadal otwiera samo hasło: jeśli to ma znaczenie, usuń je po dodaniu klucza. Plik z kluczem ma nowszą wersję formatu i starsze wersje programu go nie otworzą.
-- Otwieranie pliku możesz dodatkowo zabezpieczyć kodem jednorazowym z aplikacji uwierzytelniającej (TOTP; Ustawienia, Bezpieczeństwo). Sekret leży w zaszyfrowanym pliku, więc to bramka w programie, a nie część szyfrowania: chroni przed otwarciem pliku w programie przez kogoś, kto zna samo hasło, ale nie przed odszyfrowaniem pliku innym narzędziem. Przy włączaniu dostajesz kody zapasowe; bez telefonu i bez nich pliku nie otworzysz w programie. Plik z włączonymi kodami ma nowszą wersję formatu i starsze wersje programu go nie otworzą.
-- Klucz prywatny SSH możesz zapisać w pliku hostów (jest odszyfrowywany przy imporcie i chroniony hasłem głównym) albo wskazać ścieżką do pliku; program korzysta też z agenta SSH.
-- Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs` (na Linuksie z dostępem tylko dla właściciela).
-- Pola ze ścieżkami (folder synchronizacji, plik klucza SSH, plik eksportu, cel pobierania) mają obok przycisk otwierający systemowe okno wyboru. Okno tylko podaje ścieżkę: program nie dostaje przez nie dostępu do żadnych plików, a ścieżkę nadal można wpisać ręcznie.
-- Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć w Ustawieniach.
-- Po uruchomieniu program pyta `api.github.com` o listę wydań i informuje, gdy jest nowsza wersja. To jedyne połączenie, którego nie zlecasz sam; nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć (Ustawienia, Narzędzia).
+Pakiety: `scripts/build-release.sh --bundles deb` buduje deb z procesem RDP w środku, a `scripts/build-release.sh --bundles app,dmg` aplikację i obraz dysku dla macOS. Wydanie na GitHubie (tag, instalator, deb, obraz dysku i `SHA256SUMS`) robi workflow `release` uruchamiany ręcznie z `main`; wersję bierze z `crates/app/tauri.conf.json`, a opis z `CHANGELOG.md`.
 
 ## Praca nad kodem
 
@@ -113,29 +152,28 @@ pnpm --dir app/ui check                         # svelte-check
 pnpm --dir app/ui test                          # vitest
 ```
 
-Sam interfejs da się obejrzeć w przeglądarce bez Tauri i bez prawdziwych połączeń: `pnpm --dir app/ui dev`, potem `http://localhost:1420/mock.html?seed=1`.
-
-Układ repozytorium:
+Sam interfejs działa w przeglądarce bez Tauri i bez prawdziwych połączeń: `pnpm --dir app/ui dev`, potem `http://localhost:1420/mock.html?seed=1`.
 
 | Katalog | Zawartość |
 |---|---|
 | `crates/lang` | język komunikatów backendu (angielski i polski) |
-| `crates/vault` | format i szyfrowanie pliku, kopie zapasowe |
+| `crates/vault` | format i szyfrowanie pliku hostów, kopie zapasowe |
 | `crates/model` | drzewo hostów, dziedziczenie ustawień, parser linków |
-| `crates/ssh` | sesje SSH, bastiony, agent |
+| `crates/ssh` | sesje SSH, bastiony, agent, SFTP |
+| `crates/ftp` | sesje FTP i FTPS |
 | `crates/sync` | synchronizacja pliku przez folder |
-| `crates/fido` | klucz sprzętowy FIDO2 (hmac-secret) jako składnik szyfrowania pliku (Linux: USB HID, Windows: WebAuthn, atrapa do testów) |
-| `crates/keygrab` | hak klawiatury Windows do przechwytywania klawiszy w sesji RDP |
+| `crates/fido` | klucz sprzętowy FIDO2 (hmac-secret) jako część szyfrowania |
+| `crates/keygrab` | hak klawiatury Windows do przechwytywania klawiszy w RDP |
 | `crates/rdp`, `crates/rdp-proto` | klient procesu RDP i wspólny protokół |
-| `crates/app` | aplikacja Tauri: komendy, sesje, schowek, zasobnik |
+| `crates/app` | aplikacja Tauri: polecenia, sesje, schowek, zasobnik |
 | `app/ui` | interfejs (Svelte 5, xterm.js) |
 | `tools/rdp` | proces RDP na IronRDP i sonda diagnostyczna |
-| `design` | tokeny wizualne, ikony i plansze projektu |
+| `design` | tokeny wizualne, ikony, plansze projektowe i zrzuty ekranu |
 
-Więcej: [CLAUDE.md](CLAUDE.md) (architektura i pułapki, pisane dla asystenta kodu, ale przydatne także ludziom).
+Architektura i pułapki są opisane w [CLAUDE.md](CLAUDE.md), napisanym dla asystenta programistycznego, ale przydatnym także ludziom.
 
 ## Licencja
 
 Do wyboru: [MIT](LICENSE-MIT) albo [Apache-2.0](LICENSE-APACHE).
 
-Wbudowana czcionka terminala Iosevka Term Nerd Font Mono (podzbiór, w `app/ui/src/fonts/iosevka-term-nerd`) jest na licencji SIL Open Font License 1.1, a licencje zestawów ikon wymienia jej README.
+Wbudowana czcionka terminala Iosevka Term Nerd Font Mono (podzbiór, w `app/ui/src/fonts/iosevka-term-nerd`) jest na licencji SIL Open Font License 1.1, a licencje zestawów ikon są wymienione w jej README.
