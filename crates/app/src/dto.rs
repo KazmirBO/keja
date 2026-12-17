@@ -54,6 +54,9 @@ pub struct FieldsIo {
     /// Shell of the CLI console of an RDP host; `None` inherits.
     #[serde(default)]
     pub cli_shell: Option<CliShell>,
+    /// Plain FTP without TLS; `None` inherits (and in the end means FTPS).
+    #[serde(default)]
+    pub ftp_plain: Option<bool>,
     /// Output only: a key saved in the hosts file at this level.
     #[serde(default)]
     pub has_ssh_key: bool,
@@ -99,6 +102,7 @@ impl std::fmt::Debug for FieldsIo {
             .field("ssh_login_command", &self.ssh_login_command)
             .field("cli_port", &self.cli_port)
             .field("cli_shell", &self.cli_shell)
+            .field("ftp_plain", &self.ftp_plain)
             .field("has_ssh_key", &self.has_ssh_key)
             .field("ssh_key_algorithm", &self.ssh_key_algorithm)
             .field("ssh_key_fingerprint", &self.ssh_key_fingerprint)
@@ -213,6 +217,7 @@ impl FieldsIo {
             ssh_login_command: f.ssh_login_command.clone(),
             cli_port: f.cli_port,
             cli_shell: f.cli_shell,
+            ftp_plain: f.ftp_plain,
             has_ssh_key: f.ssh_key.is_some(),
             ssh_key_algorithm: f.ssh_key.as_ref().map(|k| k.algorithm.clone()),
             ssh_key_fingerprint: f.ssh_key.as_ref().map(|k| k.fingerprint.clone()),
@@ -342,6 +347,7 @@ impl FieldsIo {
             ssh_login_command: self.ssh_login_command.filter(|s| !s.is_empty()),
             cli_port: self.cli_port,
             cli_shell: self.cli_shell,
+            ftp_plain: self.ftp_plain,
         }
     }
 }

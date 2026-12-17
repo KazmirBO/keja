@@ -6,6 +6,8 @@
 //! stays) and works in two steps: `plan_removal` counts what would go, the interface asks the user
 //! with these numbers, and `remove` walks the tree again and removes only when it still has the
 //! same number of items, so a directory that changed in the meantime is not removed blindly.
+//! SFTP works on paths, so a directory swapped for a link between that second walk and the removal
+//! of its contents cannot be detected; the window is the time of one removal.
 
 use russh_sftp::protocol::FileType;
 
@@ -226,7 +228,19 @@ impl Sftp {
             stack.push((dir.clone(), depth, true));
             for item in read.items {
                 let child = join(&dir, &item.name);
-                if item.attrs.file_type() == FileType::Dir {
+                let kind = match item.attrs.file_type() {
+                    kind @ (FileType::File | FileType::Symlink) => kind,
+                    // Some servers fill the READDIR attributes from stat (following a link) or
+                    // leave out the permissions, so a directory is confirmed with lstat before the
+                    // walk goes into it: a link to a directory must be removed itself.
+                    _ => match self.inner.symlink_metadata(child.as_str()).await {
+                        Ok(m) => m.file_type(),
+                        // Gone in the meantime: `remove` compares the numbers again.
+                        Err(e) if is_no_such_file(&e) => continue,
+                        Err(e) => return Err(Error::Sftp(describe(&e))),
+                    },
+                };
+                if kind == FileType::Dir {
                     if depth + 1 >= MAX_FETCH_DEPTH {
                         return Err(Error::Sftp(lang::tr!(
                             "the directory is nested deeper than {MAX_FETCH_DEPTH} levels",

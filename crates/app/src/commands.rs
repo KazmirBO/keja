@@ -382,6 +382,7 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
     let mut uploads = crate::upload::take_session_uploads(state, None);
     crate::download::cancel_all(state);
     let ssh: Vec<_> = state.sessions.lock().expect("sessions").drain().collect();
+    let ftp: Vec<_> = state.ftp.lock().expect("ftp").drain().collect();
     // An upload started between the first take and the removal of the sessions.
     uploads.extend(crate::upload::take_session_uploads(state, None));
     let rdp: Vec<_> = state
@@ -391,11 +392,11 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
         .drain()
         .map(|(_, c)| c)
         .collect();
-    let count = ssh.len() + rdp.len();
+    let count = ssh.len() + ftp.len() + rdp.len();
     for c in rdp {
         c.close();
     }
-    let tasks: Vec<_> = ssh
+    let mut tasks: Vec<_> = ssh
         .into_iter()
         .map(|(id, l)| {
             let (own, rest) = std::mem::take(&mut uploads)
@@ -405,6 +406,16 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
             tokio::spawn(crate::sessions::close_live(l, own))
         })
         .collect();
+    tasks.extend(ftp.into_iter().map(|(id, f)| {
+        let (own, rest) = std::mem::take(&mut uploads)
+            .into_iter()
+            .partition(|p| p.session() == id);
+        uploads = rest;
+        tokio::spawn(async move {
+            crate::ftp_sessions::close_ftp(f, own).await;
+            None
+        })
+    }));
     for t in tasks {
         if let Ok(Some(msg)) = t.await {
             state.log(msg);
@@ -694,9 +705,9 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
         )
         .into());
     }
-    // The RDP form does not show the key section, so text pasted earlier (before the protocol
-    // change) must not end up in the file as a hidden secret.
-    if input.protocol == Protocol::Rdp {
+    // The RDP and FTP forms do not show the key section, so text pasted earlier (before the
+    // protocol change) must not end up in the file as a hidden secret.
+    if input.protocol != Protocol::Ssh {
         input.fields.ssh_key = None;
         input.fields.ssh_key_passphrase = None;
         // A hidden key path must not block the save with an error about an invisible field.
@@ -706,6 +717,10 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
         // And for a hidden terminal font size and the command after login.
         input.fields.terminal_font_size = None;
         input.fields.ssh_login_command = None;
+    }
+    // A bastion of an FTP host is refused when connecting; the form does not offer one.
+    if input.protocol == Protocol::Ftp {
+        input.fields.jump_host = None;
     }
     let (input, imported) = prepare_input(input, |i| &mut i.fields).await?;
     let name = input.name.trim().to_owned();

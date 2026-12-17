@@ -4,7 +4,7 @@ import type { ExportDone, ImportFormat, ImportReport, ImportSummary, Parts } fro
 import type { SyncDiff } from './syncDiff';
 import type { RemoteList } from './remoteTree';
 
-export type Protocol = 'ssh' | 'rdp';
+export type Protocol = 'ssh' | 'rdp' | 'ftp';
 export type Id = string;
 
 export type RdpProfile = 'fast' | 'slow';
@@ -68,6 +68,8 @@ export interface FieldsIo {
   /** Shell of the CLI console of an RDP host; `null` inherits, and with nothing set it is
    *  Windows PowerShell. */
   cli_shell: CliShell | null;
+  /** Plain FTP without TLS; `null` inherits, and with nothing set it is explicit FTPS. */
+  ftp_plain: boolean | null;
 }
 
 /** `position`: place among the siblings in the custom order of the tree (`TreeSort` `custom`). */
@@ -160,7 +162,7 @@ export const emptyFields = (): FieldsIo => ({
   port: null, username: null, domain: null, jump_host: null,
   terminal_scheme: null, rdp_multimon: null, rdp_kerberos: null, rdp_kdc: null, rdp_profile: null, rdp_webauthn: null, rdp_smartcard: null, has_password: false,
   ssh_key_path: null, ssh_term: null, ssh_legacy: null, has_ssh_key: false, ssh_key_algorithm: null, ssh_key_fingerprint: null,
-  terminal_font_size: null, ssh_login_command: null, cli_port: null, cli_shell: null,
+  terminal_font_size: null, ssh_login_command: null, cli_port: null, cli_shell: null, ftp_plain: null,
 });
 
 /** The backend returns errors as text; we reduce everything to `string`. */
@@ -384,6 +386,14 @@ export function sshWrite(id: string, data: Uint8Array): Promise<void> {
  * opens a files tab: the same SSH connection without a shell, only SFTP (no data, only the
  * `closed` message when the connection ends).
  */
+/** Connects a files tab of an FTP host. The backend sends no data, only `closed` when the
+ *  connection ends; `sshClose` closes it like an SSH session. */
+export async function connectFtp(hostId: Id, password: string | null, onControl: (c: ShellControl) => void): Promise<string> {
+  const channel = new Channel<ShellControl>();
+  channel.onmessage = (msg) => onControl(msg);
+  return call<string>('connect_ftp', { hostId, password, onEvent: channel });
+}
+
 export async function connectSsh(
   hostId: Id, cols: number, rows: number, password: string | null, keyPassphrase: string | null,
   onData: (bytes: Uint8Array, done: () => void) => void, onControl: (c: ShellControl) => void,

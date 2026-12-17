@@ -1,0 +1,25 @@
+[package]
+name = "ftp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lang = { path = "../lang" }
+# Shared results and the copying of downloads (`Listing`, `Tree`, `fetch_to`).
+ssh = { path = "../ssh" }
+sha2 = "0.11.3"
+# TCP keepalive of the connections.
+socket2 = "0.6.7"
+suppaftp = { version = "13.1.0", features = ["tokio-rustls-aws-lc-rs"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+libunftp = "0.27.1"
+unftp-sbe-fs = "0.4.2"

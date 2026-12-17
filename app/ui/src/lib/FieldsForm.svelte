@@ -70,6 +70,12 @@
   const settingsTerm = $derived(ui.doc?.settings.ssh_term ?? 'xterm-256color');
   const settingsFont = $derived(ui.doc?.settings.terminal_font_size ?? 13);
   const legacyHint = $derived(inherited(folders, startFolder, 'ssh_legacy'));
+  // Sections by protocol; a folder (`null`) shows all of them.
+  const forSsh = $derived(protocol === null || protocol === 'ssh');
+  const forRdp = $derived(protocol === null || protocol === 'rdp');
+  const forFtp = $derived(protocol === null || protocol === 'ftp');
+  const ftpHint = $derived(inherited(folders, startFolder, 'ftp_plain'));
+  const ftpName = (v: unknown) => (v ? t('hosts.fields.ftp_plain_option') : t('hosts.fields.ftp_tls_option'));
   const yesNo = (v: unknown) => (v ? t('hosts.fields.yes_lower') : t('hosts.fields.no_lower'));
   /** The "Inherit" option with the inherited value (or "no" when no level sets it). */
   const inheritOption = (hintValue: { value: unknown } | null) => t('hosts.fields.inherit_value', { value: hintValue ? yesNo(hintValue.value) : t('hosts.fields.no_lower') });
@@ -82,7 +88,7 @@
   {#if !fields.username && hint('username')}<span class="hint"><Icon name="route" size={12} /> {hint('username')}</span>{/if}
 </div>
 
-{#if protocol !== 'ssh'}
+{#if forRdp}
   <div class="field">
     <label for="f-domain">{t('hosts.fields.domain')}</label>
     <input id="f-domain" type="text" bind:value={fields.domain} autocomplete="off" />
@@ -107,7 +113,7 @@
   {/if}
 </div>
 
-{#if protocol !== 'rdp'}
+{#if forSsh}
   <div class="field">
     <label for="f-key">{t('hosts.fields.ssh_key')}</label>
     {#if fields.has_ssh_key}
@@ -153,7 +159,7 @@
   </div>
 {/if}
 
-{#if protocol !== 'ssh'}
+{#if forRdp}
   <div class="field">
     <label for="f-krb">{t('hosts.fields.kerberos')}</label>
     <!-- Three states: "no" must be selectable explicitly to turn off Kerberos inherited from a folder. -->
@@ -180,10 +186,11 @@
 <div class="field">
   <label for="f-port">{t('hosts.fields.port')}</label>
   <input id="f-port" type="number" min="1" max="65535" bind:value={fields.port}
-    placeholder={protocol === 'rdp' ? '3389' : protocol === 'ssh' ? '22' : t('hosts.fields.port_placeholder')} />
+    placeholder={protocol === 'rdp' ? '3389' : protocol === 'ssh' ? '22' : protocol === 'ftp' ? '21' : t('hosts.fields.port_placeholder')} />
   {#if fields.port === null && hint('port')}<span class="hint"><Icon name="route" size={12} /> {hint('port')}</span>{/if}
 </div>
 
+{#if protocol !== 'ftp'}
 <div class="field">
   <label for="f-jump">{t('hosts.fields.jump')}</label>
   <select id="f-jump" bind:value={fields.jump_host}>
@@ -205,9 +212,31 @@
     {/if}
   {/if}
   {#if protocol === 'rdp'}<span class="hint">{t('hosts.fields.jump_cli_note')}</span>{/if}
+  {#if protocol === null}<span class="hint">{t('hosts.fields.jump_ftp_note')}</span>{/if}
 </div>
+{/if}
 
-{#if protocol !== 'rdp'}
+{#if forFtp}
+  <div class="field">
+    <label for="f-ftp">{t('hosts.fields.ftp_security')}</label>
+    <!-- Three states as with Kerberos: FTPS can be set explicitly against plain FTP from a folder. -->
+    <select id="f-ftp" value={fields.ftp_plain === null ? 'inherit' : fields.ftp_plain ? 'plain' : 'tls'}
+      onchange={(e) => { const v = e.currentTarget.value; fields.ftp_plain = v === 'inherit' ? null : v === 'plain'; }}>
+      <option value="inherit">{t('hosts.fields.inherit_value', { value: ftpName(ftpHint?.value ?? false) })}</option>
+      <option value="tls">{t('hosts.fields.ftp_tls_option')}</option>
+      <option value="plain">{t('hosts.fields.ftp_plain_option')}</option>
+    </select>
+    {#if fields.ftp_plain === null && ftpHint}
+      <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.inherited_from', { from: ftpHint.from, value: ftpName(ftpHint.value) })}</span>
+    {/if}
+    {#if fields.ftp_plain ?? ftpHint?.value}
+      <span class="hint"><Icon name="alert" size={12} /> {t('hosts.fields.ftp_plain_warning')}</span>
+    {/if}
+    <span class="hint">{t('hosts.fields.ftp_note')}</span>
+  </div>
+{/if}
+
+{#if forSsh}
   <div class="field">
     <label for="f-legacy">{t('hosts.fields.legacy')}</label>
     <!-- Three states as with Kerberos: "no" turns off the setting inherited from a folder. -->
@@ -224,7 +253,7 @@
   </div>
 {/if}
 
-{#if protocol !== 'ssh'}
+{#if forRdp}
   <div class="field">
     <label for="f-profile">{t('hosts.fields.profile')}</label>
     <select id="f-profile" value={fields.rdp_profile ?? 'inherit'}
@@ -242,7 +271,7 @@
   </div>
 {/if}
 
-{#if protocol !== 'ssh'}
+{#if forRdp}
   <div class="field">
     <label for="f-cli-port">{t('hosts.fields.cli_port')}</label>
     <input id="f-cli-port" type="number" min="1" max="65535" bind:value={fields.cli_port} placeholder="22" />
@@ -262,7 +291,7 @@
   </div>
 {/if}
 {:else if section === 'terminal'}
-{#if protocol !== 'rdp'}
+{#if forSsh}
   <div class="field">
     <label for="f-term">{t('hosts.fields.term')}</label>
     <input id="f-term" type="text" class="mono" list="f-term-list" bind:value={fields.ssh_term} autocomplete="off"
@@ -309,7 +338,7 @@
   </div>
 {/if}
 {:else if section === 'redirects'}
-{#if protocol !== 'ssh'}
+{#if forRdp}
   <div class="field">
     <label for="f-webauthn">{t('hosts.fields.webauthn')}</label>
     <!-- Three states as with Kerberos: "no" turns off the redirection inherited from a folder. -->

@@ -1,5 +1,6 @@
-//! Uploading files to an SSH session over SFTP (`ssh::Sftp`). The SFTP channel opens with the first
-//! upload in a given session and works in the same connection as the terminal.
+//! Uploading files to an SSH session over SFTP (`ssh::Sftp`) or to an FTP session (`files.rs`). The
+//! SFTP channel opens with the first upload in a given session and works in the same connection as
+//! the terminal.
 //!
 //! The interface reads the file in chunks and sends them as raw bytes (`upload_chunk`, header
 //! `x-upload`), waiting for every chunk before it sends the next one; so there is no need for
@@ -28,10 +29,12 @@ pub const EXISTS: &str = "EXISTS:";
 pub struct Pending {
     session: Uuid,
     host: String,
+    /// Prefix of the log entries (`SFTP`, `FTP`).
+    proto: &'static str,
     size: u64,
     started: Instant,
     /// `None` after finishing or aborting (a command that comes later gets an error).
-    upload: tokio::sync::Mutex<Option<ssh::Upload>>,
+    upload: tokio::sync::Mutex<Option<crate::files::Upload>>,
 }
 
 pub type Uploads = Mutex<HashMap<Uuid, Arc<Pending>>>;
@@ -162,11 +165,8 @@ pub async fn abort_pending(uploads: Vec<Arc<Pending>>) {
 /// Full path of the home directory on the server (the default target directory).
 #[tauri::command]
 pub async fn sftp_home(state: State<'_, AppState>, id: Uuid) -> Result<String, String> {
-    sftp(&state, id)
-        .await?
-        .home()
-        .await
-        .map_err(|e| message(&e))
+    let (files, _) = crate::files::files(&state, id).await?;
+    files.home().await.map_err(|e| e.message)
 }
 
 /// Starts uploading the file `name` of size `size` to the directory `dir`. When the file already
@@ -180,23 +180,23 @@ pub async fn upload_start(
     size: u64,
     overwrite: bool,
 ) -> Result<Uuid, String> {
-    let sftp = sftp(&state, id).await?;
-    let host = live(&state, id)?.name.clone();
-    let upload = sftp
+    let (files, host) = crate::files::files(&state, id).await?;
+    let upload = files
         .begin_upload(&dir, &name, overwrite)
         .await
-        .map_err(|e| message(&e))?;
+        .map_err(|e| e.message)?;
     let key = Uuid::new_v4();
     let p = Arc::new(Pending {
         session: id,
         host,
+        proto: files.proto(),
         size,
         started: Instant::now(),
         upload: tokio::sync::Mutex::new(Some(upload)),
     });
     state.uploads.lock().expect("uploads").insert(key, p);
     // A session closed during `begin_upload` (tab, file lock) did not clean up this upload.
-    if live(&state, id).is_err() {
+    if crate::files::files_alive(&state, id).is_err() {
         abort(&state, key).await;
         return Err(lang::pick("The session no longer exists.", "Sesja już nie istnieje.").into());
     }
@@ -232,13 +232,14 @@ pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> R
                 "file longer than at the start",
             ))
         } else {
-            up.write(data)
-                .await
-                .map_err(|e| (message(&e), log_text(&e)))
+            up.write(data).await.map_err(|e| (e.message, e.log))
         }
     };
     if let Err((_, log)) = &res {
-        state.log(format!("SFTP: {}: upload interrupted: {log}", p.host));
+        state.log(format!(
+            "{}: {}: upload interrupted: {log}",
+            p.proto, p.host
+        ));
         abort(&state, key).await;
     }
     res.map_err(|(m, _)| m)
@@ -258,7 +259,8 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
     match res {
         Ok(()) => {
             state.log(format!(
-                "SFTP: {}: file uploaded ({} B in {:.1} s)",
+                "{}: {}: file uploaded ({} B in {:.1} s)",
+                p.proto,
                 p.host,
                 p.size,
                 p.started.elapsed().as_secs_f64()
@@ -266,7 +268,7 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
             Ok(())
         }
         Err((message, Some(log))) => {
-            state.log(format!("SFTP: {}: upload failed: {log}", p.host));
+            state.log(format!("{}: {}: upload failed: {log}", p.proto, p.host));
             Err(message)
         }
         Err((message, None)) => Err(message),
@@ -277,7 +279,7 @@ pub async fn upload_finish(state: State<'_, AppState>, upload: Uuid) -> Result<(
 /// message and, for a server error, the text for the log.
 async fn finish_locked(
     p: &Pending,
-    up: Option<ssh::Upload>,
+    up: Option<crate::files::Upload>,
 ) -> Result<(), (String, Option<&'static str>)> {
     let up = up.ok_or_else(|| {
         (
@@ -296,9 +298,7 @@ async fn finish_locked(
             None,
         ));
     }
-    up.finish()
-        .await
-        .map_err(|e| (message(&e), Some(log_text(&e))))
+    up.finish().await.map_err(|e| (e.message, Some(e.log)))
 }
 
 /// Aborts the upload at the interface's request (cancel, closing a tab). An unknown upload is not

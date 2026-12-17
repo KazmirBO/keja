@@ -176,6 +176,7 @@ fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
         ssh_login_command,
         cli_port,
         cli_shell,
+        ftp_plain,
     } = file;
     Fields {
         port: pick(parts.options, &local.port, port),
@@ -202,6 +203,7 @@ fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
         ),
         cli_port: pick(parts.options, &local.cli_port, cli_port),
         cli_shell: pick(parts.options, &local.cli_shell, cli_shell),
+        ftp_plain: pick(parts.options, &local.ftp_plain, ftp_plain),
     }
 }
 

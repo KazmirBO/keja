@@ -118,6 +118,7 @@
               <select id="h-proto" bind:value={protocol}>
                 <option value="ssh">SSH</option>
                 <option value="rdp">RDP</option>
+                <option value="ftp">FTP</option>
               </select>
             </div>
             <div class="field">

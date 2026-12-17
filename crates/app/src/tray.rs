@@ -102,8 +102,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         loop {
             let state = handle.state::<AppState>();
             let unlocked = state.inner.lock().await.is_some();
-            let sessions = state.sessions.lock().expect("sessions").len()
-                + state.rdp.lock().expect("rdp").len();
+            let sessions = state.live_sessions();
             let kind = if !unlocked {
                 Kind::Locked
             } else if sessions > 0 {
