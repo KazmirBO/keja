@@ -410,7 +410,7 @@ const handlers: Record<string, Handler> = {
     pendingPrompts.delete(id);
     resolve(answers);
   },
-  connect_ssh: async ({ onEvent, hostId, password, keyPassphrase, cli }) => {
+  connect_ssh: async ({ onEvent, hostId, password, keyPassphrase, cli, files }) => {
     const host = doc.hosts.find((h) => h.id === hostId)!;
     if (cli && host.protocol !== 'rdp') throw 'The CLI console is available only for RDP hosts.';
     if (!cli && host.protocol !== 'ssh') throw 'This host does not use SSH.';
@@ -441,6 +441,7 @@ const handlers: Record<string, Handler> = {
     }
     const id = crypto.randomUUID();
     sessions.set(id, send);
+    if (files) return id;
     if (cli) {
       // Windows console: the shell from the `cli_shell` field (with nothing set Windows
       // PowerShell).
@@ -618,6 +619,51 @@ const handlers: Record<string, Handler> = {
       ...[...remoteLinks].filter(([q]) => direct(q)).map(([q, to]) => ({ name: q.slice(prefix.length), kind: remoteDirs.has(to) ? 'link_dir' : 'link', size: null })),
     ];
     return { path: real, entries, more: real === '/var/log' ? 1234 : 0 };
+  },
+  // Changes from the files panel on the stand-in "server" (sets of paths).
+  remote_mkdir: ({ id, dir, name }) => {
+    if (!sessions.has(id)) throw 'The session no longer exists.';
+    if (!name || /[/\\]/.test(name) || name === '.' || name === '..') throw 'Invalid file name (the characters / and \\, control characters and the names . and .. are not allowed)';
+    const path = `${dir === '/' ? '' : dir}/${name}`;
+    if (remoteDirs.has(path) || remoteFiles.has(path) || remoteLinks.has(path)) throw `The name ${name} is already taken in this folder`;
+    remoteDirs.add(path);
+    return path;
+  },
+  remote_rename: ({ id, path, name }) => {
+    if (!sessions.has(id)) throw 'The session no longer exists.';
+    if (!name || /[/\\]/.test(name) || name === '.' || name === '..') throw 'Invalid file name (the characters / and \\, control characters and the names . and .. are not allowed)';
+    const parent = String(path).slice(0, String(path).lastIndexOf('/')) || '/';
+    const to = `${parent === '/' ? '' : parent}/${name}`;
+    if (to === path) return to;
+    if (remoteDirs.has(to) || remoteFiles.has(to) || remoteLinks.has(to)) throw `The name ${name} is already taken in this folder`;
+    const move = (q: string) => (q === path ? to : q.startsWith(`${path}/`) ? to + q.slice(String(path).length) : q);
+    for (const d of [...remoteDirs]) { remoteDirs.delete(d); remoteDirs.add(move(d)); }
+    for (const [f, size] of [...remoteFiles]) { remoteFiles.delete(f); remoteFiles.set(move(f), size); }
+    for (const [l, target] of [...remoteLinks]) { remoteLinks.delete(l); remoteLinks.set(move(l), target); }
+    return to;
+  },
+  remote_remove_scan: async ({ id, path }) => {
+    if (!sessions.has(id)) throw 'The session no longer exists.';
+    await new Promise((r) => setTimeout(r, 150));
+    const p = String(path);
+    const name = p.split('/').pop() ?? '';
+    if (p === '/' || !p) throw 'SFTP: the root directory cannot be changed';
+    if (remoteLinks.has(p)) return { name, kind: 'link', files: 1, dirs: 0 };
+    if (remoteFiles.has(p)) return { name, kind: 'file', files: 1, dirs: 0 };
+    if (!remoteDirs.has(p)) throw `SFTP: ${name}: no such file or directory`;
+    const inside = (q: string) => q.startsWith(`${p}/`);
+    const files = [...remoteFiles.keys()].filter(inside).length + [...remoteLinks.keys()].filter(inside).length;
+    const dirs = [...remoteDirs].filter(inside).length + 1;
+    return { name, kind: 'dir', files, dirs };
+  },
+  remote_remove: ({ id, path }) => {
+    if (!sessions.has(id)) throw 'The session no longer exists.';
+    const p = String(path);
+    const gone = (q: string) => q === p || q.startsWith(`${p}/`);
+    for (const d of [...remoteDirs]) if (gone(d)) remoteDirs.delete(d);
+    for (const f of [...remoteFiles.keys()]) if (gone(f)) remoteFiles.delete(f);
+    for (const l of [...remoteLinks.keys()]) if (gone(l)) remoteLinks.delete(l);
+    diag.push(`${Math.floor(Date.now() / 1000)} SFTP: stand-in: removed`);
   },
   sync_status: () => syncView(),
   sync_set_folder: ({ folder }) => { syncFolder = folder; syncStatus = 'no_file'; return syncView(); },
