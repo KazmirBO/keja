@@ -496,10 +496,10 @@
 {#if menu}
   <div class="menu" role="menu" style="left:{menu.x}px; top:{menu.y}px">
     {#if menuHost}
-      <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name="terminal" /> {t('shell.connect')}</button>
+      <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name={menuHost.protocol === 'ftp' ? 'folder' : 'terminal'} /> {t('shell.connect')}</button>
       {#if menuHost.protocol === 'rdp'}
         <button role="menuitem" onclick={() => openHost(menuHost, undefined, true)}><Icon name="terminal" /> {t('shell.sidebar.connect_cli')}</button>
-      {:else}
+      {:else if menuHost.protocol === 'ssh'}
         <button role="menuitem" onclick={() => openHost(menuHost, undefined, false, true)}><Icon name="folder" /> {t('shell.sidebar.connect_files')}</button>
       {/if}
       <button role="menuitem" onclick={() => onEditHost(menuHost)}><Icon name="pencil" /> {t('common.edit')}</button>

@@ -1,6 +1,7 @@
-//! Downloading files and directories from an SSH session (SFTP) to the local disk.
+//! Downloading files and directories from an SSH session (SFTP) or an FTP session to the local disk.
 //!
-//! `download_prepare` scans the given path on the server (`ssh::Sftp::scan`, with limits) and
+//! `download_prepare` scans the given path on the server (`ssh::Sftp::scan` or `ftp::Client::scan`,
+//! with limits) and
 //! proposes a free path in the downloads directory. `download_start` checks the target path and
 //! returns right away, and the copying (`ssh::fetch_to`: no overwriting, through temporary files,
 //! with name cleaning) runs in the background; progress and the result go through the `on_event`
@@ -18,8 +19,8 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State};
 use uuid::Uuid;
 
+use crate::files::{files, files_alive};
 use crate::state::AppState;
-use crate::upload::{live, message, sftp};
 
 /// A prepared or running download.
 pub struct Job {
@@ -164,12 +165,8 @@ pub async fn download_prepare(
     id: Uuid,
     path: String,
 ) -> Result<PrepareView, String> {
-    let host = live(&state, id)?.name.clone();
-    let tree = sftp(&state, id)
-        .await?
-        .scan(&path)
-        .await
-        .map_err(|e| message(&e))?;
+    let (files, host) = files(&state, id).await?;
+    let tree = files.scan(&path).await.map_err(|e| e.message)?;
     let dir = crate::picker::default_dir(&app).unwrap_or_default();
     let is_dir = tree.kind == ssh::TreeKind::Dir;
     let name = ssh::local_name(&tree.name, cfg!(windows)).unwrap_or_else(|| "download".into());
@@ -201,7 +198,7 @@ pub async fn download_prepare(
         .expect("downloads")
         .insert(view.token, job);
     // A session closed during the scan did not clean up this entry.
-    if live(&state, id).is_err() {
+    if files_alive(&state, id).is_err() {
         state
             .downloads
             .lock()
@@ -229,7 +226,8 @@ pub async fn download_start(
         crate::picker::confirm_write_dir(&window, &state, dir, &defaults).await?;
     }
     let target = target_path(&target)?;
-    let sftp = sftp(&state, job.session).await?;
+    let (files, _) = files(&state, job.session).await?;
+    let proto = files.proto();
     let tree = job.tree.lock().expect("tree").take().ok_or(lang::pick(
         "The download is already running.",
         "Pobieranie już trwa.",
@@ -240,14 +238,14 @@ pub async fn download_start(
         let progress = move |bytes: u64, files: usize| {
             let _ = events.send(Event::Progress { bytes, files });
         };
-        let res = ssh::fetch_to(&sftp, &tree, &target, &job.cancel, &progress, cfg!(windows)).await;
+        let res = files.fetch_to(&tree, &target, &job.cancel, &progress).await;
         let state = app.state::<AppState>();
         state.downloads.lock().expect("downloads").remove(&token);
         let path = target.to_string_lossy().into_owned();
         let event = match res {
             Ok(done) => {
                 state.log(format!(
-                    "SFTP: {}: {} files ({} B) in {:.1} s{}",
+                    "{proto}: {}: {} files ({} B) in {:.1} s{}",
                     job.host,
                     done.files,
                     done.bytes,
@@ -270,7 +268,7 @@ pub async fn download_start(
                 // Only the stage and kind of the error go to the log: the message contains paths
                 // and names.
                 state.log(format!(
-                    "SFTP: {}: download failed ({} files): {}",
+                    "{proto}: {}: download failed ({} files): {}",
                     job.host, e.done.files, e.log
                 ));
                 Event::Error {

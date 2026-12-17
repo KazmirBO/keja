@@ -135,7 +135,7 @@ pub(crate) fn is_no_such_file(e: &SftpErr) -> bool {
 
 /// Unique name of a hidden temporary file. It does not depend on the name of the file being sent,
 /// so it does not exceed the name length limit; opening with `EXCLUDE` rules a collision out.
-pub(crate) fn temp_name() -> String {
+pub fn temp_name() -> String {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);

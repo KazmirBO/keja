@@ -131,7 +131,7 @@ function seed() {
     f('f2', 'Production', 'f1', { domain: 'COMPANY' }),
     f('f3', 'Lab', null),
   ];
-  const h = (id: string, name: string, address: string, protocol: 'ssh' | 'rdp', folder: string | null, favorite = false): HostView => ({
+  const h = (id: string, name: string, address: string, protocol: 'ssh' | 'rdp' | 'ftp', folder: string | null, favorite = false): HostView => ({
     id, name, address, protocol, folder, favorite, notes: '', fields: emptyFields(),
   });
   doc.hosts = [
@@ -141,6 +141,8 @@ function seed() {
     h('h4', 'raspberry', '192.168.1.50', 'ssh', null, true),
     // A server that asks for a one-time code after login (code in the stand-in: 123456).
     h('h5', 'vpn-otp', 'otp.company.example', 'ssh', 'f3'),
+    // FTP host: a files tab over FTPS (the stand-in asks about the certificate once).
+    h('h6', 'files', 'ftp.company.example', 'ftp', 'f3'),
   ];
   // A sample note and a stored password (note preview, duplicating a host).
   doc.hosts[3].notes = 'Raspberry Pi in the server rack.\nRestart: the power supply on the left.';
@@ -409,6 +411,19 @@ const handlers: Record<string, Handler> = {
     if (!resolve) throw 'The question expired and the connection was aborted. Connect again.';
     pendingPrompts.delete(id);
     resolve(answers);
+  },
+  connect_ftp: async ({ hostId }) => {
+    const host = doc.hosts.find((h) => h.id === hostId)!;
+    if (host.protocol !== 'ftp') throw 'This host does not use FTP.';
+    const port = host.fields.port ?? 21;
+    if (!host.fields.ftp_plain && !trusted.has(`${host.address}:${port}`)) {
+      const ok = await askTrust({ protocol: 'ftp', host: host.address, port, algorithm: 'TLS certificate (SHA-256)', fingerprint: 'AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89' });
+      if (!ok) throw `the certificate of ${host.address}:${port} was rejected`;
+      trusted.add(`${host.address}:${port}`);
+    }
+    const id = crypto.randomUUID();
+    sessions.set(id, () => {});
+    return id;
   },
   connect_ssh: async ({ onEvent, hostId, password, keyPassphrase, cli, files }) => {
     const host = doc.hosts.find((h) => h.id === hostId)!;

@@ -409,7 +409,7 @@
             oncontextmenu={(e) => openTabMenu(e, tb.id)}
             onmousedown={tabMiddleDown} onauxclick={(e) => tabMiddleClick(e, tb.id)}>
             <button role="tab" aria-selected={ui.activeTab === tb.id} title={tb.title} onclick={() => selectTab(tb.id)}>
-              <span class="badge {tb.protocol}">{tb.cli ? 'CLI' : tb.files ? 'SFTP' : tb.protocol.toUpperCase()}</span>
+              <span class="badge {tb.protocol}">{tb.cli ? 'CLI' : tb.files && tb.protocol === 'ssh' ? 'SFTP' : tb.protocol.toUpperCase()}</span>
               <!-- The number alone in the button name would be unclear to a screen reader, so it reads a
                    visually hidden description. -->
               {#if paneNo > 0}<span class="pane-mark mono" aria-hidden="true" title={t('shell.split.pane', { n: paneNo })}>{paneNo}</span><span class="sr-only">{t('shell.split.pane', { n: paneNo })}</span>{/if}
@@ -432,7 +432,7 @@
             {#if t.protocol === 'rdp'}
               <RdpView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {:else if t.files}
-              <FilesView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
+              <FilesView tabId={t.id} hostId={t.hostId} ftp={t.protocol === 'ftp'} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {:else}
               <Terminal tabId={t.id} hostId={t.hostId} cli={t.cli ?? false} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {/if}
@@ -548,7 +548,7 @@
   <div class="menu" role="menu" style="left:{tabMenu.x}px; top:{tabMenu.y}px">
     <button role="menuitem" onclick={() => reconnect(tab.id)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
     <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost, { tab: tab.id, stage: stageSize }, tab.cli, tab.files)}><Icon name="copy" /> {t('shell.app.tab_duplicate')}</button>
-    {#if tab.protocol === 'ssh'}
+    {#if tab.protocol === 'ssh' || tab.protocol === 'ftp'}
       <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.pickUpload()}><Icon name="upload" /> {t('shell.upload.menu')}</button>
       {#if !tab.files}
         <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.toggleFiles()}><Icon name="folder" /> {t('shell.files.title')}</button>

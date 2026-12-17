@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { api, connectSsh, type Id } from './api';
+  import { api, connectFtp, connectSsh, type Id } from './api';
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive } from './store.svelte';
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
@@ -13,9 +13,9 @@
   // Files tab of an SSH host: the same connection as a terminal tab, but without a shell, only the
   // files panel over SFTP (browsing, uploading, downloading, new folder, rename, delete). It also
   // works with accounts limited to SFTP (`ForceCommand internal-sftp`), which refuse a shell. The
-  // backend sends no data, only `closed` when the connection ends. `visible`, `active` and `place`
-  // as in `Terminal.svelte`.
-  let { tabId, hostId, visible, active, place = '' }: { tabId: string; hostId: Id; visible: boolean; active: boolean; place?: string } = $props();
+  // backend sends no data, only `closed` when the connection ends. An FTP host (`ftp`) opens only
+  // this tab, over FTPS or plain FTP. `visible`, `active` and `place` as in `Terminal.svelte`.
+  let { tabId, hostId, ftp = false, visible, active, place = '' }: { tabId: string; hostId: Id; ftp?: boolean; visible: boolean; active: boolean; place?: string } = $props();
 
   let wrap: HTMLDivElement;
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
@@ -48,17 +48,26 @@
     });
     const h = hostById(hostId);
 
+    const onClosed = () => {
+      if (status === 'closed') return;
+      status = 'closed';
+      setTabLive(tabId, false);
+      message = t('shell.session.closed');
+    };
+    const attemptFtp = (password: string | null): Promise<string> =>
+      connectFtp(hostId, password, onClosed).catch(async (e) => {
+        const reason = needsPassword(e);
+        if (reason === null || password !== null) throw e;
+        const pw = await requestPassword(t('shell.session.subject_host', { name: h?.name ?? '' }).trim(), reason, tabId);
+        if (pw === null || disposed) throw t('shell.session.cancelled');
+        return attemptFtp(pw);
+      });
     const attempt = (password: string | null, keyPassphrase: string | null): Promise<string> =>
-      connectSsh(
+      ftp ? attemptFtp(password) : connectSsh(
         hostId, 80, 24, password, keyPassphrase,
         // A files session sends no data; the call only keeps the flow counter happy.
         (_bytes, done) => done(),
-        () => {
-          if (status === 'closed') return;
-          status = 'closed';
-          setTabLive(tabId, false);
-          message = t('shell.session.closed');
-        },
+        onClosed,
         false, true,
       ).catch(async (e) => {
         const keyReason = needsKeyPassphrase(e);

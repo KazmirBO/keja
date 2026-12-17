@@ -1,0 +1,549 @@
+//! FTP client for the files tab: explicit FTPS (`AUTH TLS`, the default) or plain FTP, browsing
+//! directories, a new folder, a new name, removal, uploads and downloads. It gives the same results
+//! as the SFTP client of the `ssh` crate (`Listing`, `Tree`, `fetch_to`), so the application and the
+//! interface treat both the same way.
+//!
+//! A session keeps one control connection for browsing and changes and separate connections for
+//! transfers, so a running upload or download does not block the panel. Every connection logs in
+//! with the same credentials, and with FTPS accepts only the certificate the user trusted at the
+//! start of the session. A dead control connection is opened again on the next operation.
+//!
+//! Text from the interface never reaches the server as a command without a check: paths and names
+//! with control characters (a line break would end the command and start another one) are refused.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsStream, ImplAsyncFtpStream};
+use suppaftp::types::FileType;
+use suppaftp::{FtpError, Mode, Status};
+use tokio::sync::{Mutex, MutexGuard};
+use zeroize::Zeroizing;
+
+mod files;
+mod tls;
+
+pub use files::{RemovalKind, RemovalPlan, Upload};
+pub use ssh::{Entry, EntryKind, Listing, MAX_ENTRIES, Tree, TreeItem, TreeKind};
+
+type Stream = ImplAsyncFtpStream<AsyncRustlsStream>;
+type Transfer = suppaftp::tokio::TransferStream<AsyncRustlsStream>;
+
+/// Limit of opening a TCP connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Limit of one exchange with the server (a command and its reply, a chunk of data).
+const OP_TIMEOUT: Duration = Duration::from_secs(60);
+/// Idle transfer connections kept for the next transfer.
+const MAX_IDLE: usize = 2;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{}", lang::tr!("cannot connect to {0}", "nie można połączyć z {0}", .0))]
+    Connect(String),
+    #[error("{}", lang::tr!("{0} does not offer FTPS (it refused AUTH TLS); a connection without encryption must be chosen in the host settings", "{0} nie obsługuje FTPS (odrzucił AUTH TLS); połączenie bez szyfrowania trzeba wybrać w ustawieniach hosta", .0))]
+    NoTls(String),
+    #[error("{}", lang::tr!("TLS: {0}", "TLS: {0}", .0))]
+    Tls(String),
+    #[error(
+        "{}",
+        lang::pick(
+            "the server did not prove that it has the private key of the presented certificate. The connection was aborted: this may be an eavesdropping attempt or a server misconfiguration",
+            "serwer nie dowiódł, że ma klucz prywatny z przedstawionego certyfikatu. Połączenie przerwano: to może być próba podsłuchu albo błędna konfiguracja serwera"
+        )
+    )]
+    BadSignature,
+    #[error(
+        "{}",
+        lang::pick(
+            "the server presented a different certificate than at the start of the session; the connection was aborted",
+            "serwer przedstawił inny certyfikat niż na początku sesji; połączenie przerwano"
+        )
+    )]
+    CertChanged,
+    #[error("{}", lang::tr!("the certificate of {0} was rejected", "certyfikat {0} został odrzucony", .0))]
+    CertRejected(String),
+    #[error("{}", lang::tr!("login to {0} failed: {1}", "logowanie do {0} nie powiodło się: {1}", .0, .1))]
+    AuthFailed(String, String),
+    #[error("{}", lang::tr!("{0} does not respond (timed out)", "{0} nie odpowiada (przekroczono czas oczekiwania)", .0))]
+    Timeout(String),
+    #[error("{}", lang::tr!("the file {0} already exists", "plik {0} już istnieje", .0))]
+    FileExists(String),
+    #[error("{}", lang::tr!("the name {0} is already taken in this folder", "nazwa {0} jest już zajęta w tym katalogu", .0))]
+    NameTaken(String),
+    #[error("{}", lang::tr!("invalid file name (the characters / and \\, control characters and the names . and .. are not allowed)", "niepoprawna nazwa pliku (niedozwolone są znaki / i \\, znaki sterujące oraz nazwy . i ..)"))]
+    InvalidFileName,
+    #[error("{}", lang::tr!("the target directory {0} does not exist or is not a directory", "katalog docelowy {0} nie istnieje albo nie jest katalogiem", .0))]
+    NotADirectory(String),
+    #[error("{}", lang::tr!("FTP: {0}", "FTP: {0}", .0))]
+    Server(String),
+    #[error("{}", lang::tr!("the connection to {0} was lost: {1}", "połączenie z {0} zostało zerwane: {1}", .0, .1))]
+    Lost(String, String),
+    #[error(
+        "{}",
+        lang::pick("the FTP session has ended", "sesja FTP się zakończyła")
+    )]
+    Closed,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Connection parameters. The password stays in memory for the whole session, because every
+/// transfer connection and every reconnection logs in again.
+pub struct Params {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: Zeroizing<String>,
+    /// Explicit FTPS (`AUTH TLS`); `false` is plain FTP, where the password and the data travel
+    /// unencrypted.
+    pub tls: bool,
+}
+
+impl std::fmt::Debug for Params {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Params")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("tls", &self.tls)
+            .finish_non_exhaustive()
+    }
+}
+
+/// FTP session. Cloning gives another handle to the same session.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    params: Params,
+    /// `host:port` for messages.
+    target: String,
+    addr: SocketAddr,
+    tls: Option<(
+        Arc<suppaftp::tokio_rustls::rustls::ClientConfig>,
+        Arc<tls::Pinned>,
+    )>,
+    fingerprint: Option<String>,
+    /// The server understands `MLSD` (a listing for programs, without guessing the `ls` format).
+    mlsd: bool,
+    home: String,
+    /// `None` after the connection broke; the next operation opens a new one.
+    control: Mutex<Option<Stream>>,
+    idle: std::sync::Mutex<Vec<Stream>>,
+    closed: AtomicBool,
+}
+
+/// Readable description of an error of the FTP library.
+fn describe(e: &FtpError) -> String {
+    match e {
+        FtpError::UnexpectedResponse(r) => {
+            let text = String::from_utf8_lossy(&r.body);
+            let text: String = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let text = text
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(300)
+                .collect::<String>();
+            if text.is_empty() {
+                lang::tr!(
+                    "the server answered {}",
+                    "serwer odpowiedział {}",
+                    r.status.code()
+                )
+            } else {
+                text
+            }
+        }
+        FtpError::ConnectionError(io) => io.to_string(),
+        FtpError::SecureError(s) => s.clone(),
+        FtpError::BadResponse => lang::pick(
+            "the server sent an invalid reply",
+            "serwer wysłał niepoprawną odpowiedź",
+        )
+        .into(),
+        FtpError::InvalidAddress(a) => a.to_string(),
+        FtpError::DataConnectionAlreadyOpen => lang::pick(
+            "a data connection is already open",
+            "połączenie danych jest już otwarte",
+        )
+        .into(),
+    }
+}
+
+/// The reply code of a refusal, if the error is one.
+pub(crate) fn code(e: &FtpError) -> Option<u32> {
+    match e {
+        FtpError::UnexpectedResponse(r) => Some(r.status.code()),
+        _ => None,
+    }
+}
+
+/// An error after which the connection cannot be used any more.
+fn is_broken(e: &FtpError) -> bool {
+    match e {
+        FtpError::UnexpectedResponse(r) => r.status == Status::NotAvailable,
+        FtpError::DataConnectionAlreadyOpen | FtpError::InvalidAddress(_) => false,
+        _ => true,
+    }
+}
+
+/// `Error::Server` with what was being done and the description of the library error.
+pub(crate) fn server(what: &str, e: &FtpError) -> Error {
+    Error::Server(format!("{what}: {}", describe(e)))
+}
+
+/// Error of an operation on the connection to `target`: `Error::Lost` when the connection cannot
+/// be used any more, otherwise `Error::Server`.
+pub(crate) fn op_err(target: &str, what: &str, e: &FtpError) -> Error {
+    if is_broken(e) {
+        Error::Lost(target.to_string(), describe(e))
+    } else {
+        server(what, e)
+    }
+}
+
+impl Error {
+    /// The connection the error came from cannot be used any more.
+    fn breaks_connection(&self) -> bool {
+        matches!(self, Error::Lost(..) | Error::Timeout(_))
+    }
+}
+
+/// Turns a TLS handshake failure into an error that says whether the certificate changed or the
+/// signature is wrong (the cases in which the connection may have been intercepted).
+fn tls_error(e: &FtpError) -> Error {
+    let text = describe(e);
+    if text.contains("ApplicationVerificationFailure") {
+        Error::CertChanged
+    } else if text.contains("BadSignature") {
+        Error::BadSignature
+    } else {
+        Error::Tls(text)
+    }
+}
+
+/// Runs `fut` with the time limit of one exchange.
+pub(crate) async fn timed<T>(
+    target: &str,
+    fut: impl Future<Output = std::result::Result<T, FtpError>>,
+) -> Result<std::result::Result<T, FtpError>> {
+    tokio::time::timeout(OP_TIMEOUT, fut)
+        .await
+        .map_err(|_| Error::Timeout(target.to_string()))
+}
+
+impl Client {
+    /// Connects and logs in. With FTPS, `verify` gets the fingerprint of the server certificate
+    /// after the handshake and before the credentials are sent, and decides whether to go on
+    /// (`false` gives `Error::CertRejected`).
+    pub async fn connect<F, Fut>(params: Params, verify: F) -> Result<Client>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = bool>,
+    {
+        let target = if params.host.contains(':') {
+            format!("[{}]:{}", params.host, params.port)
+        } else {
+            format!("{}:{}", params.host, params.port)
+        };
+        let addrs: Vec<SocketAddr> = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            tokio::net::lookup_host((params.host.as_str(), params.port)),
+        )
+        .await
+        .map_err(|_| Error::Timeout(target.clone()))?
+        .map_err(|e| Error::Connect(format!("{target}: {e}")))?
+        .collect();
+        let tls = params.tls.then(tls::config);
+        // Successive addresses from DNS: e.g. with a broken IPv6 route we still try IPv4.
+        let mut last = None;
+        let mut opened = None;
+        for addr in addrs {
+            match open_tcp(&target, addr).await {
+                Ok(stream) => {
+                    opened = Some((addr, stream));
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        let Some((addr, tcp)) = opened else {
+            return Err(last.unwrap_or_else(|| Error::Connect(target.clone())));
+        };
+        let mut stream = greet(&target, tcp).await?;
+        let mut fingerprint = None;
+        if let Some((config, verifier)) = &tls {
+            stream = secure(&target, stream, config).await?;
+            let digest = verifier.take_seen().ok_or_else(|| {
+                Error::Tls(lang::pick("no server certificate", "brak certyfikatu serwera").into())
+            })?;
+            let text = tls::fingerprint(&digest);
+            if !verify(text.clone()).await {
+                return Err(Error::CertRejected(target));
+            }
+            verifier.pin(digest);
+            fingerprint = Some(text);
+        }
+        login(&target, &mut stream, &params, addr).await?;
+        let features = timed(&target, stream.feat()).await?.unwrap_or_default();
+        let has = |name: &str| features.keys().any(|k| k.eq_ignore_ascii_case(name));
+        let mlsd = has("MLST");
+        if has("UTF8") {
+            // Some servers (IIS, FileZilla Server) send names in UTF-8 only after this.
+            let _ = timed(&target, stream.opts("UTF8", Some("ON"))).await;
+        }
+        let home = match timed(&target, stream.pwd()).await? {
+            Ok(p) if p.starts_with('/') => p.replace("\"\"", "\""),
+            _ => "/".to_string(),
+        };
+        Ok(Client {
+            inner: Arc::new(Inner {
+                params,
+                target,
+                addr,
+                tls,
+                fingerprint,
+                mlsd,
+                home,
+                control: Mutex::new(Some(stream)),
+                idle: std::sync::Mutex::new(Vec::new()),
+                closed: AtomicBool::new(false),
+            }),
+        })
+    }
+
+    /// Fingerprint of the trusted server certificate (`None` for plain FTP).
+    pub fn fingerprint(&self) -> Option<&str> {
+        self.inner.fingerprint.as_deref()
+    }
+
+    /// The directory the server put the user in after login.
+    pub fn home(&self) -> &str {
+        &self.inner.home
+    }
+
+    /// Whether the session has ended (`close`, or a lost connection that could not be opened
+    /// again by `keepalive`).
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
+    }
+
+    /// Keeps the control connection alive (servers drop idle sessions): sends `NOOP`, and when the
+    /// connection is gone opens a new one. When that fails too the session ends.
+    pub async fn keepalive(&self) -> Result<()> {
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
+        let mut guard = self.inner.control.lock().await;
+        if let Some(stream) = guard.as_mut() {
+            match timed(&self.inner.target, stream.noop()).await {
+                Ok(Ok(())) => return Ok(()),
+                _ => *guard = None,
+            }
+        }
+        match self.open().await {
+            Ok(stream) => {
+                *guard = Some(stream);
+                Ok(())
+            }
+            Err(e) => {
+                self.inner.closed.store(true, Ordering::SeqCst);
+                Err(e)
+            }
+        }
+    }
+
+    /// Ends the session: says goodbye on all connections (briefly, without waiting for a dead
+    /// server).
+    pub async fn close(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        let control = self.inner.control.lock().await.take();
+        let idle: Vec<Stream> = std::mem::take(&mut *self.inner.idle.lock().expect("idle"));
+        for mut s in control.into_iter().chain(idle) {
+            let _ = tokio::time::timeout(Duration::from_secs(2), s.quit()).await;
+        }
+    }
+
+    /// Opens and logs in a new connection with the pinned certificate.
+    async fn open(&self) -> Result<Stream> {
+        let inner = &self.inner;
+        let tcp = open_tcp(&inner.target, inner.addr).await?;
+        let mut stream = greet(&inner.target, tcp).await?;
+        if let Some((config, verifier)) = &inner.tls {
+            stream = secure(&inner.target, stream, config).await?;
+            // The verifier refused any other certificate already; this only clears the state.
+            let _ = verifier.take_seen();
+        }
+        login(&inner.target, &mut stream, &inner.params, inner.addr).await?;
+        Ok(stream)
+    }
+
+    /// The control connection, opened again when the previous one broke.
+    pub(crate) async fn control(&self) -> Result<Control<'_>> {
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
+        let mut guard = self.inner.control.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.open().await?);
+        }
+        Ok(Control {
+            guard,
+            target: &self.inner.target,
+            mlsd: self.inner.mlsd,
+        })
+    }
+
+    /// A connection for a transfer: an idle one or a new one.
+    pub(crate) async fn take_conn(&self) -> Result<Stream> {
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
+        let idle = self.inner.idle.lock().expect("idle").pop();
+        match idle {
+            Some(s) => Ok(s),
+            None => self.open().await,
+        }
+    }
+
+    /// Returns a transfer connection after a completed transfer.
+    pub(crate) fn put_conn(&self, stream: Stream) {
+        if self.is_closed() {
+            return;
+        }
+        let mut idle = self.inner.idle.lock().expect("idle");
+        if idle.len() < MAX_IDLE {
+            idle.push(stream);
+        }
+    }
+
+    pub(crate) fn target(&self) -> &str {
+        &self.inner.target
+    }
+
+    pub(crate) fn mlsd(&self) -> bool {
+        self.inner.mlsd
+    }
+}
+
+/// The locked control connection. An error that breaks the connection drops it (`check`), so the
+/// next operation opens a new one.
+pub(crate) struct Control<'a> {
+    guard: MutexGuard<'a, Option<Stream>>,
+    pub(crate) target: &'a str,
+    pub(crate) mlsd: bool,
+}
+
+impl Control<'_> {
+    pub(crate) fn stream(&mut self) -> &mut Stream {
+        self.guard
+            .as_mut()
+            .expect("control connection present while locked")
+    }
+
+    /// Passes the result on, and drops the connection after an error that broke it.
+    pub(crate) fn check<T>(&mut self, res: Result<T>) -> Result<T> {
+        if let Err(e) = &res
+            && e.breaks_connection()
+        {
+            *self.guard = None;
+        }
+        res
+    }
+}
+
+async fn open_tcp(target: &str, addr: SocketAddr) -> Result<tokio::net::TcpStream> {
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
+        .await
+        .map_err(|_| Error::Timeout(target.to_string()))?
+        .map_err(|e| Error::Connect(format!("{target}: {e}")))?;
+    let _ = tcp.set_nodelay(true);
+    Ok(tcp)
+}
+
+/// Reads the greeting of the server.
+async fn greet(target: &str, tcp: tokio::net::TcpStream) -> Result<Stream> {
+    timed(target, Stream::connect_with_stream(tcp))
+        .await?
+        .map_err(|e| Error::Connect(format!("{target}: {}", describe(&e))))
+}
+
+/// Switches the control connection to TLS (`AUTH TLS`, `PBSZ 0`, `PROT P`). A refusal is an
+/// error, never a silent fallback to plain FTP.
+async fn secure(
+    target: &str,
+    stream: Stream,
+    config: &Arc<suppaftp::tokio_rustls::rustls::ClientConfig>,
+) -> Result<Stream> {
+    // Every control connection gets its own store of TLS sessions: servers that require the data
+    // connections to resume the TLS session of the control connection (vsftpd, libunftp) refuse a
+    // session of another connection of the same program.
+    let mut config = (**config).clone();
+    config.resumption = suppaftp::tokio_rustls::rustls::client::Resumption::in_memory_sessions(16);
+    let connector =
+        AsyncRustlsConnector::from(suppaftp::tokio_rustls::TlsConnector::from(Arc::new(config)));
+    // The server name only goes into SNI; the certificate is checked by its fingerprint.
+    let host = target
+        .rsplit_once(':')
+        .map(|(h, _)| h.trim_start_matches('[').trim_end_matches(']'))
+        .unwrap_or(target)
+        .to_string();
+    match timed(target, stream.into_secure(connector, &host)).await? {
+        Ok(s) => Ok(s),
+        Err(e @ FtpError::UnexpectedResponse(_))
+            if matches!(code(&e), Some(500..=504 | 530 | 534 | 431)) =>
+        {
+            Err(Error::NoTls(target.to_string()))
+        }
+        Err(e @ FtpError::SecureError(_)) => Err(tls_error(&e)),
+        Err(e) => Err(server("AUTH TLS", &e)),
+    }
+}
+
+/// Logs in and prepares the connection for transfers: binary type and passive mode with the
+/// address of the control connection (`EPSV` for IPv6), so the server cannot point the program at
+/// another machine.
+async fn login(target: &str, stream: &mut Stream, params: &Params, addr: SocketAddr) -> Result<()> {
+    let user = if params.username.is_empty() {
+        "anonymous"
+    } else {
+        params.username.as_str()
+    };
+    if user.chars().any(char::is_control) || params.password.chars().any(char::is_control) {
+        return Err(Error::AuthFailed(
+            target.to_string(),
+            lang::pick(
+                "the user name or the password has control characters",
+                "nazwa użytkownika albo hasło ma znaki sterujące",
+            )
+            .into(),
+        ));
+    }
+    match timed(target, stream.login(user, params.password.as_str())).await? {
+        Ok(()) => {}
+        Err(e @ FtpError::UnexpectedResponse(_)) => {
+            return Err(Error::AuthFailed(target.to_string(), describe(&e)));
+        }
+        Err(e) => return Err(server(lang::pick("login", "logowanie"), &e)),
+    }
+    timed(target, stream.transfer_type(FileType::Binary))
+        .await?
+        .map_err(|e| server("TYPE I", &e))?;
+    if addr.is_ipv6() {
+        stream.set_mode(Mode::ExtendedPassive);
+    } else {
+        stream.set_mode(Mode::Passive);
+        stream.set_passive_nat_workaround(true);
+    }
+    Ok(())
+}

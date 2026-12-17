@@ -21,15 +21,16 @@ mod keys;
 pub use keys::{KeyError, KeyInfo, MAX_KEY_TEXT, SecretKey, import_key, parse_key, read_key_file};
 mod fetch;
 pub use fetch::{
-    FetchError, FetchOutcome, MAX_FETCH_DEPTH, MAX_FETCH_ITEMS, RemoteFile, Tree, TreeItem,
-    TreeKind, fetch_to, local_name, path_taken, remove_partial_downloads, unique_path,
+    FetchError, FetchOutcome, FetchRead, FetchSource, MAX_FETCH_DEPTH, MAX_FETCH_ITEMS, RemoteFile,
+    Tree, TreeItem, TreeKind, fetch_to, local_name, path_taken, remove_partial_downloads,
+    unique_path,
 };
 mod remote;
 pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
 mod manage;
 pub use manage::{RemovalKind, RemovalPlan};
 mod sftp;
-pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, valid_file_name};
+pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, temp_name, valid_file_name};
 
 /// Limit of authentication attempts per hop (sshd disconnects after 6 by default).
 pub const MAX_AUTH_ATTEMPTS: usize = 5;

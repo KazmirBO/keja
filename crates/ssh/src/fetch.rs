@@ -1,5 +1,6 @@
 //! Downloading from the server over SFTP: scanning a directory tree (with limits), reading a file
-//! and copying the tree to the local disk (`fetch_to`).
+//! and copying the tree to the local disk (`fetch_to`). The copying works with any source of files
+//! (`FetchSource`), so the FTP client uses it too.
 //!
 //! Nothing local is overwritten: the target must be free, and a name that collides with another one
 //! after cleaning gets a " (n)" suffix. Every file is first created as a hidden temporary file next
@@ -7,6 +8,7 @@
 //! (`local_name`).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -95,6 +97,39 @@ impl RemoteFile {
             .read(buf)
             .await
             .map_err(|e| Error::Sftp(lang::tr!("read: {e}", "odczyt: {e}")))
+    }
+}
+
+/// A source of files for `fetch_to`: opens a file on the server by its full path.
+pub trait FetchSource: Sync {
+    type File: FetchRead + Send;
+    /// Opens a file for reading. An error only makes the file count as unreadable, so its text
+    /// is not shown.
+    fn open_file(
+        &self,
+        path: &str,
+    ) -> impl Future<Output = std::result::Result<Self::File, String>> + Send;
+}
+
+/// A file opened by a `FetchSource`.
+pub trait FetchRead {
+    /// Reads the next chunk; 0 means end of file. The error is a message for the user.
+    fn read_chunk(
+        &mut self,
+        buf: &mut [u8],
+    ) -> impl Future<Output = std::result::Result<usize, String>> + Send;
+}
+
+impl FetchSource for Sftp {
+    type File = RemoteFile;
+    async fn open_file(&self, path: &str) -> std::result::Result<RemoteFile, String> {
+        self.open_read(path).await.map_err(|e| e.to_string())
+    }
+}
+
+impl FetchRead for RemoteFile {
+    async fn read_chunk(&mut self, buf: &mut [u8]) -> std::result::Result<usize, String> {
+        self.read(buf).await.map_err(|e| e.to_string())
     }
 }
 
@@ -500,8 +535,8 @@ fn fail(log: impl Into<String>, message: String) -> Fail {
 /// stops the copying after 100 ms at the latest, also while waiting for the server (files already
 /// copied stay, the unfinished one disappears). `progress` gets the number of bytes and files at
 /// most every 100 ms. `windows` selects the naming rules.
-pub async fn fetch_to(
-    sftp: &Sftp,
+pub async fn fetch_to<S: FetchSource>(
+    sftp: &S,
     tree: &Tree,
     target: &Path,
     cancel: &AtomicBool,
@@ -529,8 +564,8 @@ pub async fn fetch_to(
     }
 }
 
-struct Copy<'a> {
-    sftp: &'a Sftp,
+struct Copy<'a, S: FetchSource> {
+    sftp: &'a S,
     cancel: &'a AtomicBool,
     progress: &'a (dyn Fn(u64, usize) + Send + Sync),
     windows: bool,
@@ -541,7 +576,7 @@ struct Copy<'a> {
     budget: u64,
 }
 
-impl Copy<'_> {
+impl<S: FetchSource> Copy<'_, S> {
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
     }
@@ -643,7 +678,7 @@ impl Copy<'_> {
         // Opening and reading wait for the server up to 60 s; cancellation does not wait for them
         // to end.
         let opened = tokio::select! {
-            r = self.sftp.open_read(remote) => r,
+            r = self.sftp.open_file(remote) => r,
             () = wait_cancel(self.cancel) => return Ok(()),
         };
         let mut src = match opened {
@@ -692,7 +727,7 @@ impl Copy<'_> {
     /// Copies data to the temporary file `out` (at most `limit` bytes); `false` when cancelled.
     async fn copy(
         &mut self,
-        src: &mut RemoteFile,
+        src: &mut S::File,
         mut out: tokio::fs::File,
         path: &Path,
         limit: u64,
@@ -714,7 +749,7 @@ impl Copy<'_> {
                 return Ok(false);
             }
             let read = tokio::select! {
-                r = src.read(&mut buf) => r,
+                r = src.read_chunk(&mut buf) => r,
                 () = wait_cancel(cancel) => return Ok(false),
             };
             let n = match read {
@@ -722,7 +757,7 @@ impl Copy<'_> {
                 // A read error after a cancellation (e.g. a closed connection) is only its
                 // consequence.
                 Err(_) if self.cancelled() => return Ok(false),
-                Err(e) => return Err(fail("reading from the server", e.to_string())),
+                Err(e) => return Err(fail("reading from the server", e)),
             };
             if n == 0 {
                 break;
