@@ -2,6 +2,25 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc6 - 2026-12-17
+
+A pre-release, the sixth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc5 and adds changing files on the server from the files panel, a files tab without a terminal and FTP hosts. The changes were checked by the tests (an SSH server and an FTP server in the test suite) and reviewed before the release; they were not yet checked in the running program or with a real FTP server.
+
+### Changes
+
+- Files panel (SFTP): a new folder, a new name and deleting in the menu of the panel (also F2 and Delete). Nothing is overwritten: a taken name is refused. Deleting a folder first counts its files and folders, asks with these numbers and deletes only when the numbers still match; a link is deleted itself, never followed, also on servers that report a link to a folder as a folder.
+- Files tab: "Open files (SFTP)" in the menu of an SSH host opens the panel over the whole tab without a terminal, so it also works with accounts limited to SFTP (`ForceCommand internal-sftp`).
+- FTP hosts: a new protocol `ftp` (port 21) with the same files tab: browsing, uploading, downloading, a new folder, a new name and deleting. The connection is explicit FTPS (AUTH TLS) by default, the server certificate is trusted by its fingerprint before the password is sent and must stay the same for every connection of the session; a server that refuses TLS is an error, never a silent fall back. Plain FTP only when chosen in the host or folder settings, with a warning. Without a user name the program logs in anonymously. FTP connects directly: a bastion inherited from a folder is skipped. An upload that replaces a file keeps the old one until the new one has its name.
+- CSV import and export accept the protocol `ftp`.
+- Compatibility: a hosts file with an FTP host cannot be opened by versions before 0.2.2-rc6, also on another computer that synchronizes the same file; update every computer that uses the file before adding an FTP host.
+
+### Packages
+
+- `keja_0.2.2-rc6_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc6_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc6_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc5 - 2026-12-16
 
 A pre-release, the fifth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc4 and closes the rest of the maintenance and security review of 2026-12-13: the program asks before writing to a directory the user did not pick, the RDP sign-in settings come in an import only on request, and a series of smaller fixes. The changes were checked by the tests; the confirmation window, the release of a held modifier and the RDP clipboard on Windows were not yet checked in the running program.
