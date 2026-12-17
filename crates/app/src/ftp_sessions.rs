@@ -42,6 +42,8 @@ struct Plan {
     username: String,
     password: Option<Zeroizing<String>>,
     plain: bool,
+    /// A bastion inherited from a folder or the defaults, which FTP does not use.
+    skipped_bastion: bool,
 }
 
 fn plan_for(doc: &model::Document, id: Id) -> Result<Plan, String> {
@@ -53,19 +55,13 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<Plan, String> {
         return Err(lang::pick("This host does not use FTP.", "Ten host nie używa FTP.").into());
     }
     let r = doc.tree.resolve(id).map_err(|e| e.to_string())?;
-    // A bastion set for the host or inherited from a folder: FTP cannot go through it, and
-    // connecting directly would skip the route the user chose.
-    if r.fields.jump_host.is_some() {
-        return Err(lang::pick(
-            "FTP connections cannot go through a bastion; remove the bastion from the host or its folder.",
-            "Połączenia FTP nie mogą iść przez bastion; usuń bastion z hosta albo jego katalogu.",
-        )
-        .into());
-    }
+    // FTP connects directly, like RDP: a bastion inherited from a folder (the host's own is
+    // cleared when it is saved) is skipped and only noted in the diagnostic log.
     let model::Fields {
         username,
         password,
         ftp_plain,
+        jump_host,
         ..
     } = r.fields;
     Ok(Plan {
@@ -75,6 +71,7 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<Plan, String> {
         username: username.unwrap_or_default(),
         password: password.map(Zeroizing::new),
         plain: ftp_plain.unwrap_or(false),
+        skipped_bastion: jump_host.is_some(),
     })
 }
 
@@ -110,6 +107,11 @@ pub async fn connect_ftp(
         }
     };
     let started = Instant::now();
+    if plan.skipped_bastion {
+        state.log(format!(
+            "FTP: {who}: the inherited jump host is not used, FTP connects directly"
+        ));
+    }
     if plan.plain {
         state.log(format!(
             "FTP: connecting to {who} (plain FTP, the password and the files travel unencrypted)"
@@ -271,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn ftp_plans_refuse_a_bastion_and_default_to_ftps() {
+    fn ftp_plans_skip_a_bastion_and_default_to_ftps() {
         let mut doc = model::Document::default();
         let f = doc.tree.add_folder("f", None).unwrap();
         let h = doc
@@ -287,7 +289,9 @@ mod tests {
             .add_host("gw", "gw.example", Protocol::Ssh, None)
             .unwrap();
         doc.tree.folders[0].fields.jump_host = Some(gw);
-        assert!(plan_for(&doc, h).is_err());
+        let p = plan_for(&doc, h).unwrap();
+        assert!(p.skipped_bastion);
+        assert_eq!(p.host, "files.example");
         assert!(plan_for(&doc, gw).is_err());
     }
 }

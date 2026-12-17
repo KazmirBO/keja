@@ -15,7 +15,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsStream, ImplAsyncFtpStream};
 use suppaftp::types::FileType;
@@ -38,6 +38,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const OP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Idle transfer connections kept for the next transfer.
 const MAX_IDLE: usize = 2;
+/// How long an idle transfer connection is used again. Servers drop idle connections (vsftpd after
+/// 300 s, IIS after 120 s) and the pool gets no keepalive, so an older one is closed instead.
+const IDLE_FRESH: Duration = Duration::from_secs(60);
+/// TCP keepalive of every connection: the control connection of a transfer is quiet for as long as
+/// the data flows, and NAT routers drop quiet connections (some after 300 s).
+const TCP_KEEPALIVE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -131,10 +137,12 @@ struct Inner {
     fingerprint: Option<String>,
     /// The server understands `MLSD` (a listing for programs, without guessing the `ls` format).
     mlsd: bool,
+    /// The server announced `UTF8`; every new connection sends `OPTS UTF8 ON`.
+    utf8: bool,
     home: String,
     /// `None` after the connection broke; the next operation opens a new one.
     control: Mutex<Option<Stream>>,
-    idle: std::sync::Mutex<Vec<Stream>>,
+    idle: std::sync::Mutex<Vec<(Stream, Instant)>>,
     closed: AtomicBool,
 }
 
@@ -189,7 +197,7 @@ pub(crate) fn code(e: &FtpError) -> Option<u32> {
 }
 
 /// An error after which the connection cannot be used any more.
-fn is_broken(e: &FtpError) -> bool {
+pub(crate) fn is_broken(e: &FtpError) -> bool {
     match e {
         FtpError::UnexpectedResponse(r) => r.status == Status::NotAvailable,
         FtpError::DataConnectionAlreadyOpen | FtpError::InvalidAddress(_) => false,
@@ -298,9 +306,9 @@ impl Client {
         let features = timed(&target, stream.feat()).await?.unwrap_or_default();
         let has = |name: &str| features.keys().any(|k| k.eq_ignore_ascii_case(name));
         let mlsd = has("MLST");
-        if has("UTF8") {
-            // Some servers (IIS, FileZilla Server) send names in UTF-8 only after this.
-            let _ = timed(&target, stream.opts("UTF8", Some("ON"))).await;
+        let utf8 = has("UTF8");
+        if utf8 {
+            utf8_on(&target, &mut stream).await?;
         }
         let home = match timed(&target, stream.pwd()).await? {
             Ok(p) if p.starts_with('/') => p.replace("\"\"", "\""),
@@ -314,6 +322,7 @@ impl Client {
                 tls,
                 fingerprint,
                 mlsd,
+                utf8,
                 home,
                 control: Mutex::new(Some(stream)),
                 idle: std::sync::Mutex::new(Vec::new()),
@@ -345,6 +354,10 @@ impl Client {
             return Err(Error::Closed);
         }
         let mut guard = self.inner.control.lock().await;
+        // `close` may have run while this waited for the lock.
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
         if let Some(stream) = guard.as_mut() {
             match timed(&self.inner.target, stream.noop()).await {
                 Ok(Ok(())) => return Ok(()),
@@ -368,7 +381,10 @@ impl Client {
     pub async fn close(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
         let control = self.inner.control.lock().await.take();
-        let idle: Vec<Stream> = std::mem::take(&mut *self.inner.idle.lock().expect("idle"));
+        let idle: Vec<Stream> = std::mem::take(&mut *self.inner.idle.lock().expect("idle"))
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect();
         for mut s in control.into_iter().chain(idle) {
             let _ = tokio::time::timeout(Duration::from_secs(2), s.quit()).await;
         }
@@ -385,6 +401,14 @@ impl Client {
             let _ = verifier.take_seen();
         }
         login(&inner.target, &mut stream, &inner.params, inner.addr).await?;
+        if inner.utf8 {
+            utf8_on(&inner.target, &mut stream).await?;
+        }
+        if self.is_closed() {
+            // Closed while this connection was being opened: it must not outlive the session.
+            let _ = tokio::time::timeout(Duration::from_secs(2), stream.quit()).await;
+            return Err(Error::Closed);
+        }
         Ok(stream)
     }
 
@@ -394,6 +418,10 @@ impl Client {
             return Err(Error::Closed);
         }
         let mut guard = self.inner.control.lock().await;
+        // `close` may have run while this waited for the lock.
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
         if guard.is_none() {
             *guard = Some(self.open().await?);
         }
@@ -409,9 +437,13 @@ impl Client {
         if self.is_closed() {
             return Err(Error::Closed);
         }
-        let idle = self.inner.idle.lock().expect("idle").pop();
-        match idle {
-            Some(s) => Ok(s),
+        let fresh = {
+            let mut idle = self.inner.idle.lock().expect("idle");
+            idle.retain(|(_, since)| since.elapsed() < IDLE_FRESH);
+            idle.pop()
+        };
+        match fresh {
+            Some((s, _)) => Ok(s),
             None => self.open().await,
         }
     }
@@ -423,7 +455,7 @@ impl Client {
         }
         let mut idle = self.inner.idle.lock().expect("idle");
         if idle.len() < MAX_IDLE {
-            idle.push(stream);
+            idle.push((stream, Instant::now()));
         }
     }
 
@@ -468,7 +500,20 @@ async fn open_tcp(target: &str, addr: SocketAddr) -> Result<tokio::net::TcpStrea
         .map_err(|_| Error::Timeout(target.to_string()))?
         .map_err(|e| Error::Connect(format!("{target}: {e}")))?;
     let _ = tcp.set_nodelay(true);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(TCP_KEEPALIVE)
+        .with_interval(TCP_KEEPALIVE / 3);
+    let _ = socket2::SockRef::from(&tcp).set_tcp_keepalive(&keepalive);
     Ok(tcp)
+}
+
+/// Asks for names in UTF-8 (some servers, e.g. IIS and FileZilla Server, send them only after
+/// this). A refusal is ignored; a connection that broke is an error.
+async fn utf8_on(target: &str, stream: &mut Stream) -> Result<()> {
+    match timed(target, stream.opts("UTF8", Some("ON"))).await? {
+        Err(e) if is_broken(&e) => Err(Error::Lost(target.to_string(), describe(&e))),
+        _ => Ok(()),
+    }
 }
 
 /// Reads the greeting of the server.

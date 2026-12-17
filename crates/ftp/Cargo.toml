@@ -13,6 +13,8 @@ lang = { path = "../lang" }
 # Shared results and the copying of downloads (`Listing`, `Tree`, `fetch_to`).
 ssh = { path = "../ssh" }
 sha2 = "0.11.3"
+# TCP keepalive of the connections.
+socket2 = "0.6.7"
 suppaftp = { version = "13.1.0", features = ["tokio-rustls-aws-lc-rs"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }

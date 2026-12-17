@@ -107,7 +107,7 @@ export const hosts = {
   'hosts.fields.cli_shell_server': 'Domyślna powłoka serwera',
   'hosts.fields.cli_note': '„Połącz do CLI” w menu hosta otwiera konsolę przez SSH: na serwerze Windows musi działać OpenSSH Server. Logowanie tym samym kontem (z domeną) i hasłem co RDP.',
   'hosts.fields.jump_cli_note': 'Dla hosta RDP bastion dotyczy tylko konsoli CLI.',
-  'hosts.fields.jump_ftp_note': 'Hosty FTP nie łączą się przez bastion: połączenie odmówi bastionu odziedziczonego z katalogu.',
+  'hosts.fields.jump_ftp_note': 'Hosty FTP nie łączą się przez bastion: łączą się bezpośrednio i pomijają bastion odziedziczony z katalogu.',
   'hosts.fields.ftp_security': 'Szyfrowanie FTP',
   'hosts.fields.ftp_tls_option': 'FTPS (TLS)',
   'hosts.fields.ftp_plain_option': 'Brak (zwykłe FTP)',

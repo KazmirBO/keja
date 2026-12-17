@@ -51,13 +51,19 @@
   }
 
   function close() {
-    if (!ask?.busy || ask.t === 'remove') ask = null;
+    // Counting before a removal can be left; a confirmed change runs to its end, so that its
+    // result (also a partial removal) is shown.
+    if (!ask?.busy || (ask.t === 'remove' && ask.plan === null)) ask = null;
   }
 
   async function submit() {
     const a = ask;
     const id = sessionId;
-    if (!a || !id || a.busy) return;
+    if (!a || a.busy) return;
+    if (!id) {
+      ask = { ...a, error: t('shell.upload.not_connected') };
+      return;
+    }
     ask = { ...a, busy: true, error: '' };
     try {
       if (a.t === 'mkdir') {
@@ -73,7 +79,14 @@
       }
       ask = null;
     } catch (e) {
-      if (ask) ask = { ...ask, busy: false, error: String(e) };
+      if (a.t === 'remove') {
+        // Something may have gone already: the panel shows what is left, and another attempt
+        // needs a new count.
+        ondone(parentPath(a.path));
+        ask = { ...a, plan: null, busy: false, error: String(e) };
+      } else if (ask) {
+        ask = { ...ask, busy: false, error: String(e) };
+      }
     }
   }
 
