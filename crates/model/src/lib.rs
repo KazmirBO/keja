@@ -40,7 +40,7 @@ pub enum Protocol {
     Ssh,
     Rdp,
     /// Files only: explicit FTPS, or plain FTP with `ftp_plain`. A file with an FTP host cannot be
-    /// read by versions before 0.2.2.
+    /// read by versions before 0.2.2-rc6.
     Ftp,
 }
 
