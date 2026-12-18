@@ -247,6 +247,7 @@ fn main() {
             maintenance::set_language,
             maintenance::ui_language,
             maintenance::open_releases_page,
+            maintenance::open_link,
             maintenance::resolve_link,
             maintenance::take_pending_link,
             transfer::export_default_path,

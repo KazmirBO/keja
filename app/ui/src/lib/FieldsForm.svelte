@@ -75,6 +75,10 @@
   const forRdp = $derived(protocol === null || protocol === 'rdp');
   const forFtp = $derived(protocol === null || protocol === 'ftp');
   const ftpHint = $derived(inherited(folders, startFolder, 'ftp_plain'));
+  const audioHint = $derived(inherited(folders, startFolder, 'rdp_audio'));
+  const scaleHint = $derived(inherited(folders, startFolder, 'rdp_scale'));
+  const audioName = (v: unknown) => (v ? t('hosts.fields.audio_play') : t('hosts.fields.audio_off'));
+  const scaleName = (v: unknown) => (v ? t('hosts.fields.scale_on') : t('hosts.fields.scale_off'));
   const ftpName = (v: unknown) => (v ? t('hosts.fields.ftp_plain_option') : t('hosts.fields.ftp_tls_option'));
   const yesNo = (v: unknown) => (v ? t('hosts.fields.yes_lower') : t('hosts.fields.no_lower'));
   /** The "Inherit" option with the inherited value (or "no" when no level sets it). */
@@ -269,6 +273,20 @@
     {/if}
     <span class="hint">{t('hosts.fields.profile_note')}</span>
   </div>
+  <div class="field">
+    <label for="f-scale">{t('hosts.fields.scale')}</label>
+    <!-- Without a value on any level the desktop follows the window (the default). -->
+    <select id="f-scale" value={fields.rdp_scale === null ? 'inherit' : fields.rdp_scale ? 'yes' : 'no'}
+      onchange={(e) => { const v = e.currentTarget.value; fields.rdp_scale = v === 'inherit' ? null : v === 'yes'; }}>
+      <option value="inherit">{t('hosts.fields.inherit_value', { value: scaleName(scaleHint?.value ?? false) })}</option>
+      <option value="no">{t('hosts.fields.scale_off_option')}</option>
+      <option value="yes">{t('hosts.fields.scale_on_option')}</option>
+    </select>
+    {#if fields.rdp_scale === null && scaleHint}
+      <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.inherited_from', { from: scaleHint.from, value: scaleName(scaleHint.value) })}</span>
+    {/if}
+    <span class="hint">{t('hosts.fields.scale_note')}</span>
+  </div>
 {/if}
 
 {#if forRdp}
@@ -339,6 +357,20 @@
 {/if}
 {:else if section === 'redirects'}
 {#if forRdp}
+  <div class="field">
+    <label for="f-audio">{t('hosts.fields.audio')}</label>
+    <!-- Without a value on any level the sound plays (the default). -->
+    <select id="f-audio" value={fields.rdp_audio === null ? 'inherit' : fields.rdp_audio ? 'yes' : 'no'}
+      onchange={(e) => { const v = e.currentTarget.value; fields.rdp_audio = v === 'inherit' ? null : v === 'yes'; }}>
+      <option value="inherit">{t('hosts.fields.inherit_value', { value: audioName(audioHint?.value ?? true) })}</option>
+      <option value="yes">{t('hosts.fields.audio_play_option')}</option>
+      <option value="no">{t('hosts.fields.audio_off_option')}</option>
+    </select>
+    {#if fields.rdp_audio === null && audioHint}
+      <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.inherited_from', { from: audioHint.from, value: audioName(audioHint.value) })}</span>
+    {/if}
+    <span class="hint">{t('hosts.fields.audio_note')}</span>
+  </div>
   <div class="field">
     <label for="f-webauthn">{t('hosts.fields.webauthn')}</label>
     <!-- Three states as with Kerberos: "no" turns off the redirection inherited from a folder. -->

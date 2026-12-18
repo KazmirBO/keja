@@ -72,7 +72,8 @@
     }
     try {
       // Encrypted bytes of the file; only the backend decrypts the contents.
-      importFile = { name: file.name, data: new Uint8Array(await file.arrayBuffer()), format: importFormat(file.name) };
+      const data = new Uint8Array(await file.arrayBuffer());
+      importFile = { name: file.name, data, format: importFormat(file.name, data) };
     } catch (err) {
       importError = t('data.transfer_panel.file_unreadable', { error: String(err) });
     }
@@ -141,7 +142,9 @@
   <div class="row">
     <button id="tr-file" type="button" class="btn" onclick={() => picker?.click()}><Icon name="download" /> {t('data.import_dialog.open')}</button>
   </div>
-  <input bind:this={picker} type="file" accept=".mrmx,.csv" hidden onchange={pick} />
+  <!-- No filter: an OpenSSH configuration has no extension (`~/.ssh/config`); the kind of file is
+     recognized from its content. -->
+  <input bind:this={picker} type="file" hidden onchange={pick} />
   <span class="hint muted">{t('data.transfer_panel.import_hint')}</span>
 </div>
 {#if importError}<div class="error" role="alert"><Icon name="alert" size={14} /> <span>{importError}</span></div>{/if}

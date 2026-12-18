@@ -13,16 +13,16 @@ Keja is a desktop session manager in the spirit of mRemoteNG: folders whose sett
 ## Features
 
 - **Host tree** with folders, favorites, search, drag and drop, order by name or a custom order, duplicating a host and a note preview. The port, user, domain, password, bastion and terminal scheme are inherited from the folder, and a host can override every field.
-- **SSH terminal** in a tab (xterm.js with WebGL): a private key from the hosts file or a path, the SSH agent or a password, bastion chains (like ProxyJump), one-time codes asked by the server at login, legacy algorithms for old devices (e.g. AIX), host keys remembered with a warning when one changes, a command after login, an optional session log, search in the scrollback and addresses in the output that Ctrl+click copies.
+- **SSH terminal** in a tab (xterm.js with WebGL): a private key from the hosts file or a path, the SSH agent or a password, bastion chains (like ProxyJump), one-time codes asked by the server at login, legacy algorithms for old devices (e.g. AIX), host keys remembered with a warning when one changes, a command after login, an optional session log, search in the scrollback with every match highlighted and a match counter, and http(s) addresses in the output that Ctrl+click opens in the browser (Ctrl+Shift+click copies them).
 - **Files on the server** over SFTP: a slide-out panel next to the terminal that follows its current directory, or a files tab without a terminal (also for SFTP-only accounts). Upload by dropping files on the terminal, download files and whole folders, create folders, rename and delete.
 - **FTP hosts** open the same files tab. The connection is explicit FTPS by default, with the server certificate trusted by its fingerprint; plain FTP only when you choose it, with a warning. Without a user name Keja logs in anonymously, and FTP always connects directly, without a bastion. A hosts file with an FTP host needs version 0.2.2-rc6 or newer.
-- **RDP in a tab** with NLA: the resolution follows the window, full screen, Ctrl+Alt+Del, capture of system keys (Win, Alt+Tab), the clipboard in both directions with text, images, files and folders, remembered certificates and a link profile for fast or slow connections. On Windows also redirection of FIDO2 security keys and smart card readers, and YubiKey challenge-response for KeePassXC on the remote desktop.
+- **RDP in a tab** with NLA, also through a bastion (an SSH tunnel set up by Keja): the resolution follows the window or the image scales to it, the sound of the remote desktop, full screen, Ctrl+Alt+Del, capture of system keys (Win, Alt+Tab), the clipboard in both directions with text, images, files and folders, remembered certificates and a link profile for fast or slow connections. On Windows also redirection of FIDO2 security keys and smart card readers, and YubiKey challenge-response for KeePassXC on the remote desktop.
 - **Hardware acceleration**: RDP uses the graphics pipeline (EGFX), so the server can send H.264, decoded on the graphics card through GStreamer on Linux (VA-API, NVDEC) or Media Foundation on Windows, with the processor as the fallback. The RDP image and the terminal are drawn with WebGL.
 - **Split screen** for up to four sessions side by side or stacked, by dragging a tab onto the session area, with zoom on a single pane.
 - **CLI console for Windows hosts**: "Connect to CLI" on an RDP host opens Windows PowerShell, PowerShell 7 or cmd over OpenSSH Server with the same account.
 - **Quick connect** (Ctrl+Shift+K) that starts with recent hosts, and `ssh://` and `rdp://` links, which open a saved host or the form of a new one and never connect without asking.
 - **Sync through a folder** (Syncthing, Nextcloud, a network share) with conflict detection, a preview of the differences and a merge of the changes from both sides (you choose the version only of items changed on both sides).
-- **Import and export**: encrypted export files with a choice of data (e.g. without passwords), and a plain CSV host list, for example dumped from Active Directory ([below](#importing-hosts-from-csv)).
+- **Import and export**: encrypted export files with a choice of data (e.g. without passwords), a plain CSV host list, for example dumped from Active Directory ([below](#importing-hosts-from-csv)), and the hosts of other programs: an OpenSSH client configuration, mRemoteNG connections and Remote Desktop files ([below](#importing-from-other-programs)).
 - A tray icon, automatic locking after inactivity, light and dark theme, editable shortcuts, a terminal font of your choice (a bundled Iosevka Term with Nerd Fonts icons for prompts such as Starship), a list of trusted host keys and certificates, notifications about new versions and a diagnostic log without secrets.
 
 ## Screens
@@ -75,7 +75,7 @@ Checked in everyday use: SSH sessions (also through a bastion), RDP with NLA and
 
 Waiting for a real-world check: FIDO2 and smart card redirection with a real key or reader, YubiKey challenge-response for KeePassXC, H.264 decoding on a real graphics card and server, the TLS fallback for Windows Server 2012 R2 and older, FTP with real servers, Kerberos with a real KDC, SSH and RDP sessions on macOS.
 
-Out of scope: editing files on the server and changing their permissions, tunnels, import from mRemoteNG. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, automatic updates.
+Out of scope: editing files on the server and changing their permissions, tunnels other than RDP through a bastion. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, automatic updates.
 
 ## Importing hosts from CSV
 
@@ -111,12 +111,20 @@ To skip chosen subunits, add a filter right after `Get-ADComputer`, e.g. `| Wher
 
 </details>
 
+## Importing from other programs
+
+The same window (Settings, "Import and export") reads files of other programs; the kind of file is recognized from its content. Importing a refreshed file again with the "Update" option changes the same hosts instead of duplicating them. Entries that cannot be kept are skipped, and the preview says how many.
+
+- **OpenSSH client configuration** (`~/.ssh/config`): every `Host` alias without a pattern becomes an SSH host in the `ssh_config` folder, with the values resolved the way `ssh` does it (the first value wins, `Host *` gives defaults): `HostName`, `Port`, `User`, the first `IdentityFile` (absolute or from `~`), `ProxyJump` as the bastion when the jump host is in the same file, and legacy algorithms when an algorithm list adds one with `+`. `Match` and `Include` are skipped.
+- **mRemoteNG** (`confCons.xml`): containers become folders and SSH2 and RDP connections become hosts with the port, the user, the domain, the password and the description as the note; values that mRemoteNG inherits stay inherited from the folder. Passwords are decrypted with the default master password of mRemoteNG or, when the file has its own, with the one you enter (AES-GCM files from mRemoteNG 1.76 and the older AES-CBC ones; other ciphers come without passwords). Passwords are imported only when the "Passwords" box is checked.
+- **Remote Desktop** (`.rdp`): one RDP host named after the file, with the address, the port, the user and the domain. A password saved in the file is encrypted for the Windows account of its author and is not read.
+
 ## Building from source
 
 Requirements:
 
 - Rust 1.94 or newer, Node.js 22 or newer, pnpm.
-- Linux: WebKitGTK 4.1, GTK 3 and libsoup 3 (in Debian and Ubuntu `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`), the appindicator library for the tray icon, `libudev-dev` for the hardware key, `libssl-dev` for the RDP process and `libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev` for H.264.
+- Linux: WebKitGTK 4.1, GTK 3 and libsoup 3 (in Debian and Ubuntu `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`), the appindicator library for the tray icon, `libudev-dev` for the hardware key, `libssl-dev` and `libasound2-dev` (sound) for the RDP process and `libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev` for H.264.
 - Windows: Visual Studio Build Tools with C++ support. NASM is not needed: `.cargo/config.toml` lets the cryptographic library use prebuilt objects.
 - macOS 11 or newer: the Xcode command line tools (`xcode-select --install`). OpenSSL for the RDP process is built from source and linked statically.
 - Optionally for tests: OpenSSH (`sshd`, `ssh-agent`) and `freerdp-shadow-cli`; the tests that need them are skipped when they are missing.

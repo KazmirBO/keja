@@ -19,7 +19,10 @@ ironrdp-graphics = "0.11"
 ironrdp-input = "0.9"
 ironrdp-pdu = "0.11"
 ironrdp-rdpdr = "0.9"
-ironrdp-rdpsnd = "0.11"
+ironrdp-rdpsnd = "0.11.1"
+# Playback of the session sound (CPAL). Without the default features: Opus would build libopus from
+# C, and AAC imports Media Foundation at load time, which Windows N editions lack (see `h264::mf`).
+ironrdp-rdpsnd-native = { version = "0.9.0", default-features = false }
 ironrdp-session = "0.14"
 ironrdp-svc = "0.10"
 # WebAuthn channel ([MS-RDPEWA], security key redirection), the `webauthn` module.

@@ -59,6 +59,7 @@ mod scard;
 #[cfg(windows)]
 mod scard_pcsc;
 mod sock;
+mod sound;
 mod tls;
 mod webauthn;
 
@@ -347,8 +348,20 @@ fn run(
             channels
         }
     };
+    // The sound of the session: played on the default output device when the host has it on;
+    // with card readers and the sound off the channel stays, reporting no format.
+    let sound = if params.audio {
+        log("sound: playback of the session sound enabled");
+        Some(sound::Sound::playing())
+    } else {
+        smartcard.as_ref().map(|_| sound::Sound::silent())
+    };
     let dynamic = dynamic_channels(&params, webauthn_listener, video);
-    let (result, mut framed) = connect(&config, &params, kerberos, rx, clip_tx, dynamic, smartcard)
+    let devices = Devices {
+        cards: smartcard,
+        sound,
+    };
+    let (result, mut framed) = connect(&config, &params, kerberos, rx, clip_tx, dynamic, devices)
         .context(lang::pick("connecting", "połączenie"))?;
     set_polling(&mut framed)?;
 
@@ -1555,7 +1568,7 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         enable_server_pointer: true,
         request_data: None,
         autologon: false,
-        enable_audio_playback: false,
+        enable_audio_playback: p.audio,
         compression_type: None,
         pointer_software_rendering: false,
         multitransport_flags: None,
@@ -1594,24 +1607,21 @@ fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
     None
 }
 
-/// Card reader redirection channels: `rdpdr` with the Windows card service and the sound channel
-/// required next to it. `neutral` shows the readers to the server under neutral names and turns on
+/// Card reader redirection channel: `rdpdr` with the Windows card service (the sound channel
+/// required next to it comes from `sound_channels`). `neutral` shows the readers to the server under neutral names and turns on
 /// the OTP bridge (KeePassXC with a YubiKey, `otp_bridge`).
 #[cfg(windows)]
 fn smartcard_channels(
     neutral: bool,
     replies: mpsc::Sender<scard::Reply>,
-) -> Option<(scard::Channel, scard::Sound)> {
+) -> Option<scard::Channel> {
     let mut engine = scard::Engine::new(scard_pcsc::System, replies, neutral);
     if neutral {
         engine = engine.with_otp_bridge(Arc::new(otp_bridge::Bridge::new(Box::new(
             otp_hid::HidKeys::new(),
         ))));
     }
-    Some((
-        scard::Channel::new(scard::Backend::new(engine), hostname()),
-        scard::Sound::new(),
-    ))
+    Some(scard::Channel::new(scard::Backend::new(engine), hostname()))
 }
 
 /// Outside Windows there is no card service, so the channels are not registered.
@@ -1619,8 +1629,14 @@ fn smartcard_channels(
 fn smartcard_channels(
     _neutral: bool,
     _replies: mpsc::Sender<scard::Reply>,
-) -> Option<(scard::Channel, scard::Sound)> {
+) -> Option<scard::Channel> {
     None
+}
+
+/// Static channels of the session that depend on its settings: card readers and sound.
+struct Devices {
+    cards: Option<scard::Channel>,
+    sound: Option<sound::Sound>,
 }
 
 fn connect(
@@ -1630,38 +1646,41 @@ fn connect(
     rx: &Receiver<ToWorker>,
     clip_tx: mpsc::Sender<clip::ClipEvent>,
     dynamic: DrdynvcClient,
-    smartcard: Option<(scard::Channel, scard::Sound)>,
+    devices: Devices,
 ) -> anyhow::Result<(ConnectionResult, Framed)> {
+    let Devices { cards, sound } = devices;
     let started = Instant::now();
-    let addrs: Vec<_> = (p.host.as_str(), p.port)
-        .to_socket_addrs()
-        .with_context(|| {
-            lang::tr!(
-                "cannot resolve the address {}",
-                "nie można rozwiązać adresu {}",
-                p.host
-            )
-        })?
-        .collect();
-    log(format!(
-        "connection: {} resolved to {} in {}",
-        p.host,
-        addrs
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", "),
-        elapsed(started)
-    ));
+    let addrs = match p.tunnel_port {
+        // The tunnel of the application through an SSH bastion: only the TCP connection goes to
+        // the local port, the name of the server for TLS, NLA and the certificate stays `host`.
+        Some(port) => {
+            let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+            log(format!(
+                "connection: {}:{} through the SSH tunnel at {addr}",
+                p.host, p.port
+            ));
+            vec![addr]
+        }
+        None => resolve(p, started)?,
+    };
     let tcp = open_tcp(&addrs)?;
     let client_addr = tcp.local_addr()?;
     let mut connector = ironrdp_connector::ClientConnector::new(config.clone(), client_addr)
         .with_static_channel(dynamic)
         .with_static_channel(clip::ClipChannel::new(clip::ClipBackend { tx: clip_tx }));
-    if let Some((cards, sound)) = smartcard {
-        connector = connector
-            .with_static_channel(sound)
-            .with_static_channel(cards);
+    // A Windows server uses `rdpsnd` only next to `rdpdr`, and `rdpdr` with card readers requires
+    // `rdpsnd` ([MS-RDPEA] and [MS-RDPEFS], appendix A): the sound channel goes first, then the
+    // readers or, for the sound alone, `rdpdr` without devices.
+    let with_sound = sound.is_some();
+    if let Some(sound) = sound {
+        connector = connector.with_static_channel(sound);
+    }
+    match cards {
+        Some(cards) => connector = connector.with_static_channel(cards),
+        None if with_sound => {
+            connector = connector.with_static_channel(sound::NoDevices::new(hostname()));
+        }
+        None => {}
     }
     // Usually one connection and rustls are enough. A server with no TLS version or cipher suite in
     // common with it (Windows Server 2012 R2 and older) breaks off the handshake; then we connect a
@@ -1798,6 +1817,31 @@ fn handshake_error(e: io::Error) -> anyhow::Error {
     } else {
         anyhow::Error::new(e)
     }
+}
+
+/// Addresses of the server from DNS, logged with the time it took.
+fn resolve(p: &ConnectParams, started: Instant) -> anyhow::Result<Vec<std::net::SocketAddr>> {
+    let addrs: Vec<_> = (p.host.as_str(), p.port)
+        .to_socket_addrs()
+        .with_context(|| {
+            lang::tr!(
+                "cannot resolve the address {}",
+                "nie można rozwiązać adresu {}",
+                p.host
+            )
+        })?
+        .collect();
+    log(format!(
+        "connection: {} resolved to {} in {}",
+        p.host,
+        addrs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+        elapsed(started)
+    ));
+    Ok(addrs)
 }
 
 /// Opens a TCP connection to the server and sets the socket options.
@@ -2329,6 +2373,8 @@ mod tests {
             webauthn: false,
             smartcard: rdp_proto::CardRedirect::Off,
             hardware_decoding: true,
+            tunnel_port: None,
+            audio: false,
         });
         assert!(c.enable_server_pointer);
         assert!(!c.pointer_software_rendering);

@@ -2,6 +2,9 @@
 //! `rdp://[user@]host[:port][?user=..&domain=..]`.
 //!
 //! A link never connects by itself: the application shows it to the user for confirmation.
+//!
+//! `web_address` checks an http or https address from the terminal before the system browser opens
+//! it.
 
 use crate::Protocol;
 
@@ -26,6 +29,8 @@ pub enum LinkError {
     Ipv6,
     #[error("{}", lang::tr!("the link contains characters that are not allowed", "link zawiera niedozwolone znaki"))]
     Chars,
+    #[error("{}", lang::tr!("only http:// and https:// addresses open in the browser", "w przeglądarce otwierają się tylko adresy http:// i https://"))]
+    WebScheme,
 }
 
 fn percent_decode(s: &str) -> Result<String, LinkError> {
@@ -172,6 +177,41 @@ fn strip_scheme<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
         .map(|_| &s[scheme.len()..])
 }
 
+/// Invisible characters that change how text is shown (direction marks and overrides, zero width
+/// characters), so the address in the hint could read differently from the one that opens.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Longest web address that the program passes to the browser (in bytes).
+pub const MAX_WEB_ADDRESS: usize = 8192;
+
+/// Checks an address from the terminal output before it goes to the system browser and returns it in
+/// the normalized form (characters outside the URL syntax percent-encoded), which is what the
+/// browser gets. Only `http` and `https` with a host name are accepted. Whitespace and control
+/// characters (also the invisible ones that change the direction of text) are refused instead of being dropped, because the URL parser silently removes tabs
+/// and line breaks, and the user would open something other than what the hint showed.
+pub fn web_address(input: &str) -> Result<String, LinkError> {
+    if input.is_empty() || input.len() > MAX_WEB_ADDRESS {
+        return Err(LinkError::Chars);
+    }
+    if input
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || is_invisible_format(c))
+    {
+        return Err(LinkError::Chars);
+    }
+    let url = url::Url::parse(input).map_err(|_| LinkError::Chars)?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(LinkError::WebScheme);
+    }
+    match url.host_str() {
+        Some(h) if !h.is_empty() => {}
+        _ => return Err(LinkError::NoHost),
+    }
+    Ok(url.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +321,52 @@ mod tests {
         let l = ok("ssh://host:2200#anchor");
         assert_eq!((l.host.as_str(), l.port), ("host", Some(2200)));
         assert_eq!(ok("ssh://[::1]:2222").port, Some(2222));
+    }
+
+    #[test]
+    fn web_address_accepts_http_and_https_only() {
+        assert_eq!(
+            web_address("https://example.com/a?b=1#c").as_deref(),
+            Ok("https://example.com/a?b=1#c")
+        );
+        assert_eq!(
+            web_address("HTTP://Example.COM").as_deref(),
+            Ok("http://example.com/")
+        );
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://host/x",
+            "ssh://host",
+            "mailto:a@b",
+            "\\\\server\\share",
+            "C:\\Windows\\notepad.exe",
+        ] {
+            assert!(web_address(bad).is_err(), "{bad}");
+        }
+        assert_eq!(web_address("ms-settings:"), Err(LinkError::WebScheme));
+    }
+
+    #[test]
+    fn web_address_refuses_whitespace_control_and_empty_host() {
+        assert_eq!(web_address(""), Err(LinkError::Chars));
+        assert_eq!(web_address("https://a.com/\tx"), Err(LinkError::Chars));
+        assert_eq!(web_address("https://a.com/\nx"), Err(LinkError::Chars));
+        assert_eq!(web_address("https://a.com/ x"), Err(LinkError::Chars));
+        assert_eq!(
+            web_address("https://a.com/\u{202e}x"),
+            Err(LinkError::Chars)
+        );
+        assert!(web_address("https://").is_err());
+        let long = format!("https://a.com/{}", "x".repeat(MAX_WEB_ADDRESS));
+        assert_eq!(web_address(&long), Err(LinkError::Chars));
+    }
+
+    #[test]
+    fn web_address_percent_encodes_quotes() {
+        assert_eq!(
+            web_address("https://a.com/\"x\"").as_deref(),
+            Ok("https://a.com/%22x%22")
+        );
     }
 }

@@ -55,7 +55,7 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<Plan, String> {
         return Err(lang::pick("This host does not use FTP.", "Ten host nie używa FTP.").into());
     }
     let r = doc.tree.resolve(id).map_err(|e| e.to_string())?;
-    // FTP connects directly, like RDP: a bastion inherited from a folder (the host's own is
+    // FTP connects directly, unlike RDP: a bastion inherited from a folder (the host's own is
     // cleared when it is saved) is skipped and only noted in the diagnostic log.
     let model::Fields {
         username,

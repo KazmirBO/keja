@@ -1675,3 +1675,103 @@ async fn command_runs_in_pty_instead_of_login_shell() {
     assert_eq!(exit, Some(3));
     session.disconnect().await;
 }
+
+/// Echo server on a free local port: the target of the tunnel tests.
+async fn echo_server() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    port
+}
+
+async fn echo_through(port: u16, text: &[u8]) -> std::io::Result<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    s.write_all(text).await?;
+    let mut buf = vec![0; text.len()];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut buf))
+        .await
+        .map_err(|_| std::io::Error::other("no echo"))??;
+    Ok(buf)
+}
+
+#[tokio::test]
+async fn tunnel_forwards_connections_and_closes_after_the_limit() {
+    let Some(env) = setup() else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let target = echo_server().await;
+    let (verifier, _) = accept_all();
+    let session = Session::connect(
+        &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
+        verifier,
+    )
+    .await
+    .unwrap();
+    let entries = Arc::new(Mutex::new(Vec::<String>::new()));
+    let e2 = entries.clone();
+    let tunnel = session
+        .tunnel(
+            "127.0.0.1".into(),
+            target,
+            Arc::new(move |e| e2.lock().unwrap().push(e)),
+        )
+        .await
+        .unwrap();
+    let port = tunnel.port();
+    assert_ne!(port, target);
+    for i in 0..ssh::MAX_TUNNEL_CONNECTIONS {
+        let text = format!("ping-{i}");
+        assert_eq!(
+            echo_through(port, text.as_bytes()).await.unwrap(),
+            text.as_bytes()
+        );
+    }
+    assert!(
+        echo_through(port, b"one too many").await.is_err(),
+        "after the limit the local port is closed"
+    );
+    assert!(
+        entries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.contains("limit of")),
+        "{:?}",
+        entries.lock().unwrap()
+    );
+    tunnel.close().await;
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+#[tokio::test]
+async fn tunnel_reports_refused_forwarding_before_listening() {
+    // `PermitOpen none` refuses every direct-tcpip channel.
+    let Some(env) = setup_with(&["PermitOpen=none"]) else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let target = echo_server().await;
+    let (verifier, _) = accept_all();
+    let session = Session::connect(
+        &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
+        verifier,
+    )
+    .await
+    .unwrap();
+    let result = session
+        .tunnel("127.0.0.1".into(), target, Arc::new(|_| {}))
+        .await;
+    assert!(
+        matches!(result, Err(Error::Forward { .. })),
+        "{:?}",
+        result.err()
+    );
+    let _ = std::fs::remove_dir_all(&env.dir);
+}

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod csv;
 pub mod diff;
+pub mod import;
 pub mod link;
 pub mod merge;
 pub mod mfa;
@@ -251,6 +252,11 @@ fields! {
     rdp_profile: LinkProfile,
     rdp_webauthn: bool,
     rdp_smartcard: CardRedirect,
+    // Playback of the RDP session sound on this computer; without it on.
+    rdp_audio: bool,
+    // RDP image scaled to the window at a fixed desktop size (like smart sizing); without it off,
+    // and the desktop size follows the window.
+    rdp_scale: bool,
     // Terminal font size (px) for a host or folder; without it the size from Settings.
     terminal_font_size: u8,
     // Command sent to the shell after login (only the target of an SSH connection, not the

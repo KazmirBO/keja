@@ -352,6 +352,8 @@ mod tests {
             webauthn: false,
             smartcard: CardRedirect::Off,
             hardware_decoding: true,
+            tunnel_port: None,
+            audio: false,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(EVENT_QUEUE);
         // A freshly written script is sometimes "busy" for a moment (ETXTBSY) when another test

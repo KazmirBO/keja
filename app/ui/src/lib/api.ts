@@ -37,6 +37,8 @@ export interface FieldsIo {
   /** Redirection of security keys (WebAuthn) into the RDP session; `null` inherits from the
    *  folder. */
   rdp_webauthn: boolean | null;
+  rdp_audio: boolean | null;
+  rdp_scale: boolean | null;
   /** Redirection of smart card readers into the RDP session; `null` inherits from the folder. */
   rdp_smartcard: RdpSmartcard | null;
   has_password: boolean;
@@ -161,7 +163,7 @@ export type ShellControl = { t: 'exit'; code: number } | { t: 'closed' };
 
 export const emptyFields = (): FieldsIo => ({
   port: null, username: null, domain: null, jump_host: null,
-  terminal_scheme: null, rdp_multimon: null, rdp_kerberos: null, rdp_kdc: null, rdp_profile: null, rdp_webauthn: null, rdp_smartcard: null, has_password: false,
+  terminal_scheme: null, rdp_multimon: null, rdp_kerberos: null, rdp_kdc: null, rdp_profile: null, rdp_webauthn: null, rdp_smartcard: null, rdp_audio: null, rdp_scale: null, has_password: false,
   ssh_key_path: null, ssh_term: null, ssh_legacy: null, has_ssh_key: false, ssh_key_algorithm: null, ssh_key_fingerprint: null,
   terminal_font_size: null, ssh_login_command: null, cli_port: null, cli_shell: null, ftp_plain: null,
 });
@@ -268,6 +270,8 @@ export const api = {
   /** Tells the backend which language the interface runs in (without saving a choice). */
   uiLanguage: (language: string) => call<void>('ui_language', { language }),
   openReleasesPage: () => call<void>('open_releases_page'),
+  /** Opens an http(s) link from the terminal in the system browser (the backend checks it). */
+  openLink: (address: string) => call<void>('open_link', { address }),
   setRdpClipboard: (enabled: boolean) => call<void>('set_rdp_clipboard', { enabled }),
   setHardwareAcceleration: (enabled: boolean) => call<void>('set_hardware_acceleration', { enabled }),
   setBackupCount: (count: number) => call<void>('set_backup_count', { count }),
@@ -286,10 +290,11 @@ export const api = {
     call<ExportDone>('export_hosts', { path, password, parts, folder }),
   // The import file goes to the backend as encrypted bytes; the interface does not see its
   // contents.
-  importPreview: (data: Uint8Array, password: string, format: ImportFormat) =>
-    call<ImportSummary>('import_preview', { data: Array.from(data), password, format }),
-  importHosts: (data: Uint8Array, password: string, format: ImportFormat, parts: Parts, existing: 'skip' | 'update') =>
-    call<ImportReport>('import_hosts', { data: Array.from(data), password, format, parts, existing }),
+  // `name` is the file name (it names the host of an `.rdp` file).
+  importPreview: (data: Uint8Array, password: string, format: ImportFormat, name: string) =>
+    call<ImportSummary>('import_preview', { data: Array.from(data), password, format, name }),
+  importHosts: (data: Uint8Array, password: string, format: ImportFormat, name: string, parts: Parts, existing: 'skip' | 'update') =>
+    call<ImportReport>('import_hosts', { data: Array.from(data), password, format, name, parts, existing }),
   answerTrust: (id: string, accept: boolean, remember: boolean) =>
     call<void>('answer_trust', { id, accept, remember }),
   /** Answers to the SSH server's question, one per field; `null` cancels the login. */

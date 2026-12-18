@@ -410,7 +410,7 @@ pub async fn answer_ssh_prompt(
 
 /// Hop data collected under the document lock; the key file and its decryption happen only in
 /// `build_hop`, outside the lock.
-struct HopPlan {
+pub(crate) struct HopPlan {
     name: String,
     host: String,
     port: u16,
@@ -644,6 +644,87 @@ fn build_hop(
         methods.push(Auth::Password(Arc::new(pw)));
     }
     Ok((hop(methods), skipped))
+}
+
+/// Plans of the bastions of a host (`jump_chain`), without the host itself: the way of an RDP
+/// session through a jump host. Empty when the host has no bastion.
+pub(crate) fn bastion_plans(doc: &model::Document, id: Id) -> Result<Vec<HopPlan>, String> {
+    doc.tree
+        .jump_chain(id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|b| plan_for(doc, b))
+        .collect()
+}
+
+/// Connects through the bastions alone (the last one is the end of the SSH connection) for a tunnel
+/// to a host of another protocol. Every bastion logs in with its own saved data, as on the way of
+/// an SSH session; the host key questions and the questions of the server at login go to the user
+/// like there. `who` names the session in the log.
+pub(crate) async fn connect_bastions(
+    app: &AppHandle,
+    plans: Vec<HopPlan>,
+    keepalive_secs: u16,
+    who: &str,
+    reloads: u64,
+) -> Result<ssh::Session, String> {
+    let state = app.state::<AppState>();
+    let keepalive = keepalive(keepalive_secs);
+    let built = tokio::task::spawn_blocking(move || {
+        plans
+            .into_iter()
+            .map(|plan| build_hop(plan, false, None, None, keepalive))
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .inspect_err(|e| state.log(format!("SSH tunnel: {who}: {e}")))?;
+    let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) = built.into_iter().unzip();
+    let skipped: Vec<String> = skipped.into_iter().flatten().collect();
+    for note in &skipped {
+        state.log(format!("SSH tunnel: {who}: {note}"));
+    }
+    let route = hops
+        .iter()
+        .map(|h| format!("{}:{}", h.host, h.port))
+        .collect::<Vec<_>>()
+        .join(" -> ");
+    state.log(format!("SSH tunnel: {who}: connecting through {route}"));
+    let app2 = app.clone();
+    let verifier: HostKeyVerifier = Arc::new(move |info| {
+        let app = app2.clone();
+        Box::pin(ask_ssh_trust(app, info, reloads))
+    });
+    let app3 = app.clone();
+    let responder: KbdResponder = Arc::new(move |question| {
+        let app = app3.clone();
+        Box::pin(ask_ssh_prompt(app, question, reloads))
+    });
+    let started = Instant::now();
+    match ssh::Session::connect_interactive(&hops, verifier, responder).await {
+        Ok(session) => {
+            for note in session.notes() {
+                state.log(format!("SSH tunnel: {who}: {note}"));
+            }
+            state.log(format!(
+                "SSH tunnel: {who}: bastions connected in {}",
+                duration_text(started.elapsed())
+            ));
+            Ok(session)
+        }
+        Err(e) => {
+            state.log(format!("SSH tunnel: {who}: {e}"));
+            let reason = if skipped.is_empty() {
+                e.to_string()
+            } else {
+                format!("{e} ({})", skipped.join("; "))
+            };
+            Err(lang::tr!(
+                "Connecting through the jump host failed: {reason}",
+                "Połączenie przez bastion nie powiodło się: {reason}"
+            ))
+        }
+    }
 }
 
 /// End of a session that the program closed: the tab was closed, the hosts file was locked or the

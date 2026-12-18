@@ -924,49 +924,44 @@ fn known_language(code: &str) -> Option<lang::Lang> {
 /// address from the interface.
 pub const RELEASES_URL: &str = "https://github.com/KazmirBO/keja/releases";
 
+/// Opens an http or https address in the system's default browser: `xdg-open` (or another desktop
+/// launcher) on Linux, `open` on macOS, `ShellExecuteExW` on Windows, always with the address as one
+/// argument and never through a shell. The launcher can wait a moment to see whether it failed, so
+/// it runs on a blocking thread.
+async fn open_in_browser(address: String) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || open::that_detached(&address))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
 /// Opens the releases page in the system's default browser. The address is a constant of the
-/// program, so nothing that comes from the interface or from the network reaches the system
-/// command.
+/// program.
 #[tauri::command]
-pub fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
-    #[cfg(windows)]
-    let mut cmd = {
-        let mut c = std::process::Command::new("explorer");
-        c.arg(RELEASES_URL);
-        c
-    };
-    // macOS has no xdg-open; `open` is given by its full path, so that `PATH` cannot swap it.
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("/usr/bin/open");
-        c.arg(RELEASES_URL);
-        c
-    };
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(RELEASES_URL);
-        c
-    };
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    match cmd.spawn() {
-        Ok(mut child) => {
-            // Reaps the process, so that the opener does not stay as a zombie after it ends.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            Ok(())
-        }
-        Err(e) => {
-            state.log(format!("could not open the releases page: {e}"));
-            Err(lang::tr!(
-                "Could not open the browser. Address of the releases page: {RELEASES_URL}",
-                "Nie udało się otworzyć przeglądarki. Adres strony wydań: {RELEASES_URL}"
-            ))
-        }
-    }
+pub async fn open_releases_page(state: State<'_, AppState>) -> Result<(), String> {
+    open_in_browser(RELEASES_URL.to_owned()).await.map_err(|e| {
+        state.log(format!("could not open the releases page: {e}"));
+        lang::tr!(
+            "Could not open the browser. Address of the releases page: {RELEASES_URL}",
+            "Nie udało się otworzyć przeglądarki. Adres strony wydań: {RELEASES_URL}"
+        )
+    })
+}
+
+/// Opens a link from the terminal output (Ctrl+click) in the system's default browser. The address
+/// comes from the server, so it passes `model::link::web_address` first: only http and https, no
+/// whitespace, control or direction characters, normalized. The address does not go to the
+/// diagnostic log (it can carry tokens).
+#[tauri::command]
+pub async fn open_link(state: State<'_, AppState>, address: String) -> Result<(), String> {
+    let address = model::link::web_address(&address).map_err(|e| e.to_string())?;
+    open_in_browser(address).await.map_err(|e| {
+        state.log(format!("could not open a link from the terminal: {e}"));
+        lang::pick(
+            "Could not open the browser.",
+            "Nie udało się otworzyć przeglądarki.",
+        )
+        .to_owned()
+    })
 }
 
 #[tauri::command]
