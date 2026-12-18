@@ -29,6 +29,8 @@ mod remote;
 pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
 mod manage;
 pub use manage::{RemovalKind, RemovalPlan};
+mod tunnel;
+pub use tunnel::{MAX_TUNNEL_CONNECTIONS, Tunnel, TunnelLog};
 mod sftp;
 pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, temp_name, valid_file_name};
 
@@ -97,6 +99,13 @@ pub enum Error {
     /// error, not `AuthFailed`.
     #[error("{}", lang::tr!("login to {0} cancelled: no answer to the server's question", "logowanie do {0} przerwane: brak odpowiedzi na pytanie serwera", .0))]
     PromptCancelled(String),
+    /// The bastion did not open the forwarded connection to the target (forwarding refused by the
+    /// server, e.g. `AllowTcpForwarding no`, or the target unreachable from the bastion).
+    #[error("{}", lang::tr!("the bastion {bastion} did not open a connection to {target} (port forwarding refused or the host unreachable from the bastion)", "bastion {bastion} nie otworzył połączenia z {target} (przekierowanie portów odrzucone albo host nieosiągalny z bastionu)"))]
+    Forward { bastion: String, target: String },
+    /// The local end of a tunnel could not be opened.
+    #[error("{}", lang::tr!("cannot open the local end of the tunnel: {0}", "nie można otworzyć lokalnego końca tunelu: {0}", .0))]
+    Tunnel(String),
 }
 
 impl From<russh::Error> for Error {

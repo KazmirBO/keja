@@ -1633,26 +1633,19 @@ fn connect(
     smartcard: Option<(scard::Channel, scard::Sound)>,
 ) -> anyhow::Result<(ConnectionResult, Framed)> {
     let started = Instant::now();
-    let addrs: Vec<_> = (p.host.as_str(), p.port)
-        .to_socket_addrs()
-        .with_context(|| {
-            lang::tr!(
-                "cannot resolve the address {}",
-                "nie można rozwiązać adresu {}",
-                p.host
-            )
-        })?
-        .collect();
-    log(format!(
-        "connection: {} resolved to {} in {}",
-        p.host,
-        addrs
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", "),
-        elapsed(started)
-    ));
+    let addrs = match p.tunnel_port {
+        // The tunnel of the application through an SSH bastion: only the TCP connection goes to
+        // the local port, the name of the server for TLS, NLA and the certificate stays `host`.
+        Some(port) => {
+            let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+            log(format!(
+                "connection: {}:{} through the SSH tunnel at {addr}",
+                p.host, p.port
+            ));
+            vec![addr]
+        }
+        None => resolve(p, started)?,
+    };
     let tcp = open_tcp(&addrs)?;
     let client_addr = tcp.local_addr()?;
     let mut connector = ironrdp_connector::ClientConnector::new(config.clone(), client_addr)
@@ -1798,6 +1791,31 @@ fn handshake_error(e: io::Error) -> anyhow::Error {
     } else {
         anyhow::Error::new(e)
     }
+}
+
+/// Addresses of the server from DNS, logged with the time it took.
+fn resolve(p: &ConnectParams, started: Instant) -> anyhow::Result<Vec<std::net::SocketAddr>> {
+    let addrs: Vec<_> = (p.host.as_str(), p.port)
+        .to_socket_addrs()
+        .with_context(|| {
+            lang::tr!(
+                "cannot resolve the address {}",
+                "nie można rozwiązać adresu {}",
+                p.host
+            )
+        })?
+        .collect();
+    log(format!(
+        "connection: {} resolved to {} in {}",
+        p.host,
+        addrs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+        elapsed(started)
+    ));
+    Ok(addrs)
 }
 
 /// Opens a TCP connection to the server and sets the socket options.
@@ -2329,6 +2347,7 @@ mod tests {
             webauthn: false,
             smartcard: rdp_proto::CardRedirect::Off,
             hardware_decoding: true,
+            tunnel_port: None,
         });
         assert!(c.enable_server_pointer);
         assert!(!c.pointer_software_rendering);

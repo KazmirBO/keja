@@ -795,6 +795,7 @@ mod tests {
             webauthn: false,
             smartcard: rdp::CardRedirect::Off,
             hardware_decoding: true,
+            tunnel_port: None,
         };
         let mut attempts = 0;
         let client = loop {
