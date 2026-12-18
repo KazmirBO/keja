@@ -41,6 +41,10 @@ tauri-plugin-single-instance = "2"
 # window).
 tauri-plugin-dialog = "2.9"
 arboard = { version = "3", features = ["wayland-data-control"] }
+# Opening http(s) links from the terminal in the default browser: desktop launchers on Linux,
+# `open` on macOS and `ShellExecuteExW` on Windows (the feature; without it Windows would go
+# through `cmd`), the address always as one argument.
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 
 # Keyboard grab through GDK (Linux). The same version and feature as in tauri, so no new packages;
 # `gdk` is available as `gtk::gdk`.

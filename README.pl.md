@@ -13,7 +13,7 @@ Keja to desktopowy menedżer sesji w duchu mRemoteNG: katalogi, których ustawie
 ## Możliwości
 
 - **Drzewo hostów** z katalogami, ulubionymi, wyszukiwaniem, przeciąganiem, kolejnością według nazwy albo własną, duplikowaniem hosta i podglądem notatki. Port, użytkownik, domena, hasło, bastion i schemat terminala dziedziczą się z katalogu, a host może każde pole nadpisać.
-- **Terminal SSH** w karcie (xterm.js z WebGL): klucz prywatny z pliku hostów albo ze ścieżki, agent SSH albo hasło, łańcuchy bastionów (jak ProxyJump), kody jednorazowe, o które serwer pyta przy logowaniu, starsze algorytmy dla starych urządzeń (np. AIX), zapamiętane klucze hostów z ostrzeżeniem o zmianie, polecenie po zalogowaniu, opcjonalny dziennik sesji, szukanie w buforze i adresy w wyjściu, które Ctrl+klik kopiuje.
+- **Terminal SSH** w karcie (xterm.js z WebGL): klucz prywatny z pliku hostów albo ze ścieżki, agent SSH albo hasło, łańcuchy bastionów (jak ProxyJump), kody jednorazowe, o które serwer pyta przy logowaniu, starsze algorytmy dla starych urządzeń (np. AIX), zapamiętane klucze hostów z ostrzeżeniem o zmianie, polecenie po zalogowaniu, opcjonalny dziennik sesji, szukanie w buforze z podświetleniem wszystkich trafień i licznikiem oraz adresy http(s) w wyjściu, które Ctrl+klik otwiera w przeglądarce (Ctrl+Shift+klik je kopiuje).
 - **Pliki na serwerze** przez SFTP: wysuwany panel obok terminala, który idzie za jego bieżącym katalogiem, albo karta plików bez terminala (także dla kont ograniczonych do SFTP). Wysyłanie przez upuszczenie plików na terminal, pobieranie plików i całych katalogów, tworzenie katalogów, zmiana nazwy i usuwanie.
 - **Hosty FTP** otwierają tę samą kartę plików. Domyślnie połączenie to jawne FTPS, a certyfikat serwera jest zaufany po odcisku; zwykłe FTP tylko wtedy, gdy je wybierzesz, z ostrzeżeniem. Bez nazwy użytkownika Keja loguje się anonimowo, a FTP zawsze łączy się bezpośrednio, bez bastionu. Plik hostów z hostem FTP wymaga wersji 0.2.2-rc6 lub nowszej.
 - **RDP w karcie** z NLA, także przez bastion (tunel SSH zestawiany przez Keja): rozdzielczość podąża za oknem, pełny ekran, Ctrl+Alt+Del, przechwytywanie klawiszy systemowych (Win, Alt+Tab), schowek w obie strony z tekstem, obrazami, plikami i katalogami, zapamiętane certyfikaty i profil łącza dla szybkich albo wolnych połączeń. Na Windows także przekierowanie kluczy bezpieczeństwa FIDO2 i czytników kart inteligentnych oraz challenge-response YubiKeya dla KeePassXC na zdalnym pulpicie.
@@ -22,7 +22,7 @@ Keja to desktopowy menedżer sesji w duchu mRemoteNG: katalogi, których ustawie
 - **Konsola CLI hostów Windows**: "Połącz z CLI" na hoście RDP otwiera Windows PowerShell, PowerShell 7 albo cmd przez OpenSSH Server na tym samym koncie.
 - **Szybkie łączenie** (Ctrl+Shift+K), które zaczyna od ostatnio używanych hostów, oraz linki `ssh://` i `rdp://`, które otwierają zapisany host albo formularz nowego i nigdy nie łączą się bez pytania.
 - **Synchronizacja przez folder** (Syncthing, Nextcloud, udział sieciowy) z wykrywaniem konfliktów i podglądem różnic.
-- **Import i eksport**: zaszyfrowane pliki eksportu z wyborem danych (np. bez haseł) i zwykła lista hostów w CSV, na przykład zrzucona z Active Directory ([niżej](#import-listy-hostów-z-csv)).
+- **Import i eksport**: zaszyfrowane pliki eksportu z wyborem danych (np. bez haseł), zwykła lista hostów w CSV, na przykład zrzucona z Active Directory ([niżej](#import-listy-hostów-z-csv)), oraz hosty z innych programów: konfiguracja klienta OpenSSH, połączenia mRemoteNG i pliki Pulpitu zdalnego ([niżej](#import-z-innych-programów)).
 - Ikona w zasobniku, automatyczne blokowanie po bezczynności, jasny i ciemny motyw, edytowalne skróty, wybrana czcionka terminala (wbudowana Iosevka Term z ikonami Nerd Fonts dla promptów takich jak Starship), lista zaufanych kluczy hostów i certyfikatów, powiadomienia o nowych wersjach i dziennik diagnostyczny bez sekretów.
 
 ## Zrzuty ekranu
@@ -77,7 +77,7 @@ Sprawdzone w codziennym użyciu: sesje SSH (także przez bastion), RDP z NLA i r
 
 Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, challenge-response YubiKeya dla KeePassXC, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla Windows Server 2012 R2 i starszych, FTP z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
 
-Poza zakresem: edycja plików na serwerze i zmiana ich uprawnień, tunele inne niż RDP przez bastion, import z mRemoteNG. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
+Poza zakresem: edycja plików na serwerze i zmiana ich uprawnień, tunele inne niż RDP przez bastion. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
 
 ## Import listy hostów z CSV
 
@@ -112,6 +112,14 @@ Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
 Żeby pominąć wybrane jednostki, dodaj filtr zaraz po `Get-ADComputer`, np. `| Where-Object { $_.DistinguishedName -notmatch 'OU=(Disabled|Linux),' }`.
 
 </details>
+
+## Import z innych programów
+
+To samo okno (Ustawienia, "Import i eksport") czyta pliki innych programów; rodzaj pliku program rozpoznaje po zawartości. Ponowny import odświeżonego pliku z opcją "Aktualizuj" zmienia te same hosty zamiast je dublować. Wpisy, których nie da się zachować, są pomijane, a podgląd mówi, ile ich było.
+
+- **Konfiguracja klienta OpenSSH** (`~/.ssh/config`): każdy alias `Host` bez wzorca staje się hostem SSH w katalogu `ssh_config`, z wartościami ustalonymi tak jak w `ssh` (wygrywa pierwsza wartość, `Host *` daje domyślne): `HostName`, `Port`, `User`, pierwszy `IdentityFile` (bezwzględny albo od `~`), `ProxyJump` jako bastion, gdy host skoku jest w tym samym pliku, oraz starsze algorytmy, gdy lista algorytmów dodaje któryś przez `+`. `Match` i `Include` są pomijane.
+- **mRemoteNG** (`confCons.xml`): kontenery stają się katalogami, a połączenia SSH2 i RDP hostami z portem, użytkownikiem, domeną, hasłem i opisem jako notatką; wartości, które mRemoteNG dziedziczy, zostają dziedziczone z katalogu. Hasła program odszyfrowuje domyślnym hasłem głównym mRemoteNG albo, gdy plik ma własne, tym, które wpiszesz (pliki AES-GCM z mRemoteNG 1.76 i starsze AES-CBC; inne szyfry przychodzą bez haseł). Hasła trafiają do programu tylko przy zaznaczonym polu "Hasła".
+- **Pulpit zdalny** (`.rdp`): jeden host RDP nazwany od pliku, z adresem, portem, użytkownikiem i domeną. Hasło zapisane w pliku jest zaszyfrowane dla konta Windows jego autora i program go nie czyta.
 
 ## Budowa ze źródeł
 
