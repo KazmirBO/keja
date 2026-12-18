@@ -282,10 +282,11 @@ export const api = {
     call<ExportDone>('export_hosts', { path, password, parts, folder }),
   // The import file goes to the backend as encrypted bytes; the interface does not see its
   // contents.
-  importPreview: (data: Uint8Array, password: string, format: ImportFormat) =>
-    call<ImportSummary>('import_preview', { data: Array.from(data), password, format }),
-  importHosts: (data: Uint8Array, password: string, format: ImportFormat, parts: Parts, existing: 'skip' | 'update') =>
-    call<ImportReport>('import_hosts', { data: Array.from(data), password, format, parts, existing }),
+  // `name` is the file name (it names the host of an `.rdp` file).
+  importPreview: (data: Uint8Array, password: string, format: ImportFormat, name: string) =>
+    call<ImportSummary>('import_preview', { data: Array.from(data), password, format, name }),
+  importHosts: (data: Uint8Array, password: string, format: ImportFormat, name: string, parts: Parts, existing: 'skip' | 'update') =>
+    call<ImportReport>('import_hosts', { data: Array.from(data), password, format, name, parts, existing }),
   answerTrust: (id: string, accept: boolean, remember: boolean) =>
     call<void>('answer_trust', { id, accept, remember }),
   /** Answers to the SSH server's question, one per field; `null` cancels the login. */

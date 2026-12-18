@@ -192,6 +192,14 @@ function openImport(data: number[], pw: string, format: string | undefined) {
     }
     return;
   }
+  // Files of other programs: the stand-in only checks the kind, like the backend's first step.
+  if (format === 'ssh_config' || format === 'rdp') return;
+  if (format === 'mremoteng') {
+    const text = new TextDecoder().decode(new Uint8Array(data));
+    if (!/Connections/.test(text)) throw 'Cannot read the file: this is not an mRemoteNG connections file.';
+    if (/Protected=/.test(text) && pw !== 'mrng-pass') throw pw ? 'MRNG_PASSWORD:Cannot read the file: wrong mRemoteNG master password.' : 'MRNG_PASSWORD:Cannot read the file: the file is protected with an mRemoteNG master password; enter it.';
+    return;
+  }
   if (String.fromCharCode(...data.slice(0, 4)) !== 'MRMX') throw 'This is not a hosts export file.';
   if (pw !== 'file-pass') throw 'Wrong export file password or the file is damaged.';
 }
@@ -760,15 +768,16 @@ const handlers: Record<string, Handler> = {
     const existing = doc.hosts.some((h) => h.id === 'h2') ? 1 : 0;
     const added = doc.hosts.some((h) => h.id === 'imp-h1');
     return {
-      parts: format === 'csv' ? NO_PARTS : IMPORT_PARTS,
+      parts: format === 'csv' ? NO_PARTS : format === 'mrmx' ? IMPORT_PARTS : { ...NO_PARTS, usernames: true, options: true, passwords: format === 'mremoteng' },
       folders_new: added ? 0 : 1, folders_existing: added ? 1 : 0,
       hosts_new: added ? 0 : 2 + (1 - existing), hosts_existing: added ? 3 : existing,
-      trusted_new: format === 'csv' || trusted.has('import') ? 0 : 1,
+      trusted_new: format !== 'mrmx' || trusted.has('import') ? 0 : 1,
+      skipped: format === 'ssh_config' || format === 'mremoteng' ? 2 : 0,
     };
   },
   import_hosts: ({ data, password: pw, format, parts: chosen, existing }) => {
     openImport(data, pw, format);
-    const parts = format === 'csv' ? NO_PARTS : chosen;
+    const parts = format === 'csv' ? NO_PARTS : format === 'mrmx' ? chosen : { ...chosen, trusted_keys: false, notes: false };
     const report = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0 };
     if (doc.folders.some((f) => f.id === 'imp-f1')) report.unchanged += 1;
     else { doc.folders.push({ id: 'imp-f1', name: 'Imported', parent: null, fields: emptyFields() }); report.folders_added += 1; }

@@ -52,6 +52,19 @@ describe('importFormat', () => {
     expect(importFormat('list.csv.mrmx')).toBe('mrmx');
     expect(importFormat('no-extension')).toBe('mrmx');
   });
+
+  it('recognizes files of other programs by their content', () => {
+    const bytes = (s: string) => new TextEncoder().encode(s);
+    const utf16 = (s: string) => new Uint8Array([0xff, 0xfe, ...Array.from(s).flatMap((c) => [c.charCodeAt(0), 0])]);
+    expect(importFormat('export', bytes('MRMX\x01...'))).toBe('mrmx');
+    expect(importFormat('hosts.mrmx', bytes('garbage'))).toBe('mrmx');
+    expect(importFormat('list.csv', bytes('name,address,protocol'))).toBe('csv');
+    expect(importFormat('config', bytes('Host db\n  HostName 10.0.0.5\n'))).toBe('ssh_config');
+    expect(importFormat('confCons.xml', bytes('<?xml version="1.0"?>'))).toBe('mremoteng');
+    expect(importFormat('backup', bytes('<?xml version="1.0"?>\n<mrng:Connections xmlns:mrng="x" Name="Connections">'))).toBe('mremoteng');
+    expect(importFormat('server.RDP', bytes('anything'))).toBe('rdp');
+    expect(importFormat('saved', utf16('screen mode id:i:2\r\nfull address:s:srv\r\n'))).toBe('rdp');
+  });
 });
 
 describe('exportPasswordError', () => {
