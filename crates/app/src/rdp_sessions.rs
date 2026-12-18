@@ -97,6 +97,7 @@ pub async fn connect_rdp(
                 smartcard: card_redirect(r.fields.rdp_smartcard),
                 hardware_decoding,
                 tunnel_port: None,
+                audio: r.fields.rdp_audio.unwrap_or(true),
             };
             Ok((params, bastions, doc.settings.ssh_keepalive_secs))
         })

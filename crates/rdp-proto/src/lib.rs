@@ -23,7 +23,7 @@ pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// or gave a different one. Increase it with every change of `ToWorker`, `FromWorker` or the
 /// frames: an old process next to a new application silently ran without the newer features (e.g.
 /// without the clipboard), which looked like a bug in the application.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 const KIND_JSON: u8 = 1;
 const KIND_IMAGE: u8 = 2;
 const KIND_CLIP: u8 = 3;
@@ -88,6 +88,9 @@ pub struct ConnectParams {
     /// concern `host`. A missing field means a direct connection.
     #[serde(default)]
     pub tunnel_port: Option<u16>,
+    /// Playback of the session sound on this computer; a missing field means off.
+    #[serde(default)]
+    pub audio: bool,
 }
 
 fn default_true() -> bool {
@@ -106,6 +109,7 @@ impl fmt::Debug for ConnectParams {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("tunnel_port", &self.tunnel_port)
+            .field("audio", &self.audio)
             .field("profile", &self.profile)
             .field("webauthn", &self.webauthn)
             .field("smartcard", &self.smartcard)
@@ -540,6 +544,7 @@ mod tests {
             smartcard: CardRedirect::Off,
             hardware_decoding: true,
             tunnel_port: Some(50001),
+            audio: true,
         }
     }
 
@@ -973,7 +978,7 @@ mod tests {
         );
         // The snapshot is recorded for the current value of PROTOCOL; on a bump update both
         // constants and the number in the assertion below.
-        assert_eq!(PROTOCOL, 6, "after bumping PROTOCOL update the snapshot");
+        assert_eq!(PROTOCOL, 7, "after bumping PROTOCOL update the snapshot");
     }
 
     /// Snapshot of the binary layout: a change of the frame kind numbers, of the `ClipKind` bytes,
@@ -1055,7 +1060,7 @@ mod tests {
     /// Placeholder in the snapshot replaced with the password from `params()`.
     const FIXTURE_PASSWORD: &str = "<FIXTURE>";
     const EXPECTED_TO: &[&str] = &[
-        r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off","hardware_decoding":true,"tunnel_port":50001}"#,
+        r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off","hardware_decoding":true,"tunnel_port":50001,"audio":true}"#,
         r#"{"t":"trust","accept":true}"#,
         r#"{"t":"mouse_move","x":1,"y":2}"#,
         r#"{"t":"mouse_button","button":2,"down":true}"#,
