@@ -4,15 +4,16 @@
   import Modal from '../Modal.svelte';
   import { t } from '../i18n/index.svelte';
   import { notify, refresh } from '../store.svelte';
-  import { PARTS, defaultParts, reportText, summaryText, type ImportFormat, type ImportSummary, type Parts } from '../transfer';
+  import { MRNG_PASSWORD, PARTS, defaultParts, reportText, summaryText, type ImportFormat, type ImportSummary, type Parts } from '../transfer';
 
-  // Import of hosts from a file in a separate window, step by step: file password (.mrmx only),
-  // preview with a choice of data, result. The window lies above the settings window, which has its
+  // Import of hosts from a file in a separate window, step by step: file password (.mrmx, and the
+  // master password of an mRemoteNG file when the backend asks for it), preview with a choice of
+  // data, result. The window lies above the settings window, which has its
   // own form, which is why there is no <form> element here and the fields handle Enter.
   let { name, data, format, onclose }: { name: string; data: Uint8Array; format: ImportFormat; onclose: () => void } = $props();
 
   // svelte-ignore state_referenced_locally
-  let step = $state<'password' | 'preview' | 'done'>(format === 'csv' ? 'preview' : 'password');
+  let step = $state<'password' | 'preview' | 'done'>(format === 'mrmx' ? 'password' : 'preview');
   let password = $state('');
   let summary = $state<ImportSummary | null>(null);
   let parts = $state<Parts>(defaultParts());
@@ -21,6 +22,14 @@
   let busy = $state(false);
   let done = $state('');
 
+  /** What the file was recognized as. */
+  const kind = $derived(({
+    mrmx: t('data.import_dialog.kind_mrmx'),
+    csv: t('data.import_dialog.kind_csv'),
+    ssh_config: t('data.import_dialog.kind_ssh_config'),
+    mremoteng: t('data.import_dialog.kind_mremoteng'),
+    rdp: t('data.import_dialog.kind_rdp'),
+  } satisfies Record<ImportFormat, string>)[format]);
   const existingCount = $derived(summary ? summary.hosts_existing + summary.folders_existing : 0);
   const available = $derived(summary ? PARTS.filter((p) => summary!.parts[p.id]) : []);
   const needsTrust = $derived(available.some((p) => p.trust));
@@ -30,28 +39,34 @@
     error = '';
     busy = true;
     try {
-      const s = await api.importPreview(data, password, format);
+      const s = await api.importPreview(data, password, format, name);
       parts = defaultParts(s.parts);
       existing = 'skip';
       summary = s;
       step = 'preview';
     } catch (e) {
-      error = String(e);
+      const text = String(e);
+      // An mRemoteNG file with its own master password: the window asks for it.
+      if (text.startsWith(MRNG_PASSWORD)) {
+        error = step === 'password' ? text.slice(MRNG_PASSWORD.length) : '';
+        step = 'password';
+      } else error = text;
     } finally {
       busy = false;
     }
   }
 
-  // A CSV list has no password: the preview right after the window opens.
+  // Files other than an export file have no password (an mRemoteNG file asks for its master
+  // password only when it has its own): the preview right after the window opens.
   // svelte-ignore state_referenced_locally
-  if (format === 'csv') void preview();
+  if (format !== 'mrmx') void preview();
 
   async function run() {
     if (busy || !summary) return;
     error = '';
     busy = true;
     try {
-      const report = await api.importHosts(data, password, format, $state.snapshot(parts), existing);
+      const report = await api.importHosts(data, password, format, name, $state.snapshot(parts), existing);
       done = reportText(report);
       step = 'done';
       password = '';
@@ -76,11 +91,11 @@
 </script>
 
 <Modal title={t('data.import_dialog.title')} {onclose} width={560} dismissible={!busy}>
-  <p class="file"><Icon name="file-text" size={14} /> <span class="mono">{name}</span></p>
+  <p class="file"><Icon name="file-text" size={14} /> <span class="mono">{name}</span> <span class="muted kind">{kind}</span></p>
   {#if step === 'password'}
-    <p class="note muted">{t('data.import_dialog.password_note')}</p>
+    <p class="note muted">{t(format === 'mremoteng' ? 'data.import_dialog.mrng_password_note' : 'data.import_dialog.password_note')}</p>
     <div class="field">
-      <label for="imp-pw">{t('data.transfer_panel.file_password')}</label>
+      <label for="imp-pw">{t(format === 'mremoteng' ? 'data.import_dialog.mrng_password' : 'data.transfer_panel.file_password')}</label>
       <input id="imp-pw" type="password" bind:value={password} autocomplete="off" disabled={busy} onkeydown={enter(preview)} />
     </div>
   {:else if step === 'preview'}
@@ -91,6 +106,9 @@
         <Icon name="info" size={20} />
         <span>{summaryText(summary)}</span>
       </div>
+      {#if summary.skipped}
+        <p class="form-note">{t('data.import_dialog.skipped', { n: summary.skipped })}</p>
+      {/if}
       {#if available.length}
         <fieldset class="parts">
           <legend>{t('data.transfer_panel.import_parts')}</legend>
@@ -135,6 +153,7 @@
 <style>
   .file { display: flex; gap: 8px; align-items: center; margin: 0 0 14px; font-size: 13px; overflow-wrap: anywhere; }
   .note { font-size: 13px; margin: 0 0 14px; }
+  .file .kind { font-size: 12px; }
   .parts { border: 1px solid var(--border); border-radius: var(--radius-control); margin: 0 0 14px; padding: 10px 12px 0; min-width: 0; }
   .parts legend { font-size: 12px; color: var(--text-muted); padding: 0 4px; }
   .parts .check { margin-bottom: 10px; }

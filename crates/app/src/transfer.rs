@@ -350,6 +350,41 @@ pub enum FileFormat {
     Mrmx,
     /// A plain list of hosts (name, address, protocol, folder), without passwords and options.
     Csv,
+    /// OpenSSH client configuration (`~/.ssh/config`).
+    #[serde(rename = "ssh_config")]
+    SshConfig,
+    /// mRemoteNG connections file (`confCons.xml`); the password is its master password (empty:
+    /// the default of mRemoteNG).
+    Mremoteng,
+    /// Remote Desktop file (`.rdp`).
+    Rdp,
+}
+
+/// A file of another program as an import bundle. `file_name` names the host of an `.rdp` file.
+fn foreign_package(
+    data: &[u8],
+    password: &str,
+    format: FileFormat,
+    file_name: Option<&str>,
+) -> Result<model::import::Converted, String> {
+    use model::import::{Error, mremoteng, rdp_file, ssh_config};
+    let read = match format {
+        FileFormat::SshConfig => ssh_config::package(data),
+        FileFormat::Mremoteng => mremoteng::package(data, password),
+        FileFormat::Rdp => rdp_file::package(data, file_name),
+        FileFormat::Mrmx | FileFormat::Csv => unreachable!("not a file of another program"),
+    };
+    read.map_err(|e| match e {
+        // The interface recognizes the code and asks for the master password.
+        Error::NeedsPassword | Error::WrongPassword => lang::tr!(
+            "MRNG_PASSWORD:Cannot read the file: {e}.",
+            "MRNG_PASSWORD:Nie można odczytać pliku: {e}."
+        ),
+        e => lang::tr!(
+            "Cannot read the file: {e}.",
+            "Nie można odczytać pliku: {e}."
+        ),
+    })
 }
 
 /// A list of hosts from a CSV file as an import bundle. The password is not used.
@@ -366,14 +401,22 @@ fn csv_package(data: &[u8]) -> Result<Package, String> {
     })
 }
 
-/// Decrypts (export file) or reads (CSV) and checks the import file. Messages do not contain the
-/// file's content (a structure read error could quote a field value). Also returns the number of
-/// removed key paths to network shares.
+/// What an import file gave: the bundle, the number of removed key paths to network shares and the
+/// number of entries of a foreign file that were skipped.
+struct Opened {
+    pkg: Package,
+    network: usize,
+    skipped: usize,
+}
+
+/// Decrypts (export file) or reads (CSV, files of other programs) and checks the import file.
+/// Messages do not contain the file's content (a structure read error could quote a field value).
 fn open_package(
     data: &[u8],
     password: &str,
     format: FileFormat,
-) -> Result<(Package, usize), String> {
+    file_name: Option<&str>,
+) -> Result<Opened, String> {
     if data.len() > MAX_IMPORT_FILE {
         return Err(lang::pick(
             "The file is too large for a hosts import file (the limit is 4 MiB).",
@@ -381,13 +424,26 @@ fn open_package(
         )
         .into());
     }
-    if format == FileFormat::Csv {
-        let mut pkg = csv_package(data)?;
-        transfer::check(&pkg).map_err(import_err)?;
-        let network = clean(&mut pkg)?;
-        return Ok((pkg, network));
-    }
-    let mut pkg: Package = vault::open_export(data, password).map_err(|e| match e {
+    let (mut pkg, skipped) = match format {
+        FileFormat::Mrmx => (export_package(data, password)?, 0),
+        FileFormat::Csv => (csv_package(data)?, 0),
+        _ => {
+            let c = foreign_package(data, password, format, file_name)?;
+            (c.package, c.skipped)
+        }
+    };
+    transfer::check(&pkg).map_err(import_err)?;
+    let network = clean(&mut pkg)?;
+    Ok(Opened {
+        pkg,
+        network,
+        skipped,
+    })
+}
+
+/// Decrypts an export file.
+fn export_package(data: &[u8], password: &str) -> Result<Package, String> {
+    vault::open_export(data, password).map_err(|e| match e {
         vault::Error::NotExport if vault::looks_like_vault(data) => {
             lang::pick("This is a hosts file, not an export file. A hosts file is moved through sync or a backup.", "To jest plik z hostami, a nie plik eksportu. Plik z hostami przenosi się przez synchronizację albo kopię zapasową.").to_string()
         }
@@ -401,20 +457,20 @@ fn open_package(
         }
         vault::Error::Truncated => lang::pick("The export file is damaged or truncated.", "Plik eksportu jest uszkodzony albo obcięty.").to_string(),
         other => lang::tr!("Cannot read the export file: {other}.", "Nie można odczytać pliku eksportu: {other}."),
-    })?;
-    transfer::check(&pkg).map_err(import_err)?;
-    let network = clean(&mut pkg)?;
-    Ok((pkg, network))
+    })
 }
 
 async fn open_blocking(
     data: Vec<u8>,
     password: Zeroizing<String>,
     format: FileFormat,
-) -> Result<(Package, usize), String> {
-    tokio::task::spawn_blocking(move || open_package(&data, &password, format))
-        .await
-        .map_err(blocking_err)?
+    file_name: Option<String>,
+) -> Result<Opened, String> {
+    tokio::task::spawn_blocking(move || {
+        open_package(&data, &password, format, file_name.as_deref())
+    })
+    .await
+    .map_err(blocking_err)?
 }
 
 async fn preview_as(
@@ -422,9 +478,14 @@ async fn preview_as(
     data: Vec<u8>,
     password: Zeroizing<String>,
     format: FileFormat,
+    file_name: Option<String>,
 ) -> Result<Summary, String> {
-    let (pkg, _) = open_blocking(data, password, format).await?;
-    state.read(|doc| Ok(transfer::summarize(doc, &pkg))).await
+    let opened = open_blocking(data, password, format, file_name).await?;
+    let mut summary = state
+        .read(|doc| Ok(transfer::summarize(doc, &opened.pkg)))
+        .await?;
+    summary.skipped = opened.skipped;
+    Ok(summary)
 }
 
 /// Import preview: the categories present in the file and the number of new and already existing
@@ -435,12 +496,14 @@ pub async fn import_preview(
     data: Vec<u8>,
     password: String,
     format: Option<FileFormat>,
+    name: Option<String>,
 ) -> Result<Summary, String> {
     preview_as(
         &state,
         data,
         Zeroizing::new(password),
         format.unwrap_or_default(),
+        name,
     )
     .await
 }
@@ -450,10 +513,15 @@ async fn import_as(
     data: Vec<u8>,
     password: Zeroizing<String>,
     format: FileFormat,
+    file_name: Option<String>,
     parts: Parts,
     existing: Existing,
 ) -> Result<Report, String> {
-    let (pkg, network_paths) = open_blocking(data, password, format).await?;
+    let Opened {
+        pkg,
+        network: network_paths,
+        skipped,
+    } = open_blocking(data, password, format, file_name).await?;
     let report = state
         .mutate(|doc| {
             let before = doc.tree.clone();
@@ -484,6 +552,11 @@ async fn import_as(
             report.addresses_kept
         ));
     }
+    if skipped > 0 {
+        state.log(format!(
+            "import: skipped {skipped} entries of the file that cannot be imported"
+        ));
+    }
     if network_paths > 0 && parts.key_paths && pkg.parts.key_paths {
         state.log(format!(
             "import: skipped key paths pointing to a network share: {network_paths}"
@@ -492,15 +565,16 @@ async fn import_as(
     Ok(report)
 }
 
-/// Imports an export file or a CSV list: takes the categories chosen in `parts` (and present in the
-/// file), and skips or updates the items that already exist. The whole import is one document
-/// mutation.
+/// Imports an export file, a CSV list or a file of another program: takes the categories chosen in
+/// `parts` (and present in the file), and skips or updates the items that already exist. The whole
+/// import is one document mutation.
 #[tauri::command]
 pub async fn import_hosts(
     state: State<'_, AppState>,
     data: Vec<u8>,
     password: String,
     format: Option<FileFormat>,
+    name: Option<String>,
     parts: Parts,
     existing: Existing,
 ) -> Result<Report, String> {
@@ -509,6 +583,7 @@ pub async fn import_hosts(
         data,
         Zeroizing::new(password),
         format.unwrap_or_default(),
+        name,
         parts,
         existing,
     )
@@ -530,7 +605,7 @@ mod tests {
         data: Vec<u8>,
         password: Zeroizing<String>,
     ) -> Result<Summary, String> {
-        preview_as(state, data, password, FileFormat::Mrmx).await
+        preview_as(state, data, password, FileFormat::Mrmx, None).await
     }
 
     async fn import_from(
@@ -540,7 +615,16 @@ mod tests {
         parts: Parts,
         existing: Existing,
     ) -> Result<Report, String> {
-        import_as(state, data, password, FileFormat::Mrmx, parts, existing).await
+        import_as(
+            state,
+            data,
+            password,
+            FileFormat::Mrmx,
+            None,
+            parts,
+            existing,
+        )
+        .await
     }
 
     fn dir(name: &str) -> PathBuf {
@@ -1024,9 +1108,15 @@ mod tests {
         let csv = "name,address,protocol,folder\n\
             SRV-DC01,srv-dc01.example.com,rdp,Servers/Controllers\n\
             jump,jump.example.com,ssh,Servers\n";
-        let sum = preview_as(&state, csv.as_bytes().to_vec(), pass(""), FileFormat::Csv)
-            .await
-            .unwrap();
+        let sum = preview_as(
+            &state,
+            csv.as_bytes().to_vec(),
+            pass(""),
+            FileFormat::Csv,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!((sum.folders_new, sum.hosts_new), (2, 2));
         assert_eq!(sum.parts, Parts::default());
         // The selected categories do not matter: the list does not contain them.
@@ -1035,6 +1125,7 @@ mod tests {
             csv.as_bytes().to_vec(),
             pass(""),
             FileFormat::Csv,
+            None,
             Parts::ALL,
             Existing::Skip,
         )
@@ -1061,6 +1152,7 @@ mod tests {
             refreshed.as_bytes().to_vec(),
             pass(""),
             FileFormat::Csv,
+            None,
         )
         .await
         .unwrap();
@@ -1070,6 +1162,7 @@ mod tests {
             refreshed.as_bytes().to_vec(),
             pass(""),
             FileFormat::Csv,
+            None,
             Parts::default(),
             Existing::Update,
         )
@@ -1090,7 +1183,7 @@ mod tests {
         let bad = |text: &'static [u8]| {
             let state = &state;
             async move {
-                preview_as(state, text.to_vec(), pass(""), FileFormat::Csv)
+                preview_as(state, text.to_vec(), pass(""), FileFormat::Csv, None)
                     .await
                     .unwrap_err()
             }
@@ -1163,5 +1256,78 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn files_of_other_programs_are_imported() {
+        let d = dir("foreign");
+        let state = state_with(&d, Document::default()).await;
+        let config = b"Host gw\n HostName gw.example\n User admin\nHost db\n HostName 10.0.0.5\n ProxyJump gw\nHost *.lan\n Port 2200\n";
+        let sum = preview_as(
+            &state,
+            config.to_vec(),
+            pass(""),
+            FileFormat::SshConfig,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!((sum.folders_new, sum.hosts_new, sum.skipped), (1, 2, 1));
+        assert!(sum.parts.usernames && sum.parts.options);
+        let r = import_as(
+            &state,
+            config.to_vec(),
+            pass(""),
+            FileFormat::SshConfig,
+            None,
+            Parts::ALL,
+            Existing::Skip,
+        )
+        .await
+        .unwrap();
+        assert_eq!((r.folders_added, r.hosts_added), (1, 2));
+        state
+            .read(|doc| {
+                let gw = doc.tree.hosts.iter().find(|h| h.name == "gw").unwrap();
+                let db = doc.tree.hosts.iter().find(|h| h.name == "db").unwrap();
+                assert_eq!(db.fields.jump_host, Some(gw.id));
+                assert_eq!(gw.fields.username.as_deref(), Some("admin"));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let rdp = b"full address:s:srv.example:3390\nusername:s:CORP\\jan\n";
+        let sum = preview_as(
+            &state,
+            rdp.to_vec(),
+            pass(""),
+            FileFormat::Rdp,
+            Some("Server.rdp".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sum.hosts_new, 1);
+        // An mRemoteNG file with a master password other than the default one asks for it.
+        let protected = b"<Connections EncryptionEngine=\"AES\" BlockCipherMode=\"GCM\" Protected=\"AAAA\"></Connections>";
+        let e = preview_as(
+            &state,
+            protected.to_vec(),
+            pass(""),
+            FileFormat::Mremoteng,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(e.starts_with("MRNG_PASSWORD:"), "{e}");
+        let e = preview_as(
+            &state,
+            b"<html/>".to_vec(),
+            pass(""),
+            FileFormat::Mremoteng,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains("not an mRemoteNG"), "{e}");
     }
 }

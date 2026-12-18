@@ -271,10 +271,13 @@ export const shell = {
   'shell.term.search_next': 'Następne (Shift+Enter)',
   'shell.term.search_case': 'Uwzględniaj wielkość liter',
   'shell.term.search_close': 'Zamknij szukanie (Esc)',
+  'shell.term.search_count': '{index} z {count}',
+  'shell.term.search_total': 'znaleziono {count}',
+  'shell.term.search_many': 'ponad {count}',
   'shell.term.search_none': 'Brak wyników',
-  'shell.term.link_hint': 'Ctrl+klik kopiuje adres:',
+  'shell.term.link_hint': 'Ctrl+klik otwiera w przeglądarce, Ctrl+Shift+klik kopiuje:',
   'shell.term.link_copied': 'Skopiowano adres.',
-  'shell.term.link_control': 'Adres zawiera niewidoczne znaki sterujące, więc nie został skopiowany.',
+  'shell.term.link_control': 'Adres zawiera niewidoczne znaki sterujące, więc nie został użyty.',
 
   // Download from the server
   'shell.download.menu': 'Pobierz...',

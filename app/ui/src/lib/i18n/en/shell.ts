@@ -269,10 +269,13 @@ export const shell = {
   'shell.term.search_next': 'Next (Shift+Enter)',
   'shell.term.search_case': 'Match case',
   'shell.term.search_close': 'Close search (Esc)',
+  'shell.term.search_count': '{index} of {count}',
+  'shell.term.search_total': '{count} found',
+  'shell.term.search_many': 'over {count}',
   'shell.term.search_none': 'No results',
-  'shell.term.link_hint': 'Ctrl+click copies the address:',
+  'shell.term.link_hint': 'Ctrl+click opens in the browser, Ctrl+Shift+click copies:',
   'shell.term.link_copied': 'Address copied.',
-  'shell.term.link_control': 'The address contains invisible control characters, so it was not copied.',
+  'shell.term.link_control': 'The address contains invisible control characters, so it was not used.',
 
   // Download from the server
   'shell.download.menu': 'Download...',

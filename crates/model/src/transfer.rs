@@ -368,7 +368,7 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
     })
 }
 
-fn good_name(s: &str) -> bool {
+pub(crate) fn good_name(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= MAX_NAME && !s.chars().any(char::is_control)
 }
 
@@ -467,6 +467,9 @@ pub struct Summary {
     pub hosts_existing: usize,
     /// Trusted keys that the document does not have yet, for addresses it does not know yet.
     pub trusted_new: usize,
+    /// Entries of a file from another program that cannot be imported (`import::Converted`); the
+    /// application fills it in, `summarize` gives 0.
+    pub skipped: usize,
 }
 
 /// What the import will do with the trusted keys of the package.
@@ -556,6 +559,7 @@ pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
         hosts_new: pkg.hosts.len() - hosts_existing,
         hosts_existing,
         trusted_new,
+        skipped: 0,
     }
 }
 

@@ -39,7 +39,7 @@ pub enum Error {
 }
 
 /// Fixed identifier from a kind and a key (case-insensitive).
-fn stable_id(kind: &str, key: &str) -> Id {
+pub(crate) fn stable_id(kind: &str, key: &str) -> Id {
     let digest = Sha256::digest(format!("mrm-import:{kind}:{}", key.to_lowercase()).as_bytes());
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);

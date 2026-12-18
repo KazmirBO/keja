@@ -51,14 +51,18 @@
    * width. */
   const FILES_W = 'min(300px, calc(100% - 8px))';
   const hostName = $derived(hostById(hostId)?.name ?? '');
-  /** Search in the terminal buffer (xterm addon). A match shows a selection, without decorations:
-   * those need the experimental xterm API. */
+  /** Search in the terminal buffer (xterm addon). Every match has a frame and the current one also
+   * a background (decorations, the experimental xterm API: `allowProposedApi`); the counter shows
+   * which one is current. */
   let search: SearchAddon | undefined;
   let searchOpen = $state(false);
   let searchText = $state('');
   let searchCase = $state(false);
   /** The last search found nothing. */
   let searchMiss = $state(false);
+  /** Current match (from 1, 0 when none is current) and the number of matches, or `null` without a
+   * search. Above `SEARCH_LIMIT` the addon stops counting. */
+  let searchResults = $state<{ index: number; count: number } | null>(null);
   let searchInput = $state<HTMLInputElement>();
   /** Address of the link under the cursor (hint bar at the bottom of the terminal). */
   let linkHint = $state<string | null>(null);
@@ -186,14 +190,47 @@
       searchMiss = false;
       return;
     }
-    const o = { caseSensitive: searchCase };
+    const o = { caseSensitive: searchCase, decorations: searchDecorations() };
     searchMiss = !(back ? search.findPrevious(searchText, o) : search.findNext(searchText, o));
+  }
+
+  /** The addon highlights and counts at most this many matches. */
+  const SEARCH_LIMIT = 1000;
+
+  /** Counter text: "3 of 17", or "over 1000" when the addon stopped counting. */
+  function searchCount(r: { index: number; count: number }): string {
+    if (r.count >= SEARCH_LIMIT) return t('shell.term.search_many', { count: SEARCH_LIMIT });
+    return r.index > 0 ? t('shell.term.search_count', { index: r.index, count: r.count }) : t('shell.term.search_total', { count: r.count });
+  }
+
+  /** Colors of the match frames from the interface tokens (monochrome: a muted frame for every
+   * match, the accent frame and the selection background for the current one). The addon wants
+   * `#RRGGBB`, so a token in another form is skipped (the frame then stays without a color). */
+  function searchDecorations() {
+    const css = getComputedStyle(document.documentElement);
+    const hex = (n: string) => {
+      const v = css.getPropertyValue(n).trim();
+      return /^#[0-9a-f]{6}$/i.test(v) ? v : undefined;
+    };
+    const muted = hex('--text-muted') ?? '#808080';
+    const accent = hex('--accent') ?? '#ffffff';
+    return {
+      matchBorder: muted,
+      matchOverviewRuler: muted,
+      activeMatchBorder: accent,
+      activeMatchBackground: hex('--border-strong'),
+      activeMatchColorOverviewRuler: accent,
+    };
   }
 
   // New text or a change of case sensitivity: the search starts from the end of the buffer, so the
   // first match is the newest occurrence.
   function findFresh() {
     term?.clearSelection();
+    if (!searchText) {
+      search?.clearDecorations();
+      searchResults = null;
+    }
     findStep(true);
   }
 
@@ -215,6 +252,8 @@
   function closeSearch() {
     searchOpen = false;
     searchMiss = false;
+    search?.clearDecorations();
+    searchResults = null;
     if (active && !modalOpen()) queueMicrotask(() => term?.focus());
   }
 
@@ -229,16 +268,21 @@
     }
   }
 
-  // A link in the terminal comes from the server, so the program does not open it (no system
-  // command gets an address from the network): Ctrl+click copies the address, and the hint bar
-  // shows it in full, also when an OSC 8 link has a text different from the address.
-  function copyLink(e: MouseEvent, uri: string) {
+  // A link in the terminal comes from the server: Ctrl+click opens it in the system browser, and
+  // only http and https after the backend checks it (`open_link`), Ctrl+Shift+click copies it. The
+  // hint bar shows the address in full, also when an OSC 8 link has a text different from the
+  // address, so the user sees what opens.
+  function activateLink(e: MouseEvent, uri: string) {
     if (!e.ctrlKey && !e.metaKey) return;
     if (hasControl(uri)) {
       notify(t('shell.term.link_control'), true);
       return;
     }
-    navigator.clipboard?.writeText(uri).then(() => notify(t('shell.term.link_copied')), () => {});
+    if (e.shiftKey) {
+      navigator.clipboard?.writeText(uri).then(() => notify(t('shell.term.link_copied')), () => {});
+      return;
+    }
+    api.openLink(uri).catch((err) => notify(String(err), true));
   }
 
   onMount(() => {
@@ -260,10 +304,12 @@
       scrollback: o.scrollback,
       rightClickSelectsWord: !o.pasteRightClick,
       theme: terminalTheme(o.scheme, css),
+      // Decorations of search matches (`registerDecoration`) are an experimental xterm API.
+      allowProposedApi: true,
       // OSC 8 links (text different from the address). Without our own handler xterm asks with
       // `confirm` and opens a window.
       linkHandler: {
-        activate: copyLink,
+        activate: activateLink,
         hover: (_e, uri) => (linkHint = uri),
         leave: () => (linkHint = null),
       },
@@ -271,10 +317,14 @@
     const untrackAtlas = trackAtlasOwner(term);
     fit = new FitAddon();
     term.loadAddon(fit);
-    search = new SearchAddon();
+    search = new SearchAddon({ highlightLimit: SEARCH_LIMIT });
     term.loadAddon(search);
+    // The addon also refreshes the matches after new output, so the counter follows the buffer.
+    const resultsSub = search.onDidChangeResults(({ resultIndex, resultCount }) => {
+      searchResults = searchText ? { index: resultIndex + 1, count: resultCount } : null;
+    });
     // http and https addresses in plain text.
-    term.loadAddon(new WebLinksAddon(copyLink, { hover: (_e, uri) => (linkHint = uri), leave: () => (linkHint = null) }));
+    term.loadAddon(new WebLinksAddon(activateLink, { hover: (_e, uri) => (linkHint = uri), leave: () => (linkHint = null) }));
     term.open(el);
     fit.fit();
     redrawWhenFontLoaded(o.fontFamily, o.fontSize);
@@ -438,6 +488,7 @@
       stopOpts();
       if (sessionId) void api.sshClose(sessionId);
       untrackAtlas();
+      resultsSub.dispose();
       term?.dispose();
     };
   });
@@ -475,7 +526,8 @@
         placeholder={t('shell.term.search_placeholder')} aria-label={t('shell.term.search')}
         spellcheck="false" autocomplete="off" oninput={findFresh} onkeydown={searchKey}
       />
-      {#if searchMiss}<span class="miss" role="status">{t('shell.term.search_none')}</span>{/if}
+      {#if searchMiss}<span class="miss" role="status">{t('shell.term.search_none')}</span>
+      {:else if searchResults && searchResults.count > 0}<span class="miss count" role="status">{searchCount(searchResults)}</span>{/if}
       <button class="icon-btn" type="button" aria-label={t('shell.term.search_prev')} title={t('shell.term.search_prev')} onclick={() => findStep(true)}><Icon name="chevron-left" size={14} /></button>
       <button class="icon-btn" type="button" aria-label={t('shell.term.search_next')} title={t('shell.term.search_next')} onclick={() => findStep(false)}><Icon name="chevron-right" size={14} /></button>
       <button class="icon-btn case" type="button" aria-pressed={searchCase} aria-label={t('shell.term.search_case')} title={t('shell.term.search_case')} onclick={() => { searchCase = !searchCase; findFresh(); }}>Aa</button>
@@ -544,6 +596,7 @@
   @keyframes bar-in { from { opacity: 0; transform: translateY(-4px); } }
   .findbar input { height: 28px; width: 200px; min-width: 60px; flex: 1 1 auto; font-size: 13px; }
   .findbar .miss { font-size: 12px; color: var(--text-muted); white-space: nowrap; padding: 0 4px; }
+  .findbar .count { font-variant-numeric: tabular-nums; }
   .findbar .icon-btn { flex: none; }
   .findbar .case { font-size: 12px; font-weight: 600; }
   /* The on state is carried by the border and background, not by color. */
