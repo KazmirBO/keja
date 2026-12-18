@@ -14,6 +14,8 @@ export interface ImportSummary {
   folders_new: number; folders_existing: number;
   hosts_new: number; hosts_existing: number;
   trusted_new: number;
+  /** Entries of a file from another program that cannot be imported (other protocols, patterns). */
+  skipped?: number;
 }
 export interface ImportReport {
   folders_added: number; folders_updated: number;
@@ -29,13 +31,38 @@ export interface ImportReport {
 }
 export interface ExportDone { path: string; folders: number; hosts: number; trusted_keys: number }
 
-/** Kind of import file: an encrypted export file or a plain list of hosts in CSV. */
-export type ImportFormat = 'mrmx' | 'csv';
+/** Kind of import file: an encrypted export file, a plain list of hosts in CSV, or a file of
+ *  another program (OpenSSH client configuration, mRemoteNG connections, Remote Desktop). */
+export type ImportFormat = 'mrmx' | 'csv' | 'ssh_config' | 'mremoteng' | 'rdp';
 
-/** Kind of file from its name: `.csv` is a list of hosts, everything else is an export file. */
-export function importFormat(fileName: string): ImportFormat {
-  return /\.csv$/i.test(fileName.trim()) ? 'csv' : 'mrmx';
+/** Beginning of the file as text (UTF-8, or UTF-16 with a byte order mark), for recognizing it. */
+function head(data: Uint8Array): string {
+  const part = data.subarray(0, 4096);
+  if (part[0] === 0xff && part[1] === 0xfe) return new TextDecoder('utf-16le').decode(part);
+  if (part[0] === 0xfe && part[1] === 0xff) return new TextDecoder('utf-16be').decode(part);
+  return new TextDecoder('utf-8').decode(part);
 }
+
+/**
+ * Kind of file from its content and name. An export file starts with its marker (`MRMX`); an
+ * mRemoteNG file is XML with the `Connections` element; an `.rdp` file has `full address:s:`; a
+ * `.csv` file is a list of hosts; anything else is taken as an OpenSSH client configuration (the
+ * file usually has no extension, `~/.ssh/config`). An unknown file named `.mrmx` stays an export
+ * file, so the password question explains the error.
+ */
+export function importFormat(fileName: string, data?: Uint8Array): ImportFormat {
+  const name = fileName.trim();
+  if (data && data.length >= 4 && String.fromCharCode(...data.subarray(0, 4)) === 'MRMX') return 'mrmx';
+  if (/\.mrmx$/i.test(name)) return 'mrmx';
+  if (/\.csv$/i.test(name)) return 'csv';
+  const text = data ? head(data) : '';
+  if (/\.rdp$/i.test(name) || /^\s*full address:s:/im.test(text)) return 'rdp';
+  if (/\.xml$/i.test(name) || /<(?:[\w-]+:)?Connections[\s>]/.test(text)) return 'mremoteng';
+  return data ? 'ssh_config' : 'mrmx';
+}
+
+/** Text of a backend error without the code that asks for the mRemoteNG master password. */
+export const MRNG_PASSWORD = 'MRNG_PASSWORD:';
 
 /** Largest import file (like `MAX_IMPORT_FILE` in the backend). */
 export const MAX_IMPORT_FILE = 4 * 1024 * 1024;
