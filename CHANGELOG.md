@@ -2,6 +2,27 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc7 - 2026-12-18
+
+A pre-release, the seventh candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc6 and adds the import of hosts from other programs, RDP through a bastion, sound and image scaling in RDP, merging both versions after a sync conflict, and highlighted search and opening addresses in the terminal. The changes were checked by the tests; they were not yet checked in the running program, with real files of other programs or with a real RDP server behind a bastion.
+
+### Changes
+
+- Terminal: search highlights every match and shows their number. Ctrl+click on an http or https address in the output opens it in the system browser, and Ctrl+Shift+click copies it (until now Ctrl+click copied). Other kinds of addresses are not opened.
+- Import (Settings, "Import and export"): besides CSV and export files, an OpenSSH client configuration (`~/.ssh/config`), mRemoteNG connections (`confCons.xml`, encrypted passwords with the mRemoteNG master password or its default one) and Remote Desktop `.rdp` files. The kind of file is recognized from its content, and the import goes through the same preview with categories as CSV; entries the program cannot use are counted as skipped.
+- RDP through a bastion: an RDP host with a bastion (its own or inherited from a folder) is reached through an SSH tunnel over the bastion chain, with the bastions' own saved login data; the RDP password never goes to a bastion. Behavior change: an RDP host that inherits a bastion from a folder now connects through it, until now it connected directly.
+- RDP sound: the sound of the remote desktop plays on the default output device (on by default, can be turned off for a host or a folder). On Linux the deb package now depends on `libasound2`.
+- RDP scaling: an option for a host or a folder and a button on the session bar fit the remote desktop into the window with its proportions, without changing the desktop resolution (off by default).
+- Sync: in a conflict "Merge versions" combines the changes of both sides and asks only about items changed on both sides; both previous versions stay as conflict copies. It works from the second sync on this version (the first one keeps the copy of the common version), and not after a change of the master password or the security keys, or with a file from a newer version: then a whole version is kept, as before.
+- Compatibility: older versions open a hosts file with the new sound and scaling settings, but drop these settings when they save the file.
+
+### Packages
+
+- `keja_0.2.2-rc7_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc7_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc7_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc6 - 2026-12-17
 
 A pre-release, the sixth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc5 and adds changing files on the server from the files panel, a files tab without a terminal and FTP hosts. The changes were checked by the tests (an SSH server and an FTP server in the test suite) and reviewed before the release; they were not yet checked in the running program or with a real FTP server.
