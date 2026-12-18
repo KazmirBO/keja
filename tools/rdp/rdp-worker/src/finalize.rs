@@ -380,6 +380,7 @@ mod tests {
             smartcard: rdp_proto::CardRedirect::Off,
             hardware_decoding: true,
             tunnel_port: None,
+            audio: false,
         })
     }
 

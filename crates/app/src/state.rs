@@ -796,6 +796,7 @@ mod tests {
             smartcard: rdp::CardRedirect::Off,
             hardware_decoding: true,
             tunnel_port: None,
+            audio: false,
         };
         let mut attempts = 0;
         let client = loop {

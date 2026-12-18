@@ -24,6 +24,12 @@ pub struct FieldsIo {
     /// Redirection of smart card readers to the RDP session; `None` inherits.
     #[serde(default)]
     pub rdp_smartcard: Option<CardRedirect>,
+    /// Playback of the RDP session sound; `None` inherits (on at the end).
+    #[serde(default)]
+    pub rdp_audio: Option<bool>,
+    /// RDP image scaled to the window; `None` inherits (off at the end).
+    #[serde(default)]
+    pub rdp_scale: Option<bool>,
     /// Output only.
     #[serde(default)]
     pub has_password: bool,
@@ -92,6 +98,8 @@ impl std::fmt::Debug for FieldsIo {
             .field("rdp_profile", &self.rdp_profile)
             .field("rdp_webauthn", &self.rdp_webauthn)
             .field("rdp_smartcard", &self.rdp_smartcard)
+            .field("rdp_audio", &self.rdp_audio)
+            .field("rdp_scale", &self.rdp_scale)
             .field("has_password", &self.has_password)
             .field("password", &mask(&self.password))
             .field("clear_password", &self.clear_password)
@@ -207,6 +215,8 @@ impl FieldsIo {
             rdp_profile: f.rdp_profile,
             rdp_webauthn: f.rdp_webauthn,
             rdp_smartcard: f.rdp_smartcard,
+            rdp_audio: f.rdp_audio,
+            rdp_scale: f.rdp_scale,
             has_password: f.password.is_some(),
             password: None,
             clear_password: false,
@@ -343,6 +353,8 @@ impl FieldsIo {
             rdp_profile: self.rdp_profile,
             rdp_webauthn: self.rdp_webauthn,
             rdp_smartcard: self.rdp_smartcard,
+            rdp_audio: self.rdp_audio,
+            rdp_scale: self.rdp_scale,
             terminal_font_size: self.terminal_font_size.and_then(|v| u8::try_from(v).ok()),
             ssh_login_command: self.ssh_login_command.filter(|s| !s.is_empty()),
             cli_port: self.cli_port,

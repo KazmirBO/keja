@@ -5,7 +5,8 @@
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
-  import { desktopSize } from './rdpSize';
+  import { desktopSize, fittedSize } from './rdpSize';
+  import { inherited } from './tree';
   import { scancodeFor } from './scancodes';
   import { createSerialQueue, grabActive, grabWanted, keyRoute, parseRelease } from './rdpKeys';
   import { validPointer } from './rdpPointer';
@@ -31,7 +32,21 @@
   /** A new canvas element after a lost WebGL context (`{#key}` below). */
   let canvasGen = $state(0);
   /** Desktop size: a new canvas element starts at the default size and gets it again. */
-  let desk = { width: 0, height: 0 };
+  let desk = $state({ width: 0, height: 0 });
+  /** Room for the image (the stage), followed for the scaling mode. */
+  let box = $state({ width: 0, height: 0 });
+  /** Scaling mode: the desktop keeps its size and the image is fitted to the room with its
+   *  proportions. The start comes from the host setting (inherited, off when no level sets it),
+   *  the session bar switches it for this session. */
+  let scaled = $state(hostScale());
+  const fit = $derived(scaled ? fittedSize(desk, box) : null);
+
+  function hostScale(): boolean {
+    const h = hostById(hostId);
+    if (!h) return false;
+    if (h.fields.rdp_scale !== null && h.fields.rdp_scale !== undefined) return h.fields.rdp_scale;
+    return inherited(ui.doc?.folders ?? [], h.folder, 'rdp_scale')?.value === true;
+  }
   /** CSS cursor of the canvas (the remote pointer), kept across a new canvas element. */
   let cursor = $state('');
   /** H.264 decoder of the image, from the process; `null` until the first H.264 picture (the
@@ -340,6 +355,17 @@
     }
   }
 
+  /** Asks for a desktop fitting the room after a quiet moment (set when the view starts). */
+  let followRoom: () => void = () => {};
+
+  /** Session bar: scaling on keeps the current desktop size, off makes the desktop follow the
+   *  window again. */
+  function toggleScale() {
+    scaled = !scaled;
+    followRoom();
+    canvas.focus();
+  }
+
   $effect(() => {
     if (active && status === 'connected') queueMicrotask(() => !modalOpen() && canvas?.focus());
     // A hidden tab may not get `blur`, so pressed keys are also released on switching.
@@ -364,12 +390,15 @@
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     let requested = `${width}x${height}`;
     const scheduleResize = () => {
+      box = room();
       clearTimeout(resizeTimer);
+      // In the scaling mode the desktop keeps its size, only the image follows the room.
+      if (scaled) return;
       resizeTimer = setTimeout(() => {
-        const box = room();
+        const now = room();
         // A hidden tab or a window being minimized has no dimensions.
-        if (status !== 'connected' || !box.width || !box.height) return;
-        const want = desktopSize(box.width, box.height);
+        if (status !== 'connected' || !now.width || !now.height || scaled) return;
+        const want = desktopSize(now.width, now.height);
         const key = `${want.width}x${want.height}`;
         if (key === requested || (want.width === canvas.width && want.height === canvas.height)) return;
         requested = key;
@@ -430,6 +459,7 @@
     // Window resize: after a quiet moment we ask the server for a desktop fitting the room.
     const observer = new ResizeObserver(scheduleResize);
     observer.observe(stage);
+    followRoom = scheduleResize;
 
     // A modal window takes focus from the canvas, but we also check the state explicitly, on every
     // focus change. Deferred: focusout is also triggered by removing an element from the DOM during
@@ -485,12 +515,14 @@
 
 <!-- A click in a split pane moves focus to it (`focusPane` does nothing without a split). -->
 <div class="wrap" class:hidden={!visible} style={place} bind:this={wrap} onpointerdowncapture={() => focusPane(tabId)} onfocusin={() => visible && focusPane(tabId)}>
-  <div class="stage" bind:this={stage}>
+  <div class="stage" class:scaled bind:this={stage}>
     {#key canvasGen}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <canvas
       bind:this={canvas}
       style:cursor={cursor || null}
+      style:width={fit ? `${fit.width}px` : null}
+      style:height={fit ? `${fit.height}px` : null}
       tabindex="0"
       aria-label={t('shell.rdp.desktop')}
       onmousemove={onMove}
@@ -548,6 +580,16 @@
       >
         <Icon name="keyboard" size={18} />
       </button>
+      <button
+        class="icon-btn toggle"
+        class:on={scaled}
+        aria-pressed={scaled}
+        title={t(scaled ? 'shell.rdp.scale_on' : 'shell.rdp.scale_off')}
+        aria-label={t('shell.rdp.scale_label')}
+        onclick={toggleScale}
+      >
+        <Icon name="scale" size={18} />
+      </button>
       <button class="icon-btn" title="Ctrl+Alt+Del" aria-label={t('shell.rdp.send_cad')} onclick={() => send({ t: 'ctrl_alt_del' })}>
         <Icon name="ctrl-alt-del" size={18} />
       </button>
@@ -589,7 +631,9 @@
   /* A desktop larger than the window (server without resolution change) can be scrolled instead of
      being shrunk. */
   .stage { position: absolute; inset: 0; overflow: auto; }
-  /* No `max-width`: the image is always 1:1. */
+  /* No `max-width`: without the scaling mode the image is 1:1. In the scaling mode the element
+     style gives the canvas its fitted size, and the stage centers it without scroll bars. */
+  .stage.scaled { overflow: hidden; display: grid; place-items: center; }
   canvas { display: block; outline-offset: -2px; background: #000; cursor: default; }
   /* The position of the panel (edges and distances) is set by the element style, see `barStyle`. */
   .bar { position: absolute; display: flex; gap: 4px; padding: 4px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-control); opacity: 0.35; transition: opacity var(--dur) var(--ease-out); animation: rdp-fade var(--dur-slow) var(--ease-out); }

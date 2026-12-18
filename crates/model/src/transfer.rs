@@ -172,6 +172,8 @@ fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
         rdp_profile,
         rdp_webauthn,
         rdp_smartcard,
+        rdp_audio,
+        rdp_scale,
         terminal_font_size,
         ssh_login_command,
         cli_port,
@@ -195,6 +197,8 @@ fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
         rdp_profile: pick(parts.options, &local.rdp_profile, rdp_profile),
         rdp_webauthn: pick(parts.rdp_auth, &local.rdp_webauthn, rdp_webauthn),
         rdp_smartcard: pick(parts.rdp_auth, &local.rdp_smartcard, rdp_smartcard),
+        rdp_audio: pick(parts.options, &local.rdp_audio, rdp_audio),
+        rdp_scale: pick(parts.options, &local.rdp_scale, rdp_scale),
         terminal_font_size: pick(parts.options, &local.terminal_font_size, terminal_font_size),
         ssh_login_command: pick(
             parts.login_command,

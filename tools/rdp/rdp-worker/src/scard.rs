@@ -49,7 +49,6 @@ use ironrdp_rdpdr::pdu::esc::{
     ScardHandle, ScardIoCtlCode, StatusReturn, TransmitReturn, ndr, rpce,
 };
 use ironrdp_rdpdr::{Rdpdr, RdpdrBackend};
-use ironrdp_rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
 use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
 
 use crate::otp_bridge::{Bridge, CardBridge};
@@ -1382,39 +1381,6 @@ impl SvcProcessor for Channel {
 
 impl SvcClientProcessor for Channel {}
 
-/// The sound channel that a Windows server requires next to `rdpdr` ([MS-RDPEFS], appendix A, note
-/// 1). It reports no sound format, so the server plays nothing on the client side.
-#[derive(Debug)]
-pub(crate) struct Sound(Rdpsnd);
-
-impl Sound {
-    pub(crate) fn new() -> Self {
-        Self(Rdpsnd::new(Box::new(NoopRdpsndBackend)))
-    }
-}
-
-ironrdp_core::impl_as_any!(Sound);
-
-impl SvcProcessor for Sound {
-    fn channel_name(&self) -> ChannelName {
-        self.0.channel_name()
-    }
-
-    fn compression_condition(&self) -> CompressionCondition {
-        self.0.compression_condition()
-    }
-
-    fn start(&mut self) -> PduResult<Vec<SvcMessage>> {
-        self.0.start()
-    }
-
-    fn process(&mut self, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
-        tolerant("rdpsnd", self.0.process(payload))
-    }
-}
-
-impl SvcClientProcessor for Sound {}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Condvar;
@@ -2449,8 +2415,5 @@ mod tests {
         let mut channel = Channel::new(Backend::new(engine), "test".to_owned());
         assert_eq!(channel.channel_name().as_str(), Some("rdpdr"));
         assert!(channel.process(&[0xff; 3]).unwrap().is_empty());
-        let mut sound = Sound::new();
-        assert_eq!(sound.channel_name().as_str(), Some("rdpsnd"));
-        assert!(sound.process(&[0xff; 1]).unwrap().is_empty());
     }
 }
