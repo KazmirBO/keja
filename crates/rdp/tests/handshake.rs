@@ -61,6 +61,7 @@ fn params() -> ConnectParams {
         webauthn: false,
         smartcard: rdp::CardRedirect::Off,
         hardware_decoding: true,
+        tunnel_port: None,
     }
 }
 

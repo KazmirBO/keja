@@ -106,7 +106,7 @@ export const hosts = {
   'hosts.fields.cli_shell_cmd': 'Command Prompt (cmd.exe)',
   'hosts.fields.cli_shell_server': 'Server default shell',
   'hosts.fields.cli_note': '“Connect to CLI” in the host menu opens a console over SSH: the Windows server must run OpenSSH Server. It signs in with the same account (with domain) and password as RDP.',
-  'hosts.fields.jump_cli_note': 'For an RDP host the jump host applies only to the CLI console.',
+  'hosts.fields.jump_cli_note': 'An RDP session and the CLI console go through the jump host (an SSH tunnel to the RDP port). The jump host must allow port forwarding.',
   'hosts.fields.jump_ftp_note': 'FTP hosts do not go through a jump host: they connect directly and skip one inherited from a folder.',
   'hosts.fields.ftp_security': 'FTP encryption',
   'hosts.fields.ftp_tls_option': 'FTPS (TLS)',

@@ -55,7 +55,7 @@ pub async fn connect_rdp(
     let locks = state.locks.load(Ordering::SeqCst);
     // Read before the document lock, so that the two locks are never held together.
     let hardware_decoding = state.config.lock().expect("config").hardware_acceleration;
-    let params = state
+    let (mut params, bastions, keepalive_secs) = state
         .read(|doc| {
             let host = doc.tree.host(host_id).ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
             if host.protocol != Protocol::Rdp {
@@ -79,7 +79,10 @@ pub async fn connect_rdp(
                         host.name
                     )
                 })?;
-            Ok(ConnectParams {
+            // The bastion chain of the host (its own or inherited, as for SSH): the session goes
+            // through an SSH tunnel set up below.
+            let bastions = crate::sessions::bastion_plans(doc, host_id)?;
+            let params = ConnectParams {
                 host: host.address.clone(),
                 port: r.port,
                 username,
@@ -93,7 +96,9 @@ pub async fn connect_rdp(
                 webauthn: r.fields.rdp_webauthn.unwrap_or(false),
                 smartcard: card_redirect(r.fields.rdp_smartcard),
                 hardware_decoding,
-            })
+                tunnel_port: None,
+            };
+            Ok((params, bastions, doc.settings.ssh_keepalive_secs))
         })
         .await?;
     let (host, port) = (params.host.clone(), params.port);
@@ -103,6 +108,34 @@ pub async fn connect_rdp(
     let id = Uuid::new_v4();
     let who = format!("{host} [{}]", session_tag(id));
     state.log(format!("RDP: connecting to {who}, port {port}"));
+    // Through a jump host the application connects the bastions over SSH and opens a local port
+    // whose connections the last bastion forwards to the host; the process connects there. The
+    // tunnel lives as long as the session (see the end of the event loop), and dropping it on an
+    // early return disconnects the bastions.
+    let tunnel = if bastions.is_empty() {
+        None
+    } else {
+        let session =
+            crate::sessions::connect_bastions(&app, bastions, keepalive_secs, &who, reloads)
+                .await?;
+        let log_app = app.clone();
+        let log_who = who.clone();
+        let log: ssh::TunnelLog = Arc::new(move |entry| {
+            log_app
+                .state::<AppState>()
+                .log(format!("SSH tunnel: {log_who}: {entry}"));
+        });
+        let tunnel = session.tunnel(host.clone(), port, log).await.map_err(|e| {
+            state.log(format!("SSH tunnel: {who}: {e}"));
+            e.to_string()
+        })?;
+        state.log(format!(
+            "SSH tunnel: {who}: local port {} forwards to {host}:{port}",
+            tunnel.port()
+        ));
+        params.tunnel_port = Some(tunnel.port());
+        Some(tunnel)
+    };
 
     let worker = rdp::find_worker().ok_or_else(|| {
         let msg = if cfg!(debug_assertions) {
@@ -395,6 +428,10 @@ pub async fn connect_rdp(
         }
         // The key capture belongs to the session: it ends together with it.
         st.keys.release_for(id);
+        if let Some(tunnel) = tunnel {
+            tunnel.close().await;
+            st.log(format!("SSH tunnel: {who}: closed"));
+        }
     });
     Ok(id)
 }

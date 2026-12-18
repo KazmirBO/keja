@@ -44,6 +44,7 @@ fn exits_after_stdin_closes_while_connecting() {
         webauthn: false,
         smartcard: Default::default(),
         hardware_decoding: true,
+        tunnel_port: None,
     };
     rdp_proto::write_json(&mut stdin, &ToWorker::Connect(params)).unwrap();
     let (_conn, _) = listener.accept().unwrap();

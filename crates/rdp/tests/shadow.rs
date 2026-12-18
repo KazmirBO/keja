@@ -206,6 +206,7 @@ fn params_with(s: &Server, password: &str, profile: LinkProfile) -> ConnectParam
         webauthn: false,
         smartcard: rdp::CardRedirect::Off,
         hardware_decoding: true,
+        tunnel_port: None,
     }
 }
 
