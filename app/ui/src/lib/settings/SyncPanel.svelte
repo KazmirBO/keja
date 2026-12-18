@@ -4,8 +4,10 @@
   import PathPickButton from '../PathPickButton.svelte';
   import { t } from '../i18n/index.svelte';
   import { isWindows } from '../platform';
-  import { onLocked, notify, refreshSync, ui } from '../store.svelte';
+  import { onLocked, notify, refresh, refreshSync, ui } from '../store.svelte';
   import { changeText, diffCount, diffGroups, diffIntro, diffIsEmpty, extraLines, type SyncDiff } from '../syncDiff';
+  import type { MergeKey, MergePick, MergePlan } from '../syncMerge';
+  import SyncMerge from './SyncMerge.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
   // svelte-ignore state_referenced_locally
@@ -45,10 +47,14 @@
     }
   }
 
+  // The merge plan of a conflict; it disappears after every operation, like the differences.
+  let merge = $state<MergePlan | null>(null);
+
   async function run(action: () => Promise<unknown>) {
     busy = true;
     error = '';
     diff = null;
+    merge = null;
     try {
       await action();
     } catch (e) {
@@ -72,6 +78,15 @@
         notify(t('data.sync.done'));
       }
     });
+  const planMerge = () => run(async () => { merge = await api.syncMergePlan(); });
+  function applyMerge(plan: MergePlan, choices: { key: MergeKey; pick: MergePick }[]) {
+    return run(async () => {
+      await api.syncMerge(choices, plan.local, plan.remote);
+      // The merged document replaced the one in memory.
+      await refresh();
+      notify(t('data.sync.merged'));
+    });
+  }
 </script>
 
   <p class="form-note">{t('data.panel.immediate_note')}</p>
@@ -140,8 +155,12 @@
         {/if}
       </section>
     {/if}
-    {#if ui.sync.status === 'conflict'}
+    {#if merge && ui.sync.status === 'conflict'}
+      {@const plan = merge}
+      <SyncMerge {plan} {busy} onapply={(choices) => applyMerge(plan, choices)} oncancel={() => (merge = null)} />
+    {:else if ui.sync.status === 'conflict'}
       <div class="actions">
+        <button type="button" class="btn primary" disabled={busy} onclick={planMerge}><Icon name="sync" /> {t('data.sync.merge')}</button>
         <button type="button" class="btn" disabled={busy} onclick={() => sync('local')}><Icon name="upload" /> {t('data.sync.keep_local')}</button>
         <button type="button" class="btn" disabled={busy} onclick={() => sync('remote')}><Icon name="download" /> {t('data.sync.keep_remote')}</button>
       </div>

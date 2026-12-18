@@ -21,7 +21,7 @@ Keja is a desktop session manager in the spirit of mRemoteNG: folders whose sett
 - **Split screen** for up to four sessions side by side or stacked, by dragging a tab onto the session area, with zoom on a single pane.
 - **CLI console for Windows hosts**: "Connect to CLI" on an RDP host opens Windows PowerShell, PowerShell 7 or cmd over OpenSSH Server with the same account.
 - **Quick connect** (Ctrl+Shift+K) that starts with recent hosts, and `ssh://` and `rdp://` links, which open a saved host or the form of a new one and never connect without asking.
-- **Sync through a folder** (Syncthing, Nextcloud, a network share) with conflict detection and a preview of the differences.
+- **Sync through a folder** (Syncthing, Nextcloud, a network share) with conflict detection, a preview of the differences and a merge of the changes from both sides (you choose the version only of items changed on both sides).
 - **Import and export**: encrypted export files with a choice of data (e.g. without passwords), and a plain CSV host list, for example dumped from Active Directory ([below](#importing-hosts-from-csv)).
 - A tray icon, automatic locking after inactivity, light and dark theme, editable shortcuts, a terminal font of your choice (a bundled Iosevka Term with Nerd Fonts icons for prompts such as Starship), a list of trusted host keys and certificates, notifications about new versions and a diagnostic log without secrets.
 

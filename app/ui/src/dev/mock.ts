@@ -690,6 +690,45 @@ const handlers: Record<string, Handler> = {
     diag.push(`${Math.floor(Date.now() / 1000)} sync (stand-in)`);
     return { view: syncView(), locked };
   },
+  // Merge plan of a conflict: a fixed sample with two conflicts; `?sync_merge=nobase` pretends that
+  // there is no copy of the last synced version.
+  sync_merge_plan: () => {
+    if (syncStatus !== 'conflict') throw 'There is no conflict to merge now; check the sync state again.';
+    if (params.get('sync_merge') === 'nobase') {
+      throw 'There is no copy of the version from the last sync, so the versions cannot be merged; keep one whole version. The copy is kept from the next sync on.';
+    }
+    const item = (id: string, name: string, path: string, address: string | null, protocol: string | null, side: string, changes: unknown[] = []) =>
+      ({ id, name, path, address, protocol, side, changes });
+    return {
+      plan: {
+        conflicts: [
+          {
+            key: { kind: 'host', id: 'h2' }, local: 'changed', remote: 'changed', parts: [],
+            item: item('h2', 'db-01', 'Company / Production', '10.0.5.21', 'ssh', 'changed', [
+              { kind: 'address', local: '10.0.5.21', remote: '10.0.5.121' },
+              { kind: 'part', part: 'passwords' },
+            ]),
+          },
+          {
+            key: { kind: 'host', id: 'h3' }, local: 'removed', remote: 'changed', parts: [],
+            item: item('h3', 'dc01', 'Company / Production', 'dc01.company.example', 'rdp', 'remote_only'),
+          },
+          { key: { kind: 'settings' }, local: 'changed', remote: 'changed', item: null, parts: [] },
+        ],
+        from_local: 2,
+        from_remote: 3,
+        kept: 1,
+      },
+      local: 'local-hash',
+      remote: 'remote-hash',
+    };
+  },
+  sync_merge: ({ choices }) => {
+    if (!Array.isArray(choices) || choices.length !== 3) throw 'choose a version for every item changed on both sides';
+    syncStatus = 'in_sync';
+    diag.push(`${Math.floor(Date.now() / 1000)} sync: versions merged (stand-in)`);
+    return { view: syncView(), locked: false };
+  },
   // Differences for viewing: a fixed sample; `?sync_diff=other` pretends a file with a different
   // master password.
   sync_diff: () => {

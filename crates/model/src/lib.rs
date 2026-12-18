@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub mod csv;
 pub mod diff;
 pub mod link;
+pub mod merge;
 pub mod mfa;
 pub mod transfer;
 

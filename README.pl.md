@@ -21,7 +21,7 @@ Keja to desktopowy menedżer sesji w duchu mRemoteNG: katalogi, których ustawie
 - **Podział ekranu** na maksymalnie cztery sesje obok siebie albo jedna nad drugą, przez przeciągnięcie karty na obszar sesji, z powiększaniem pojedynczego panelu.
 - **Konsola CLI hostów Windows**: "Połącz z CLI" na hoście RDP otwiera Windows PowerShell, PowerShell 7 albo cmd przez OpenSSH Server na tym samym koncie.
 - **Szybkie łączenie** (Ctrl+Shift+K), które zaczyna od ostatnio używanych hostów, oraz linki `ssh://` i `rdp://`, które otwierają zapisany host albo formularz nowego i nigdy nie łączą się bez pytania.
-- **Synchronizacja przez folder** (Syncthing, Nextcloud, udział sieciowy) z wykrywaniem konfliktów i podglądem różnic.
+- **Synchronizacja przez folder** (Syncthing, Nextcloud, udział sieciowy) z wykrywaniem konfliktów, podglądem różnic i scalaniem zmian z obu stron (wersję wybierasz tylko dla elementów zmienionych po obu stronach).
 - **Import i eksport**: zaszyfrowane pliki eksportu z wyborem danych (np. bez haseł) i zwykła lista hostów w CSV, na przykład zrzucona z Active Directory ([niżej](#import-listy-hostów-z-csv)).
 - Ikona w zasobniku, automatyczne blokowanie po bezczynności, jasny i ciemny motyw, edytowalne skróty, wybrana czcionka terminala (wbudowana Iosevka Term z ikonami Nerd Fonts dla promptów takich jak Starship), lista zaufanych kluczy hostów i certyfikatów, powiadomienia o nowych wersjach i dziennik diagnostyczny bez sekretów.
 

@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { createAcker } from './sshAck';
 import type { ExportDone, ImportFormat, ImportReport, ImportSummary, Parts } from './transfer';
 import type { SyncDiff } from './syncDiff';
+import type { MergeKey, MergePick, MergePlan } from './syncMerge';
 import type { RemoteList } from './remoteTree';
 
 export type Protocol = 'ssh' | 'rdp' | 'ftp';
@@ -249,6 +250,9 @@ export const api = {
   syncSetFolder: (folder: string | null) => call<SyncView>('sync_set_folder', { folder }),
   syncRun: (keep?: 'local' | 'remote') => call<{ view: SyncView; locked: boolean }>('sync_run', { keep: keep ?? null }),
   syncDiff: () => call<SyncDiff>('sync_diff'),
+  syncMergePlan: () => call<MergePlan>('sync_merge_plan'),
+  syncMerge: (choices: { key: MergeKey; pick: MergePick }[], local: string, remote: string) =>
+    call<{ view: SyncView; locked: boolean }>('sync_merge', { choices, local, remote }),
   listBackups: () => call<BackupInfo[]>('list_backups'),
   restoreBackup: (n: number, password: string) => call<void>('restore_backup', { n, password }),
   backupRescue: () => call<BackupRescue | null>('backup_rescue'),

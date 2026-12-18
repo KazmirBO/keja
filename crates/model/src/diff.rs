@@ -98,7 +98,7 @@ impl DocDiff {
 }
 
 /// Path of folder names from the top level; resistant to a cycle in the data.
-fn folder_path(tree: &Tree, folder: Option<Id>) -> String {
+pub(crate) fn folder_path(tree: &Tree, folder: Option<Id>) -> String {
     let mut names = Vec::new();
     let mut seen = HashSet::new();
     let mut cur = folder;
@@ -120,7 +120,7 @@ fn parts(a: &crate::Fields, b: &crate::Fields) -> impl Iterator<Item = Change> {
         .map(|part| Change::Part { part })
 }
 
-fn folder_changes(local: &Tree, l: &Folder, remote: &Tree, r: &Folder) -> Vec<Change> {
+pub(crate) fn folder_changes(local: &Tree, l: &Folder, remote: &Tree, r: &Folder) -> Vec<Change> {
     let mut out = Vec::new();
     if l.name != r.name {
         out.push(Change::Name {
@@ -141,7 +141,7 @@ fn folder_changes(local: &Tree, l: &Folder, remote: &Tree, r: &Folder) -> Vec<Ch
     out
 }
 
-fn host_changes(local: &Tree, l: &Host, remote: &Tree, r: &Host) -> Vec<Change> {
+pub(crate) fn host_changes(local: &Tree, l: &Host, remote: &Tree, r: &Host) -> Vec<Change> {
     let mut out = Vec::new();
     if l.name != r.name {
         out.push(Change::Name {
@@ -180,7 +180,7 @@ fn host_changes(local: &Tree, l: &Host, remote: &Tree, r: &Host) -> Vec<Change> 
     out
 }
 
-fn folder_item(tree: &Tree, f: &Folder, side: Side, changes: Vec<Change>) -> Item {
+pub(crate) fn folder_item(tree: &Tree, f: &Folder, side: Side, changes: Vec<Change>) -> Item {
     Item {
         id: f.id,
         name: f.name.clone(),
@@ -192,7 +192,7 @@ fn folder_item(tree: &Tree, f: &Folder, side: Side, changes: Vec<Change>) -> Ite
     }
 }
 
-fn host_item(tree: &Tree, h: &Host, side: Side, changes: Vec<Change>) -> Item {
+pub(crate) fn host_item(tree: &Tree, h: &Host, side: Side, changes: Vec<Change>) -> Item {
     Item {
         id: h.id,
         name: h.name.clone(),
