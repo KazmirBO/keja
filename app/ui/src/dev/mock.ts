@@ -805,6 +805,10 @@ const handlers: Record<string, Handler> = {
     if (params.get('update') === 'nobrowser') throw 'Could not open the browser. Address of the releases page: https://github.com/KazmirBO/keja/releases';
     diag.push(`${Math.floor(Date.now() / 1000)} opened the releases page (stand-in)`);
   },
+  open_link: ({ address }) => {
+    if (!/^https?:\/\/[^\s]+$/i.test(String(address))) throw 'only http:// and https:// addresses open in the browser';
+    diag.push(`${Math.floor(Date.now() / 1000)} opened a link from the terminal (stand-in)`);
+  },
   // Program version for the release check; without `?update=...` the stand-in does not ask the
   // network.
   'plugin:app|version': () => params.get('version') ?? '0.1.0',

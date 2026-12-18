@@ -264,6 +264,8 @@ export const api = {
   /** Tells the backend which language the interface runs in (without saving a choice). */
   uiLanguage: (language: string) => call<void>('ui_language', { language }),
   openReleasesPage: () => call<void>('open_releases_page'),
+  /** Opens an http(s) link from the terminal in the system browser (the backend checks it). */
+  openLink: (address: string) => call<void>('open_link', { address }),
   setRdpClipboard: (enabled: boolean) => call<void>('set_rdp_clipboard', { enabled }),
   setHardwareAcceleration: (enabled: boolean) => call<void>('set_hardware_acceleration', { enabled }),
   setBackupCount: (count: number) => call<void>('set_backup_count', { count }),

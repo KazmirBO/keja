@@ -18,6 +18,9 @@ sha2 = "0.11.3"
 hmac = "0.13.0"
 sha1 = "0.11.0"
 thiserror = "2.0.21"
+# Normalizing web addresses from the terminal before the browser opens them; already in the
+# dependency tree (Tauri).
+url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [dev-dependencies]
