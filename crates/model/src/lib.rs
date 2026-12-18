@@ -9,6 +9,7 @@ pub mod csv;
 pub mod diff;
 pub mod import;
 pub mod link;
+pub mod merge;
 pub mod mfa;
 pub mod transfer;
 

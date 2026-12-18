@@ -283,6 +283,41 @@ pub fn push(local: &Path, folder: &Path, base: Option<&str>) -> Result<String> {
     Ok(local_hash)
 }
 
+/// Copy of the version from the last synchronization (the base) next to the local file, for a
+/// three-way merge after a conflict. It is the encrypted file itself, so it needs no protection of
+/// its own; it is overwritten after every synchronization.
+pub fn base_copy(local: &Path) -> PathBuf {
+    let mut name = local.as_os_str().to_owned();
+    name.push(".sync-base");
+    PathBuf::from(name)
+}
+
+/// Keeps `data` (the version both sides have after a synchronization) as the base copy.
+pub fn save_base(local: &Path, data: &[u8]) -> Result<()> {
+    write_atomic(&base_copy(local), data)
+}
+
+/// The base copy when its hash is `base` (`None`: no copy, or a copy of another version, e.g. from
+/// before an upgrade or from another sync folder).
+pub fn read_base(local: &Path, base: &str) -> Result<Option<Vec<u8>>> {
+    Ok(read_capped(&base_copy(local))?.filter(|data| hash_bytes(data) == base))
+}
+
+/// Removes the base copy (another sync folder or sync turned off); a missing copy is not an error.
+pub fn forget_base(local: &Path) -> Result<()> {
+    match fs::remove_file(base_copy(local)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Keeps `data` (a version that a merge replaces) next to `path` as `*.conflict-<time>`.
+pub fn keep_conflict_copy(path: &Path, data: &[u8]) -> Result<PathBuf> {
+    let copy = conflict_copy(path);
+    write_atomic(&copy, data)?;
+    Ok(copy)
+}
+
 /// Copy of the local version from before a download. There is one and it is overwritten by the next
 /// download; it is not a conflict copy.
 pub fn pre_pull_copy(local: &Path) -> PathBuf {
@@ -734,5 +769,31 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("file_hash hung on a FIFO");
         assert!(matches!(res, Err(Error::NotRegular(_))));
+    }
+
+    #[test]
+    fn base_copy_is_read_only_for_the_matching_hash() {
+        let d = Dirs::new("base-copy");
+        assert_eq!(read_base(&d.local, &hash_bytes(b"v1")).unwrap(), None);
+        save_base(&d.local, b"v1").unwrap();
+        assert_eq!(
+            read_base(&d.local, &hash_bytes(b"v1")).unwrap().as_deref(),
+            Some(&b"v1"[..])
+        );
+        // A copy of another version (e.g. from before a sync by an older program) does not count.
+        assert_eq!(read_base(&d.local, &hash_bytes(b"v2")).unwrap(), None);
+        forget_base(&d.local).unwrap();
+        assert!(!base_copy(&d.local).exists());
+        forget_base(&d.local).unwrap();
+    }
+
+    #[test]
+    fn conflict_copies_from_bytes_do_not_overwrite_each_other() {
+        let d = Dirs::new("keep-copy");
+        let a = keep_conflict_copy(&d.local, b"a").unwrap();
+        let b = keep_conflict_copy(&d.local, b"b").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(fs::read(a).unwrap(), b"a");
+        assert_eq!(fs::read(b).unwrap(), b"b");
     }
 }

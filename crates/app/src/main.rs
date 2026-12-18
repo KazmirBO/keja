@@ -20,6 +20,7 @@ mod remote_files;
 mod session_log;
 mod sessions;
 mod state;
+mod sync_merge;
 mod transfer;
 mod tray;
 mod upload;
@@ -229,6 +230,8 @@ fn main() {
             maintenance::sync_set_folder,
             maintenance::sync_run,
             maintenance::sync_diff,
+            sync_merge::sync_merge_plan,
+            sync_merge::sync_merge,
             maintenance::list_backups,
             maintenance::restore_backup,
             maintenance::backup_rescue,

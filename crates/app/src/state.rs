@@ -165,7 +165,12 @@ fn auto_upload(
     match sync::classify(Some(&local_hash), remote_hash.as_deref(), Some(base)) {
         sync::Status::LocalChanged => {
             match sync::push_bytes(&local, dir, Some(base), remote_hash.as_deref()) {
-                Ok(hash) => Ok(Ok(hash)),
+                Ok(hash) => {
+                    // The base copy for a later merge; without it a conflict offers only the
+                    // choice of a whole version, so a failure does not stop the upload.
+                    let _ = sync::save_base(path, &local);
+                    Ok(Ok(hash))
+                }
                 Err(sync::Error::Changed) => Ok(Err(None)),
                 Err(e) => Err(e),
             }

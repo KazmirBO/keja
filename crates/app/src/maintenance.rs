@@ -26,10 +26,10 @@ pub struct SyncView {
 
 #[derive(Serialize)]
 pub struct SyncRun {
-    view: SyncView,
+    pub(crate) view: SyncView,
     /// After the remote version is downloaded the file is locked (the master password may have
     /// changed).
-    locked: bool,
+    pub(crate) locked: bool,
 }
 
 fn status_name(s: sync::Status) -> &'static str {
@@ -54,7 +54,7 @@ impl Drop for CheckDone {
 /// Sync state to show. The folder read runs outside the async runtime and with a time limit
 /// (`AppState::folder_io`); when the previous check is still running (the folder does not answer),
 /// it does not start another one but reports an error.
-async fn sync_view(state: &AppState) -> SyncView {
+pub(crate) async fn sync_view(state: &AppState) -> SyncView {
     use std::sync::atomic::Ordering;
     let (folder, base) = {
         let c = state.config.lock().expect("config");
@@ -148,14 +148,28 @@ pub async fn sync_set_folder(
         c.sync_base = None;
     }
     state.save_config()?;
+    // The base copy belongs to the previous folder; `read_base` would not take it anyway (no base
+    // hash), so a failed removal only leaves a stale file.
+    if let Err(e) = sync::forget_base(&state.path) {
+        state.log(format!("sync: the base copy was not removed: {e}"));
+    }
     state.log("sync: folder changed");
     Ok(sync_view(&state).await)
 }
 
+/// Keeps the version both sides have after a synchronization as the base copy for a later
+/// three-way merge. A failure only goes to the log: without the copy a conflict offers the choice of
+/// a whole version, as before.
+pub(crate) fn keep_base(state: &AppState, data: &[u8]) {
+    if let Err(e) = sync::save_base(&state.path, data) {
+        state.log(format!("sync: the base copy was not saved: {e}"));
+    }
+}
+
 /// Result of `sync_pull_locked`.
-struct SyncOutcome {
+pub(crate) struct SyncOutcome {
     status: sync::Status,
-    new_base: Option<String>,
+    pub(crate) new_base: Option<String>,
     pulled: bool,
 }
 
@@ -274,7 +288,7 @@ fn foreign_key(
 /// with the old document), then the trust questions are cancelled. The upload to the folder already
 /// runs without the document lock. Closing the sessions and the `vault-locked` event are done by
 /// the caller through `lock_all`.
-async fn sync_pull_locked(
+pub(crate) async fn sync_pull_locked(
     state: &AppState,
     folder: &std::path::Path,
     base: Option<&str>,
@@ -294,7 +308,12 @@ async fn sync_pull_locked(
     let local_hash = local.as_deref().map(sync::hash_bytes);
     let status = sync::classify(local_hash.as_deref(), remote_hash.as_deref(), base);
     let (new_base, pulled) = match (status, keep) {
-        (sync::Status::InSync, _) => (local_hash, false),
+        (sync::Status::InSync, _) => {
+            if let Some(data) = &local {
+                keep_base(state, data);
+            }
+            (local_hash, false)
+        }
         (sync::Status::Conflict, None) => {
             return Err(lang::pick(
                 "Conflict: choose which version to keep.",
@@ -325,6 +344,7 @@ async fn sync_pull_locked(
                 return Err(msg);
             }
             let hash = sync::pull_bytes(&state.path, local.as_deref(), data, base).map_err(err)?;
+            keep_base(state, data);
             // As in `lock_document`: the lock counter changes under the document lock, so an
             // unlock in progress drops its result instead of opening the file from before the pull.
             state
@@ -338,12 +358,14 @@ async fn sync_pull_locked(
             drop(guard);
             let dir = folder.to_owned();
             let base = base.map(str::to_owned);
+            let sent = data.clone();
             let hash = state
                 .folder_io(FOLDER_TIMEOUT, move || {
                     sync::push_bytes(&data, &dir, base.as_deref(), remote_hash.as_deref())
                 })
                 .await?
                 .map_err(err)?;
+            keep_base(state, &sent);
             (Some(hash), false)
         }
     };

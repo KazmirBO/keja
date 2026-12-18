@@ -46,6 +46,9 @@ const PART_LABELS: Record<FieldPart, string> = {
   get login_command() { return t('data.diff.part_login_command'); },
 };
 
+/** Name of a category of fields. */
+export const partLabel = (p: FieldPart): string => PART_LABELS[p];
+
 const place = (path: string) => path || t('data.diff.top_level');
 
 /** One difference in words. Only name, address, protocol and location have values. */

@@ -1,0 +1,833 @@
+//! Three-way merge of the document after a sync conflict: the local version and the version from
+//! the folder are compared with the base, the version from the last synchronization.
+//!
+//! Items are matched by their identifiers: folders and hosts by `id`, the trusted keys by the
+//! protocol, host and port they belong to, and the default settings of the tree, the program
+//! settings and the additional factor as single items. An item changed on one side only takes that
+//! side; an item changed on both sides in different ways is a conflict that the user resolves by
+//! choosing one of the two versions of that item. Removal is a change too: an item removed on one
+//! side and changed on the other is a conflict.
+//!
+//! A merged tree must hold together. A folder or a host that one side removed and that the other
+//! side still uses (a host or a subfolder inside the folder, a host as a bastion) is kept, in the
+//! version of the side that still has it. A merge that would give a folder cycle or a new error in a
+//! bastion chain, or that would turn off the one-time codes protecting the local file, is refused;
+//! the user can still keep one whole version.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::diff::{self, Item, Side};
+use crate::transfer::{FieldPart, differing};
+use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey};
+
+/// Which version of a conflicting item wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pick {
+    Local,
+    Remote,
+}
+
+/// What one side did with an item since the base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edit {
+    Added,
+    Changed,
+    Removed,
+}
+
+/// Identifier of a merged item.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Key {
+    Folder {
+        id: Id,
+    },
+    Host {
+        id: Id,
+    },
+    /// Default settings of the tree.
+    Defaults,
+    /// Program settings stored in the file.
+    Settings,
+    /// Trusted keys of one host and port; `host` in lower case.
+    Trusted {
+        protocol: Protocol,
+        host: String,
+        port: u16,
+    },
+    /// Additional factor required when the file is opened.
+    Mfa,
+}
+
+/// An item changed on both sides in different ways.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Conflict {
+    pub key: Key,
+    pub local: Edit,
+    pub remote: Edit,
+    /// Folders and hosts: name, place and the differences between the two versions, without the
+    /// values of the inherited fields (as in `diff`). `side` is `LocalOnly` or `RemoteOnly` when
+    /// one side removed the item.
+    pub item: Option<Item>,
+    /// Default settings of the tree: the categories in which the two versions differ.
+    pub parts: Vec<FieldPart>,
+}
+
+/// What the merge does, shown to the user before it is applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub conflicts: Vec<Conflict>,
+    /// Items that take the local change.
+    pub from_local: usize,
+    /// Items that take the change from the folder.
+    pub from_remote: usize,
+    /// Folders and hosts kept although one side removed them, because the merged tree uses them.
+    pub kept: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("{}", lang::tr!("choose a version for every item changed on both sides", "wybierz wersję każdego elementu zmienionego po obu stronach"))]
+    Unresolved,
+    #[error("{}", lang::tr!("the combined version would break the folder structure or a bastion chain; keep one whole version instead", "połączona wersja zepsułaby strukturę katalogów albo łańcuch bastionów; zachowaj zamiast tego jedną całą wersję"))]
+    Broken,
+    #[error("{}", lang::tr!("the combined version would turn off the one-time codes that protect the file on this computer; if they were turned off on purpose on another computer, turn them off here too and sync again", "połączona wersja wyłączyłaby kody jednorazowe, które chronią plik na tym komputerze; jeśli wyłączono je celowo na innym komputerze, wyłącz je także tutaj i zsynchronizuj ponownie"))]
+    RemovesCodes,
+}
+
+/// Result of one item: the chosen version and how it came about.
+enum Outcome<T> {
+    /// Both sides agree or none changed it.
+    Same(Option<T>),
+    Local(Option<T>),
+    Remote(Option<T>),
+    Conflict {
+        local: Option<T>,
+        remote: Option<T>,
+    },
+}
+
+fn three<T: PartialEq + Clone>(b: Option<&T>, l: Option<&T>, r: Option<&T>) -> Outcome<T> {
+    if l == r {
+        Outcome::Same(l.cloned())
+    } else if l == b {
+        Outcome::Remote(r.cloned())
+    } else if r == b {
+        Outcome::Local(l.cloned())
+    } else {
+        Outcome::Conflict {
+            local: l.cloned(),
+            remote: r.cloned(),
+        }
+    }
+}
+
+fn edit<T>(b: Option<&T>, side: Option<&T>) -> Edit {
+    match (b, side) {
+        (None, _) => Edit::Added,
+        (Some(_), None) => Edit::Removed,
+        (Some(_), Some(_)) => Edit::Changed,
+    }
+}
+
+/// The merge in progress: counters, conflicts and the choices.
+struct Merger<'a> {
+    picks: &'a HashMap<Key, Pick>,
+    plan: Plan,
+    unresolved: bool,
+}
+
+impl Merger<'_> {
+    /// Takes the result of one item. A conflict without a choice takes the local version, so that
+    /// the plan can be computed before the user decides; `unresolved` remembers it.
+    fn take<T>(
+        &mut self,
+        out: Outcome<T>,
+        key: Key,
+        conflict: impl FnOnce(&Option<T>, &Option<T>) -> Conflict,
+    ) -> Option<T> {
+        match out {
+            Outcome::Same(v) => v,
+            Outcome::Local(v) => {
+                self.plan.from_local += 1;
+                v
+            }
+            Outcome::Remote(v) => {
+                self.plan.from_remote += 1;
+                v
+            }
+            Outcome::Conflict { local, remote } => {
+                self.plan.conflicts.push(conflict(&local, &remote));
+                match self.picks.get(&key) {
+                    Some(Pick::Remote) => remote,
+                    Some(Pick::Local) => local,
+                    None => {
+                        self.unresolved = true;
+                        local
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Identifiers in the order of the local version, then the remote one.
+fn ids(local: impl Iterator<Item = Id>, remote: impl Iterator<Item = Id>) -> Vec<Id> {
+    let mut seen = HashSet::new();
+    local.chain(remote).filter(|id| seen.insert(*id)).collect()
+}
+
+fn by_id<T>(items: &[T], id: impl Fn(&T) -> Id) -> HashMap<Id, &T> {
+    items.iter().map(|t| (id(t), t)).collect()
+}
+
+type TrustKey = (Protocol, String, u16);
+
+/// Trusted keys grouped by host and port, each group sorted; with the order of the first
+/// appearance of the groups.
+fn trust_groups(keys: &[TrustedKey]) -> (Vec<TrustKey>, HashMap<TrustKey, Vec<TrustedKey>>) {
+    let mut order = Vec::new();
+    let mut groups: HashMap<TrustKey, Vec<TrustedKey>> = HashMap::new();
+    for k in keys {
+        let g = (k.protocol, k.host.to_ascii_lowercase(), k.port);
+        let entry = groups.entry(g.clone()).or_default();
+        if entry.is_empty() {
+            order.push(g);
+        }
+        entry.push(k.clone());
+    }
+    for g in groups.values_mut() {
+        g.sort_by(|a, b| {
+            (&a.algorithm, &a.fingerprint, &a.host).cmp(&(&b.algorithm, &b.fingerprint, &b.host))
+        });
+    }
+    (order, groups)
+}
+
+fn conflict_item(
+    item: impl Fn(&Tree, Side, Vec<diff::Change>) -> Option<Item>,
+    local: &Document,
+    remote: &Document,
+    changes: impl FnOnce() -> Vec<diff::Change>,
+    has_local: bool,
+    has_remote: bool,
+) -> Option<Item> {
+    match (has_local, has_remote) {
+        (true, true) => item(&local.tree, Side::Changed, changes()),
+        (true, false) => item(&local.tree, Side::LocalOnly, Vec::new()),
+        (false, true) => item(&remote.tree, Side::RemoteOnly, Vec::new()),
+        (false, false) => None,
+    }
+}
+
+/// Computes the merge with the given choices. A conflict without a choice takes the local version
+/// and is reported in `Plan::conflicts` (it always is, chosen or not).
+fn run(
+    base: &Document,
+    local: &Document,
+    remote: &Document,
+    picks: &HashMap<Key, Pick>,
+) -> (Document, Plan, bool) {
+    let mut m = Merger {
+        picks,
+        plan: Plan::default(),
+        unresolved: false,
+    };
+    let (bt, lt, rt) = (&base.tree, &local.tree, &remote.tree);
+
+    let (bf, lf, rf) = (
+        by_id(&bt.folders, |f| f.id),
+        by_id(&lt.folders, |f| f.id),
+        by_id(&rt.folders, |f| f.id),
+    );
+    let mut folders: Vec<Folder> = Vec::new();
+    for id in ids(
+        lt.folders.iter().map(|f| f.id),
+        rt.folders
+            .iter()
+            .map(|f| f.id)
+            .chain(bt.folders.iter().map(|f| f.id)),
+    ) {
+        let (b, l, r) = (
+            bf.get(&id).copied(),
+            lf.get(&id).copied(),
+            rf.get(&id).copied(),
+        );
+        let out = three(b, l, r);
+        let got = m.take(out, Key::Folder { id }, |_, _| Conflict {
+            key: Key::Folder { id },
+            local: edit(b, l),
+            remote: edit(b, r),
+            item: conflict_item(
+                |tree, side, changes| {
+                    let f = tree.folder(id)?;
+                    Some(diff::folder_item(tree, f, side, changes))
+                },
+                local,
+                remote,
+                || diff::folder_changes(lt, l.expect("local"), rt, r.expect("remote")),
+                l.is_some(),
+                r.is_some(),
+            ),
+            parts: Vec::new(),
+        });
+        folders.extend(got);
+    }
+
+    let (bh, lh, rh) = (
+        by_id(&bt.hosts, |h| h.id),
+        by_id(&lt.hosts, |h| h.id),
+        by_id(&rt.hosts, |h| h.id),
+    );
+    let mut hosts: Vec<Host> = Vec::new();
+    for id in ids(
+        lt.hosts.iter().map(|h| h.id),
+        rt.hosts
+            .iter()
+            .map(|h| h.id)
+            .chain(bt.hosts.iter().map(|h| h.id)),
+    ) {
+        let (b, l, r) = (
+            bh.get(&id).copied(),
+            lh.get(&id).copied(),
+            rh.get(&id).copied(),
+        );
+        let out = three(b, l, r);
+        let got = m.take(out, Key::Host { id }, |_, _| Conflict {
+            key: Key::Host { id },
+            local: edit(b, l),
+            remote: edit(b, r),
+            item: conflict_item(
+                |tree, side, changes| {
+                    let h = tree.host(id)?;
+                    Some(diff::host_item(tree, h, side, changes))
+                },
+                local,
+                remote,
+                || diff::host_changes(lt, l.expect("local"), rt, r.expect("remote")),
+                l.is_some(),
+                r.is_some(),
+            ),
+            parts: Vec::new(),
+        });
+        hosts.extend(got);
+    }
+
+    let defaults = m
+        .take(
+            three(Some(&bt.defaults), Some(&lt.defaults), Some(&rt.defaults)),
+            Key::Defaults,
+            |_, _| Conflict {
+                key: Key::Defaults,
+                local: Edit::Changed,
+                remote: Edit::Changed,
+                item: None,
+                parts: differing(&lt.defaults, &rt.defaults),
+            },
+        )
+        .unwrap_or_default();
+
+    let settings = m
+        .take(
+            three(
+                Some(&base.settings),
+                Some(&local.settings),
+                Some(&remote.settings),
+            ),
+            Key::Settings,
+            |_, _| Conflict {
+                key: Key::Settings,
+                local: Edit::Changed,
+                remote: Edit::Changed,
+                item: None,
+                parts: Vec::new(),
+            },
+        )
+        .unwrap_or_default();
+
+    let (_, bk) = trust_groups(&base.trusted_keys);
+    let (lorder, lk) = trust_groups(&local.trusted_keys);
+    let (rorder, rk) = trust_groups(&remote.trusted_keys);
+    let (border, _) = trust_groups(&base.trusted_keys);
+    let mut seen = HashSet::new();
+    let mut trusted_keys = Vec::new();
+    for g in lorder.into_iter().chain(rorder).chain(border) {
+        if !seen.insert(g.clone()) {
+            continue;
+        }
+        let (b, l, r) = (bk.get(&g), lk.get(&g), rk.get(&g));
+        let key = Key::Trusted {
+            protocol: g.0,
+            host: g.1.clone(),
+            port: g.2,
+        };
+        let got = m.take(three(b, l, r), key.clone(), |_, _| Conflict {
+            key,
+            local: edit(b, l),
+            remote: edit(b, r),
+            item: None,
+            parts: Vec::new(),
+        });
+        trusted_keys.extend(got.into_iter().flatten());
+    }
+
+    let mfa = m
+        .take(
+            three(Some(&base.mfa), Some(&local.mfa), Some(&remote.mfa)),
+            Key::Mfa,
+            |_, _| Conflict {
+                key: Key::Mfa,
+                local: Edit::Changed,
+                remote: Edit::Changed,
+                item: None,
+                parts: Vec::new(),
+            },
+        )
+        .unwrap_or_default();
+
+    let mut doc = Document {
+        tree: Tree {
+            defaults,
+            folders,
+            hosts,
+        },
+        trusted_keys,
+        settings,
+        mfa,
+    };
+    m.plan.kept = keep_used(&mut doc.tree, lt, rt);
+    m.plan.conflicts.sort_by_cached_key(|c| match &c.item {
+        Some(i) => (0, i.path.to_lowercase(), i.name.to_lowercase()),
+        None => (1, String::new(), String::new()),
+    });
+    (doc, m.plan, m.unresolved)
+}
+
+/// Brings back the folders and hosts that the merged tree uses (a parent folder, the folder of a
+/// host, a bastion) but that one side removed, in the version of the local side, or else of the
+/// remote one. Returns how many came back. A reference that neither side can satisfy (damage from
+/// before the merge) stays as it is.
+fn keep_used(tree: &mut Tree, local: &Tree, remote: &Tree) -> usize {
+    let mut kept = 0;
+    let mut tried: HashSet<Id> = HashSet::new();
+    loop {
+        let folder_ids: HashSet<Id> = tree.folders.iter().map(|f| f.id).collect();
+        let host_ids: HashSet<Id> = tree.hosts.iter().map(|h| h.id).collect();
+        let mut folders: Vec<Id> = tree
+            .folders
+            .iter()
+            .filter_map(|f| f.parent)
+            .chain(tree.hosts.iter().filter_map(|h| h.folder))
+            .filter(|id| !folder_ids.contains(id) && tried.insert(*id))
+            .collect();
+        let mut hosts: Vec<Id> = std::iter::once(&tree.defaults)
+            .chain(tree.folders.iter().map(|f| &f.fields))
+            .chain(tree.hosts.iter().map(|h| &h.fields))
+            .filter_map(|f| f.jump_host)
+            .filter(|id| !host_ids.contains(id) && tried.insert(*id))
+            .collect();
+        if folders.is_empty() && hosts.is_empty() {
+            return kept;
+        }
+        folders.sort();
+        folders.dedup();
+        hosts.sort();
+        hosts.dedup();
+        for id in folders {
+            if let Some(f) = local.folder(id).or_else(|| remote.folder(id)) {
+                tree.folders.push(f.clone());
+                kept += 1;
+            }
+        }
+        for id in hosts {
+            if let Some(h) = local.host(id).or_else(|| remote.host(id)) {
+                tree.hosts.push(h.clone());
+                kept += 1;
+            }
+        }
+    }
+}
+
+fn has_folder_cycle(tree: &Tree) -> bool {
+    let parent: HashMap<Id, Option<Id>> = tree.folders.iter().map(|f| (f.id, f.parent)).collect();
+    tree.folders.iter().any(|f| {
+        let mut seen = HashSet::from([f.id]);
+        let mut cur = f.parent;
+        while let Some(id) = cur {
+            if !seen.insert(id) {
+                return true;
+            }
+            cur = parent.get(&id).copied().flatten();
+        }
+        false
+    })
+}
+
+/// Whether the merged tree has an error in a bastion chain that neither side had for that host.
+fn new_jump_error(merged: &Tree, local: &Tree, remote: &Tree) -> bool {
+    let (l, r) = (local.jump_results(), remote.jump_results());
+    let fine = |results: &HashMap<Id, crate::Result<()>>, id: &Id| {
+        results.get(id).is_none_or(|res| res.is_ok())
+    };
+    merged
+        .jump_results()
+        .iter()
+        .any(|(id, res)| res.is_err() && fine(&l, id) && fine(&r, id))
+}
+
+fn check(merged: &Document, local: &Document, remote: &Document) -> Result<(), Error> {
+    if has_folder_cycle(&merged.tree) || new_jump_error(&merged.tree, &local.tree, &remote.tree) {
+        return Err(Error::Broken);
+    }
+    if !local.mfa.is_empty() && merged.mfa.is_empty() {
+        return Err(Error::RemovesCodes);
+    }
+    Ok(())
+}
+
+/// What the merge would do. Without conflicts the merged version is checked right away, so that a
+/// refusal shows before the user asks for the merge; with conflicts the check depends on the
+/// choices and comes with `apply`.
+pub fn plan(base: &Document, local: &Document, remote: &Document) -> Result<Plan, Error> {
+    let (doc, plan, _) = run(base, local, remote, &HashMap::new());
+    if plan.conflicts.is_empty() {
+        check(&doc, local, remote)?;
+    }
+    Ok(plan)
+}
+
+/// The merged document with the user's choices; every conflict needs a choice.
+pub fn apply(
+    base: &Document,
+    local: &Document,
+    remote: &Document,
+    picks: &HashMap<Key, Pick>,
+) -> Result<Document, Error> {
+    let (doc, _, unresolved) = run(base, local, remote, picks);
+    if unresolved {
+        return Err(Error::Unresolved);
+    }
+    check(&doc, local, remote)?;
+    Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mfa::{Mfa, Totp};
+
+    struct Sample {
+        doc: Document,
+        office: Id,
+        db: Id,
+        web: Id,
+    }
+
+    fn sample() -> Sample {
+        let mut doc = Document::default();
+        let t = &mut doc.tree;
+        let office = t.add_folder("Office", None).unwrap();
+        let db = t
+            .add_host("db", "10.0.0.5", Protocol::Ssh, Some(office))
+            .unwrap();
+        let web = t
+            .add_host("web", "10.0.0.6", Protocol::Ssh, Some(office))
+            .unwrap();
+        doc.trusted_keys.push(TrustedKey {
+            protocol: Protocol::Ssh,
+            host: "10.0.0.5".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: "SHA256:one".into(),
+        });
+        Sample {
+            doc,
+            office,
+            db,
+            web,
+        }
+    }
+
+    fn host(doc: &mut Document, id: Id) -> &mut Host {
+        doc.tree.hosts.iter_mut().find(|h| h.id == id).unwrap()
+    }
+
+    fn none() -> HashMap<Key, Pick> {
+        HashMap::new()
+    }
+
+    #[test]
+    fn changes_on_different_items_combine_without_conflicts() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        host(&mut local, s.db).name = "database".into();
+        host(&mut remote, s.web).address = "10.0.0.60".into();
+        let added = remote
+            .tree
+            .add_host("mail", "10.0.0.7", Protocol::Ssh, None)
+            .unwrap();
+        local.settings.terminal_font_size = 15;
+
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert!(p.conflicts.is_empty());
+        assert_eq!((p.from_local, p.from_remote, p.kept), (2, 2, 0));
+        let doc = apply(&s.doc, &local, &remote, &none()).unwrap();
+        assert_eq!(doc.tree.host(s.db).unwrap().name, "database");
+        assert_eq!(doc.tree.host(s.web).unwrap().address, "10.0.0.60");
+        assert!(doc.tree.host(added).is_some());
+        assert_eq!(doc.settings.terminal_font_size, 15);
+        // The local order first, the new item after it.
+        let order: Vec<Id> = doc.tree.hosts.iter().map(|h| h.id).collect();
+        assert_eq!(order, vec![s.db, s.web, added]);
+    }
+
+    #[test]
+    fn the_same_change_on_both_sides_is_not_a_conflict() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        host(&mut local, s.db).notes = "backup at 2:00".into();
+        let remote = local.clone();
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert_eq!(p, Plan::default());
+        assert_eq!(apply(&s.doc, &local, &remote, &none()).unwrap(), local);
+    }
+
+    #[test]
+    fn removal_on_one_side_wins_over_no_change() {
+        let s = sample();
+        let local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        remote.tree.remove_host(s.web).unwrap();
+        remote.trusted_keys.clear();
+        let doc = apply(&s.doc, &local, &remote, &none()).unwrap();
+        assert!(doc.tree.host(s.web).is_none());
+        assert!(doc.trusted_keys.is_empty());
+    }
+
+    #[test]
+    fn both_sides_changing_one_host_is_a_conflict_resolved_by_the_choice() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        host(&mut local, s.db).name = "db-local".into();
+        host(&mut remote, s.db).name = "db-remote".into();
+        host(&mut remote, s.db).fields.username = Some("postgres".into());
+
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert_eq!(p.conflicts.len(), 1);
+        let c = &p.conflicts[0];
+        assert_eq!(c.key, Key::Host { id: s.db });
+        assert_eq!((c.local, c.remote), (Edit::Changed, Edit::Changed));
+        let item = c.item.as_ref().unwrap();
+        assert_eq!(item.side, Side::Changed);
+        assert!(item.changes.contains(&diff::Change::Name {
+            local: "db-local".into(),
+            remote: "db-remote".into()
+        }));
+        assert!(item.changes.contains(&diff::Change::Part {
+            part: FieldPart::Usernames
+        }));
+
+        assert_eq!(
+            apply(&s.doc, &local, &remote, &none()),
+            Err(Error::Unresolved)
+        );
+        let picks = HashMap::from([(Key::Host { id: s.db }, Pick::Remote)]);
+        let doc = apply(&s.doc, &local, &remote, &picks).unwrap();
+        assert_eq!(doc.tree.host(s.db).unwrap().name, "db-remote");
+        let picks = HashMap::from([(Key::Host { id: s.db }, Pick::Local)]);
+        let doc = apply(&s.doc, &local, &remote, &picks).unwrap();
+        assert_eq!(doc.tree.host(s.db).unwrap().name, "db-local");
+    }
+
+    #[test]
+    fn removal_against_a_change_is_a_conflict() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        local.tree.remove_host(s.web).unwrap();
+        host(&mut remote, s.web).favorite = true;
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert_eq!(p.conflicts.len(), 1);
+        let c = &p.conflicts[0];
+        assert_eq!((c.local, c.remote), (Edit::Removed, Edit::Changed));
+        assert_eq!(c.item.as_ref().unwrap().side, Side::RemoteOnly);
+        let keep = HashMap::from([(Key::Host { id: s.web }, Pick::Remote)]);
+        assert!(
+            apply(&s.doc, &local, &remote, &keep)
+                .unwrap()
+                .tree
+                .host(s.web)
+                .unwrap()
+                .favorite
+        );
+        let drop = HashMap::from([(Key::Host { id: s.web }, Pick::Local)]);
+        assert!(
+            apply(&s.doc, &local, &remote, &drop)
+                .unwrap()
+                .tree
+                .host(s.web)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_folder_removed_on_one_side_stays_when_the_other_adds_a_host_to_it() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        let printer = local
+            .tree
+            .add_host("printer", "10.0.0.9", Protocol::Ssh, Some(s.office))
+            .unwrap();
+        remote.tree.remove_folder(s.office).unwrap();
+
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert!(p.conflicts.is_empty());
+        assert_eq!(p.kept, 1);
+        let doc = apply(&s.doc, &local, &remote, &none()).unwrap();
+        assert!(doc.tree.folder(s.office).is_some());
+        assert!(doc.tree.host(printer).is_some());
+        // The hosts the other side removed together with the folder stay removed.
+        assert!(doc.tree.host(s.db).is_none());
+        assert!(doc.tree.resolve(printer).is_ok());
+    }
+
+    #[test]
+    fn a_host_used_as_a_bastion_stays_when_the_other_side_removed_it() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        host(&mut local, s.db).fields.jump_host = Some(s.web);
+        remote.tree.remove_host(s.web).unwrap();
+        let doc = apply(&s.doc, &local, &remote, &none()).unwrap();
+        assert!(doc.tree.host(s.web).is_some());
+        assert_eq!(doc.tree.jump_chain(s.db).unwrap(), vec![s.web]);
+    }
+
+    #[test]
+    fn folders_moved_into_each_other_are_refused() {
+        let mut base = Document::default();
+        let a = base.tree.add_folder("A", None).unwrap();
+        let b = base.tree.add_folder("B", None).unwrap();
+        let mut local = base.clone();
+        let mut remote = base.clone();
+        local.tree.move_folder(a, Some(b)).unwrap();
+        remote.tree.move_folder(b, Some(a)).unwrap();
+        assert_eq!(plan(&base, &local, &remote), Err(Error::Broken));
+        assert_eq!(apply(&base, &local, &remote, &none()), Err(Error::Broken));
+    }
+
+    #[test]
+    fn bastions_pointing_at_each_other_are_refused() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        host(&mut local, s.db).fields.jump_host = Some(s.web);
+        host(&mut remote, s.web).fields.jump_host = Some(s.db);
+        assert_eq!(plan(&s.doc, &local, &remote), Err(Error::Broken));
+    }
+
+    #[test]
+    fn trusted_keys_merge_by_host_and_a_different_key_on_both_sides_is_a_conflict() {
+        let s = sample();
+        let key = |host: &str, fp: &str| TrustedKey {
+            protocol: Protocol::Ssh,
+            host: host.into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: fp.into(),
+        };
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        local.trust(key("10.0.0.6", "SHA256:web"));
+        remote.trust(key("10.0.0.7", "SHA256:mail"));
+        let doc = apply(&s.doc, &local, &remote, &none()).unwrap();
+        assert_eq!(doc.trusted_keys.len(), 3);
+
+        // A changed key accepted on both sides with different fingerprints.
+        local.trust_only(key("10.0.0.5", "SHA256:two"));
+        remote.trust_only(key("10.0.0.5", "SHA256:three"));
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert_eq!(p.conflicts.len(), 1);
+        let k = Key::Trusted {
+            protocol: Protocol::Ssh,
+            host: "10.0.0.5".into(),
+            port: 22,
+        };
+        assert_eq!(p.conflicts[0].key, k);
+        let doc = apply(&s.doc, &local, &remote, &HashMap::from([(k, Pick::Remote)])).unwrap();
+        let fps: Vec<&str> = doc
+            .trusted(Protocol::Ssh, "10.0.0.5", 22)
+            .iter()
+            .map(|k| k.fingerprint.as_str())
+            .collect();
+        assert_eq!(fps, vec!["SHA256:three"]);
+    }
+
+    #[test]
+    fn default_settings_conflict_names_the_parts() {
+        let s = sample();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        local.tree.defaults.username = Some("admin".into());
+        remote.tree.defaults.username = Some("ops".into());
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert_eq!(p.conflicts.len(), 1);
+        assert_eq!(p.conflicts[0].key, Key::Defaults);
+        assert_eq!(p.conflicts[0].parts, vec![FieldPart::Usernames]);
+    }
+
+    fn codes() -> Mfa {
+        Mfa {
+            totp: Some(Totp::new(vec![7; 20], &[])),
+        }
+    }
+
+    #[test]
+    fn turning_codes_off_on_the_other_side_is_refused() {
+        let mut base = sample().doc;
+        base.mfa = codes();
+        let local = base.clone();
+        let mut remote = base.clone();
+        remote.mfa = Mfa::default();
+        assert_eq!(plan(&base, &local, &remote), Err(Error::RemovesCodes));
+        // Turning them on on the other side is taken.
+        let mut base = sample().doc;
+        base.mfa = Mfa::default();
+        let mut remote = base.clone();
+        remote.mfa = codes();
+        let doc = apply(&base, &base.clone(), &remote, &none()).unwrap();
+        assert!(!doc.mfa.is_empty());
+    }
+
+    #[test]
+    fn keys_serialize_for_the_interface_and_back() {
+        let id = Id::nil();
+        let keys = [
+            Key::Host { id },
+            Key::Folder { id },
+            Key::Defaults,
+            Key::Settings,
+            Key::Mfa,
+            Key::Trusted {
+                protocol: Protocol::Rdp,
+                host: "srv".into(),
+                port: 3389,
+            },
+        ];
+        for k in keys {
+            let json = serde_json::to_string(&k).unwrap();
+            assert_eq!(serde_json::from_str::<Key>(&json).unwrap(), k);
+        }
+        assert_eq!(
+            serde_json::to_string(&Key::Defaults).unwrap(),
+            r#"{"kind":"defaults"}"#
+        );
+    }
+}
