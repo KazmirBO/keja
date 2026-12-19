@@ -31,6 +31,10 @@ mod manage;
 pub use manage::{RemovalKind, RemovalPlan};
 mod tunnel;
 pub use tunnel::{MAX_TUNNEL_CONNECTIONS, Tunnel, TunnelLog};
+mod forward;
+pub use forward::{
+    ForwardSpec, ForwardState, Forwards, MAX_FORWARD_CONNECTIONS, MAX_FORWARDS, SOCKS_HANDSHAKE,
+};
 mod sftp;
 pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, temp_name, valid_file_name};
 
@@ -419,6 +423,9 @@ struct Client {
     /// Set for the time the user is asked about trust: that time does not count towards the
     /// connection limit.
     asking: Arc<AtomicBool>,
+    /// Remote forwards (`ssh -R`) asked of this hop; only the target gets them, the bastions have
+    /// an empty list, so a bastion cannot reach a local target.
+    remote: Arc<forward::RemoteForwards>,
 }
 
 impl client::Handler for Client {
@@ -447,10 +454,11 @@ impl client::Handler for Client {
         Ok(ok)
     }
 
-    // We reject all channels opened by the server: the program does not ask for port forwarding,
-    // X11 or the agent, and the default russh methods accept every such channel and keep it until
-    // the end of the connection (without a limit on their number), so a hostile server could take
-    // any amount of memory with them. Dropping `reply` sends CHANNEL_OPEN_FAILURE
+    // We reject the channels opened by the server, except `forwarded-tcpip` for a remote forward
+    // the program asked for (`forward.rs`, with a limit of connections): the program does not ask
+    // for X11 or the agent, and the default russh methods accept every such channel and keep it
+    // until the end of the connection (without a limit on their number), so a hostile server could
+    // take any amount of memory with them. Dropping `reply` sends CHANNEL_OPEN_FAILURE
     // (AdministrativelyProhibited); an explicit `reject` does the same, but more clearly.
 
     async fn server_channel_open_session(
@@ -502,15 +510,17 @@ impl client::Handler for Client {
 
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
-        _channel: russh::Channel<client::Msg>,
-        _connected_address: &str,
-        _connected_port: u32,
+        channel: russh::Channel<client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
         _originator_address: &str,
         _originator_port: u32,
         reply: client::ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> std::result::Result<(), Self::Error> {
-        refuse(reply).await;
+        self.remote
+            .open(channel, connected_address, connected_port, reply)
+            .await;
         Ok(())
     }
 
@@ -1319,8 +1329,12 @@ pub enum ShellEvent {
 }
 
 /// Connected session. It holds the handles of all hops, so that the tunnel lives together with it.
+/// The handles are shared with the port forwards of the session (`forward.rs`), which open their
+/// channels from tasks of their own.
 pub struct Session {
-    handles: Vec<Handle<Client>>,
+    handles: Arc<Vec<Handle<Client>>>,
+    /// Remote forwards asked of the target (the last hop).
+    remote: Arc<forward::RemoteForwards>,
     auth_used: Vec<AuthUsed>,
     /// Time limit from `connect_with_timeout`; it also applies when the shell is opened.
     limit: Duration,
@@ -1345,6 +1359,7 @@ async fn dial(
     hop: &Hop,
     verifier: &HostKeyVerifier,
     asking: &Arc<AtomicBool>,
+    remote: &Arc<forward::RemoteForwards>,
     limit: Duration,
     gex: bool,
 ) -> Result<Dialed> {
@@ -1355,6 +1370,7 @@ async fn dial(
         verifier: verifier.clone(),
         rejected: Some(rej_tx),
         asking: asking.clone(),
+        remote: remote.clone(),
     };
     let target = format!("{}:{}", hop.host, hop.port);
     let cfg = config(hop.legacy, gex, hop.keepalive);
@@ -1629,8 +1645,14 @@ impl Session {
         let mut handles: Vec<Handle<Client>> = Vec::new();
         let mut auth_used = Vec::new();
         let mut notes = Vec::new();
+        let target_remote = Arc::new(forward::RemoteForwards::default());
         for (i, hop) in hops.iter().enumerate() {
             let asking = Arc::new(AtomicBool::new(false));
+            let remote = if i + 1 == hops.len() {
+                target_remote.clone()
+            } else {
+                Arc::new(forward::RemoteForwards::default())
+            };
             let target = format!("{}:{}", hop.host, hop.port);
             // Group-exchange fails on old devices that give in it a DH group smaller than allowed
             // (`russh` then reports only "Key exchange init failed"), and the program prefers this
@@ -1639,8 +1661,16 @@ impl Session {
             // the server gets the best fixed group it knows. The error arises before the host key
             // is checked, so the trust question does not appear twice.
             let skip_gex = gex_failed(&target);
-            let mut handle = match dial(handles.last(), hop, &verifier, &asking, limit, !skip_gex)
-                .await?
+            let mut handle = match dial(
+                handles.last(),
+                hop,
+                &verifier,
+                &asking,
+                &remote,
+                limit,
+                !skip_gex,
+            )
+            .await?
             {
                 Dialed::Connected(handle) => {
                     if skip_gex {
@@ -1652,7 +1682,17 @@ impl Session {
                 }
                 Dialed::KexFailed if skip_gex => return Err(kex_failed(&target)),
                 Dialed::KexFailed => {
-                    match dial(handles.last(), hop, &verifier, &asking, limit, false).await {
+                    match dial(
+                        handles.last(),
+                        hop,
+                        &verifier,
+                        &asking,
+                        &remote,
+                        limit,
+                        false,
+                    )
+                    .await
+                    {
                         Ok(Dialed::Connected(handle)) => {
                             remember_gex_failed(&target);
                             notes.push(format!(
@@ -1694,7 +1734,8 @@ impl Session {
             .map(|h| format!("{}:{}", h.host, h.port))
             .unwrap_or_default();
         Ok(Self {
-            handles,
+            handles: Arc::new(handles),
+            remote: target_remote,
             auth_used,
             limit,
             target,

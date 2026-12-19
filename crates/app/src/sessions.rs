@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 use std::io::Write as _;
 
+use crate::dto::ForwardStatus;
 use crate::flow::{Flow, SSH_WINDOW};
 use crate::session_log;
 use crate::state::{AppState, Live, PromptAnswer, TrustAnswer};
@@ -875,7 +876,7 @@ pub async fn connect_ssh(
     // Likewise the lock counter: a lock and a new unlock during connecting leave the file unlocked,
     // but the interface dropped the tabs of the sessions from before the lock.
     let locks = state.locks.load(Ordering::SeqCst);
-    let (plans, host_name, keepalive_secs, settings_term) = state
+    let (plans, host_name, keepalive_secs, settings_term, forwards) = state
         .read(|doc| {
             let host = doc
                 .tree
@@ -900,11 +901,23 @@ pub async fn connect_ssh(
             } else {
                 plan_for(doc, host_id)?
             });
+            // Forwards start only with a terminal of the SSH host itself: a files tab or a second
+            // view of the host would only find the ports taken.
+            let forwards: Vec<model::forward::Forward> = if cli || files {
+                Vec::new()
+            } else {
+                host.forwards
+                    .iter()
+                    .filter(|f| f.enabled)
+                    .cloned()
+                    .collect()
+            };
             Ok((
                 plans,
                 name,
                 doc.settings.ssh_keepalive_secs,
                 doc.settings.ssh_term.clone(),
+                forwards,
             ))
         })
         .await?;
@@ -1088,11 +1101,14 @@ pub async fn connect_ssh(
         };
         state.log(format!("SSH: {who}: {hop}: authenticated {how}"));
     }
+    let (running, forward_states) = start_forwards(&app, &session, &forwards, &who).await;
     let live = Arc::new(Live {
         session,
         shell,
         name: host_name.clone(),
         sftp: tokio::sync::OnceCell::new_with(sftp),
+        forwards: std::sync::Mutex::new(running),
+        forward_states,
     });
     state
         .sessions
@@ -1396,6 +1412,8 @@ pub(crate) async fn close_live(
     uploads: Vec<Arc<crate::upload::Pending>>,
 ) -> Option<String> {
     crate::upload::abort_pending(uploads).await;
+    // The listeners close first, so no new forwarded connection starts during the disconnect.
+    drop(live.forwards.lock().expect("forwards").take());
     let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
         if let Some(shell) = &live.shell {
             let _ = shell.close().await;
@@ -1409,6 +1427,88 @@ pub(crate) async fn close_live(
             live.name
         )
     })
+}
+
+/// Starts the port forwards of a terminal session and logs the state of each one. A forward that
+/// does not start leaves the session working.
+async fn start_forwards(
+    app: &AppHandle,
+    session: &ssh::Session,
+    forwards: &[model::forward::Forward],
+    who: &str,
+) -> (Option<ssh::Forwards>, Vec<ForwardStatus>) {
+    if forwards.is_empty() {
+        return (None, Vec::new());
+    }
+    let state = app.state::<AppState>();
+    let specs: Vec<ssh::ForwardSpec> = forwards.iter().map(forward_spec).collect();
+    let log_app = app.clone();
+    let log_who = who.to_owned();
+    let log: ssh::TunnelLog = Arc::new(move |entry| {
+        log_app
+            .state::<AppState>()
+            .log(format!("SSH forward: {log_who}: {entry}"));
+    });
+    let (running, states) = session.forward(&specs, log).await;
+    let mut out = Vec::with_capacity(forwards.len());
+    for ((f, spec), st) in forwards.iter().zip(&specs).zip(states) {
+        let (listening, error) = match st {
+            ssh::ForwardState::Listening { port } => {
+                state.log(format!(
+                    "SSH forward: {who}: {} listening on port {port}",
+                    spec.describe()
+                ));
+                (Some(port), None)
+            }
+            ssh::ForwardState::Failed(e) => {
+                state.log(format!(
+                    "SSH forward: {who}: {} not started: {e}",
+                    spec.describe()
+                ));
+                (None, Some(e))
+            }
+        };
+        out.push(ForwardStatus {
+            forward: f.clone(),
+            listening,
+            error,
+        });
+    }
+    (Some(running), out)
+}
+
+fn forward_spec(f: &model::forward::Forward) -> ssh::ForwardSpec {
+    use model::forward::ForwardKind;
+    match f.kind {
+        ForwardKind::Local => ssh::ForwardSpec::Local {
+            bind: f.bind.clone(),
+            port: f.port,
+            host: f.host.clone(),
+            host_port: f.host_port,
+        },
+        ForwardKind::Remote => ssh::ForwardSpec::Remote {
+            bind: f.bind.clone(),
+            port: f.port,
+            host: f.host.clone(),
+            host_port: f.host_port,
+        },
+        ForwardKind::Dynamic => ssh::ForwardSpec::Dynamic {
+            bind: f.bind.clone(),
+            port: f.port,
+        },
+    }
+}
+
+/// State of the port forwards of an SSH session, for the session bar (empty without forwards).
+#[tauri::command]
+pub fn ssh_forwards(state: State<'_, AppState>, id: Uuid) -> Vec<ForwardStatus> {
+    state
+        .sessions
+        .lock()
+        .expect("sessions")
+        .get(&id)
+        .map(|l| l.forward_states.clone())
+        .unwrap_or_default()
 }
 
 /// Closes an SSH session or an FTP files tab (the interface closes both the same way).

@@ -228,6 +228,10 @@ export const shell = {
   // Panel of files on the server
   'shell.files.title': 'Files on the server',
   'shell.files.open': 'Show files on the server',
+  'shell.forwards.open': 'Port forwards',
+  'shell.forwards.open_failed': 'Port forwards ({n} not started)',
+  'shell.forwards.listening': 'listening on port {port}',
+  'shell.forwards.failed': 'not started',
   'shell.files.close': 'Close the file panel',
   'shell.files.locate': "Show the terminal's current folder",
   'shell.files.hidden_show': 'Show hidden files',

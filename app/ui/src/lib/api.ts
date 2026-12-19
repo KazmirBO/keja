@@ -77,9 +77,24 @@ export interface FieldsIo {
 
 /** `position`: place among the siblings in the custom order of the tree (`TreeSort` `custom`). */
 export interface FolderView { id: Id; name: string; parent: Id | null; fields: FieldsIo; position?: number | null }
+/** Port forward saved with an SSH host: local (`ssh -L`), remote (`ssh -R`) or dynamic (SOCKS5,
+ *  `ssh -D`). Host-only, not inherited. */
+export type ForwardKind = 'local' | 'remote' | 'dynamic';
+export interface Forward {
+  kind: ForwardKind;
+  /** Listening address: on this computer for local and dynamic, on the server for remote. */
+  bind: string; port: number;
+  /** Target of a local or remote forward; empty and 0 for a dynamic one. */
+  host?: string; host_port?: number;
+  enabled: boolean;
+}
+/** State of a forward in a running session. */
+export interface ForwardStatus { forward: Forward; listening: number | null; error: string | null }
 export interface HostView {
   id: Id; name: string; address: string; protocol: Protocol; folder: Id | null;
   favorite: boolean; notes: string; fields: FieldsIo; position?: number | null;
+  /** Missing in data from versions without forwards. */
+  forwards?: Forward[];
 }
 /** Order of the host tree: by name A-Z, Z-A, or the order set by dragging. */
 export type TreeSort = 'name' | 'name_desc' | 'custom';
@@ -238,6 +253,8 @@ export const api = {
     /** A new host as a copy of an existing one: the backend carries over the stored password and
      *  key of the source. */
     copy_from?: Id | null;
+    /** Port forwards of an SSH host; leaving it out keeps the saved ones. */
+    forwards?: Forward[];
   }) => call<Id>('save_host', { input }),
   deleteFolder: (id: Id) => call<number>('delete_folder', { id }),
   deleteHost: (id: Id) => call<void>('delete_host', { id }),
@@ -300,6 +317,8 @@ export const api = {
   /** Answers to the SSH server's question, one per field; `null` cancels the login. */
   answerSshPrompt: (id: string, answers: string[] | null) => call<void>('answer_ssh_prompt', { id, answers }),
   sshResize: (id: string, cols: number, rows: number) => call<void>('ssh_resize', { id, cols, rows }),
+  /** States of the port forwards of an SSH session (empty without forwards). */
+  sshForwards: (id: string) => call<ForwardStatus[]>('ssh_forwards', { id }),
   sshClose: (id: string) => {
     // Closing a tab does not always end with a control message, so the document visibility listener
     // of this session is removed here as well.

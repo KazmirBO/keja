@@ -24,6 +24,11 @@ pub struct Live {
     /// SFTP channel for uploading files, opened with the first upload (`upload.rs`); in a files tab
     /// opened when connecting.
     pub sftp: tokio::sync::OnceCell<Arc<ssh::Sftp>>,
+    /// Port forwards saved with the host, started after the shell opened (terminal tabs only);
+    /// taken out and dropped before the disconnect (`close_live`).
+    pub forwards: Mutex<Option<ssh::Forwards>>,
+    /// State of every started forward, in the order of the host's list, for the session bar.
+    pub forward_states: Vec<crate::dto::ForwardStatus>,
 }
 
 /// A files tab of an FTP host.

@@ -48,6 +48,8 @@ pub enum Change {
     },
     Favorite,
     Notes,
+    /// Port forwards of a host; without values, like the notes.
+    Forwards,
     /// Place in the custom order of the tree; without values, because a number says little alone.
     Order,
     /// Category of inherited fields; without a value, because it may be a password or a key.
@@ -172,6 +174,9 @@ pub(crate) fn host_changes(local: &Tree, l: &Host, remote: &Tree, r: &Host) -> V
     }
     if l.notes != r.notes {
         out.push(Change::Notes);
+    }
+    if l.forwards != r.forwards {
+        out.push(Change::Forwards);
     }
     if l.position != r.position {
         out.push(Change::Order);
@@ -383,6 +388,14 @@ mod tests {
             h.folder = None;
             h.favorite = true;
             h.notes = "hidden note".into();
+            h.forwards = vec![crate::forward::Forward {
+                kind: crate::forward::ForwardKind::Dynamic,
+                bind: "127.0.0.1".into(),
+                port: 1080,
+                host: String::new(),
+                host_port: 0,
+                enabled: true,
+            }];
             h.position = Some(3);
             h.fields.password = Some("new-pass".into());
             h.fields.port = Some(3390);
@@ -424,6 +437,7 @@ mod tests {
                 },
                 Change::Favorite,
                 Change::Notes,
+                Change::Forwards,
                 Change::Order,
                 Change::Part {
                     part: FieldPart::Passwords

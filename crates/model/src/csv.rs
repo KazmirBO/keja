@@ -278,6 +278,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
             notes: String::new(),
             fields: Fields::default(),
             position: None,
+            forwards: Vec::new(),
         });
     }
     if hosts.is_empty() {
