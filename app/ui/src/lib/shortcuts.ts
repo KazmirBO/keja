@@ -36,6 +36,7 @@ export const ACTIONS: ActionDef[] = [
   // Works only in an active SSH tab.
   { id: 'toggle_files', get label() { return t('settings.action.toggle_files'); }, default: '' },
   { id: 'find_terminal', get label() { return t('settings.action.find_terminal'); }, default: '' },
+  { id: 'send_snippet', get label() { return t('settings.action.send_snippet'); }, default: '' },
   // Screen split (`split.ts`).
   { id: 'split_right', get label() { return t('settings.action.split_right'); }, default: '' },
   { id: 'split_down', get label() { return t('settings.action.split_down'); }, default: '' },

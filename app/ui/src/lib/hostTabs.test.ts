@@ -3,7 +3,7 @@ import { errorTab, visibleTabs } from './hostTabs';
 
 describe('visibleTabs', () => {
   it('hides tabs by protocol', () => {
-    expect(visibleTabs('ssh')).toEqual(['general', 'login', 'connection', 'terminal']);
+    expect(visibleTabs('ssh')).toEqual(['general', 'login', 'connection', 'terminal', 'forwards']);
     expect(visibleTabs('rdp')).toEqual(['general', 'login', 'connection', 'redirects']);
     expect(visibleTabs('ftp')).toEqual(['general', 'login', 'connection']);
     expect(visibleTabs('vnc')).toEqual(['general', 'login', 'connection']);
@@ -27,6 +27,8 @@ describe('errorTab', () => {
     expect(errorTab('Typ terminala może mieć')).toBe('terminal');
     expect(errorTab('Rozmiar czcionki terminala musi być liczbą od 9 do 32.')).toBe('terminal');
     expect(errorTab('Polecenie po zalogowaniu może mieć')).toBe('terminal');
+    expect(errorTab('przekierowanie 2: port musi być z zakresu 1-65535')).toBe('forwards');
+    expect(errorTab('przekierowania portów: najwyżej 16 na host')).toBe('forwards');
   });
   it('points at the tab of the error for English messages', () => {
     expect(errorTab('Host name and address are required.')).toBe('general');
@@ -36,6 +38,7 @@ describe('errorTab', () => {
     expect(errorTab('The terminal type can have at most 64 characters')).toBe('terminal');
     expect(errorTab('The terminal font size must be a number from 9 to 32.')).toBe('terminal');
     expect(errorTab('The command after login can have at most 1024 characters')).toBe('terminal');
+    expect(errorTab('port forward 1: the target address and port are required')).toBe('forwards');
   });
   it('a host name in the message does not change the tab', () => {
     expect(errorTab('Zmiana psuje łańcuch bastionów hosta Nazwa-jump: x.')).toBe('connection');

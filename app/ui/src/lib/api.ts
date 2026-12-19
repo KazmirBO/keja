@@ -77,9 +77,24 @@ export interface FieldsIo {
 
 /** `position`: place among the siblings in the custom order of the tree (`TreeSort` `custom`). */
 export interface FolderView { id: Id; name: string; parent: Id | null; fields: FieldsIo; position?: number | null }
+/** Port forward saved with an SSH host: local (`ssh -L`), remote (`ssh -R`) or dynamic (SOCKS5,
+ *  `ssh -D`). Host-only, not inherited. */
+export type ForwardKind = 'local' | 'remote' | 'dynamic';
+export interface Forward {
+  kind: ForwardKind;
+  /** Listening address: on this computer for local and dynamic, on the server for remote. */
+  bind: string; port: number;
+  /** Target of a local or remote forward; empty and 0 for a dynamic one. */
+  host?: string; host_port?: number;
+  enabled: boolean;
+}
+/** State of a forward in a running session. */
+export interface ForwardStatus { forward: Forward; listening: number | null; error: string | null }
 export interface HostView {
   id: Id; name: string; address: string; protocol: Protocol; folder: Id | null;
   favorite: boolean; notes: string; fields: FieldsIo; position?: number | null;
+  /** Missing in data from versions without forwards. */
+  forwards?: Forward[];
 }
 /** Order of the host tree: by name A-Z, Z-A, or the order set by dragging. */
 export type TreeSort = 'name' | 'name_desc' | 'custom';
@@ -138,7 +153,10 @@ export interface KeyStatus {
   /** Removal in progress: names of the keys that still have to be touched. */
   removal: { id: string; waiting: string[] } | null;
 }
-export interface DocView { folders: FolderView[]; hosts: HostView[]; settings: Settings; trusted_count: number; mfa: MfaView }
+/** A command snippet (`model::snippet`): `enter` presses Enter after the text. */
+export interface Snippet { id: Id; name: string; text: string; enter: boolean }
+export interface SnippetInput { id: Id | null; name: string; text: string; enter: boolean }
+export interface DocView { folders: FolderView[]; hosts: HostView[]; settings: Settings; trusted_count: number; mfa: MfaView; snippets: Snippet[] }
 
 export type VaultState = 'missing' | 'locked' | 'unlocked';
 /** What the system picker (`pick_path`) selects. */
@@ -178,7 +196,8 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 };
 
 export type SyncStatus = 'no_file' | 'in_sync' | 'local_changes' | 'remote_changes' | 'conflict';
-export interface SyncView { folder: string | null; status: SyncStatus | null; error: string | null }
+/** `mergeable`: in a conflict, the copy of the version from the last sync is there to merge with. */
+export interface SyncView { folder: string | null; status: SyncStatus | null; mergeable: boolean; error: string | null }
 export interface BackupInfo { n: number; modified: number; size: number }
 /** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }
@@ -238,6 +257,8 @@ export const api = {
     /** A new host as a copy of an existing one: the backend carries over the stored password and
      *  key of the source. */
     copy_from?: Id | null;
+    /** Port forwards of an SSH host; leaving it out keeps the saved ones. */
+    forwards?: Forward[];
   }) => call<Id>('save_host', { input }),
   deleteFolder: (id: Id) => call<number>('delete_folder', { id }),
   deleteHost: (id: Id) => call<void>('delete_host', { id }),
@@ -248,6 +269,8 @@ export const api = {
   placeFolder: (id: Id, parent: Id | null, order: Id[]) => call<void>('place_folder', { id, parent, order }),
   setFavorite: (id: Id, favorite: boolean) => call<void>('set_favorite', { id, favorite }),
   saveSettings: (settings: Settings) => call<void>('save_settings', { settings }),
+  saveSnippet: (input: SnippetInput) => call<Id>('save_snippet', { input }),
+  deleteSnippet: (id: Id) => call<void>('delete_snippet', { id }),
   syncStatus: () => call<SyncView>('sync_status'),
   syncSetFolder: (folder: string | null) => call<SyncView>('sync_set_folder', { folder }),
   syncRun: (keep?: 'local' | 'remote') => call<{ view: SyncView; locked: boolean }>('sync_run', { keep: keep ?? null }),
@@ -300,6 +323,8 @@ export const api = {
   /** Answers to the SSH server's question, one per field; `null` cancels the login. */
   answerSshPrompt: (id: string, answers: string[] | null) => call<void>('answer_ssh_prompt', { id, answers }),
   sshResize: (id: string, cols: number, rows: number) => call<void>('ssh_resize', { id, cols, rows }),
+  /** States of the port forwards of an SSH session (empty without forwards). */
+  sshForwards: (id: string) => call<ForwardStatus[]>('ssh_forwards', { id }),
   sshClose: (id: string) => {
     // Closing a tab does not always end with a control message, so the document visibility listener
     // of this session is removed here as well.

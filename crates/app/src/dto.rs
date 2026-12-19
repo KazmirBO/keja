@@ -398,6 +398,7 @@ pub struct HostView {
     pub fields: FieldsIo,
     /// Place in the custom order of the tree (`model::TreeSort::Custom`).
     pub position: Option<u32>,
+    pub forwards: Vec<model::forward::Forward>,
 }
 
 impl From<&Host> for HostView {
@@ -412,8 +413,19 @@ impl From<&Host> for HostView {
             notes: h.notes.clone(),
             fields: FieldsIo::view(&h.fields),
             position: h.position,
+            forwards: h.forwards.clone(),
         }
     }
+}
+
+/// State of one port forward of a running session.
+#[derive(Debug, Clone, Serialize)]
+pub struct ForwardStatus {
+    pub forward: model::forward::Forward,
+    /// The port really listened on, when the forward started.
+    pub listening: Option<u16>,
+    /// Why the forward did not start.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -424,6 +436,8 @@ pub struct DocView {
     pub trusted_count: usize,
     /// State of the additional factor: without the secret and without the backup codes.
     pub mfa: MfaView,
+    /// Command snippets with their text (it is not a secret).
+    pub snippets: Vec<model::snippet::Snippet>,
 }
 
 #[derive(Debug, Serialize)]
@@ -441,6 +455,15 @@ impl From<&model::mfa::Mfa> for MfaView {
             recovery_left: m.totp.as_ref().map_or(0, |t| t.recovery.len()),
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SnippetInput {
+    pub id: Option<Id>,
+    pub name: String,
+    pub text: String,
+    #[serde(default)]
+    pub enter: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -465,6 +488,9 @@ pub struct HostInput {
     /// content, so the backend copies them. When an existing host is edited the field is ignored.
     #[serde(default)]
     pub copy_from: Option<Id>,
+    /// Port forwards of an SSH host; `None` keeps the saved ones.
+    #[serde(default)]
+    pub forwards: Option<Vec<model::forward::Forward>>,
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ export type DiffChange =
   | { kind: 'location'; local: string; remote: string }
   | { kind: 'favorite' }
   | { kind: 'notes' }
+  | { kind: 'forwards' }
   | { kind: 'order' }
   | { kind: 'part'; part: FieldPart };
 export interface DiffItem {
@@ -28,6 +29,8 @@ export interface DocDiff {
   settings_differ: boolean;
   /** The second factor requirement for opening the file differs. */
   mfa_differ: boolean;
+  /** The command snippets differ (without details). */
+  snippets_differ: boolean;
 }
 /**
  * `readable: false` means a file with a different master password or a different list of hardware keys: it
@@ -60,6 +63,7 @@ export function changeText(c: DiffChange): string {
     case 'location': return t('data.diff.location', { local: place(c.local), remote: place(c.remote) });
     case 'favorite': return t('data.diff.favorite');
     case 'notes': return t('data.diff.notes');
+    case 'forwards': return t('data.diff.forwards');
     case 'order': return t('data.diff.order');
     case 'part': return PART_LABELS[c.part];
   }
@@ -96,6 +100,7 @@ export function extraLines(d: DocDiff): string[] {
   }
   if (d.settings_differ) out.push(t('data.diff.extra_settings'));
   if (d.mfa_differ) out.push(t('data.diff.extra_mfa'));
+  if (d.snippets_differ) out.push(t('data.diff.extra_snippets'));
   return out;
 }
 

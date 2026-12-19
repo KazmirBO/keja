@@ -230,6 +230,10 @@ export const shell = {
   // Panel of files on the server
   'shell.files.title': 'Pliki na serwerze',
   'shell.files.open': 'Pokaż pliki na serwerze',
+  'shell.forwards.open': 'Przekierowania portów',
+  'shell.forwards.open_failed': 'Przekierowania portów (nieuruchomione: {n})',
+  'shell.forwards.listening': 'nasłuch na porcie {port}',
+  'shell.forwards.failed': 'nie uruchomiono',
   'shell.files.close': 'Zamknij panel plików',
   'shell.files.locate': 'Pokaż bieżący katalog terminala',
   'shell.files.hidden_show': 'Pokaż ukryte pliki',
@@ -325,6 +329,26 @@ export const shell = {
   'shell.rdp.system_keys_local': 'Klawisze systemowe (Windows, Alt+Tab) zostają lokalne. Pozostałe skróty trafiają do zdalnego pulpitu.',
   'shell.rdp.hook_lost': 'System przerwał przechwytywanie klawiszy. Włącz je ponownie przyciskiem na pasku sesji.',
 
+
+  // Command snippets
+  'shell.snippets.title': 'Wyślij fragment',
+  'shell.snippets.menu': 'Wyślij fragment...',
+  'shell.snippets.filter': 'Filtruj fragmenty',
+  'shell.snippets.list': 'Fragmenty',
+  'shell.snippets.empty': 'Nie ma jeszcze fragmentów. Dodaj je w Ustawieniach albo wpisz tekst jednorazowo.',
+  'shell.snippets.no_match': 'Żaden fragment nie pasuje.',
+  'shell.snippets.manage': 'Edytuj fragmenty',
+  'shell.snippets.text': 'Tekst do wysłania',
+  'shell.snippets.raw': 'Tekst zawiera znaki sterujące, więc idzie jak wpisany, bez znaczników wklejania.',
+  'shell.snippets.enter': 'Naciśnij Enter po tekście',
+  'shell.snippets.target': 'Wyślij do',
+  'shell.snippets.target_tab': 'Ta karta ({name})',
+  'shell.snippets.target_panes': { one: 'Panel na ekranie', few: 'Wszystkie {n} panele na ekranie', many: 'Wszystkie {n} paneli na ekranie', other: 'Wszystkie {n} paneli na ekranie' },
+  'shell.snippets.target_chosen': 'Wybrane sesje',
+  'shell.snippets.no_sessions': 'Żadna sesja terminala nie jest połączona.',
+  'shell.snippets.send': { one: 'Wyślij do {n} sesji', few: 'Wyślij do {n} sesji', many: 'Wyślij do {n} sesji', other: 'Wyślij do {n} sesji' },
+  'shell.snippets.sent': { one: 'Wysłano do {n} sesji.', few: 'Wysłano do {n} sesji.', many: 'Wysłano do {n} sesji.', other: 'Wysłano do {n} sesji.' },
+  'shell.snippets.none_sent': 'Żadna sesja nie przyjęła tekstu: są rozłączone.',
   // Version check
   'shell.update.available': 'Dostępna jest nowa wersja {version} (masz {current}). Szczegóły: Ustawienia, Narzędzia, O programie.',
 };

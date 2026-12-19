@@ -4,6 +4,7 @@ import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { loadRecent, pushRecent, saveRecent } from './recent';
 import { dropIndex, moveItem } from './tabOrder';
 import { MAX_PANES, contains, dropResult, neighborPane, nextHiddenTab, normalize, pane, panes, removePane, replacePane, setRatio, splitPane, type Dir, type Layout, type Size, type SplitError, type SplitResult, type Zone } from './split';
+import type { SnippetSend } from './snippets';
 import { checkForUpdate } from './updateCheck';
 import { forgetDirs } from './upload';
 
@@ -194,6 +195,9 @@ export interface TerminalActions {
   toggleFiles: () => void;
   /** Opens or closes the search bar in the terminal. */
   find: () => void;
+  /** Sends a snippet to the shell (`snippets.ts`); false when the session is not connected. Only
+   *  terminals have it (not the files tab). */
+  send?: (what: SnippetSend) => boolean;
 }
 
 const terminalActions = new Map<string, TerminalActions>();

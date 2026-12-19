@@ -3,7 +3,7 @@ use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
 use vault::{KdfParams, Opened, Vault};
 
-use crate::dto::{DocView, FieldsIo, FolderInput, FolderView, HostInput, HostView};
+use crate::dto::{DocView, FieldsIo, FolderInput, FolderView, HostInput, HostView, SnippetInput};
 use crate::state::{AppState, Unlocked};
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -579,6 +579,7 @@ fn view(doc: &Document) -> DocView {
         settings: doc.settings.clone(),
         trusted_count: doc.trusted_keys.len(),
         mfa: (&doc.mfa).into(),
+        snippets: doc.snippets.clone(),
     }
 }
 
@@ -726,6 +727,15 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
     if input.protocol == Protocol::Ftp {
         input.fields.jump_host = None;
     }
+    // Port forwards belong to SSH hosts only; the other forms do not show them, so a list kept from
+    // before a protocol change is dropped.
+    if input.protocol != Protocol::Ssh {
+        input.forwards = Some(Vec::new());
+    }
+    if let Some(list) = &mut input.forwards {
+        model::forward::normalize(list);
+        model::forward::check(list).map_err(|e| e.to_string())?;
+    }
     let (input, imported) = prepare_input(input, |i| &mut i.fields).await?;
     let name = input.name.trim().to_owned();
     let logged = import_summary(imported.as_ref());
@@ -776,6 +786,9 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
             h.address = input.address.trim().to_owned();
             h.protocol = input.protocol;
             h.notes = input.notes;
+            if let Some(list) = input.forwards {
+                h.forwards = list;
+            }
             let base = copied.unwrap_or_else(|| h.fields.clone());
             h.fields = input.fields.apply(&base, imported);
             // A bastion must not lead to a cycle or break the chains of other hosts (e.g. changing
@@ -886,6 +899,25 @@ pub async fn set_favorite(
                 .favorite = favorite;
             Ok(())
         })
+        .await
+}
+
+/// Adds a command snippet (`id` empty) or changes one; returns its identifier. The text does not
+/// go to the diagnostic log.
+#[tauri::command]
+pub async fn save_snippet(state: State<'_, AppState>, input: SnippetInput) -> Result<Id, String> {
+    state
+        .mutate(|doc| {
+            doc.save_snippet(input.id, &input.name, &input.text, input.enter)
+                .map_err(err)
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn delete_snippet(state: State<'_, AppState>, id: Id) -> Result<(), String> {
+    state
+        .mutate(|doc| doc.remove_snippet(id).map_err(err))
         .await
 }
 
@@ -1179,6 +1211,7 @@ mod tests {
             notes: String::new(),
             fields,
             copy_from,
+            forwards: None,
         };
         async fn password(state: &AppState, id: Id) -> Option<String> {
             state
@@ -1268,6 +1301,81 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("copy from"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn port_forwards_are_checked_and_kept_for_ssh_only() {
+        use crate::dto::{FieldsIo, HostInput};
+        use crate::state::Unlocked;
+        use model::forward::{Forward, ForwardKind};
+        use vault::{KdfParams, Vault};
+        let dir = std::env::temp_dir().join(format!("mrm-fwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        let doc = Document::default();
+        let master = format!("main-{}", "secret");
+        let vault = Vault::create(&path, &master, KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(Unlocked { vault, doc });
+        let socks = Forward {
+            kind: ForwardKind::Dynamic,
+            bind: String::new(),
+            port: 1080,
+            host: String::new(),
+            host_port: 0,
+            enabled: true,
+        };
+        let input = |id: Option<Id>, protocol: Protocol, forwards| HostInput {
+            id,
+            name: "gw".into(),
+            address: "10.0.0.1".into(),
+            protocol,
+            folder: None,
+            notes: String::new(),
+            fields: FieldsIo::default(),
+            copy_from: None,
+            forwards,
+        };
+        async fn forwards(state: &AppState, id: Id) -> Vec<Forward> {
+            state
+                .read(move |d| Ok(d.tree.host(id).unwrap().forwards.clone()))
+                .await
+                .unwrap()
+        }
+        let id = save_host_in(
+            &state,
+            input(None, Protocol::Ssh, Some(vec![socks.clone()])),
+        )
+        .await
+        .unwrap();
+        let saved = forwards(&state, id).await;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].bind, model::forward::DEFAULT_BIND);
+        // A form that does not send the list keeps it.
+        save_host_in(&state, input(Some(id), Protocol::Ssh, None))
+            .await
+            .unwrap();
+        assert_eq!(forwards(&state, id).await, saved);
+        // A wrong forward refuses the save and leaves the file as it was.
+        let mut taken = socks.clone();
+        taken.bind = "localhost".into();
+        let mut twice = socks.clone();
+        twice.bind = "localhost".into();
+        let err = save_host_in(
+            &state,
+            input(Some(id), Protocol::Ssh, Some(vec![taken, twice])),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("forward 2"), "{err}");
+        assert_eq!(forwards(&state, id).await, saved);
+        // Another protocol drops them.
+        save_host_in(&state, input(Some(id), Protocol::Rdp, None))
+            .await
+            .unwrap();
+        assert!(forwards(&state, id).await.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

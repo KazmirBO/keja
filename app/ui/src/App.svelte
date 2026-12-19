@@ -14,6 +14,7 @@
   import Modal from './lib/Modal.svelte';
   import QuickConnect from './lib/QuickConnect.svelte';
   import SettingsDialog from './lib/SettingsDialog.svelte';
+  import SnippetsDialog from './lib/SnippetsDialog.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import RdpView from './lib/RdpView.svelte';
   import VncView from './lib/VncView.svelte';
@@ -37,6 +38,7 @@
     | { kind: 'settings'; category?: SettingsCategory; exportFolder?: Id }
     | { kind: 'notices' }
     | { kind: 'quick' }
+    | { kind: 'snippets'; tab: string | null }
     | { kind: 'link'; host: HostView; target: string };
   let dialog = $state<Dialog | null>(null);
   let trustQueue = $state<TrustRequest[]>([]);
@@ -196,6 +198,7 @@
       case 'move_tab_left': if (ui.activeTab) moveTab(ui.activeTab, -1); break;
       case 'toggle_files': if (ui.activeTab) terminalAction(ui.activeTab)?.toggleFiles(); break;
       case 'find_terminal': if (ui.activeTab) terminalAction(ui.activeTab)?.find(); break;
+      case 'send_snippet': dialog = { kind: 'snippets', tab: ui.activeTab }; break;
       case 'move_tab_right': if (ui.activeTab) moveTab(ui.activeTab, 1); break;
       case 'split_right': splitAction('row'); break;
       case 'split_down': splitAction('column'); break;
@@ -482,6 +485,8 @@
     <SettingsDialog initial={dialog.category} exportFolder={dialog.exportFolder ?? null} onclose={() => (dialog = null)} />
   {:else if dialog?.kind === 'notices'}
     <NotificationsDialog onclose={() => (dialog = null)} />
+  {:else if dialog?.kind === 'snippets'}
+    <SnippetsDialog tabId={dialog.tab} onclose={() => (dialog = null)} onmanage={() => (dialog = { kind: 'settings', category: 'snippets' })} />
   {:else if dialog?.kind === 'quick'}
     <QuickConnect onclose={() => (dialog = null)} onlink={openLink} />
   {:else if dialog?.kind === 'link'}
@@ -556,6 +561,7 @@
       {#if !tab.files}
         <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.toggleFiles()}><Icon name="folder" /> {t('shell.files.title')}</button>
         <button role="menuitem" disabled={!tab.live} onclick={() => terminalAction(tab.id)?.find()}><Icon name="search" /> {t('shell.term.search')}</button>
+        <button role="menuitem" disabled={!tab.live} onclick={() => (dialog = { kind: 'snippets', tab: tab.id })}><Icon name="clipboard" /> {t('shell.snippets.menu')}</button>
       {/if}
     {/if}
     <hr />

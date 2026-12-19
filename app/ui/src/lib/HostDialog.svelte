@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { api, emptyFields, type FieldsIo, type HostView, type Id, type Protocol } from './api';
+  import { api, emptyFields, type FieldsIo, type Forward, type HostView, type Id, type Protocol } from './api';
   import FieldsForm from './FieldsForm.svelte';
+  import ForwardsForm from './ForwardsForm.svelte';
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import Tabs from './Tabs.svelte';
@@ -38,6 +39,8 @@
       : { ...emptyFields(), port: prefill?.port ?? null, username: prefill?.username ?? null, domain: prefill?.domain ?? null, password: '', ssh_key: '', ssh_key_passphrase: '', clear_ssh_key: false },
   );
   // svelte-ignore state_referenced_locally
+  let forwards = $state<Forward[]>((source?.forwards ?? []).map((f) => ({ ...f })));
+  // svelte-ignore state_referenced_locally
   let error = $state('');
   // svelte-ignore state_referenced_locally
   let busy = $state(false);
@@ -73,7 +76,7 @@
     }
     busy = true;
     try {
-      await api.saveHost({ id: host?.id ?? null, name, address, protocol, folder, notes, fields, copy_from: host ? null : copy?.id ?? null });
+      await api.saveHost({ id: host?.id ?? null, name, address, protocol, folder, notes, fields, copy_from: host ? null : copy?.id ?? null, forwards: $state.snapshot(forwards) });
       await refresh();
       onclose();
     } catch (err) {
@@ -136,6 +139,8 @@
           </div>
         {:else if id === 'login'}
           <FieldsForm section="login" bind:fields bind:keyPassphraseNeeded {folders} {hosts} startFolder={folder} {protocol} selfId={host?.id ?? null} />
+        {:else if id === 'forwards'}
+          <ForwardsForm bind:forwards />
         {:else if id === 'connection' || id === 'terminal' || id === 'redirects'}
           <FieldsForm section={id} bind:fields {folders} {hosts} startFolder={folder} {protocol} selfId={host?.id ?? null} />
         {/if}

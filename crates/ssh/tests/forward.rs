@@ -1,0 +1,314 @@
+//! Port forwards of a session (`Session::forward`) against an SSH server in the same process
+//! (`russh::server`): local and dynamic forwards through `direct-tcpip`, remote forwards through
+//! `tcpip-forward` and the `forwarded-tcpip` channels the server opens. No external programs.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use russh::server::{Auth as ServerAuth, ChannelOpenHandle, Config, Handler, Msg, Session};
+use russh::{Channel, ChannelOpenFailure, MethodKind, MethodSet};
+use ssh::{Auth, ForwardSpec, ForwardState, Hop, HostKeyVerifier};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use zeroize::Zeroizing;
+
+const USER: &str = "forward";
+
+/// Password made at run time: secret scanners take literal passwords from tests for real ones.
+fn test_password() -> String {
+    format!("f{}-{}", std::process::id(), USER.len())
+}
+
+/// Server that forwards `direct-tcpip` only to `127.0.0.1` and serves `tcpip-forward` on
+/// `127.0.0.1` (port 0 gets a free one).
+struct Server;
+
+impl Handler for Server {
+    type Error = russh::Error;
+
+    async fn auth_password(
+        &mut self,
+        user: &str,
+        password: &str,
+    ) -> Result<ServerAuth, Self::Error> {
+        Ok(if user == USER && password == test_password() {
+            ServerAuth::Accept
+        } else {
+            ServerAuth::reject()
+        })
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let port = u16::try_from(port_to_connect).unwrap_or(0);
+        let tcp = if host_to_connect == "127.0.0.1" {
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        let Some(mut tcp) = tcp else {
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+        });
+        Ok(())
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        if address != "127.0.0.1" {
+            return Ok(false);
+        }
+        let Ok(listener) =
+            tokio::net::TcpListener::bind(("127.0.0.1", u16::try_from(*port).unwrap_or(0))).await
+        else {
+            return Ok(false);
+        };
+        let bound = u32::from(listener.local_addr().unwrap().port());
+        *port = bound;
+        let handle = session.handle();
+        let address = address.to_owned();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, from)) = listener.accept().await {
+                let Ok(channel) = handle
+                    .channel_open_forwarded_tcpip(
+                        address.clone(),
+                        bound,
+                        from.ip().to_string(),
+                        u32::from(from.port()),
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+                });
+            }
+        });
+        Ok(true)
+    }
+}
+
+async fn server() -> u16 {
+    let key = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[9; 32]);
+    let config = Arc::new(Config {
+        methods: MethodSet::from(&[MethodKind::Password][..]),
+        auth_rejection_time: Duration::from_millis(10),
+        auth_rejection_time_initial: Some(Duration::ZERO),
+        keys: vec![russh::keys::PrivateKey::from(key)],
+        ..Default::default()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let config = config.clone();
+            tokio::spawn(async move {
+                if let Ok(session) = russh::server::run_stream(config, socket, Server).await {
+                    let _ = session.await;
+                }
+            });
+        }
+    });
+    port
+}
+
+async fn echo_server() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    port
+}
+
+async fn echo_on(mut s: tokio::net::TcpStream, text: &[u8]) -> std::io::Result<Vec<u8>> {
+    s.write_all(text).await?;
+    let mut buf = vec![0; text.len()];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut buf))
+        .await
+        .map_err(|_| std::io::Error::other("no echo"))??;
+    Ok(buf)
+}
+
+async fn echo_through(port: u16, text: &[u8]) -> std::io::Result<Vec<u8>> {
+    echo_on(
+        tokio::net::TcpStream::connect(("127.0.0.1", port)).await?,
+        text,
+    )
+    .await
+}
+
+async fn connect(port: u16) -> ssh::Session {
+    let verifier: HostKeyVerifier = Arc::new(|_| Box::pin(async { true }));
+    let hop = Hop {
+        host: "127.0.0.1".into(),
+        port,
+        username: USER.into(),
+        methods: vec![Auth::Password(Arc::new(Zeroizing::new(test_password())))],
+        legacy: false,
+        keepalive: None,
+    };
+    ssh::Session::connect(&[hop], verifier).await.unwrap()
+}
+
+fn port_of(state: &ForwardState) -> u16 {
+    match state {
+        ForwardState::Listening { port } => *port,
+        ForwardState::Failed(e) => panic!("{e}"),
+    }
+}
+
+#[tokio::test]
+async fn local_remote_and_dynamic_forwards_carry_connections() {
+    let target = echo_server().await;
+    let session = connect(server().await).await;
+    let specs = [
+        ForwardSpec::Local {
+            bind: "127.0.0.1".into(),
+            port: 0,
+            host: "127.0.0.1".into(),
+            host_port: target,
+        },
+        ForwardSpec::Remote {
+            bind: "127.0.0.1".into(),
+            port: 0,
+            host: "127.0.0.1".into(),
+            host_port: target,
+        },
+        ForwardSpec::Dynamic {
+            bind: "localhost".into(),
+            port: 0,
+        },
+    ];
+    let (forwards, states) = session.forward(&specs, Arc::new(|_| {})).await;
+    assert_eq!(states.len(), 3);
+    let (local, remote, socks) = (
+        port_of(&states[0]),
+        port_of(&states[1]),
+        port_of(&states[2]),
+    );
+    assert_ne!(remote, 0, "the server gives the remote port");
+
+    assert_eq!(echo_through(local, b"local").await.unwrap(), b"local");
+    // The remote port listens on the "server", which here is this process.
+    assert_eq!(echo_through(remote, b"remote").await.unwrap(), b"remote");
+
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", socks))
+        .await
+        .unwrap();
+    s.write_all(&[5, 1, 0]).await.unwrap();
+    let mut greet = [0u8; 2];
+    s.read_exact(&mut greet).await.unwrap();
+    assert_eq!(greet, [5, 0]);
+    let mut req = vec![5, 1, 0, 1, 127, 0, 0, 1];
+    req.extend_from_slice(&target.to_be_bytes());
+    s.write_all(&req).await.unwrap();
+    let mut answer = [0u8; 10];
+    s.read_exact(&mut answer).await.unwrap();
+    assert_eq!(answer[..2], [5, 0]);
+    assert_eq!(echo_on(s, b"socks").await.unwrap(), b"socks");
+
+    forwards.close().await;
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", local))
+            .await
+            .is_err(),
+        "the local port closes with the forwards"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_forward_does_not_stop_the_others() {
+    let target = echo_server().await;
+    let session = connect(server().await).await;
+    let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+    let specs = [
+        ForwardSpec::Local {
+            bind: "127.0.0.1".into(),
+            port: taken_port,
+            host: "127.0.0.1".into(),
+            host_port: target,
+        },
+        // The server serves remote forwards only on 127.0.0.1.
+        ForwardSpec::Remote {
+            bind: "0.0.0.0".into(),
+            port: 0,
+            host: "127.0.0.1".into(),
+            host_port: target,
+        },
+        ForwardSpec::Local {
+            bind: "example.com".into(),
+            port: 0,
+            host: "127.0.0.1".into(),
+            host_port: target,
+        },
+        ForwardSpec::Local {
+            bind: "127.0.0.1".into(),
+            port: 0,
+            host: "127.0.0.1".into(),
+            host_port: target,
+        },
+    ];
+    let (_forwards, states) = session.forward(&specs, Arc::new(|_| {})).await;
+    assert!(
+        matches!(&states[0], ForwardState::Failed(e) if e.contains("cannot listen")),
+        "{states:?}"
+    );
+    assert!(
+        matches!(&states[1], ForwardState::Failed(e) if e.contains("refused")),
+        "{states:?}"
+    );
+    assert!(
+        matches!(&states[2], ForwardState::Failed(e) if e.contains("not an IP address")),
+        "{states:?}"
+    );
+    let ok = port_of(&states[3]);
+    assert_eq!(echo_through(ok, b"still").await.unwrap(), b"still");
+}
+
+#[tokio::test]
+async fn a_target_the_server_cannot_reach_ends_only_that_connection() {
+    let session = connect(server().await).await;
+    let specs = [ForwardSpec::Local {
+        bind: "127.0.0.1".into(),
+        port: 0,
+        // The test server forwards only to 127.0.0.1.
+        host: "10.255.255.1".into(),
+        host_port: 9,
+    }];
+    let (_forwards, states) = session.forward(&specs, Arc::new(|_| {})).await;
+    let port = port_of(&states[0]);
+    assert!(echo_through(port, b"x").await.is_err());
+    // The listener still accepts.
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+    );
+}
