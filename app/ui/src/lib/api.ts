@@ -178,7 +178,8 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 };
 
 export type SyncStatus = 'no_file' | 'in_sync' | 'local_changes' | 'remote_changes' | 'conflict';
-export interface SyncView { folder: string | null; status: SyncStatus | null; error: string | null }
+/** `mergeable`: in a conflict, the copy of the version from the last sync is there to merge with. */
+export interface SyncView { folder: string | null; status: SyncStatus | null; mergeable: boolean; error: string | null }
 export interface BackupInfo { n: number; modified: number; size: number }
 /** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }

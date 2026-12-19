@@ -88,6 +88,7 @@ export const data = {
   'data.sync.keep_remote': 'Zachowaj zdalną',
   'data.sync.sync_now': 'Synchronizuj teraz',
   'data.sync.merge': 'Scal wersje',
+  'data.sync.merge_no_base': 'Nie ma kopii wersji z ostatniej synchronizacji, więc wersji nie da się scalić; zachowaj jedną całą wersję. Kopia jest zapisywana od następnej synchronizacji.',
   'data.sync.merged': 'Scalono obie wersje i wysłano wynik.',
   'data.merge.label': 'Scalanie dwóch wersji',
   'data.merge.intro': 'Obie wersje są porównywane z wersją z ostatniej synchronizacji. Zmiana zrobiona po jednej stronie jest przyjmowana; dla elementu zmienionego po obu stronach wybierasz jego wersję. Obie poprzednie wersje zostają jako kopie konfliktu.',
