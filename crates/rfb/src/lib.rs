@@ -291,7 +291,7 @@ impl Client {
                     return Err(Error::Protocol("image outside the desktop".into()));
                 }
                 // The fourth byte is padding in the pixel format; the view draws it as alpha.
-                for px in rgba.chunks_exact_mut(4) {
+                for px in rgba.as_chunks_mut::<4>().0 {
                     px[3] = 255;
                 }
                 self.fb.put(&r, &rgba);
