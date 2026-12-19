@@ -5,7 +5,7 @@ import type { SyncDiff } from './syncDiff';
 import type { MergeKey, MergePick, MergePlan } from './syncMerge';
 import type { RemoteList } from './remoteTree';
 
-export type Protocol = 'ssh' | 'rdp' | 'ftp';
+export type Protocol = 'ssh' | 'rdp' | 'ftp' | 'vnc';
 export type Id = string;
 
 export type RdpProfile = 'fast' | 'slow';
@@ -508,17 +508,31 @@ export async function connectRdp(
   onImage: (x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray) => void,
   onControl: (c: RdpControl) => void,
 ): Promise<string> {
-  const channel = new Channel<ArrayBuffer | RdpControl>();
+  return connectImage<RdpControl>('rdp_ack', onImage, onControl, (onEvent) =>
+    call<string>('connect_rdp', { hostId, width, height, password, onEvent }));
+}
+
+/**
+ * A session whose image comes in frames of `connectRdp` (RDP and VNC): image chunks are
+ * acknowledged with `ack` for the flow control of the backend, control messages go to `onControl`.
+ */
+async function connectImage<C>(
+  ack: 'rdp_ack' | 'vnc_ack',
+  onImage: (x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray) => void,
+  onControl: (c: C) => void,
+  start: (channel: Channel<ArrayBuffer | C>) => Promise<string>,
+): Promise<string> {
+  const channel = new Channel<ArrayBuffer | C>();
   // Flow control: the backend pauses the image when too many bytes wait to be received, so we
   // acknowledge received chunks. The image may arrive before the session identifier; the counter
   // then waits.
   let id: string | null = null;
   let unacked = 0;
-  const ack = () => {
+  const acknowledge = () => {
     if (id === null || unacked < RDP_ACK_BYTES) return;
     const bytes = unacked;
     unacked = 0;
-    void call<void>('rdp_ack', { id, bytes }).catch(() => {});
+    void call<void>(ack, { id, bytes }).catch(() => {});
   };
   channel.onmessage = (msg) => {
     if (msg instanceof ArrayBuffer) {
@@ -530,14 +544,14 @@ export async function connectRdp(
         onImage(v.getUint16(0, true), v.getUint16(2, true), v.getUint16(4, true), v.getUint16(6, true),
           new Uint8ClampedArray(msg, 8));
       } finally {
-        ack();
+        acknowledge();
       }
     } else {
-      onControl(msg as RdpControl);
+      onControl(msg as C);
     }
   };
-  id = await call<string>('connect_rdp', { hostId, width, height, password, onEvent: channel });
-  ack();
+  id = await start(channel);
+  acknowledge();
   return id;
 }
 /**
@@ -545,6 +559,32 @@ export async function connectRdp(
  * is 64 MiB).
  */
 const RDP_ACK_BYTES = 1024 * 1024;
+
+/** Control messages of a VNC session (the image comes in the frames of RDP). */
+export type VncControl =
+  | { t: 'connected'; width: number; height: number }
+  | { t: 'resized'; width: number; height: number }
+  | { t: 'pointer'; width: number; height: number; hot_x: number; hot_y: number; rgba: number[] }
+  | { t: 'pointer_default' }
+  | { t: 'closed'; reason: string };
+
+/** Input of a VNC session: X11 keysyms (`vncKeys.ts`) and the RFB button mask. */
+export type VncInput =
+  | { t: 'key'; keysym: number; down: boolean }
+  | { t: 'pointer'; x: number; y: number; buttons: number }
+  /** The interface lost its image (a lost WebGL context): the whole desktop is sent again. */
+  | { t: 'refresh' };
+
+export function connectVnc(
+  hostId: Id, password: string | null,
+  onImage: (x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray) => void,
+  onControl: (c: VncControl) => void,
+): Promise<string> {
+  return connectImage<VncControl>('vnc_ack', onImage, onControl, (onEvent) =>
+    call<string>('connect_vnc', { hostId, password, onEvent }));
+}
+export const vncSend = (id: string, input: VncInput) => call<void>('vnc_send', { id, input }).catch(() => {});
+export const vncClose = (id: string) => call<void>('vnc_close', { id });
 
 export const rdpSend = (id: string, cmd: RdpCommand) => call<void>('rdp_send', { id, cmd }).catch(() => {});
 export const rdpClipboardFocus = (id: string, focused: boolean) =>

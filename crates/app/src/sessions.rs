@@ -108,6 +108,8 @@ pub async fn ask_trust(
         Protocol::Ssh => format!("SSH: {}:{}: host key", info.host, info.port),
         Protocol::Rdp => format!("RDP {}:{}: certificate", info.host, info.port),
         Protocol::Ftp => format!("FTP {}:{}: certificate", info.host, info.port),
+        // VNC has no server identity to trust; it never asks.
+        Protocol::Vnc => format!("VNC {}:{}: certificate", info.host, info.port),
     };
     state.log(format!(
         "{subject} {} ({}): trust question",
@@ -656,6 +658,44 @@ pub(crate) fn bastion_plans(doc: &model::Document, id: Id) -> Result<Vec<HopPlan
         .into_iter()
         .map(|b| plan_for(doc, b))
         .collect()
+}
+
+/// SSH tunnel to `host:port` through the bastions of a host of another protocol (RDP, VNC):
+/// `None` without bastions. The tunnel listens on a local port (`ssh::Tunnel::port`) and lives as
+/// long as the returned value; dropping it disconnects the bastions.
+pub(crate) async fn open_tunnel(
+    app: &AppHandle,
+    bastions: Vec<HopPlan>,
+    keepalive_secs: u16,
+    who: &str,
+    reloads: u64,
+    host: &str,
+    port: u16,
+) -> Result<Option<ssh::Tunnel>, String> {
+    if bastions.is_empty() {
+        return Ok(None);
+    }
+    let state = app.state::<AppState>();
+    let session = connect_bastions(app, bastions, keepalive_secs, who, reloads).await?;
+    let log_app = app.clone();
+    let log_who = who.to_owned();
+    let log: ssh::TunnelLog = Arc::new(move |entry| {
+        log_app
+            .state::<AppState>()
+            .log(format!("SSH tunnel: {log_who}: {entry}"));
+    });
+    let tunnel = session
+        .tunnel(host.to_owned(), port, log)
+        .await
+        .map_err(|e| {
+            state.log(format!("SSH tunnel: {who}: {e}"));
+            e.to_string()
+        })?;
+    state.log(format!(
+        "SSH tunnel: {who}: local port {} forwards to {host}:{port}",
+        tunnel.port()
+    ));
+    Ok(Some(tunnel))
 }
 
 /// Connects through the bastions alone (the last one is the end of the SSH connection) for a tunnel

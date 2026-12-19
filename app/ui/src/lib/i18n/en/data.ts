@@ -134,7 +134,7 @@ export const data = {
   'data.transfer_panel.export_notify': 'Export finished.',
   'data.transfer_panel.import': 'Import',
   'data.transfer_panel.import_file': 'Export file or CSV list',
-  'data.transfer_panel.import_hint': 'An .mrmx export file, a host list in .csv with the columns: name, address, protocol (ssh, rdp or ftp), folder, or a file of another program: an OpenSSH client configuration (~/.ssh/config), an mRemoteNG connections file (confCons.xml) or a Remote Desktop file (.rdp).',
+  'data.transfer_panel.import_hint': 'An .mrmx export file, a host list in .csv with the columns: name, address, protocol (ssh, rdp, ftp or vnc), folder, or a file of another program: an OpenSSH client configuration (~/.ssh/config), an mRemoteNG connections file (confCons.xml) or a Remote Desktop file (.rdp).',
   'data.import_dialog.open': 'Import from file...',
   'data.import_dialog.title': 'Import hosts',
   'data.import_dialog.password_note': 'Enter the password the file was encrypted with during export. Next you will see what the file contains and choose what to import.',

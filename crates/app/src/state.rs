@@ -116,6 +116,9 @@ pub struct AppState {
     pub rdp_clip: Mutex<HashMap<Uuid, crate::rdp_sessions::SessionClip>>,
     /// Flow control of the RDP session image (acknowledgments from the interface).
     pub rdp_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
+    /// VNC sessions (`vnc_sessions.rs`) and the flow control of their image.
+    pub vnc: Mutex<HashMap<Uuid, crate::vnc_sessions::VncLive>>,
+    pub vnc_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
     /// Flow control of the SSH session terminal output (acknowledgments from the interface).
     pub ssh_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
     /// Started file uploads over SFTP (`upload.rs`).
@@ -246,6 +249,8 @@ impl AppState {
             rdp: Mutex::new(HashMap::new()),
             rdp_clip: Mutex::new(HashMap::new()),
             rdp_flow: Mutex::new(HashMap::new()),
+            vnc: Mutex::new(HashMap::new()),
+            vnc_flow: Mutex::new(HashMap::new()),
             ssh_flow: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
@@ -265,11 +270,12 @@ impl AppState {
         state
     }
 
-    /// Number of SSH, FTP and RDP sessions in the maps.
+    /// Number of SSH, FTP, RDP and VNC sessions in the maps.
     pub fn live_sessions(&self) -> usize {
         self.sessions.lock().expect("sessions").len()
             + self.ftp.lock().expect("ftp").len()
             + self.rdp.lock().expect("rdp").len()
+            + self.vnc.lock().expect("vnc").len()
     }
 
     /// Remembers that the user has just used something (idle timing).

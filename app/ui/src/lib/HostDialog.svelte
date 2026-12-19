@@ -122,6 +122,7 @@
                 <option value="ssh">SSH</option>
                 <option value="rdp">RDP</option>
                 <option value="ftp">FTP</option>
+                <option value="vnc">VNC</option>
               </select>
             </div>
             <div class="field">

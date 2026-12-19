@@ -1,6 +1,6 @@
 # Keja
 
-Sesje SSH, RDP i FTP w jednym drzewie hostów, a wszystkie hasła w pliku zaszyfrowanym Twoim hasłem głównym.
+Sesje SSH, RDP, VNC i FTP w jednym drzewie hostów, a wszystkie hasła w pliku zaszyfrowanym Twoim hasłem głównym.
 
 Wersja angielska: [README.md](README.md).
 
@@ -17,6 +17,7 @@ Keja to desktopowy menedżer sesji w duchu mRemoteNG: katalogi, których ustawie
 - **Pliki na serwerze** przez SFTP: wysuwany panel obok terminala, który idzie za jego bieżącym katalogiem, albo karta plików bez terminala (także dla kont ograniczonych do SFTP). Wysyłanie przez upuszczenie plików na terminal, pobieranie plików i całych katalogów, tworzenie katalogów, zmiana nazwy i usuwanie.
 - **Hosty FTP** otwierają tę samą kartę plików. Domyślnie połączenie to jawne FTPS, a certyfikat serwera jest zaufany po odcisku; zwykłe FTP tylko wtedy, gdy je wybierzesz, z ostrzeżeniem. Bez nazwy użytkownika Keja loguje się anonimowo, a FTP zawsze łączy się bezpośrednio, bez bastionu. Plik hostów z hostem FTP wymaga wersji 0.2.2-rc6 lub nowszej.
 - **RDP w karcie** z NLA, także przez bastion (tunel SSH zestawiany przez Keja): rozdzielczość podąża za oknem albo obraz skaluje się do niego, dźwięk zdalnego pulpitu, pełny ekran, Ctrl+Alt+Del, przechwytywanie klawiszy systemowych (Win, Alt+Tab), schowek w obie strony z tekstem, obrazami, plikami i katalogami, zapamiętane certyfikaty i profil łącza dla szybkich albo wolnych połączeń. Na Windows także przekierowanie kluczy bezpieczeństwa FIDO2 i czytników kart inteligentnych oraz challenge-response YubiKeya dla KeePassXC na zdalnym pulpicie.
+- **VNC w karcie**: host typu VNC łączy się z serwerem VNC (TigerVNC, TightVNC, x11vnc, Raspberry Pi, Udostępnianie ekranu w macOS) hasłem VNC albo, na macOS, kontem macOS, bezpośrednio albo przez bastion. Obraz dopasowuje się do okna albo jest 1:1, kursor serwera, pełny ekran i Ctrl+Alt+Del. Samo VNC nie jest szyfrowane, więc w sieci, której nie ufasz, używaj bastionu; schowka jeszcze nie ma. Plik hostów z hostem VNC wymaga wersji nowszej niż 0.2.2-rc7.
 - **Akceleracja sprzętowa**: RDP korzysta z potoku graficznego (EGFX), więc serwer może wysyłać H.264, dekodowane na karcie graficznej przez GStreamer na Linuksie (VA-API, NVDEC) albo Media Foundation na Windows, z procesorem jako zapasem. Obraz RDP i terminal są rysowane przez WebGL.
 - **Podział ekranu** na maksymalnie cztery sesje obok siebie albo jedna nad drugą, przez przeciągnięcie karty na obszar sesji, z powiększaniem pojedynczego panelu.
 - **Fragmenty komend** zapisane w pliku hostów i wysyłane z menu karty do jednego terminala, do wszystkich paneli podzielonego ekranu albo do wybranych sesji naraz; tak samo idzie tekst wpisany jednorazowo.
@@ -76,7 +77,7 @@ Wczesna wersja rozwojowa, budowana i używana codziennie na Linuksie (Gentoo, KD
 
 Sprawdzone w codziennym użyciu: sesje SSH (także przez bastion), RDP z NLA i rozmiarem pulpitu podążającym za oknem, schowek RDP w obie strony, połączenia z serwerami usług pulpitu zdalnego i długie sesje RDP na Windows.
 
-Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, challenge-response YubiKeya dla KeePassXC, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla Windows Server 2012 R2 i starszych, FTP z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
+Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, challenge-response YubiKeya dla KeePassXC, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla Windows Server 2012 R2 i starszych, FTP i VNC z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
 
 Poza zakresem: edycja plików na serwerze i zmiana ich uprawnień, przekierowanie X11 i agenta. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
 
@@ -88,7 +89,7 @@ Oprócz własnych plików eksportu Keja importuje zwykłą listę hostów w CSV 
 |---|---|
 | `name` | nazwa hosta w drzewie |
 | `address` | adres albo nazwa DNS |
-| `protocol` | `ssh`, `rdp` albo `ftp` |
+| `protocol` | `ssh`, `rdp`, `ftp` albo `vnc` |
 | `folder` | opcjonalnie: ścieżka katalogów rozdzielona ukośnikiem, np. `Serwery/Bazy` |
 
 Separatorem może być przecinek, średnik albo tabulator, pola mogą być w cudzysłowach, a plik musi być w UTF-8. Polskie nazwy kolumn z wersji do 0.1.x (`nazwa`, `adres`, `protokol`, `katalog`) są nadal przyjmowane. Lista niesie tylko nazwy, adresy, protokół i katalogi; loginy i hasła ustawia się w programie, np. raz we właściwościach katalogu.
@@ -119,7 +120,7 @@ Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
 To samo okno (Ustawienia, "Import i eksport") czyta pliki innych programów; rodzaj pliku program rozpoznaje po zawartości. Ponowny import odświeżonego pliku z opcją "Aktualizuj" zmienia te same hosty zamiast je dublować. Wpisy, których nie da się zachować, są pomijane, a podgląd mówi, ile ich było.
 
 - **Konfiguracja klienta OpenSSH** (`~/.ssh/config`): każdy alias `Host` bez wzorca staje się hostem SSH w katalogu `ssh_config`, z wartościami ustalonymi tak jak w `ssh` (wygrywa pierwsza wartość, `Host *` daje domyślne): `HostName`, `Port`, `User`, pierwszy `IdentityFile` (bezwzględny albo od `~`), `ProxyJump` jako bastion, gdy host skoku jest w tym samym pliku, oraz starsze algorytmy, gdy lista algorytmów dodaje któryś przez `+`. `Match` i `Include` są pomijane.
-- **mRemoteNG** (`confCons.xml`): kontenery stają się katalogami, a połączenia SSH2 i RDP hostami z portem, użytkownikiem, domeną, hasłem i opisem jako notatką; wartości, które mRemoteNG dziedziczy, zostają dziedziczone z katalogu. Hasła program odszyfrowuje domyślnym hasłem głównym mRemoteNG albo, gdy plik ma własne, tym, które wpiszesz (pliki AES-GCM z mRemoteNG 1.76 i starsze AES-CBC; inne szyfry przychodzą bez haseł). Hasła trafiają do programu tylko przy zaznaczonym polu "Hasła".
+- **mRemoteNG** (`confCons.xml`): kontenery stają się katalogami, a połączenia SSH2, RDP i VNC hostami z portem, użytkownikiem, domeną, hasłem i opisem jako notatką; wartości, które mRemoteNG dziedziczy, zostają dziedziczone z katalogu. Hasła program odszyfrowuje domyślnym hasłem głównym mRemoteNG albo, gdy plik ma własne, tym, które wpiszesz (pliki AES-GCM z mRemoteNG 1.76 i starsze AES-CBC; inne szyfry przychodzą bez haseł). Hasła trafiają do programu tylko przy zaznaczonym polu "Hasła".
 - **Pulpit zdalny** (`.rdp`): jeden host RDP nazwany od pliku, z adresem, portem, użytkownikiem i domeną. Hasło zapisane w pliku jest zaszyfrowane dla konta Windows jego autora i program go nie czyta.
 
 ## Budowa ze źródeł
@@ -170,6 +171,7 @@ Sam interfejs działa w przeglądarce bez Tauri i bez prawdziwych połączeń: `
 | `crates/model` | drzewo hostów, dziedziczenie ustawień, parser linków |
 | `crates/ssh` | sesje SSH, bastiony, agent, SFTP |
 | `crates/ftp` | sesje FTP i FTPS |
+| `crates/rfb` | klient VNC (RFB) nad `vnc-rs` |
 | `crates/sync` | synchronizacja pliku przez folder |
 | `crates/fido` | klucz sprzętowy FIDO2 (hmac-secret) jako część szyfrowania |
 | `crates/keygrab` | hak klawiatury Windows do przechwytywania klawiszy w RDP |

@@ -1,7 +1,7 @@
 //! Hosts from an mRemoteNG connections file (`confCons.xml`).
 //!
-//! Containers become folders and connections with the protocols `SSH2` and `RDP` become hosts;
-//! connections of other protocols (VNC, Telnet, HTTP, SSH1...) are skipped and counted. A value that
+//! Containers become folders and connections with the protocols `SSH2`, `RDP` and `VNC` become
+//! hosts; connections of other protocols (Telnet, HTTP, SSH1...) are skipped and counted. A value that
 //! mRemoteNG takes from the parent (`Inherit<Name>="true"`) is left unset, so the host inherits it
 //! from its folder in this program too. Taken: the address, the port (when it is not the default
 //! of the protocol), the user name, the domain (RDP), the password and the description (as the
@@ -210,6 +210,7 @@ impl Builder {
         let protocol = match get(attrs, "Protocol").to_ascii_uppercase().as_str() {
             "SSH2" => Protocol::Ssh,
             "RDP" => Protocol::Rdp,
+            "VNC" => Protocol::Vnc,
             _ => {
                 self.skipped += 1;
                 return Ok(None);
@@ -234,7 +235,13 @@ impl Builder {
         let mut h = host(id, name, address, protocol);
         h.folder = self.parent();
         h.fields = self.credentials(attrs, crypto, rdp);
-        let default_port = if rdp { 3389 } else { 22 };
+        if protocol == Protocol::Vnc {
+            // A user name would turn on Apple Remote Desktop authentication; mRemoteNG keeps only
+            // the VNC password for a VNC connection.
+            h.fields.username = None;
+            h.fields.domain = None;
+        }
+        let default_port = protocol.default_port();
         h.fields.port = own(attrs, "Port")
             .and_then(port)
             .filter(|p| *p != default_port);
@@ -525,10 +532,16 @@ mod tests {
         assert_eq!(web.fields.domain, None);
         assert_eq!(web.fields.password, Some(secret(1)));
 
+        // A VNC connection keeps no user name: it would turn on Apple Remote Desktop login.
+        let vnc = by_name(&c, "vnc");
+        assert_eq!(vnc.protocol, Protocol::Vnc);
+        assert_eq!(vnc.fields.port, None);
+        assert_eq!(vnc.fields.username, None);
+
         assert_eq!(by_name(&c, "loose").folder, None);
-        // SSH1 and VNC are skipped.
-        assert_eq!(c.skipped, 2);
-        assert_eq!(c.package.hosts.len(), 3);
+        // SSH1 is skipped.
+        assert_eq!(c.skipped, 1);
+        assert_eq!(c.package.hosts.len(), 4);
         // The only top-level folder is the root folder of the package (as for a CSV list).
         assert_eq!(c.package.root, Some(company.id));
         let p = c.package.parts;
@@ -565,7 +578,7 @@ mod tests {
             "",
         )
         .unwrap();
-        assert_eq!(full.package.hosts.len(), 3);
+        assert_eq!(full.package.hosts.len(), 4);
         // The identifiers come from the node identifiers, so both files give the same items.
         let ids = |c: &Converted| c.package.hosts.iter().map(|h| h.id).collect::<Vec<_>>();
         assert_eq!(ids(&full), ids(&plain));

@@ -1,0 +1,19 @@
+[package]
+name = "rfb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lang = { path = "../lang" }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+# The RFB (VNC) protocol: handshake, VNC and Apple Remote Desktop authentication, the ZRLE, TRLE,
+# CopyRect and Raw encodings with size limits. Runs in the application process: unlike IronRDP it
+# fits into one Cargo.lock with russh.
+vnc-rs = "0.6.1"
+zeroize = "1.9.2"

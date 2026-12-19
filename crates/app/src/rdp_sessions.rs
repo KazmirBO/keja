@@ -113,30 +113,10 @@ pub async fn connect_rdp(
     // whose connections the last bastion forwards to the host; the process connects there. The
     // tunnel lives as long as the session (see the end of the event loop), and dropping it on an
     // early return disconnects the bastions.
-    let tunnel = if bastions.is_empty() {
-        None
-    } else {
-        let session =
-            crate::sessions::connect_bastions(&app, bastions, keepalive_secs, &who, reloads)
-                .await?;
-        let log_app = app.clone();
-        let log_who = who.clone();
-        let log: ssh::TunnelLog = Arc::new(move |entry| {
-            log_app
-                .state::<AppState>()
-                .log(format!("SSH tunnel: {log_who}: {entry}"));
-        });
-        let tunnel = session.tunnel(host.clone(), port, log).await.map_err(|e| {
-            state.log(format!("SSH tunnel: {who}: {e}"));
-            e.to_string()
-        })?;
-        state.log(format!(
-            "SSH tunnel: {who}: local port {} forwards to {host}:{port}",
-            tunnel.port()
-        ));
-        params.tunnel_port = Some(tunnel.port());
-        Some(tunnel)
-    };
+    let tunnel =
+        crate::sessions::open_tunnel(&app, bastions, keepalive_secs, &who, reloads, &host, port)
+            .await?;
+    params.tunnel_port = tunnel.as_ref().map(|t| t.port());
 
     let worker = rdp::find_worker().ok_or_else(|| {
         let msg = if cfg!(debug_assertions) {

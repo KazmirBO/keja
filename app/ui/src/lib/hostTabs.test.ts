@@ -6,6 +6,7 @@ describe('visibleTabs', () => {
     expect(visibleTabs('ssh')).toEqual(['general', 'login', 'connection', 'terminal', 'forwards']);
     expect(visibleTabs('rdp')).toEqual(['general', 'login', 'connection', 'redirects']);
     expect(visibleTabs('ftp')).toEqual(['general', 'login', 'connection']);
+    expect(visibleTabs('vnc')).toEqual(['general', 'login', 'connection']);
     expect(visibleTabs(null)).toEqual(['general', 'login', 'connection', 'terminal', 'redirects']);
   });
 });
