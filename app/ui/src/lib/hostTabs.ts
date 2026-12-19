@@ -1,7 +1,7 @@
 import type { Protocol } from './api';
 import { t } from './i18n/index.svelte';
 
-export type HostTab = 'general' | 'login' | 'connection' | 'terminal' | 'redirects';
+export type HostTab = 'general' | 'login' | 'connection' | 'terminal' | 'redirects' | 'forwards';
 
 // Labels as getters, so that a language change is visible without reloading the module.
 export const TAB_LABELS: Record<HostTab, string> = {
@@ -10,12 +10,14 @@ export const TAB_LABELS: Record<HostTab, string> = {
   get connection() { return t('hosts.tab.connection'); },
   get terminal() { return t('hosts.tab.terminal'); },
   get redirects() { return t('hosts.tab.redirects'); },
+  get forwards() { return t('hosts.tab.forwards'); },
 };
 
-/** ssh: general, login, connection, terminal; rdp: general, login, connection, redirects; ftp:
- *  general, login, connection; null (folder): all. */
+/** ssh: general, login, connection, terminal, forwards; rdp: general, login, connection,
+ *  redirects; ftp: general, login, connection; null (folder): all inherited ones (forwards belong
+ *  to a host). */
 export function visibleTabs(protocol: Protocol | null): HostTab[] {
-  if (protocol === 'ssh') return ['general', 'login', 'connection', 'terminal'];
+  if (protocol === 'ssh') return ['general', 'login', 'connection', 'terminal', 'forwards'];
   if (protocol === 'rdp') return ['general', 'login', 'connection', 'redirects'];
   if (protocol === 'ftp') return ['general', 'login', 'connection'];
   return ['general', 'login', 'connection', 'terminal', 'redirects'];
@@ -41,6 +43,7 @@ const RULES: [HostTab, string[]][] = [
     'The terminal font size', 'Rozmiar czcionki terminala',
     'The command after login', 'Polecenie po zalogowaniu',
   ]],
+  ['forwards', ['port forward', 'przekierowani']],
 ];
 
 /** Tab of the field the save error concerns; null when it cannot be determined. */

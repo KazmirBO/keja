@@ -11,6 +11,7 @@ export const data = {
   'data.diff.location': 'location: yours “{local}”, in the folder “{remote}”',
   'data.diff.favorite': 'favorite flag',
   'data.diff.notes': 'notes',
+  'data.diff.forwards': 'port forwards',
   'data.diff.order': 'place in the custom order',
   'data.diff.part_usernames': 'username or domain',
   'data.diff.part_passwords': 'password',

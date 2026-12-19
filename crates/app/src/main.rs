@@ -214,6 +214,7 @@ fn main() {
             sessions::ssh_resize,
             sessions::ssh_ack,
             sessions::ssh_close,
+            sessions::ssh_forwards,
             upload::sftp_home,
             upload::upload_start,
             upload::upload_chunk,

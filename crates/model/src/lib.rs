@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod csv;
 pub mod diff;
+pub mod forward;
 pub mod import;
 pub mod link;
 pub mod merge;
@@ -304,6 +305,10 @@ pub struct Host {
     /// written when empty, so a file without a custom order looks as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
+    /// Port forwards started with an SSH session of this host (`forward`); host-only, never
+    /// inherited. Not written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<forward::Forward>,
 }
 
 /// Numbers the identifiers of `order` in turn; `sibling` says whether an id belongs to the ordered
@@ -386,6 +391,7 @@ impl Tree {
             notes: String::new(),
             fields: Fields::default(),
             position: None,
+            forwards: Vec::new(),
         });
         Ok(id)
     }

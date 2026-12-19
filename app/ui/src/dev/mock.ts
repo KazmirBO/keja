@@ -1,7 +1,7 @@
 // Stand-in for the Tauri backend for viewing the interface in an ordinary browser (`pnpm dev`,
 // /mock.html). The data lives in the page memory. The parameter ?seed=1 fills in sample hosts,
 // ?state=locked starts locked.
-import { defaultSettings, emptyFields, type DocView, type FieldsIo, type FolderView, type HostView, type Settings } from '../lib/api';
+import { defaultSettings, emptyFields, type DocView, type FieldsIo, type FolderView, type ForwardStatus, type HostView, type Settings } from '../lib/api';
 import { validFontFamily } from '../lib/validation';
 
 type Handler = (args: Record<string, any>, ctx: { headers?: Record<string, string>; raw?: Uint8Array }) => unknown;
@@ -154,6 +154,12 @@ function seed() {
     { id: 's2', name: 'Disk space', text: 'df -h\nfree -m', enter: true },
     { id: 's3', name: 'Interrupt', text: '\u0003', enter: false },
   ];
+  // Port forwards: the SOCKS proxy on 1080 does not start in the stand-in (a taken port).
+  doc.hosts[1].forwards = [
+    { kind: 'local', bind: '127.0.0.1', port: 15432, host: 'localhost', host_port: 5432, enabled: true },
+    { kind: 'dynamic', bind: '127.0.0.1', port: 1080, enabled: true },
+    { kind: 'remote', bind: '127.0.0.1', port: 9000, host: 'localhost', host_port: 3000, enabled: false },
+  ];
 }
 if (params.has('seed')) seed();
 
@@ -163,6 +169,8 @@ function nextIndexSender(callbackId: number) {
 }
 
 const sessions = new Map<string, (m: unknown) => void>();
+/** Port forwards started with a terminal session (`ssh_forwards`). */
+const sessionForwards = new Map<string, ForwardStatus[]>();
 const remoteDirs = new Set(['/', '/home', '/home/mock', '/tmp', '/etc', '/etc/ssh', '/var', '/var/log', '/root', '/home/mock/projects', '/home/mock/projects/keja', '/home/mock/.config']);
 const remoteFiles = new Map<string, number>([
   ['/home/mock/notes.txt', 12], ['/home/mock/.bashrc', 3771], ['/etc/hostname', 7], ['/etc/ssh/sshd_config', 3254],
@@ -370,7 +378,13 @@ const handlers: Record<string, Handler> = {
     if (input.fields.password) secrets.set(id, input.fields.password);
     else if (source && fields.has_password && secrets.has(source.id)) secrets.set(id, secrets.get(source.id)!);
     stripInputs(fields);
-    const body = { name: input.name, address: input.address, protocol: input.protocol, folder: input.folder, notes: input.notes, fields };
+    const forwards = input.protocol !== 'ssh' ? [] : input.forwards ?? existing?.forwards ?? [];
+    for (const [i, f] of forwards.entries()) {
+      if (!f.port) throw `port forward ${i + 1}: the port must be between 1 and 65535`;
+      if (f.kind !== 'dynamic' && (!f.host?.trim() || !f.host_port)) throw `port forward ${i + 1}: the target address and port are required`;
+      if (!f.bind.trim()) f.bind = '127.0.0.1';
+    }
+    const body = { name: input.name, address: input.address, protocol: input.protocol, folder: input.folder, notes: input.notes, fields, forwards };
     if (existing) Object.assign(existing, body);
     else doc.hosts.push({ id, favorite: false, ...body });
     return id;
@@ -488,6 +502,13 @@ const handlers: Record<string, Handler> = {
     const id = crypto.randomUUID();
     sessions.set(id, send);
     if (files) return id;
+    if (!cli) {
+      sessionForwards.set(id, (host.forwards ?? []).filter((f) => f.enabled).map((f) => (
+        f.port === 1080
+          ? { forward: f, listening: null, error: `cannot listen on ${f.bind}:${f.port}: Address already in use (os error 98)` }
+          : { forward: f, listening: f.port, error: null }
+      )));
+    }
     if (cli) {
       // Windows console: the shell from the `cli_shell` field (with nothing set Windows
       // PowerShell).
@@ -904,7 +925,8 @@ const handlers: Record<string, Handler> = {
   },
   take_pending_link: () => params.get('link'),
   ssh_resize: () => {},
-  ssh_close: ({ id }) => { sessions.delete(id); typed.delete(id); },
+  ssh_close: ({ id }) => { sessions.delete(id); typed.delete(id); sessionForwards.delete(id); },
+  ssh_forwards: ({ id }) => sessionForwards.get(id) ?? [],
   ssh_ack: () => {},
   rdp_grab_keys: () => ({ system: false }),
   rdp_send: () => {},

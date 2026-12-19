@@ -341,6 +341,8 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
             },
             fields: keep(&h.fields, parts),
             position: h.position,
+            // Forwards name ports of one computer, so they stay out of a package.
+            forwards: Vec::new(),
         })
         .collect();
     let trusted_keys = if parts.trusted_keys {
@@ -853,6 +855,7 @@ pub fn import(
                     },
                     fields: keep(&h.fields, parts),
                     position: h.position,
+                    forwards: Vec::new(),
                 });
                 report.hosts_added += 1;
             }

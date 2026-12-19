@@ -137,6 +137,7 @@ pub(crate) fn host(id: Id, name: String, address: String, protocol: Protocol) ->
         notes: String::new(),
         fields: Fields::default(),
         position: None,
+        forwards: Vec::new(),
     }
 }
 

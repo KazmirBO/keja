@@ -5,7 +5,8 @@
   import { WebglAddon } from '@xterm/addon-webgl';
   import { SearchAddon } from '@xterm/addon-search';
   import { WebLinksAddon } from '@xterm/addon-web-links';
-  import { api, connectSsh, sshWrite, type Id } from './api';
+  import { api, connectSsh, sshWrite, type ForwardStatus, type Id } from './api';
+  import { describeForward, failedCount, statusText } from './forwards';
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { loadTerminalFont, terminalOptions } from './terminalOptions';
@@ -39,6 +40,30 @@
   let dropping = $state(false);
   /** Panel of files on the server. */
   let filesOpen = $state(false);
+  /** Port forwards of the session as started (empty without forwards) and their list's visibility. */
+  let forwardStates = $state<ForwardStatus[]>([]);
+  let forwardsOpen = $state(false);
+  let forwardsPop = $state<HTMLDivElement>();
+  let forwardsBtn = $state<HTMLButtonElement>();
+  const forwardsFailed = $derived(failedCount(forwardStates));
+  $effect(() => {
+    if (!forwardsOpen) return;
+    // A click outside the list or Escape on its button closes it, like a menu.
+    const inside = (n: EventTarget | null) => n instanceof Node && (!!forwardsPop?.contains(n) || !!forwardsBtn?.contains(n));
+    const away = (e: PointerEvent) => { if (!inside(e.target)) forwardsOpen = false; };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !inside(e.target)) return;
+      e.stopPropagation();
+      forwardsOpen = false;
+      forwardsBtn?.focus();
+    };
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', esc, true);
+    return () => {
+      document.removeEventListener('pointerdown', away, true);
+      document.removeEventListener('keydown', esc, true);
+    };
+  });
   let files = $state<ReturnType<typeof RemoteFiles>>();
   let downloader = $state<ReturnType<typeof DownloadFiles>>();
   let changer = $state<ReturnType<typeof RemoteChange>>();
@@ -478,6 +503,7 @@
         setTabLive(tabId, status === 'connected');
         if (status !== 'connected') return;
         refit();
+        void api.sshForwards(id).then((s) => { if (!disposed && sessionId === id) forwardStates = s; }).catch(() => {});
         // The trust dialog gives focus back to the tree row, so after connecting the terminal takes
         // it over again, unless the user is typing in another window right now.
         if (active && !modalOpen()) term?.focus();
@@ -547,6 +573,32 @@
       <Icon name="search" size={14} />
     </button>
   {/if}
+  {#if status === 'connected' && !searchOpen && forwardStates.length > 0}
+    {@const label = forwardsFailed ? t('shell.forwards.open_failed', { n: forwardsFailed }) : t('shell.forwards.open')}
+    <button
+      bind:this={forwardsBtn} class="fwd-btn corner-btn icon-btn" type="button" aria-label={label} title={label}
+      aria-expanded={forwardsOpen} style:right={filesOpen ? 'calc(var(--files-w) + 52px)' : '86px'}
+      onclick={() => (forwardsOpen = !forwardsOpen)}
+    >
+      <Icon name={forwardsFailed ? 'alert' : 'route'} size={14} />
+    </button>
+    {#if forwardsOpen}
+      <div
+        bind:this={forwardsPop} class="fwd-pop" role="dialog" aria-label={t('shell.forwards.open')}
+        style:right={filesOpen ? 'calc(var(--files-w) + 18px)' : '18px'}
+      >
+        <ul>
+          {#each forwardStates as s, i (i)}
+            <li class:failed={s.listening === null}>
+              <Icon name={s.listening === null ? 'x-circle' : 'check-circle'} size={14} />
+              <span class="what mono">{describeForward(s.forward)}</span>
+              <span class="state">{statusText(s)}</span>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
+  {/if}
   {#if linkHint !== null && status === 'connected'}
     {@const parts = linkHintParts(linkHint)}
     <div class="link-hint" aria-hidden="true" style:max-width={filesOpen ? 'calc(100% - var(--files-w) - 16px)' : 'calc(100% - 16px)'}>
@@ -596,6 +648,18 @@
   .corner-btn { position: absolute; top: 6px; z-index: 2; opacity: 0.45; background: var(--panel); border-color: var(--border); }
   .corner-btn:hover, .corner-btn:focus-visible { opacity: 1; }
   .files-btn { right: 18px; }
+  /* List of the session's port forwards under its corner button. */
+  .fwd-pop {
+    position: absolute; top: 40px; z-index: 2; max-width: min(460px, calc(100% - 26px)); padding: 6px 10px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--panel);
+    animation: bar-in var(--dur) var(--ease-out); font-size: 12px;
+  }
+  .fwd-pop ul { list-style: none; margin: 0; padding: 0; }
+  .fwd-pop li { display: grid; grid-template-columns: 14px auto; column-gap: 8px; align-items: center; padding: 4px 0; }
+  .fwd-pop li + li { border-top: 1px solid var(--border); }
+  .fwd-pop .what { overflow-wrap: anywhere; }
+  .fwd-pop .state { grid-column: 2; color: var(--text-muted); overflow-wrap: anywhere; }
+  .fwd-pop li.failed .state { color: var(--text); font-weight: 600; }
   /* Search bar in place of the buttons; in a narrow split pane the text field shrinks. */
   .findbar {
     position: absolute; top: 6px; z-index: 2; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 26px);
