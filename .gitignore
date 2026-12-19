@@ -6,3 +6,4 @@ dist/
 .env
 tools/rdp/target/
 crates/app/binaries/
+/_site/
