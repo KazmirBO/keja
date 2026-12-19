@@ -11,7 +11,8 @@ export type MergeKey =
   | { kind: 'defaults' }
   | { kind: 'settings' }
   | { kind: 'trusted'; protocol: Protocol; host: string; port: number }
-  | { kind: 'mfa' };
+  | { kind: 'mfa' }
+  | { kind: 'snippet'; id: Id };
 export type MergeEdit = 'added' | 'changed' | 'removed';
 export type MergePick = 'local' | 'remote';
 export interface MergeConflict {
@@ -22,6 +23,8 @@ export interface MergeConflict {
   item: DiffItem | null;
   /** Default settings of the tree: the differing categories. */
   parts: FieldPart[];
+  /** Snippets: the name. */
+  name?: string;
 }
 export interface MergePlanData {
   conflicts: MergeConflict[];
@@ -37,6 +40,7 @@ export function keyId(k: MergeKey): string {
   switch (k.kind) {
     case 'folder':
     case 'host':
+    case 'snippet':
       return `${k.kind}:${k.id}`;
     case 'trusted':
       return `trusted:${k.protocol}:${k.host}:${k.port}`;
@@ -58,6 +62,8 @@ export function conflictTitle(c: MergeConflict): string {
       return t('data.merge.trusted', { protocol: c.key.protocol.toUpperCase(), host: c.key.host, port: c.key.port });
     case 'mfa':
       return t('data.merge.mfa');
+    case 'snippet':
+      return t('data.merge.snippet', { name: c.name ?? '' });
     default:
       return c.item?.name ?? '';
   }

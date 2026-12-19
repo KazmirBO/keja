@@ -202,6 +202,8 @@ fn main() {
             commands::place_folder,
             commands::set_favorite,
             commands::save_settings,
+            commands::save_snippet,
+            commands::delete_snippet,
             commands::answer_quit,
             idle::user_activity,
             maintenance::set_backup_count,

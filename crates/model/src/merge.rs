@@ -1,12 +1,12 @@
 //! Three-way merge of the document after a sync conflict: the local version and the version from
 //! the folder are compared with the base, the version from the last synchronization.
 //!
-//! Items are matched by their identifiers: folders and hosts by `id`, the trusted keys by the
-//! protocol, host and port they belong to, and the default settings of the tree, the program
-//! settings and the additional factor as single items. An item changed on one side only takes that
-//! side; an item changed on both sides in different ways is a conflict that the user resolves by
-//! choosing one of the two versions of that item. Removal is a change too: an item removed on one
-//! side and changed on the other is a conflict.
+//! Items are matched by their identifiers: folders, hosts and command snippets by `id`, the
+//! trusted keys by the protocol, host and port they belong to, and the default settings of the
+//! tree, the program settings and the additional factor as single items. An item changed on one
+//! side only takes that side; an item changed on both sides in different ways is a conflict that
+//! the user resolves by choosing one of the two versions of that item. Removal is a change too: an
+//! item removed on one side and changed on the other is a conflict.
 //!
 //! A merged tree must hold together. A folder or a host that one side removed and that the other
 //! side still uses (a host or a subfolder inside the folder, a host as a bastion) is kept, in the
@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::diff::{self, Item, Side};
+use crate::snippet::Snippet;
 use crate::transfer::{FieldPart, differing};
 use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey};
 
@@ -61,6 +62,10 @@ pub enum Key {
     },
     /// Additional factor required when the file is opened.
     Mfa,
+    /// A command snippet.
+    Snippet {
+        id: Id,
+    },
 }
 
 /// An item changed on both sides in different ways.
@@ -75,6 +80,9 @@ pub struct Conflict {
     pub item: Option<Item>,
     /// Default settings of the tree: the categories in which the two versions differ.
     pub parts: Vec<FieldPart>,
+    /// Snippets: the name, local version first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// What the merge does, shown to the user before it is applied.
@@ -274,6 +282,7 @@ fn run(
                 r.is_some(),
             ),
             parts: Vec::new(),
+            name: None,
         });
         folders.extend(got);
     }
@@ -313,6 +322,7 @@ fn run(
                 r.is_some(),
             ),
             parts: Vec::new(),
+            name: None,
         });
         hosts.extend(got);
     }
@@ -327,6 +337,7 @@ fn run(
                 remote: Edit::Changed,
                 item: None,
                 parts: differing(&lt.defaults, &rt.defaults),
+                name: None,
             },
         )
         .unwrap_or_default();
@@ -345,6 +356,7 @@ fn run(
                 remote: Edit::Changed,
                 item: None,
                 parts: Vec::new(),
+                name: None,
             },
         )
         .unwrap_or_default();
@@ -371,6 +383,7 @@ fn run(
             remote: edit(b, r),
             item: None,
             parts: Vec::new(),
+            name: None,
         });
         trusted_keys.extend(got.into_iter().flatten());
     }
@@ -385,9 +398,40 @@ fn run(
                 remote: Edit::Changed,
                 item: None,
                 parts: Vec::new(),
+                name: None,
             },
         )
         .unwrap_or_default();
+
+    let (bs, ls, rs) = (
+        by_id(&base.snippets, |s| s.id),
+        by_id(&local.snippets, |s| s.id),
+        by_id(&remote.snippets, |s| s.id),
+    );
+    let mut snippets: Vec<Snippet> = Vec::new();
+    for id in ids(
+        local.snippets.iter().map(|s| s.id),
+        remote
+            .snippets
+            .iter()
+            .map(|s| s.id)
+            .chain(base.snippets.iter().map(|s| s.id)),
+    ) {
+        let (b, l, r) = (
+            bs.get(&id).copied(),
+            ls.get(&id).copied(),
+            rs.get(&id).copied(),
+        );
+        let got = m.take(three(b, l, r), Key::Snippet { id }, |_, _| Conflict {
+            key: Key::Snippet { id },
+            local: edit(b, l),
+            remote: edit(b, r),
+            item: None,
+            parts: Vec::new(),
+            name: l.or(r).or(b).map(|s| s.name.clone()),
+        });
+        snippets.extend(got);
+    }
 
     let mut doc = Document {
         tree: Tree {
@@ -398,6 +442,7 @@ fn run(
         trusted_keys,
         settings,
         mfa,
+        snippets,
     };
     m.plan.kept = keep_used(&mut doc.tree, lt, rt);
     m.plan.conflicts.sort_by_cached_key(|c| match &c.item {
@@ -584,6 +629,45 @@ mod tests {
         // The local order first, the new item after it.
         let order: Vec<Id> = doc.tree.hosts.iter().map(|h| h.id).collect();
         assert_eq!(order, vec![s.db, s.web, added]);
+    }
+
+    #[test]
+    fn snippets_merge_one_by_one() {
+        let mut base = sample().doc;
+        let kept = base.save_snippet(None, "uptime", "uptime", true).unwrap();
+        let both = base
+            .save_snippet(None, "load", "cat /proc/loadavg", true)
+            .unwrap();
+        let mut local = base.clone();
+        let mut remote = base.clone();
+        let added = local.save_snippet(None, "df", "df -h", true).unwrap();
+        remote.remove_snippet(kept).unwrap();
+        local
+            .save_snippet(Some(both), "load", "uptime", true)
+            .unwrap();
+        remote
+            .save_snippet(Some(both), "load average", "w", false)
+            .unwrap();
+
+        let p = plan(&base, &local, &remote).unwrap();
+        assert_eq!(p.conflicts.len(), 1);
+        let c = &p.conflicts[0];
+        assert_eq!(c.key, Key::Snippet { id: both });
+        assert_eq!(c.name.as_deref(), Some("load"));
+        assert_eq!((c.local, c.remote), (Edit::Changed, Edit::Changed));
+        // The removal and the added snippet.
+        assert_eq!((p.from_local, p.from_remote), (1, 1));
+
+        let picks = HashMap::from([(Key::Snippet { id: both }, Pick::Remote)]);
+        let doc = apply(&base, &local, &remote, &picks).unwrap();
+        let names: Vec<&str> = doc.snippets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["load average", "df"]);
+        assert!(doc.snippets.iter().all(|s| s.id != kept));
+        assert!(doc.snippets.iter().any(|s| s.id == added));
+        assert_eq!(
+            apply(&base, &local, &remote, &none()),
+            Err(Error::Unresolved)
+        );
     }
 
     #[test]

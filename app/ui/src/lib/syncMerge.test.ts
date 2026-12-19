@@ -20,6 +20,7 @@ describe('keyId', () => {
       keyId({ kind: 'mfa' }),
       keyId({ kind: 'trusted', protocol: 'ssh', host: 'srv', port: 22 }),
       keyId({ kind: 'trusted', protocol: 'rdp', host: 'srv', port: 22 }),
+      keyId({ kind: 'snippet', id: 'a' }),
     ];
     expect(new Set(ids).size).toBe(ids.length);
     expect(keyId({ kind: 'host', id: 'a' })).toBe('host:a');
@@ -33,6 +34,7 @@ describe('texts', () => {
     expect(conflictTitle(conflict({ key: { kind: 'defaults' }, parts: ['passwords', 'options'] })))
       .toBe('Domyślne ustawienia drzewa: hasło, opcje połączenia');
     expect(conflictTitle(conflict({ key: { kind: 'settings' } }))).toBe('Ustawienia programu');
+    expect(conflictTitle(conflict({ key: { kind: 'snippet', id: 'a' }, name: 'uptime' }))).toBe('Fragment „uptime”');
   });
   it('says what each side did', () => {
     expect(editsText(conflict({ local: 'removed', remote: 'changed' }))).toBe('usunięty tutaj, zmieniony w folderze');

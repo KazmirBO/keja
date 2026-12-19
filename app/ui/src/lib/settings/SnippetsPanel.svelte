@@ -1,0 +1,108 @@
+<script lang="ts">
+  import { api, type Id, type Snippet } from '../api';
+  import Icon from '../Icon.svelte';
+  import { t } from '../i18n/index.svelte';
+  import { filterSnippets, previewText } from '../snippets';
+  import { notify, refresh, ui } from '../store.svelte';
+
+  // The list of command snippets. Every change is saved at once (like the security keys), apart
+  // from the Save button of the Settings window.
+  let editing = $state<Id | null>(null);
+  let name = $state('');
+  let text = $state('');
+  let enter = $state(true);
+  let error = $state('');
+  let busy = $state(false);
+
+  const list = $derived(filterSnippets(ui.doc?.snippets ?? [], ''));
+
+  function edit(s: Snippet | null) {
+    editing = s?.id ?? null;
+    name = s?.name ?? '';
+    text = s?.text ?? '';
+    enter = s?.enter ?? true;
+    error = '';
+  }
+
+  async function run(action: () => Promise<void>) {
+    busy = true;
+    error = '';
+    try {
+      await action();
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  const save = () => run(async () => {
+    await api.saveSnippet({ id: editing, name, text, enter });
+    await refresh();
+    notify(t('settings.snippets.saved', { name: name.trim() }));
+    edit(null);
+  });
+
+  // The panel is inside the form of the Settings window, so Enter in the name field saves the
+  // snippet instead of submitting that form.
+  function nameKey(e: KeyboardEvent) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if (name.trim() && text) void save();
+  }
+
+  const remove = (s: Snippet) => run(async () => {
+    await api.deleteSnippet(s.id);
+    await refresh();
+    if (editing === s.id) edit(null);
+    notify(t('settings.snippets.removed', { name: s.name }));
+  });
+</script>
+
+<p class="form-note">{t('settings.snippets.intro')}</p>
+<ul class="snippets" aria-label={t('settings.category.snippets')}>
+  {#each list as s (s.id)}
+    <li class:sel={s.id === editing}>
+      <div class="what">
+        <span class="name">{s.name}</span>
+        <span class="preview mono muted">{previewText(s.text)}</span>
+      </div>
+      <button type="button" class="btn compact" disabled={busy} onclick={() => edit(s)}><Icon name="pencil" size={14} /> {t('settings.snippets.edit')}</button>
+      <button type="button" class="btn compact" disabled={busy} onclick={() => remove(s)}><Icon name="trash" size={14} /> {t('settings.snippets.remove')}</button>
+    </li>
+  {:else}
+    <li class="muted">{t('settings.snippets.none')}</li>
+  {/each}
+</ul>
+
+<!-- No <form> element here: the panel stands inside the form of the Settings window. -->
+<div class="editor">
+  <h3 class="section-title">{editing ? t('settings.snippets.edit_title') : t('settings.snippets.new')}</h3>
+  <div class="field">
+    <label for="snippet-name">{t('settings.snippets.name')}</label>
+    <input id="snippet-name" type="text" maxlength="100" bind:value={name} autocomplete="off" onkeydown={nameKey} />
+  </div>
+  <div class="field">
+    <label for="snippet-body">{t('settings.snippets.text')}</label>
+    <textarea id="snippet-body" class="mono" rows="5" bind:value={text} spellcheck="false"></textarea>
+    <span class="hint">{t('settings.snippets.text_hint')}</span>
+  </div>
+  <label class="check"><input type="checkbox" bind:checked={enter} /> <span>{t('settings.snippets.enter')}</span></label>
+  <div class="actions">
+    {#if editing}<button type="button" class="btn compact" disabled={busy} onclick={() => edit(null)}>{t('common.cancel')}</button>{/if}
+    <button type="button" class="btn compact primary" disabled={busy || !name.trim() || !text} onclick={save}><Icon name="check-circle" size={14} /> {t('settings.snippets.save')}</button>
+  </div>
+  {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
+</div>
+
+<style>
+  .snippets { list-style: none; margin: 0 0 16px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .snippets li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-control); }
+  .snippets li.sel { border-color: var(--text); }
+  .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .name { font-weight: 500; font-size: 13px; }
+  .preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  textarea { width: 100%; resize: vertical; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .error { margin-top: 10px; font-size: 12px; display: flex; gap: 6px; align-items: center; }
+</style>
