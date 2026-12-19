@@ -82,6 +82,7 @@ export const data = {
   'data.sync.keep_remote': 'Keep remote',
   'data.sync.sync_now': 'Sync now',
   'data.sync.merge': 'Merge versions',
+  'data.sync.merge_no_base': 'There is no copy of the version from the last sync, so the versions cannot be merged; keep one whole version. The copy is kept from the next sync on.',
   'data.sync.merged': 'Merged both versions and uploaded the result.',
   'data.merge.label': 'Merging the two versions',
   'data.merge.intro': 'Both versions are compared with the version from the last sync. A change made on one side is taken; for an item changed on both sides you choose its version. Both previous versions stay as conflict copies.',

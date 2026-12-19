@@ -21,6 +21,9 @@ pub struct SyncView {
     folder: Option<String>,
     /// "no_file", "in_sync", "local_changes", "remote_changes" or "conflict".
     status: Option<&'static str>,
+    /// In a conflict: whether the copy of the version from the last sync is there, so the two
+    /// versions can be merged (without it only keeping one whole version remains).
+    mergeable: bool,
     error: Option<String>,
 }
 
@@ -64,6 +67,7 @@ pub(crate) async fn sync_view(state: &AppState) -> SyncView {
         return SyncView {
             folder: None,
             status: None,
+            mergeable: false,
             error: None,
         };
     };
@@ -79,18 +83,24 @@ pub(crate) async fn sync_view(state: &AppState) -> SyncView {
         state
             .folder_io(FOLDER_TIMEOUT, move || {
                 let _done = done;
-                sync::status(&path, &dir, base.as_deref())
+                let status = sync::status(&path, &dir, base.as_deref())?;
+                // The base copy lies next to the local file, so this read does not touch the
+                // folder. A copy made with another key is found only by the merge itself.
+                let mergeable = status == sync::Status::Conflict
+                    && base.is_some_and(|b| matches!(sync::read_base(&path, &b), Ok(Some(_))));
+                Ok::<_, sync::Error>((status, mergeable))
             })
             .await
             .and_then(|r| r.map_err(err))
     };
-    let (status, error) = match res {
-        Ok(s) => (Some(status_name(s)), None),
-        Err(e) => (None, Some(e)),
+    let (status, mergeable, error) = match res {
+        Ok((s, m)) => (Some(status_name(s)), m, None),
+        Err(e) => (None, false, Some(e)),
     };
     SyncView {
         folder: Some(folder.display().to_string()),
         status,
+        mergeable,
         error,
     }
 }

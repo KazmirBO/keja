@@ -900,7 +900,13 @@ let backupCount = 5;
 let checkUpdates = params.has('update');
 let prereleaseUpdates = params.has('rc');
 const diag: string[] = [`${Math.floor(Date.now() / 1000)} hosts file unlocked (stand-in)`];
-const syncView = () => ({ folder: syncFolder, status: syncFolder ? syncStatus : null, error: null });
+// `?sync_merge=nobase` pretends that there is no copy of the last synced version.
+const syncView = () => ({
+  folder: syncFolder,
+  status: syncFolder ? syncStatus : null,
+  mergeable: syncFolder !== null && syncStatus === 'conflict' && params.get('sync_merge') !== 'nobase',
+  error: null,
+});
 
 const pendingTrust = new Map<string, (ok: boolean) => void>();
 function askTrust(info: { protocol: string; host: string; port: number; algorithm: string; fingerprint: string }) {
