@@ -9,7 +9,7 @@ setLanguage('pl');
 const item = (over: Partial<DiffItem>): DiffItem => ({
   id: 'x', name: 'db', path: 'Company', address: '10.0.0.5', protocol: 'ssh', side: 'changed', changes: [], ...over,
 });
-const empty: DocDiff = { folders: [], hosts: [], defaults: [], trusted_local_only: 0, trusted_remote_only: 0, settings_differ: false, mfa_differ: false };
+const empty: DocDiff = { folders: [], hosts: [], defaults: [], trusted_local_only: 0, trusted_remote_only: 0, settings_differ: false, mfa_differ: false, snippets_differ: false };
 
 describe('changeText', () => {
   it('gives both values where they are not a secret', () => {
@@ -57,6 +57,8 @@ describe('summaries', () => {
     expect(diffIsEmpty({ ...empty, settings_differ: true })).toBe(false);
     expect(diffIsEmpty({ ...empty, mfa_differ: true })).toBe(false);
     expect(extraLines({ ...empty, mfa_differ: true })).toEqual(['Różni się wymóg dodatkowego składnika przy otwieraniu pliku.']);
+    expect(diffIsEmpty({ ...empty, snippets_differ: true })).toBe(false);
+    expect(extraLines({ ...empty, snippets_differ: true })).toEqual(['Różnią się fragmenty komend.']);
     expect(diffIsEmpty({ ...empty, hosts: [item({})] })).toBe(false);
   });
   it('number of entries with plural forms', () => {

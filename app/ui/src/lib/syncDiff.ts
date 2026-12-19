@@ -29,6 +29,8 @@ export interface DocDiff {
   settings_differ: boolean;
   /** The second factor requirement for opening the file differs. */
   mfa_differ: boolean;
+  /** The command snippets differ (without details). */
+  snippets_differ: boolean;
 }
 /**
  * `readable: false` means a file with a different master password or a different list of hardware keys: it
@@ -98,6 +100,7 @@ export function extraLines(d: DocDiff): string[] {
   }
   if (d.settings_differ) out.push(t('data.diff.extra_settings'));
   if (d.mfa_differ) out.push(t('data.diff.extra_mfa'));
+  if (d.snippets_differ) out.push(t('data.diff.extra_snippets'));
   return out;
 }
 

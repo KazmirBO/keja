@@ -325,6 +325,26 @@ export const shell = {
   'shell.rdp.system_keys_local': 'System keys (Windows, Alt+Tab) stay local. Other shortcuts go to the remote desktop.',
   'shell.rdp.hook_lost': 'The system interrupted key capture. Turn it on again with the button on the session bar.',
 
+
+  // Command snippets
+  'shell.snippets.title': 'Send a snippet',
+  'shell.snippets.menu': 'Send a snippet...',
+  'shell.snippets.filter': 'Filter snippets',
+  'shell.snippets.list': 'Snippets',
+  'shell.snippets.empty': 'No snippets yet. Add them in Settings, or type text for this once.',
+  'shell.snippets.no_match': 'No snippet matches.',
+  'shell.snippets.manage': 'Edit snippets',
+  'shell.snippets.text': 'Text to send',
+  'shell.snippets.raw': 'The text has control characters, so it goes as typed, without paste markers.',
+  'shell.snippets.enter': 'Press Enter after the text',
+  'shell.snippets.target': 'Send to',
+  'shell.snippets.target_tab': 'This tab ({name})',
+  'shell.snippets.target_panes': { one: 'The pane on the screen', other: 'All {n} panes on the screen' },
+  'shell.snippets.target_chosen': 'Chosen sessions',
+  'shell.snippets.no_sessions': 'No terminal session is connected.',
+  'shell.snippets.send': { one: 'Send to {n} session', other: 'Send to {n} sessions' },
+  'shell.snippets.sent': { one: 'Sent to {n} session.', other: 'Sent to {n} sessions.' },
+  'shell.snippets.none_sent': 'No session took the text: they are disconnected.',
   // Version check
   'shell.update.available': 'A new version {version} is available (you have {current}). Details: Settings, Tools, About.',
 };

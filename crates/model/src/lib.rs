@@ -12,6 +12,7 @@ pub mod import;
 pub mod link;
 pub mod merge;
 pub mod mfa;
+pub mod snippet;
 pub mod transfer;
 
 use serde::{Deserialize, Serialize};
@@ -968,6 +969,10 @@ pub struct Document {
     /// without it looks exactly as it did before this field was introduced.
     #[serde(default, skip_serializing_if = "mfa::Mfa::is_empty")]
     pub mfa: mfa::Mfa,
+    /// Command snippets (`snippet`). An empty list is not saved, so a file without snippets looks
+    /// as before; versions before 0.2.2-rc8 drop the snippets when they save the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippets: Vec<snippet::Snippet>,
 }
 
 impl Document {

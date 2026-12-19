@@ -3,7 +3,7 @@ use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
 use vault::{KdfParams, Opened, Vault};
 
-use crate::dto::{DocView, FieldsIo, FolderInput, FolderView, HostInput, HostView};
+use crate::dto::{DocView, FieldsIo, FolderInput, FolderView, HostInput, HostView, SnippetInput};
 use crate::state::{AppState, Unlocked};
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -575,6 +575,7 @@ fn view(doc: &Document) -> DocView {
         settings: doc.settings.clone(),
         trusted_count: doc.trusted_keys.len(),
         mfa: (&doc.mfa).into(),
+        snippets: doc.snippets.clone(),
     }
 }
 
@@ -894,6 +895,25 @@ pub async fn set_favorite(
                 .favorite = favorite;
             Ok(())
         })
+        .await
+}
+
+/// Adds a command snippet (`id` empty) or changes one; returns its identifier. The text does not
+/// go to the diagnostic log.
+#[tauri::command]
+pub async fn save_snippet(state: State<'_, AppState>, input: SnippetInput) -> Result<Id, String> {
+    state
+        .mutate(|doc| {
+            doc.save_snippet(input.id, &input.name, &input.text, input.enter)
+                .map_err(err)
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn delete_snippet(state: State<'_, AppState>, id: Id) -> Result<(), String> {
+    state
+        .mutate(|doc| doc.remove_snippet(id).map_err(err))
         .await
 }
 
