@@ -16,6 +16,7 @@
   import SettingsDialog from './lib/SettingsDialog.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import RdpView from './lib/RdpView.svelte';
+  import VncView from './lib/VncView.svelte';
   import Terminal from './lib/Terminal.svelte';
   import FilesView from './lib/FilesView.svelte';
   import TrustDialog from './lib/TrustDialog.svelte';
@@ -431,6 +432,8 @@
           {#key t.generation}
             {#if t.protocol === 'rdp'}
               <RdpView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
+            {:else if t.protocol === 'vnc'}
+              <VncView tabId={t.id} hostId={t.hostId} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {:else if t.files}
               <FilesView tabId={t.id} hostId={t.hostId} ftp={t.protocol === 'ftp'} visible={at.visible} active={ui.activeTab === t.id} place={paneStyle(at.rect)} />
             {:else}

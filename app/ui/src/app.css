@@ -70,6 +70,8 @@ input.invalid { border-color: var(--text); }
 .badge.rdp { background: transparent; color: var(--accent); }
 /* FTP: an outline like RDP, told apart by its dashed shape (meaning is never carried by color). */
 .badge.ftp { background: transparent; color: var(--accent); border-style: dashed; }
+/* VNC: an outline too, told apart by its double border. */
+.badge.vnc { background: transparent; color: var(--accent); border-style: double; border-width: 3px; padding: 1px 3px; }
 
 /* Context menu (hosts tree, session tabs). The enter animation has no fill, so no transform stays
    on the menu after it ends. */

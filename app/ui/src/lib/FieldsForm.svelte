@@ -90,6 +90,7 @@
   <label for="f-user">{t('hosts.fields.username')}</label>
   <input id="f-user" type="text" bind:value={fields.username} autocomplete="off" />
   {#if !fields.username && hint('username')}<span class="hint"><Icon name="route" size={12} /> {hint('username')}</span>{/if}
+  {#if protocol === 'vnc'}<span class="hint">{t('hosts.fields.vnc_username_note')}</span>{/if}
 </div>
 
 {#if forRdp}
@@ -190,7 +191,7 @@
 <div class="field">
   <label for="f-port">{t('hosts.fields.port')}</label>
   <input id="f-port" type="number" min="1" max="65535" bind:value={fields.port}
-    placeholder={protocol === 'rdp' ? '3389' : protocol === 'ssh' ? '22' : protocol === 'ftp' ? '21' : t('hosts.fields.port_placeholder')} />
+    placeholder={protocol === 'rdp' ? '3389' : protocol === 'ssh' ? '22' : protocol === 'ftp' ? '21' : protocol === 'vnc' ? '5900' : t('hosts.fields.port_placeholder')} />
   {#if fields.port === null && hint('port')}<span class="hint"><Icon name="route" size={12} /> {hint('port')}</span>{/if}
 </div>
 
@@ -216,6 +217,10 @@
     {/if}
   {/if}
   {#if protocol === 'rdp'}<span class="hint">{t('hosts.fields.jump_cli_note')}</span>{/if}
+  {#if protocol === 'vnc'}
+    <span class="hint">{t('hosts.fields.jump_vnc_note')}</span>
+    <span class="hint"><Icon name="alert" size={12} /> {t('hosts.fields.vnc_unencrypted')}</span>
+  {/if}
   {#if protocol === null}<span class="hint">{t('hosts.fields.jump_ftp_note')}</span>{/if}
 </div>
 {/if}

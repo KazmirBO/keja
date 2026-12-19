@@ -131,7 +131,7 @@ function seed() {
     f('f2', 'Production', 'f1', { domain: 'COMPANY' }),
     f('f3', 'Lab', null),
   ];
-  const h = (id: string, name: string, address: string, protocol: 'ssh' | 'rdp' | 'ftp', folder: string | null, favorite = false): HostView => ({
+  const h = (id: string, name: string, address: string, protocol: 'ssh' | 'rdp' | 'ftp' | 'vnc', folder: string | null, favorite = false): HostView => ({
     id, name, address, protocol, folder, favorite, notes: '', fields: emptyFields(),
   });
   doc.hosts = [
@@ -143,6 +143,8 @@ function seed() {
     h('h5', 'vpn-otp', 'otp.company.example', 'ssh', 'f3'),
     // FTP host: a files tab over FTPS (the stand-in asks about the certificate once).
     h('h6', 'files', 'ftp.company.example', 'ftp', 'f3'),
+    // VNC host: the stand-in asks for a password (any) and draws a test pattern.
+    h('h7', 'kiosk', '192.168.1.60', 'vnc', 'f3'),
   ];
   // A sample note and a stored password (note preview, duplicating a host).
   doc.hosts[3].notes = 'Raspberry Pi in the server rack.\nRestart: the power supply on the left.';
@@ -353,7 +355,7 @@ const handlers: Record<string, Handler> = {
   },
   save_host: ({ input }) => {
     if (!input.name.trim() || !input.address.trim()) throw 'Host name and address are required.';
-    checkTerminalFields(input.fields, input.protocol === 'rdp');
+    checkTerminalFields(input.fields, input.protocol !== 'ssh');
     const id = input.id ?? `h${Date.now()}`;
     const existing = doc.hosts.find((x) => x.id === id);
     // Copy of a host: the stored password and key of the source carry over like in the backend
@@ -498,6 +500,29 @@ const handlers: Record<string, Handler> = {
     }, 300);
     return id;
   },
+  connect_vnc: async ({ onEvent, hostId, password }) => {
+    if (!secrets.has(hostId) && !password) throw 'NEEDS_PASSWORD:The server asks for a password and none is saved.';
+    const send = nextIndexSender(onEvent.id);
+    const id = crypto.randomUUID();
+    setTimeout(() => {
+      const w = 1024, h = 768;
+      send({ t: 'connected', width: w, height: h });
+      const buf = new ArrayBuffer(8 + w * h * 4);
+      const view = new DataView(buf);
+      [0, 0, w, h].forEach((v, i) => view.setUint16(i * 2, v, true));
+      const px = new Uint8Array(buf, 8);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        const c = ((x >> 5) + (y >> 5)) % 2 ? 200 : 60;
+        px[o] = c; px[o + 1] = c; px[o + 2] = (x * 255) / w; px[o + 3] = 255;
+      }
+      send(buf);
+    }, 300);
+    return id;
+  },
+  vnc_send: () => {},
+  vnc_ack: () => {},
+  vnc_close: () => {},
   ssh_write: (_a, ctx) => {
     const id = ctx.headers?.['x-session'];
     const send = id ? sessions.get(id) : undefined;

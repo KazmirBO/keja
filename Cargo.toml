@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/rdp-proto", "crates/vault", "crates/model", "crates/ssh", "crates/rdp", "crates/sync", "crates/keygrab", "crates/fido", "crates/lang", "crates/ftp"]
+members = ["crates/app", "crates/rdp-proto", "crates/vault", "crates/model", "crates/ssh", "crates/rdp", "crates/sync", "crates/keygrab", "crates/fido", "crates/lang", "crates/ftp", "crates/rfb"]
 
 # tools/rdp (the RDP process and the rdp-probe tool) has its own workspace: IronRDP (sspi 0.21) pins
 # curve25519-dalek =5.0.0-rc.1, which conflicts with russh.

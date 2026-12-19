@@ -44,6 +44,9 @@ pub enum Protocol {
     /// Files only: explicit FTPS, or plain FTP with `ftp_plain`. A file with an FTP host cannot be
     /// read by versions before 0.2.2-rc6.
     Ftp,
+    /// A remote desktop over RFB (`rfb`), with the VNC password or, with a user name, Apple Remote
+    /// Desktop authentication. Older versions cannot read a file with a VNC host.
+    Vnc,
 }
 
 impl Protocol {
@@ -52,6 +55,7 @@ impl Protocol {
             Protocol::Ssh => 22,
             Protocol::Rdp => 3389,
             Protocol::Ftp => 21,
+            Protocol::Vnc => 5900,
         }
     }
 }

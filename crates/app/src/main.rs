@@ -24,6 +24,7 @@ mod sync_merge;
 mod transfer;
 mod tray;
 mod upload;
+mod vnc_sessions;
 mod window;
 
 /// An `ssh://` or `rdp://` link from the argument list.
@@ -260,6 +261,10 @@ fn main() {
             rdp_sessions::rdp_send,
             rdp_sessions::rdp_ack,
             rdp_sessions::rdp_close,
+            vnc_sessions::connect_vnc,
+            vnc_sessions::vnc_send,
+            vnc_sessions::vnc_ack,
+            vnc_sessions::vnc_close,
             rdp_sessions::rdp_clipboard_focus,
             keys::rdp_grab_keys,
         ])

@@ -1189,7 +1189,10 @@ mod tests {
             }
         };
         let e = bad(b"name,address,protocol\na,a.example,telnet\n").await;
-        assert!(e.contains("row 2") && e.contains("ssh, rdp or ftp"), "{e}");
+        assert!(
+            e.contains("row 2") && e.contains("ssh, rdp, ftp or vnc"),
+            "{e}"
+        );
         let e = bad(b"name,address\na,a.example\n").await;
         assert!(e.contains("column protocol is missing"), "{e}");
         let e = bad(b"name,address,protocol\n\xff\xfe,a.example,ssh\n").await;

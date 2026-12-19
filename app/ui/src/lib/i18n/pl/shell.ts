@@ -315,6 +315,8 @@ export const shell = {
   'shell.rdp.scale_off': 'Pulpit podąża za oknem (kliknij: zachowaj rozmiar pulpitu i skaluj obraz)',
   'shell.rdp.grab_label': 'Przechwytywanie klawiszy (zwolnienie: {key})',
   'shell.rdp.send_cad': 'Wyślij Ctrl+Alt+Del',
+  'shell.vnc.scale_on': 'Obraz skalowany do okna (kliknij: rzeczywisty rozmiar)',
+  'shell.vnc.scale_off': 'Rzeczywisty rozmiar (kliknij: skaluj obraz do okna)',
   'shell.rdp.decode_gpu': 'Obraz: H.264 dekodowane przez kartę graficzną ({decoder}).',
   'shell.rdp.decode_cpu': 'Obraz: H.264 dekodowane przez procesor ({decoder}).',
   'shell.rdp.decode_other': 'Obraz: dekodowany przez procesor (serwer nie wysyła H.264).',

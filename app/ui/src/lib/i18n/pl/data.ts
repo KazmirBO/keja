@@ -142,7 +142,7 @@ export const data = {
   'data.transfer_panel.export_notify': 'Eksport zakończony.',
   'data.transfer_panel.import': 'Import',
   'data.transfer_panel.import_file': 'Plik eksportu albo lista CSV',
-  'data.transfer_panel.import_hint': 'Plik .mrmx z eksportu, lista hostów w .csv z kolumnami: name, address, protocol (ssh, rdp albo ftp), folder, albo plik innego programu: konfiguracja klienta OpenSSH (~/.ssh/config), plik połączeń mRemoteNG (confCons.xml) lub plik Pulpitu zdalnego (.rdp).',
+  'data.transfer_panel.import_hint': 'Plik .mrmx z eksportu, lista hostów w .csv z kolumnami: name, address, protocol (ssh, rdp, ftp albo vnc), folder, albo plik innego programu: konfiguracja klienta OpenSSH (~/.ssh/config), plik połączeń mRemoteNG (confCons.xml) lub plik Pulpitu zdalnego (.rdp).',
   'data.import_dialog.open': 'Importuj z pliku...',
   'data.import_dialog.title': 'Import hostów',
   'data.import_dialog.password_note': 'Podaj hasło, którym zaszyfrowano plik przy eksporcie. Potem zobaczysz, co plik zawiera, i wybierzesz, co zaimportować.',

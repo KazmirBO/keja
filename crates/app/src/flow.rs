@@ -56,7 +56,7 @@ impl Flow {
         self.acked.notify_one();
     }
 
-    fn congested(&self) -> bool {
+    pub(crate) fn congested(&self) -> bool {
         self.outstanding.load(Ordering::Relaxed) > self.window
     }
 

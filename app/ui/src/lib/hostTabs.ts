@@ -12,12 +12,12 @@ export const TAB_LABELS: Record<HostTab, string> = {
   get redirects() { return t('hosts.tab.redirects'); },
 };
 
-/** ssh: general, login, connection, terminal; rdp: general, login, connection, redirects; ftp:
- *  general, login, connection; null (folder): all. */
+/** ssh: general, login, connection, terminal; rdp: general, login, connection, redirects; ftp and
+ *  vnc: general, login, connection; null (folder): all. */
 export function visibleTabs(protocol: Protocol | null): HostTab[] {
   if (protocol === 'ssh') return ['general', 'login', 'connection', 'terminal'];
   if (protocol === 'rdp') return ['general', 'login', 'connection', 'redirects'];
-  if (protocol === 'ftp') return ['general', 'login', 'connection'];
+  if (protocol === 'ftp' || protocol === 'vnc') return ['general', 'login', 'connection'];
   return ['general', 'login', 'connection', 'terminal', 'redirects'];
 }
 

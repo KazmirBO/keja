@@ -367,7 +367,7 @@ async fn lock_document(state: &AppState) {
         .store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Cancels the trust questions and closes all SSH and RDP sessions without touching the file lock.
+/// Cancels the trust questions and closes all sessions without touching the file lock.
 /// Sessions are first taken out of the maps and only then closed: session loops end because their
 /// map entry is gone. SSH sessions close in parallel and with a time limit
 /// (`sessions::close_live`), so a server that stopped receiving data does not hold up the file
@@ -392,7 +392,11 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
         .drain()
         .map(|(_, c)| c)
         .collect();
-    let count = ssh.len() + ftp.len() + rdp.len();
+    // Taking a VNC session out of the map ends its loop, which closes the client and the tunnel.
+    let vnc: Vec<_> = state.vnc.lock().expect("vnc").drain().collect();
+    state.vnc_flow.lock().expect("flow").clear();
+    let count = ssh.len() + ftp.len() + rdp.len() + vnc.len();
+    drop(vnc);
     for c in rdp {
         c.close();
     }
@@ -705,7 +709,7 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
         )
         .into());
     }
-    // The RDP and FTP forms do not show the key section, so text pasted earlier (before the
+    // The RDP, FTP and VNC forms do not show the key section, so text pasted earlier (before the
     // protocol change) must not end up in the file as a hidden secret.
     if input.protocol != Protocol::Ssh {
         input.fields.ssh_key = None;

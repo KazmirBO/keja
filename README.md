@@ -1,6 +1,6 @@
 # Keja
 
-SSH, RDP and FTP sessions in one host tree, with every password in a file encrypted by your master password.
+SSH, RDP, VNC and FTP sessions in one host tree, with every password in a file encrypted by your master password.
 
 Polish version: [README.pl.md](README.pl.md).
 
@@ -17,6 +17,7 @@ Keja is a desktop session manager in the spirit of mRemoteNG: folders whose sett
 - **Files on the server** over SFTP: a slide-out panel next to the terminal that follows its current directory, or a files tab without a terminal (also for SFTP-only accounts). Upload by dropping files on the terminal, download files and whole folders, create folders, rename and delete.
 - **FTP hosts** open the same files tab. The connection is explicit FTPS by default, with the server certificate trusted by its fingerprint; plain FTP only when you choose it, with a warning. Without a user name Keja logs in anonymously, and FTP always connects directly, without a bastion. A hosts file with an FTP host needs version 0.2.2-rc6 or newer.
 - **RDP in a tab** with NLA, also through a bastion (an SSH tunnel set up by Keja): the resolution follows the window or the image scales to it, the sound of the remote desktop, full screen, Ctrl+Alt+Del, capture of system keys (Win, Alt+Tab), the clipboard in both directions with text, images, files and folders, remembered certificates and a link profile for fast or slow connections. On Windows also redirection of FIDO2 security keys and smart card readers, and YubiKey challenge-response for KeePassXC on the remote desktop.
+- **VNC in a tab**: a host of the VNC type connects to a VNC server (TigerVNC, TightVNC, x11vnc, a Raspberry Pi, macOS Screen Sharing) with the VNC password or, on macOS, with a macOS account, directly or through a bastion. The image fits the window or shows 1:1, the server's cursor, full screen and Ctrl+Alt+Del. VNC itself is not encrypted, so over a network you do not trust use a bastion; there is no clipboard yet. A hosts file with a VNC host needs a version newer than 0.2.2-rc7.
 - **Hardware acceleration**: RDP uses the graphics pipeline (EGFX), so the server can send H.264, decoded on the graphics card through GStreamer on Linux (VA-API, NVDEC) or Media Foundation on Windows, with the processor as the fallback. The RDP image and the terminal are drawn with WebGL.
 - **Split screen** for up to four sessions side by side or stacked, by dragging a tab onto the session area, with zoom on a single pane.
 - **CLI console for Windows hosts**: "Connect to CLI" on an RDP host opens Windows PowerShell, PowerShell 7 or cmd over OpenSSH Server with the same account.
@@ -73,9 +74,9 @@ An early development version, built and used every day on Linux (Gentoo, KDE on 
 
 Checked in everyday use: SSH sessions (also through a bastion), RDP with NLA and the desktop size following the window, the RDP clipboard in both directions, connections to Remote Desktop Services servers and long RDP sessions on Windows.
 
-Waiting for a real-world check: FIDO2 and smart card redirection with a real key or reader, YubiKey challenge-response for KeePassXC, H.264 decoding on a real graphics card and server, the TLS fallback for Windows Server 2012 R2 and older, FTP with real servers, Kerberos with a real KDC, SSH and RDP sessions on macOS.
+Waiting for a real-world check: FIDO2 and smart card redirection with a real key or reader, YubiKey challenge-response for KeePassXC, H.264 decoding on a real graphics card and server, the TLS fallback for Windows Server 2012 R2 and older, FTP and VNC with real servers, Kerberos with a real KDC, SSH and RDP sessions on macOS.
 
-Out of scope: editing files on the server and changing their permissions, tunnels other than RDP through a bastion. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, automatic updates.
+Out of scope: editing files on the server and changing their permissions, tunnels other than RDP and VNC through a bastion. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, automatic updates.
 
 ## Importing hosts from CSV
 
@@ -85,7 +86,7 @@ Besides its own export files Keja imports a plain host list in CSV (Settings, "I
 |---|---|
 | `name` | name of the host in the tree |
 | `address` | address or DNS name |
-| `protocol` | `ssh`, `rdp` or `ftp` |
+| `protocol` | `ssh`, `rdp`, `ftp` or `vnc` |
 | `folder` | optional: a path of folders separated with a slash, e.g. `Servers/Databases` |
 
 The separator can be a comma, a semicolon or a tab, fields can be in quotes, and the file must be in UTF-8. The Polish column names from versions up to 0.1.x (`nazwa`, `adres`, `protokol`, `katalog`) are still accepted. The list carries only names, addresses, the protocol and the folders; logins and passwords are set in the program, e.g. once in the properties of a folder.
@@ -116,7 +117,7 @@ To skip chosen subunits, add a filter right after `Get-ADComputer`, e.g. `| Wher
 The same window (Settings, "Import and export") reads files of other programs; the kind of file is recognized from its content. Importing a refreshed file again with the "Update" option changes the same hosts instead of duplicating them. Entries that cannot be kept are skipped, and the preview says how many.
 
 - **OpenSSH client configuration** (`~/.ssh/config`): every `Host` alias without a pattern becomes an SSH host in the `ssh_config` folder, with the values resolved the way `ssh` does it (the first value wins, `Host *` gives defaults): `HostName`, `Port`, `User`, the first `IdentityFile` (absolute or from `~`), `ProxyJump` as the bastion when the jump host is in the same file, and legacy algorithms when an algorithm list adds one with `+`. `Match` and `Include` are skipped.
-- **mRemoteNG** (`confCons.xml`): containers become folders and SSH2 and RDP connections become hosts with the port, the user, the domain, the password and the description as the note; values that mRemoteNG inherits stay inherited from the folder. Passwords are decrypted with the default master password of mRemoteNG or, when the file has its own, with the one you enter (AES-GCM files from mRemoteNG 1.76 and the older AES-CBC ones; other ciphers come without passwords). Passwords are imported only when the "Passwords" box is checked.
+- **mRemoteNG** (`confCons.xml`): containers become folders and SSH2, RDP and VNC connections become hosts with the port, the user, the domain, the password and the description as the note; values that mRemoteNG inherits stay inherited from the folder. Passwords are decrypted with the default master password of mRemoteNG or, when the file has its own, with the one you enter (AES-GCM files from mRemoteNG 1.76 and the older AES-CBC ones; other ciphers come without passwords). Passwords are imported only when the "Passwords" box is checked.
 - **Remote Desktop** (`.rdp`): one RDP host named after the file, with the address, the port, the user and the domain. A password saved in the file is encrypted for the Windows account of its author and is not read.
 
 ## Building from source
@@ -167,6 +168,7 @@ The interface alone runs in a browser without Tauri and without real connections
 | `crates/model` | host tree, inheritance of settings, link parser |
 | `crates/ssh` | SSH sessions, bastions, agent, SFTP |
 | `crates/ftp` | FTP and FTPS sessions |
+| `crates/rfb` | VNC (RFB) client over `vnc-rs` |
 | `crates/sync` | sync of the file through a folder |
 | `crates/fido` | FIDO2 hardware key (hmac-secret) as part of the encryption |
 | `crates/keygrab` | Windows keyboard hook for capturing keys in RDP |
