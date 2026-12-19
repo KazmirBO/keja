@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keja - SSH, RDP, VNC and FTP session manager</title>
+<meta name="description" content="Keja is a free desktop session manager for SSH, RDP, VNC and FTP in one host tree, with every password in a file encrypted by your master password. Rust and Tauri 2, for Linux, Windows and macOS.">
+<link rel="canonical" href="https://kazmirbo.github.io/keja/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Keja">
+<meta property="og:description" content="SSH, RDP, VNC and FTP sessions in one host tree, with every password in a file encrypted by your master password.">
+<meta property="og:url" content="https://kazmirbo.github.io/keja/">
+<meta property="og:image" content="https://kazmirbo.github.io/keja/img/ssh.webp">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="760">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+/* Fonts are served from this site (SIL Open Font License 1.1, see fonts/OFL-*.txt), so the page makes no third-party requests. */
+@font-face{font-family:'IBM Plex Sans';font-style:normal;font-display:swap;font-weight:400;src:url(fonts/ibm-plex-sans-latin-400-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'IBM Plex Sans';font-style:normal;font-display:swap;font-weight:400;src:url(fonts/ibm-plex-sans-latin-ext-400-normal.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'IBM Plex Sans';font-style:normal;font-display:swap;font-weight:500;src:url(fonts/ibm-plex-sans-latin-500-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'IBM Plex Sans';font-style:normal;font-display:swap;font-weight:500;src:url(fonts/ibm-plex-sans-latin-ext-500-normal.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'IBM Plex Sans';font-style:normal;font-display:swap;font-weight:600;src:url(fonts/ibm-plex-sans-latin-600-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'IBM Plex Sans';font-style:normal;font-display:swap;font-weight:600;src:url(fonts/ibm-plex-sans-latin-ext-600-normal.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'JetBrains Mono';font-style:normal;font-display:swap;font-weight:400;src:url(fonts/jetbrains-mono-latin-400-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'JetBrains Mono';font-style:normal;font-display:swap;font-weight:400;src:url(fonts/jetbrains-mono-latin-ext-400-normal.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'JetBrains Mono';font-style:normal;font-display:swap;font-weight:500;src:url(fonts/jetbrains-mono-latin-500-normal.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'JetBrains Mono';font-style:normal;font-display:swap;font-weight:500;src:url(fonts/jetbrains-mono-latin-ext-500-normal.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+
+/* Colors follow app/ui/src/tokens.css: monochrome, meaning carried by lightness, border and shape. */
+:root{color-scheme:light dark;
+--bg:light-dark(#F3F3F3,#0F0F0F);--panel:light-dark(#FAFAFA,#161616);--surf:light-dark(#EFEFEF,#1C1C1C);--hover:light-dark(#E4E4E4,#262626);
+--line:light-dark(#DCDCDC,#2C2C2C);--line2:light-dark(#C2C2C2,#3A3A3A);--ink:light-dark(#1A1A1A,#EDEDED);--mute:light-dark(#5E5E5E,#A0A0A0);
+--term:light-dark(#FFFFFF,#0A0A0A);--acc:light-dark(#1A1A1A,#EDEDED);--on:light-dark(#FFFFFF,#0F0F0F);
+--sans:'IBM Plex Sans',system-ui,sans-serif;--mono:'JetBrains Mono',ui-monospace,monospace}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);overflow-x:clip}
+a{color:inherit}
+h1,h2,h3{margin:0;line-height:1.05;font-weight:600}
+h2{font-size:clamp(28px,3.6vw,40px);margin-bottom:12px}
+h3{font-size:18px;line-height:1.3;margin-bottom:6px}
+p{margin:0 0 12px}
+code{font-family:var(--mono);font-variant-ligatures:none;font-size:.9em;overflow-wrap:anywhere}
+.band{padding-block:clamp(36px,5vw,72px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+.lead{color:var(--mute);max-width:62ch;font-size:17px}
+.alt{background:var(--panel);border-block:1px solid var(--line)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.skip{position:absolute;left:-999px;top:8px;z-index:10;background:var(--acc);color:var(--on);padding:8px 14px;border-radius:6px}
+.skip:focus{left:8px}
+
+/* nav */
+nav{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:0 max(5vw,16px)}
+nav .in{display:flex;align-items:center;gap:20px;min-height:60px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px;text-decoration:none;margin-right:auto}
+.brand svg{width:30px;height:30px}
+nav .links{display:flex;gap:4px;flex-wrap:wrap}
+nav .links a{text-decoration:none;color:var(--mute);padding:10px 10px;border-radius:6px;font-size:15px}
+nav .links a:hover{color:var(--ink);background:var(--hover)}
+@media(max-width:640px){nav .links a.opt{display:none}}
+
+/* hero */
+.hero .in{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:clamp(20px,3vw,40px) clamp(28px,4vw,56px);align-items:end}
+.hero .pic{grid-column:1/-1;margin-top:clamp(8px,2vw,20px)}
+@media(max-width:900px){.hero .in{grid-template-columns:minmax(0,1fr)}}
+.hero h1{font-size:clamp(40px,5vw,52px);margin-bottom:14px}
+.hero .sub{font-size:clamp(19px,2vw,22px);line-height:1.35;margin-bottom:16px}
+.vers{display:flex;flex-wrap:wrap;gap:10px 28px;margin:0 0 22px}
+.vers a{display:flex;flex-direction:column;text-decoration:none}
+.vers a:hover b{text-decoration:underline}
+.vers b{font-size:24px;font-weight:600;font-family:var(--mono);letter-spacing:-.01em}
+.vers span{color:var(--mute);font-size:14px}
+.btns{display:flex;flex-wrap:wrap;gap:10px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 18px;border-radius:6px;font-weight:600;font-size:15px;text-decoration:none;border:1px solid var(--line2);background:var(--surf)}
+.btn.p{background:var(--acc);color:var(--on);border-color:var(--acc)}
+.btn:hover{filter:brightness(1.12)}
+.name{margin:18px 0 0;color:var(--mute);font-size:15px}
+.name i{font-style:normal;color:var(--ink)}
+
+/* screenshots */
+.shot{display:block;width:100%;height:auto;border:1px solid var(--line2);border-radius:10px;background:#0F0F0F;box-shadow:0 18px 50px rgba(0,0,0,.3)}
+.gal{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:clamp(20px,3vw,36px);margin-top:28px}
+.gal figure{margin:0}
+.gal figcaption{margin-top:12px;color:var(--mute);font-size:15px}
+.gal figcaption b{color:var(--ink);font-weight:600;display:block;font-size:16px}
+.note{color:var(--mute);font-size:13px;margin-top:10px}
+
+/* features */
+.feat{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:0 clamp(24px,3vw,48px);margin-top:28px}
+.feat div{padding:20px 0;border-top:1px solid var(--line)}
+.feat h3{display:flex;align-items:center;gap:10px}
+.feat svg{width:20px;height:20px;stroke:var(--ink);flex:none}
+.feat p{color:var(--mute);margin:0}
+
+/* security */
+.sec .in{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(24px,4vw,56px)}
+@media(max-width:900px){.sec .in{grid-template-columns:minmax(0,1fr)}}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.facts div{background:var(--bg);padding:20px}
+.facts b{display:block;font-size:clamp(20px,2.2vw,26px);font-weight:600;line-height:1.15;margin-bottom:6px;overflow-wrap:anywhere}
+.facts span{color:var(--mute);font-size:15px}
+
+/* releases */
+.rhead{display:flex;flex-wrap:wrap;gap:16px 48px;align-items:end;justify-content:space-between;margin-bottom:28px}
+.big{display:flex;gap:36px;flex-wrap:wrap}
+.big div b{display:block;font-size:clamp(36px,4.5vw,52px);font-weight:600;line-height:1}
+.big div span{color:var(--mute);font-size:15px}
+.rel{display:grid;grid-template-columns:minmax(110px,180px) minmax(0,1fr);gap:4px 28px;padding:18px 0;border-top:1px solid var(--line)}
+@media(max-width:600px){.rel{grid-template-columns:minmax(0,1fr)}}
+.rel h3{font-family:var(--mono);font-weight:500;font-size:20px;margin:0}
+.rel .d{color:var(--mute);font-size:14px}
+.rel .t{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 8px}
+.rel .t a{display:block;width:14px;height:14px;border:1px solid var(--line2);border-radius:3px}
+.rel .t a.s{background:var(--acc);border-color:var(--acc)}
+.rel .t a:hover{border-color:var(--ink)}
+.rel p{margin:0;color:var(--mute)}
+.rel p strong{color:var(--ink);font-weight:500}
+.tag{display:inline-block;font-size:12px;border:1px solid var(--line2);border-radius:3px;padding:0 6px;margin-left:8px;vertical-align:3px;font-family:var(--sans);color:var(--mute)}
+.key{display:flex;gap:18px;flex-wrap:wrap;color:var(--mute);font-size:14px;align-items:center}
+.key i{display:inline-block;width:12px;height:12px;border:1px solid var(--line2);border-radius:3px;margin-right:6px;vertical-align:-1px}
+.key i.s{background:var(--acc);border-color:var(--acc)}
+
+/* platforms + checks */
+.plat{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:clamp(16px,2vw,28px);margin:28px 0}
+.plat div{border-top:2px solid var(--acc);padding-top:14px}
+.plat .f{display:block;color:var(--mute);margin-top:8px;font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
+.plat p{color:var(--mute);margin:6px 0 0;font-size:15px}
+.cmd{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--term);border:1px solid var(--line);border-radius:6px;padding:8px 8px 8px 14px;max-width:760px}
+.cmd pre{margin:0;font-variant-ligatures:none;flex:1;font-family:var(--mono);font-size:14px;overflow-x:auto}
+.cmd button{min-height:44px;padding:0 14px;border:1px solid var(--line2);border-radius:6px;background:var(--surf);color:var(--ink);font:500 14px var(--sans);cursor:pointer}
+.chk{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:clamp(24px,3vw,48px);margin-top:28px}
+.chk ul{margin:0;padding:0;list-style:none}
+.chk li{padding:9px 0 9px 28px;border-top:1px solid var(--line);position:relative}
+.chk li::before{content:"";position:absolute;left:2px;top:16px;width:12px;height:12px;border-radius:50%;border:1.5px solid var(--mute)}
+.chk .ok li::before{background:var(--acc);border-color:var(--acc)}
+.stack{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.stack span{border:1px solid var(--line2);border-radius:6px;padding:6px 12px;font-size:15px}
+.stack span small{color:var(--mute);margin-left:6px;font-size:13px}
+footer{border-top:1px solid var(--line);color:var(--mute);font-size:14px}
+footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-between}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<nav aria-label="Main"><div class="in">
+  <a class="brand" href="#top"><svg viewBox="0 0 128 128" aria-hidden="true"><rect x="4" y="4" width="120" height="120" rx="28" fill="var(--acc)"/><rect x="28" y="32" width="72" height="50" rx="6" fill="none" stroke="var(--on)" stroke-width="8"/><path d="M64 82v16M46 98h36" fill="none" stroke="var(--on)" stroke-width="8" stroke-linecap="round"/><path d="M44 48l12 9-12 9M62 66h14" fill="none" stroke="var(--on)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>Keja</a>
+  <div class="links">
+    <a href="#features">Features</a>
+    <a class="opt" href="#screens">Screens</a>
+    <a class="opt" href="#security">Security</a>
+    <a href="#releases">Releases</a>
+    <a href="#download">Download</a>
+    <a href="https://github.com/KazmirBO/keja">GitHub</a>
+  </div>
+</div></nav>
+
+<main id="main">
+<header class="band hero" id="top"><div class="in">
+  <div>
+    <h1>Keja</h1>
+    <p class="sub">SSH, RDP, VNC and FTP sessions in one host tree, with every password in a file encrypted by your master password.</p>
+    <p class="lead" style="margin:0">A desktop session manager in the spirit of mRemoteNG: folders whose settings flow down to hosts, a real terminal, a remote desktop in a tab and up to four sessions side by side. Meant for people who look after many servers and Windows machines. Free software written in Rust with Tauri 2, for Linux, Windows and macOS, in English or Polish.</p>
+  </div>
+  <div>
+    <div class="vers" id="vers"></div>
+    <div class="btns">
+      <a class="btn p" id="dl" href="https://github.com/KazmirBO/keja/releases/latest">Download</a>
+      <a class="btn" href="https://github.com/KazmirBO/keja">Source on GitHub</a>
+    </div>
+    <p class="name"><i>Keja</i> is Polish sailors' word for the quay you moor at.</p>
+  </div>
+  <div class="pic">
+    <img class="shot" src="img/ssh.webp" width="1280" height="760" fetchpriority="high" alt="Keja window: host tree with folders on the left, an SSH session to db-01 in the middle and the panel of files on the server on the right">
+    <p class="note">The real Keja interface from a 0.2.2 pre-release, run against its built-in backend stand-in with sample hosts and terminal output.</p>
+  </div>
+</div></header>
+
+<section class="band alt" id="features"><div class="in">
+  <h2>Everything for a day of remote work</h2>
+  <p class="lead">One window for the servers you log in to over SSH, the Windows machines you reach over RDP, VNC desktops and FTP servers, with the user, domain, password and bastion set once per folder instead of once per host.</p>
+  <div class="feat" id="feat"></div>
+</div></section>
+
+<section class="band" id="screens"><div class="in">
+  <h2>What it looks like</h2>
+  <p class="lead">Screens from the same build, with the same sample data as above.</p>
+  <div class="gal">
+    <figure><img class="shot" src="img/split.webp" width="1280" height="760" loading="lazy" alt="Two SSH sessions, raspberry and db-01, side by side in a split view"><figcaption><b>Split screen</b>Drag a tab onto the session area or pick Split right from the tab menu; up to four panes.</figcaption></figure>
+    <figure><img class="shot" src="img/host.webp" width="1280" height="760" loading="lazy" alt="Edit host dialog for dc01, Login tab, showing the user inherited from the Company folder and the domain inherited from Production"><figcaption><b>Settings that flow down</b>dc01 takes its user from the Company folder and its RDP domain from Production, and shows where each value comes from.</figcaption></figure>
+    <figure><img class="shot" src="img/light.webp" width="1280" height="760" loading="lazy" alt="Keja in the light theme with an SSH session to raspberry and the panel of files on the server"><figcaption><b>Light theme</b>The same window in the light theme, with the file panel that follows the terminal's current directory.</figcaption></figure>
+  </div>
+</div></section>
+
+<section class="band alt sec" id="security"><div class="in">
+  <div>
+    <h2>Passwords never reach the interface</h2>
+    <p class="lead">The hosts file is encrypted as a whole and decrypted only in the Rust backend. Saves are atomic, with rotated backups you can restore from the program.</p>
+    <p class="lead">The only connection Keja makes on its own is a check for new releases on GitHub after start. It sends no data from the program, downloads nothing and can be turned off. The diagnostic log for bug reports leaves secrets out.</p>
+  </div>
+  <div class="facts" id="facts"></div>
+</div></section>
+
+<section class="band" id="releases"><div class="in">
+  <div class="rhead">
+    <div>
+      <h2>Shipped in small, frequent steps</h2>
+      <p class="lead" style="margin:0">Every change goes out first as a release candidate, and a stable release gathers them once they hold up.</p>
+    </div>
+    <div class="big" id="big"></div>
+  </div>
+  <div class="key"><span><i class="s"></i>Stable release</span><span><i></i>Pre-release</span><a href="https://github.com/KazmirBO/keja/blob/main/CHANGELOG.md">Full changelog</a></div>
+  <div id="rel" style="margin-top:14px"></div>
+</div></section>
+
+<section class="band alt" id="download"><div class="in">
+  <h2>Download</h2>
+  <p class="lead">Packages for every release are built by GitHub Actions from the <code>main</code> branch. They are not signed yet, so Windows warns about an unknown publisher and macOS asks before the first start.</p>
+  <div class="plat">
+    <div><h3>Linux</h3><p>Debian 12, Ubuntu 22.04 or newer. For H.264 in RDP install the GStreamer plugins <code>gstreamer1.0-plugins-bad</code> and <code>gstreamer1.0-libav</code>.</p><a class="f" id="f-deb" href="https://github.com/KazmirBO/keja/releases/latest"></a></div>
+    <div><h3>Gentoo</h3><p>The <code>net-misc/keja-bin</code> package in the KazmirBO overlay, made from the deb. Built and used daily on Gentoo with KDE on Wayland.</p><a class="f" href="https://github.com/KazmirBO/gentoo-overlay">KazmirBO/gentoo-overlay</a></div>
+    <div><h3>Windows</h3><p>64-bit installer. Key capture, FIDO2 and smart card redirection in RDP. Windows N editions decode H.264 only with the Media Feature Pack.</p><a class="f" id="f-exe" href="https://github.com/KazmirBO/keja/releases/latest"></a></div>
+    <div><h3>macOS</h3><p>Apple silicon, macOS 11 or newer. Remove the quarantine attribute or allow the program in Privacy &amp; Security before the first start.</p><a class="f" id="f-dmg" href="https://github.com/KazmirBO/keja/releases/latest"></a></div>
+  </div>
+  <p class="lead">Each release has a <code>SHA256SUMS</code> file and a build provenance attestation. In the folder with the downloaded files:</p>
+  <div class="cmd"><pre id="sum">sha256sum -c --ignore-missing SHA256SUMS</pre><button type="button" id="copy">Copy</button></div>
+
+  <div class="chk">
+    <div class="ok"><h3>Checked in everyday use</h3><ul>
+      <li>SSH sessions, also through a bastion</li>
+      <li>RDP with NLA, the desktop size following the window</li>
+      <li>RDP clipboard in both directions</li>
+      <li>RDP connections to Remote Desktop Services servers and long sessions on Windows</li>
+      <li>Custom tree order and pre-release notifications</li>
+    </ul></div>
+    <div><h3>Waiting for a real-world check</h3><ul>
+      <li>FIDO2 and smart card redirection with a real key or reader</li>
+      <li>YubiKey challenge-response for KeePassXC over RDP</li>
+      <li>H.264 decoding on a real graphics card and server</li>
+      <li>FTP and VNC with real servers</li>
+      <li>SSH and RDP sessions on macOS</li>
+      <li>Kerberos with a real KDC</li>
+    </ul></div>
+  </div>
+
+  <h3 style="margin-top:40px">Built with</h3>
+  <div class="stack" id="stack"></div>
+</div></section>
+</main>
+
+<footer class="band"><div class="in">
+  <span>Keja is free software under your choice of MIT or Apache-2.0.</span>
+  <span id="upd"></span>
+  <a href="https://github.com/KazmirBO/keja/issues">Report an issue</a>
+</div></footer>
+
+<script>
+{
+// Release list [version, date], newest first. site/build.mjs fills it from the headings of CHANGELOG.md.
+const R=/*@RELEASES@*/[];
+// One line per release line (major.minor.patch without -rc), newest first. A line without an entry shows no summary.
+const S={
+"0.2.2":"<strong>VNC hosts</strong>, <strong>FTP and FTPS hosts</strong> and a files tab without a terminal, port forwards and command snippets, RDP through a bastion with sound and scaling, import from OpenSSH, mRemoteNG and <code>.rdp</code> files, merging both versions after a sync conflict, short interface animations and YubiKey challenge-response for KeePassXC on the remote desktop.",
+"0.2.1":"<strong>Hardware acceleration</strong> on by default (H.264 decoded on the GPU, RDP drawn with WebGL), a custom or A-Z tree order, the bundled Iosevka Term font with Nerd Fonts icons, a <strong>macOS disk image</strong>, a more detailed diagnostic log and the fixes of a maintenance and security review.",
+"0.2.0":"<strong>English becomes the main language</strong> of the program, with Polish as the second interface language; the server file panel refreshes after commands.",
+"0.1.3":"One-time codes during SSH login, <strong>search and links in the terminal</strong>, adopting an existing hosts file, the list of trusted keys and the RDP process on a newer IronRDP stack, with fixes for older Windows and RDS servers.",
+"0.1.2":"<strong>SFTP file panel</strong> with uploads and downloads, <strong>split screen</strong> for up to four sessions, a CLI console for Windows hosts and limits that keep hostile or hung servers from stalling the app.",
+"0.1.1":"The <strong>new name Keja</strong>, encrypted export and CSV import (for example from Active Directory), <strong>TOTP and a FIDO2 key</strong> for opening the hosts file, update notifications and a choice of language.",
+"0.1.0":"The first regular release.",
+"0.0":"Pre-releases under the working name Menedżer sesji: SSH and RDP in tabs, the encrypted hosts file and, from 0.0.3, key capture in RDP on Windows."};
+
+const REPO='https://github.com/KazmirBO/keja';
+const $=i=>document.getElementById(i);
+const fmt=d=>{const[y,m,day]=d.split('-').map(Number);return new Date(y,m-1,day).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})};
+const isPre=v=>v.includes('-');
+const tagUrl=v=>`${REPO}/releases/tag/v${v}`;
+const stable=R.find(r=>!isPre(r[0]));
+const pre=R[0]&&isPre(R[0][0])?R[0]:null;
+
+if(stable){
+  $('vers').innerHTML=`<a href="${tagUrl(stable[0])}"><b>${stable[0]}</b><span>Stable, ${fmt(stable[1])}</span></a>`+(pre?`<a href="${tagUrl(pre[0])}"><b>${pre[0]}</b><span>Pre-release, ${fmt(pre[1])}</span></a>`:'');
+  $('dl').textContent='Download '+stable[0];
+  const v=stable[0];
+  for(const[id,file]of[['f-deb',`keja_${v}_amd64.deb`],['f-exe',`keja_${v}_x64-setup.exe`],['f-dmg',`keja_${v}_aarch64.dmg`]]){
+    $(id).textContent=file;$(id).href=`${REPO}/releases/download/v${v}/${file}`;
+  }
+}
+
+// figures
+if(R.length){
+  const first=R[R.length-1][1],last=R[0][1];
+  const days=Math.round((Date.parse(last)-Date.parse(first))/864e5)+1;
+  $('big').innerHTML=[[R.length,'releases'],[R.filter(r=>!isPre(r[0])&&!r[0].startsWith('0.0.')).length,'stable'],[days,'days since the first']].map(([n,l])=>`<div><b>${n}</b><span>${l}</span></div>`).join('');
+}
+
+// group by release line; 0.0.x were all pre-releases under the working name
+const line=v=>v.startsWith('0.0.')?'0.0':v.split('-')[0];
+const G=[];
+for(const r of R){const k=line(r[0]);let g=G.find(x=>x.k===k);if(!g){g={k,items:[]};G.push(g)}g.items.push(r)}
+$('rel').innerHTML=G.map(g=>{
+  const it=[...g.items].reverse();
+  const name=g.k==='0.0'?`0.0.0-${it[it.length-1][0]}`:g.k;
+  const span=it[0][1]===it[it.length-1][1]?fmt(it[0][1]):fmt(it[0][1]).replace(/ \d{4}$/,'')+' - '+fmt(it[it.length-1][1]);
+  const done=g.k==='0.0'||it.some(r=>!isPre(r[0]));
+  const run=done?'':'<span class="tag">In progress</span>';
+  const t=it.map(r=>`<a class="${!isPre(r[0])&&g.k!=='0.0'?'s':''}" href="${tagUrl(r[0])}" title="${r[0]}, ${fmt(r[1])}" aria-label="${r[0]}, ${fmt(r[1])}"></a>`).join('');
+  return `<div class="rel"><div><h3>${name}${run}</h3><div class="d">${span}</div></div><div><div class="t">${t}</div><p>${S[g.k]||''}</p></div></div>`;
+}).join('');
+
+// icons
+const P='<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+const I={
+ folder:P+'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+ term:P+'<path d="M5 8l4 4-4 4M12 16h7"/></svg>',
+ mon:P+'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/></svg>',
+ eye:P+'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+ split:P+'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>',
+ sync:P+'<path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3M5 4v4h4M19 20v-4h-4"/></svg>',
+ bolt:P+'<path d="M13 3L5 14h6l-1 7 8-11h-6z"/></svg>',
+ link:P+'<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/></svg>',
+ file:P+'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 14h6M9 17h4"/></svg>',
+ files:P+'<path d="M8 7V5a2 2 0 0 1 2-2h5l5 5v9a2 2 0 0 1-2 2h-2"/><path d="M4 9a2 2 0 0 1 2-2h4l4 4v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg>',
+ list:P+'<path d="M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1"/></svg>',
+ win:P+'<path d="M4 6l7-1v7H4zM13 4.7l7-1V12h-7zM4 13h7v6l-7-1zM13 13h7v7.3l-7-1z"/></svg>'};
+
+// features, kept in step with the Features section of README.md
+const F=[
+ ["folder","Host tree","Folders, favorites, search, drag and drop and a custom order. Port, user, domain, password, bastion and terminal scheme come from the folder, and any host can override them."],
+ ["term","SSH terminal","xterm.js with WebGL, keys from the hosts file, a path or the agent, bastion chains, one-time codes at login, legacy algorithms for old devices, saved port forwards and search with every match highlighted."],
+ ["files","Files on the server","A slide-out SFTP panel that follows the terminal's directory, or a files tab of its own, also for FTP hosts over explicit FTPS. Upload by dropping, download whole folders, rename and delete."],
+ ["mon","RDP in a tab","NLA, also through a bastion, a resolution that follows the window or scaling, sound, full screen, capture of system keys, a clipboard with files and images, and FIDO2 and smart card redirection on Windows."],
+ ["eye","VNC in a tab","TigerVNC, TightVNC, x11vnc, a Raspberry Pi or macOS Screen Sharing, with the VNC password or a macOS account, directly or through a bastion."],
+ ["bolt","Hardware acceleration","RDP over the graphics pipeline with H.264 decoded on the graphics card through GStreamer on Linux or Media Foundation on Windows, and WebGL drawing of the image and the terminal."],
+ ["split","Split screen","Up to four sessions side by side or stacked, by dragging a tab onto the session area, with zoom on a single pane."],
+ ["list","Command snippets","Commands kept in the hosts file and sent to one terminal, every pane of the split screen or chosen sessions at once."],
+ ["win","CLI console for Windows","Connect to CLI on an RDP host opens Windows PowerShell, PowerShell 7 or cmd over OpenSSH Server with the same account."],
+ ["link","Quick connect and links","Ctrl+Shift+K starts with recent hosts. ssh:// and rdp:// links open a saved host or a new one, and never connect without asking."],
+ ["sync","Sync through a folder","Keep the encrypted file in Syncthing, Nextcloud or a network share, with conflict detection, a preview of the differences and a merge of both sides."],
+ ["file","Import and export","Encrypted export files, a CSV host list (for example from Active Directory) and the hosts of an OpenSSH configuration, mRemoteNG or Remote Desktop files."]];
+$('feat').innerHTML=F.map(([i,h,p])=>`<div><h3>${I[i]}${h}</h3><p>${p}</p></div>`).join('');
+
+// security facts, kept in step with the Security section of README.md
+const X=[["Argon2id","derives the key from your master password"],["XChaCha20-Poly1305","encrypts the whole hosts file"],["FIDO2 hmac-secret","optional hardware key as part of the encryption, up to 4 keys"],["TOTP","optional one-time code before the file opens, with backup codes"],["5 to 20 backups","rotated on every save, restorable from the program"],["Keys and certificates","SSH host keys and RDP and FTPS certificates remembered, with a warning when one changes"]];
+$('facts').innerHTML=X.map(([b,s])=>`<div><b>${b}</b><span>${s}</span></div>`).join('');
+
+$('stack').innerHTML=[["Rust","backend"],["Tauri 2","shell"],["Svelte 5","interface"],["xterm.js","terminal"],["russh","SSH and SFTP"],["IronRDP","RDP"],["vnc-rs","VNC"],["suppaftp","FTP"],["GStreamer","H.264 on Linux"]].map(([a,b])=>`<span>${a}<small>${b}</small></span>`).join('');
+
+if(R.length)$('upd').textContent='Page updated for '+R[0][0]+', '+fmt(R[0][1]);
+
+$('copy').addEventListener('click',async()=>{const b=$('copy');try{await navigator.clipboard.writeText($('sum').textContent);b.textContent='Copied'}catch(e){b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',2000)});
+}
+</script>
+</body>
+</html>
