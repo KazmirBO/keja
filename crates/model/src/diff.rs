@@ -83,6 +83,8 @@ pub struct DocDiff {
     pub settings_differ: bool,
     /// The requirement of an additional factor when the file is opened differs (without details).
     pub mfa_differ: bool,
+    /// The command snippets differ (without details).
+    pub snippets_differ: bool,
 }
 
 impl DocDiff {
@@ -94,6 +96,7 @@ impl DocDiff {
             && self.trusted_remote_only == 0
             && !self.settings_differ
             && !self.mfa_differ
+            && !self.snippets_differ
     }
 }
 
@@ -273,6 +276,7 @@ pub fn diff(local: &Document, remote: &Document) -> DocDiff {
             .count(),
         settings_differ: local.settings != remote.settings,
         mfa_differ: local.mfa != remote.mfa,
+        snippets_differ: local.snippets != remote.snippets,
     }
 }
 

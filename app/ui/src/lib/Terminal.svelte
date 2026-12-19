@@ -291,6 +291,15 @@
       pickUpload: () => uploader?.pick(),
       toggleFiles,
       find: () => (searchOpen ? closeSearch() : openSearch()),
+      send: (what) => {
+        if (!term || !sessionId) return false;
+        // `paste` adds the bracketed paste markers when the shell turned them on; `input` goes
+        // through the same onData as the keyboard.
+        if (what.mode === 'paste') term.paste(what.data);
+        else term.input(what.data, true);
+        if (what.enter) term.input('\r', true);
+        return true;
+      },
     });
     const css = getComputedStyle(document.documentElement);
     // Scheme: the host's own, inherited from a folder or the default from the settings.

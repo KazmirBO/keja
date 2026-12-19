@@ -73,7 +73,7 @@ function checkSettings(s: Settings) {
 const stripInputs = (f: any) => {
   delete f.password; delete f.clear_password; delete f.ssh_key; delete f.ssh_key_passphrase; delete f.clear_ssh_key;
 };
-const doc: DocView = { folders: [], hosts: [], settings: { ...defaultSettings(), theme: 'dark' }, trusted_count: 0, mfa: { totp: false, recovery_left: 0 } };
+const doc: DocView = { folders: [], hosts: [], settings: { ...defaultSettings(), theme: 'dark' }, trusted_count: 0, mfa: { totp: false, recovery_left: 0 }, snippets: [] };
 // `?totp=1` starts with one-time codes turned on (the valid code in the stand-in is 123456).
 let totp = params.has('totp');
 let recoveryCodes: string[] = totp ? ['AAAQE-AYEAU', 'BBBRF-BZFBV'] : [];
@@ -149,6 +149,11 @@ function seed() {
   doc.hosts[3].fields.username = 'pi';
   doc.hosts[3].fields.has_password = true;
   secrets.set('h4', 'raspberry');
+  doc.snippets = [
+    { id: 's1', name: 'Load', text: 'uptime', enter: true },
+    { id: 's2', name: 'Disk space', text: 'df -h\nfree -m', enter: true },
+    { id: 's3', name: 'Interrupt', text: '\u0003', enter: false },
+  ];
 }
 if (params.has('seed')) seed();
 
@@ -410,6 +415,24 @@ const handlers: Record<string, Handler> = {
   },
   set_favorite: ({ id, favorite }) => { doc.hosts.find((h) => h.id === id)!.favorite = favorite; },
   save_settings: ({ settings }) => { checkSettings(settings); doc.settings = settings; },
+  save_snippet: ({ input }) => {
+    const { id, name, text, enter } = input as { id: string | null; name: string; text: string; enter: boolean };
+    if (!name.trim()) throw 'the snippet name cannot be empty';
+    if (!text) throw 'the snippet text cannot be empty';
+    if (id) {
+      const s = doc.snippets.find((x) => x.id === id);
+      if (!s) throw 'there is no such snippet';
+      Object.assign(s, { name: name.trim(), text, enter });
+      return id;
+    }
+    const sid = crypto.randomUUID();
+    doc.snippets.push({ id: sid, name: name.trim(), text, enter });
+    return sid;
+  },
+  delete_snippet: ({ id }) => {
+    if (!doc.snippets.some((s) => s.id === id)) throw 'there is no such snippet';
+    doc.snippets = doc.snippets.filter((s) => s.id !== id);
+  },
   answer_trust: ({ accept, remember, id }) => {
     const resolve = pendingTrust.get(id);
     if (resolve) { pendingTrust.delete(id); if (accept && remember) trusted.add('x'); resolve(accept); }

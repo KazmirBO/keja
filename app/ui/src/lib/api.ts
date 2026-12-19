@@ -138,7 +138,10 @@ export interface KeyStatus {
   /** Removal in progress: names of the keys that still have to be touched. */
   removal: { id: string; waiting: string[] } | null;
 }
-export interface DocView { folders: FolderView[]; hosts: HostView[]; settings: Settings; trusted_count: number; mfa: MfaView }
+/** A command snippet (`model::snippet`): `enter` presses Enter after the text. */
+export interface Snippet { id: Id; name: string; text: string; enter: boolean }
+export interface SnippetInput { id: Id | null; name: string; text: string; enter: boolean }
+export interface DocView { folders: FolderView[]; hosts: HostView[]; settings: Settings; trusted_count: number; mfa: MfaView; snippets: Snippet[] }
 
 export type VaultState = 'missing' | 'locked' | 'unlocked';
 /** What the system picker (`pick_path`) selects. */
@@ -249,6 +252,8 @@ export const api = {
   placeFolder: (id: Id, parent: Id | null, order: Id[]) => call<void>('place_folder', { id, parent, order }),
   setFavorite: (id: Id, favorite: boolean) => call<void>('set_favorite', { id, favorite }),
   saveSettings: (settings: Settings) => call<void>('save_settings', { settings }),
+  saveSnippet: (input: SnippetInput) => call<Id>('save_snippet', { input }),
+  deleteSnippet: (id: Id) => call<void>('delete_snippet', { id }),
   syncStatus: () => call<SyncView>('sync_status'),
   syncSetFolder: (folder: string | null) => call<SyncView>('sync_set_folder', { folder }),
   syncRun: (keep?: 'local' | 'remote') => call<{ view: SyncView; locked: boolean }>('sync_run', { keep: keep ?? null }),

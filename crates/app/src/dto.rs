@@ -424,6 +424,8 @@ pub struct DocView {
     pub trusted_count: usize,
     /// State of the additional factor: without the secret and without the backup codes.
     pub mfa: MfaView,
+    /// Command snippets with their text (it is not a secret).
+    pub snippets: Vec<model::snippet::Snippet>,
 }
 
 #[derive(Debug, Serialize)]
@@ -441,6 +443,15 @@ impl From<&model::mfa::Mfa> for MfaView {
             recovery_left: m.totp.as_ref().map_or(0, |t| t.recovery.len()),
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SnippetInput {
+    pub id: Option<Id>,
+    pub name: String,
+    pub text: String,
+    #[serde(default)]
+    pub enter: bool,
 }
 
 #[derive(Debug, Deserialize)]

@@ -15,6 +15,7 @@
   import TransferPanel from './settings/TransferPanel.svelte';
   import KeysPanel from './settings/KeysPanel.svelte';
   import MfaPanel from './settings/MfaPanel.svelte';
+  import SnippetsPanel from './settings/SnippetsPanel.svelte';
   import { CATEGORIES, type SettingsCategory } from './settings/categories';
   import { SCHEMES } from './terminalThemes';
   import { binding } from './shortcuts';
@@ -321,6 +322,8 @@
     <SyncPanel {onclose} />
   {:else if id === 'transfer'}
     <TransferPanel folder={exportFolder} />
+  {:else if id === 'snippets'}
+    <SnippetsPanel />
   {:else if id === 'shortcuts'}
     <ShortcutsPanel bind:settings />
   {:else if id === 'tools'}
