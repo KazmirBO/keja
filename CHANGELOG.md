@@ -2,6 +2,25 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc8 - 2026-12-19
+
+A pre-release, the eighth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc7 and adds command snippets, port forwards saved with SSH hosts and VNC hosts. The changes were checked by the tests (an SSH server and a VNC server stand-in in the test suite); they were not yet checked in the running program, with a real VNC server or with port forwards on a real SSH server.
+
+### Changes
+
+- Command snippets: named commands kept in the hosts file (Settings, "Snippets") and sent from the tab menu (or a shortcut set in Settings) to the current session, to every pane of the split or to the ticked sessions. Multi-line text goes as one paste when the shell supports it, and "Press Enter after the text" runs it. Snippets are synchronized and merged after a sync conflict like hosts.
+- Port forwards: an SSH host keeps local (`-L`), remote (`-R`) and dynamic (`-D`, a SOCKS5 proxy) forwards in the new "Port forwards" tab of the host editor. They start with the terminal of the host (not with a files tab or the CLI console), listen on `127.0.0.1` unless another address is given, and a forward that cannot start does not end the session. The session bar lists them with their state. Forwards belong to one host and are not inherited from a folder.
+- VNC hosts: a new protocol `vnc` (port 5900) opens a remote desktop tab with the VNC password or, for macOS Screen Sharing, a macOS account, directly or through a bastion. The image fits the window or shows 1:1, with the server's cursor, full screen and Ctrl+Alt+Del. VNC is not encrypted: over a network you do not trust, use a bastion. There is no clipboard yet. CSV lists and mRemoteNG files import VNC hosts too.
+- Sync: "Merge versions" is disabled with a note when there is no copy of the common version (the first sync on this version, or after a change of the folder, the master password or the security keys), instead of failing after a click.
+- Compatibility: a hosts file with a VNC host cannot be opened by versions before 0.2.2-rc8, also on another computer that synchronizes the same file. Older versions open a file with snippets or port forwards, but drop them when they save the file.
+
+### Packages
+
+- `keja_0.2.2-rc8_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc8_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc8_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc7 - 2026-12-18
 
 A pre-release, the seventh candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc6 and adds the import of hosts from other programs, RDP through a bastion, sound and image scaling in RDP, merging both versions after a sync conflict, and highlighted search and opening addresses in the terminal. The changes were checked by the tests; they were not yet checked in the running program, with real files of other programs or with a real RDP server behind a bastion.
