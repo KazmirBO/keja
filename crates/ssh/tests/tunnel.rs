@@ -96,7 +96,7 @@ async fn server(allowed: u16) -> u16 {
 }
 
 /// Echo server on a free local port: the target of the tunnel.
-async fn echo_server() -> (u16, Arc<AtomicUsize>) {
+async fn counting_echo_server() -> (u16, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let count = Arc::new(AtomicUsize::new(0));
@@ -111,6 +111,10 @@ async fn echo_server() -> (u16, Arc<AtomicUsize>) {
         }
     });
     (port, count)
+}
+
+async fn echo_server() -> u16 {
+    counting_echo_server().await.0
 }
 
 async fn echo_through(port: u16, text: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -138,7 +142,7 @@ async fn connect(port: u16) -> ssh::Session {
 
 #[tokio::test]
 async fn tunnel_forwards_connections_and_closes_after_the_limit() {
-    let (target, count) = echo_server().await;
+    let (target, count) = counting_echo_server().await;
     let session = connect(server(target).await).await;
     let entries = Arc::new(Mutex::new(Vec::<String>::new()));
     let e2 = entries.clone();
@@ -180,7 +184,7 @@ async fn tunnel_forwards_connections_and_closes_after_the_limit() {
 
 #[tokio::test]
 async fn refused_forwarding_is_reported_before_listening() {
-    let (target, _) = echo_server().await;
+    let target = echo_server().await;
     // The server forwards only to another port.
     let session = connect(server(target.wrapping_add(1)).await).await;
     let result = session
@@ -194,7 +198,7 @@ async fn refused_forwarding_is_reported_before_listening() {
 
 #[tokio::test]
 async fn closing_the_tunnel_ends_forwarded_connections() {
-    let (target, count) = echo_server().await;
+    let (target, count) = counting_echo_server().await;
     let session = connect(server(target).await).await;
     let tunnel = session
         .tunnel("127.0.0.1".into(), target, Arc::new(|_| {}))

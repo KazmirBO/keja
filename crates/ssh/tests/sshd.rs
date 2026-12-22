@@ -1681,7 +1681,7 @@ async fn command_runs_in_pty_instead_of_login_shell() {
 
 /// Echo server on a free local port: the target of the tunnel tests. The counter holds the
 /// connections it got.
-async fn echo_server() -> (u16, Arc<AtomicUsize>) {
+async fn counting_echo_server() -> (u16, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let count = Arc::new(AtomicUsize::new(0));
@@ -1696,6 +1696,10 @@ async fn echo_server() -> (u16, Arc<AtomicUsize>) {
         }
     });
     (port, count)
+}
+
+async fn echo_server() -> u16 {
+    counting_echo_server().await.0
 }
 
 async fn echo_through(port: u16, text: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -1714,7 +1718,7 @@ async fn tunnel_forwards_connections_and_closes_after_the_limit() {
     let Some(env) = setup() else {
         return eprintln!("skipped: no sshd/ssh-agent");
     };
-    let (target, count) = echo_server().await;
+    let (target, count) = counting_echo_server().await;
     let (verifier, _) = accept_all();
     let session = Session::connect(
         &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
@@ -1768,7 +1772,7 @@ async fn tunnel_reports_refused_forwarding_before_listening() {
     let Some(env) = setup_with(&["PermitOpen=none"]) else {
         return eprintln!("skipped: no sshd/ssh-agent");
     };
-    let (target, _) = echo_server().await;
+    let target = echo_server().await;
     let (verifier, _) = accept_all();
     let session = Session::connect(
         &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
