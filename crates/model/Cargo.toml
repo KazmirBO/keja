@@ -29,7 +29,7 @@ uuid = { version = "1.29.3", features = ["v4", "serde"] }
 # Import from mRemoteNG: its XML file and the encryption of its passwords (AES-GCM with a PBKDF2
 # key, the old AES-CBC with an MD5 key). All of them are already in the dependency tree (russh,
 # ssh-key, tauri-utils), no new packages.
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 aes = "0.9.4"
 aes-gcm = "0.11.1"
 cbc = "0.2.1"

@@ -67,12 +67,13 @@ gstreamer-video = "0.25"
 # Fallback TLS with the system library for servers without ciphers known to rustls (the `tls`
 # module): OpenSSL outside Windows, Schannel on Windows.
 [target.'cfg(not(windows))'.dependencies]
-openssl = "0.10"
+openssl = "0.10.83"
 
 # macOS has no system OpenSSL (only LibreSSL without headers): the library is built from source and
-# linked statically, so the package does not depend on Homebrew.
+# linked statically, so the package does not depend on Homebrew. Cargo.lock holds openssl-src at
+# 400.0.3 (OpenSSL 4.0.4): 400.1.0 carries 4.1.0, without the security fixes of 4.0.4 and 4.1.1.
 [target.'cfg(target_os = "macos")'.dependencies]
-openssl = { version = "0.10", features = ["vendored"] }
+openssl = { version = "0.10.83", features = ["vendored"] }
 
 [dev-dependencies]
 socket2 = { version = "0.6", features = ["all"] }

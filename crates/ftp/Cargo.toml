@@ -17,9 +17,9 @@ sha2 = "0.11.3"
 socket2 = "0.6.7"
 suppaftp = { version = "13.1.0", features = ["tokio-rustls-aws-lc-rs"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
 zeroize = "1.9.2"
 
 [dev-dependencies]
-libunftp = "0.27.1"
-unftp-sbe-fs = "0.4.2"
+libunftp = "0.27.2"
+unftp-sbe-fs = "0.4.3"

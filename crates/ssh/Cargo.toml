@@ -15,11 +15,11 @@ lang = { path = "../lang" }
 # (`ssh-keygen -m PKCS8` on macOS); it also lets russh decrypt such keys.
 pkcs5 = { version = "0.8.1", features = ["sha1-insecure"] }
 pkcs8 = { version = "0.11.0", features = ["encryption", "pem"] }
-russh = "0.66.1"
+russh = "0.66.2"
 russh-sftp = "4.0.0"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
 zeroize = "1.9.2"
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "io-util"] }
