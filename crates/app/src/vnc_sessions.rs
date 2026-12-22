@@ -393,9 +393,12 @@ fn frame(x: u16, y: u16, width: u16, height: u16, rgba: &[u8]) -> Vec<u8> {
 /// Sends one change; `false` when the interface no longer receives the session.
 fn send_update(u: rfb::Update, on_event: &Channel<InvokeResponseBody>, flow: &Flow) -> bool {
     let sent = match u {
-        rfb::Update::Resized { width, height } => on_event.send(InvokeResponseBody::Json(
-            control_size("resized", width, height),
-        )),
+        rfb::Update::Resized { width, height } => {
+            flow.fit_desktop(width, height);
+            on_event.send(InvokeResponseBody::Json(control_size(
+                "resized", width, height,
+            )))
+        }
         rfb::Update::Image {
             x,
             y,
