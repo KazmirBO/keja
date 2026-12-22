@@ -17,3 +17,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Smaller packages: symbols take about a fifth of the binaries. Panic messages keep the file and the
+# line; on Windows the symbols are in a separate .pdb file anyway.
+[profile.release]
+strip = "symbols"

@@ -1,11 +1,9 @@
 //! Server questions in keyboard-interactive that the program has no answer for (a one-time code),
-//! and chained login (a key, then questions). The server is `russh::server` in the same process;
-//! keys are made by `ssh-keygen` (without it the tests are skipped).
-#![cfg(unix)]
+//! and chained login (a key, then questions). The server is `russh::server` in the same process.
+
+mod common;
 
 use std::borrow::Cow;
-use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -122,37 +120,9 @@ impl Handler for Srv {
     }
 }
 
-/// Directory with keys, removed after the test.
-struct Dir(PathBuf);
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_dir(tag: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("keja-interactive-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
-}
-
-/// An Ed25519 key without a passphrase (OpenSSH text); `None` without `ssh-keygen`.
-fn keygen(dir: &Dir, name: &str) -> Option<String> {
-    let path = dir.0.join(name);
-    let ok = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .ok()?
-        .success();
-    ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
-}
-
 /// Starts the server in the given mode; returns the port.
-async fn server(dir: &Dir, mode: Mode) -> Option<u16> {
-    let host = russh::keys::decode_secret_key(&keygen(dir, "host")?, None).ok()?;
+async fn server(mode: Mode) -> u16 {
+    let host = common::key("host");
     let methods: &[MethodKind] = match mode {
         Mode::KeyThenCode => &[MethodKind::PublicKey],
         _ => &[MethodKind::KeyboardInteractive],
@@ -165,8 +135,8 @@ async fn server(dir: &Dir, mode: Mode) -> Option<u16> {
         keys: vec![host],
         ..Default::default()
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
-    let port = listener.local_addr().ok()?.port();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let config = config.clone();
@@ -183,7 +153,7 @@ async fn server(dir: &Dir, mode: Mode) -> Option<u16> {
             });
         }
     });
-    Some(port)
+    port
 }
 
 fn accept_all() -> HostKeyVerifier {
@@ -234,10 +204,7 @@ fn code_field() -> KbdField {
 
 #[tokio::test]
 async fn stored_password_answers_first_round_and_user_gets_the_code_question() {
-    let dir = temp_dir("pw-code");
-    let Some(port) = server(&dir, Mode::PasswordThenCode).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let port = server(Mode::PasswordThenCode).await;
     let hops = [hop(port, vec![password(test_password())])];
 
     // Without asking the user the login fails (as before), and asking for the password makes sense.
@@ -270,10 +237,7 @@ async fn stored_password_answers_first_round_and_user_gets_the_code_question() {
 
 #[tokio::test]
 async fn without_a_password_every_question_goes_to_the_user() {
-    let dir = temp_dir("all");
-    let Some(port) = server(&dir, Mode::PasswordThenCode).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let port = server(Mode::PasswordThenCode).await;
     // The agent is not tried, because the server does not accept keys.
     let hops = [hop(port, vec![Auth::Agent])];
     let seen = Seen::default();
@@ -316,12 +280,9 @@ async fn without_a_password_every_question_goes_to_the_user() {
 
 #[tokio::test]
 async fn key_then_code_asks_the_user_and_skips_the_stored_password() {
-    let dir = temp_dir("key-code");
-    let Some(port) = server(&dir, Mode::KeyThenCode).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let port = server(Mode::KeyThenCode).await;
     let key = Auth::Key {
-        key: ssh::parse_key(&keygen(&dir, "client").unwrap(), None).unwrap(),
+        key: ssh::parse_key(&common::key_text("client"), None).unwrap(),
         origin: KeyOrigin::Stored,
     };
     // The saved password must not land in the code field: after a partial success the user is
@@ -347,10 +308,7 @@ async fn key_then_code_asks_the_user_and_skips_the_stored_password() {
 
 #[tokio::test]
 async fn cancelled_question_ends_the_login_without_a_password_prompt() {
-    let dir = temp_dir("cancel");
-    let Some(port) = server(&dir, Mode::PasswordThenCode).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let port = server(Mode::PasswordThenCode).await;
     let hops = [hop(port, vec![password(test_password())])];
     let seen = Seen::default();
     let err = Session::connect_interactive(&hops, accept_all(), responder(&seen, |_| None))
@@ -364,10 +322,7 @@ async fn cancelled_question_ends_the_login_without_a_password_prompt() {
 
 #[tokio::test]
 async fn question_with_too_many_fields_is_not_shown() {
-    let dir = temp_dir("fields");
-    let Some(port) = server(&dir, Mode::TooManyFields).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let port = server(Mode::TooManyFields).await;
     let seen = Seen::default();
     let err = Session::connect_interactive(
         &[hop(port, vec![Auth::Agent])],

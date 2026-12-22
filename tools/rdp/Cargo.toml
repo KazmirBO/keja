@@ -5,3 +5,8 @@
 [workspace]
 resolver = "3"
 members = ["rdp-probe", "rdp-worker"]
+
+# Smaller packages: symbols take about a fifth of the binaries. Panic messages keep the file and the
+# line; on Windows the symbols are in a separate .pdb file anyway.
+[profile.release]
+strip = "symbols"

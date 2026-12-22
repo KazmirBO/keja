@@ -113,10 +113,12 @@ nav .links a:hover{color:var(--ink);background:var(--hover)}
 @media(max-width:600px){.rel{grid-template-columns:minmax(0,1fr)}}
 .rel h3{font-family:var(--mono);font-weight:500;font-size:20px;margin:0}
 .rel .d{color:var(--mute);font-size:14px}
-.rel .t{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 8px}
-.rel .t a{display:block;width:14px;height:14px;border:1px solid var(--line2);border-radius:3px}
-.rel .t a.s{background:var(--acc);border-color:var(--acc)}
-.rel .t a:hover{border-color:var(--ink)}
+.rel .t{display:flex;flex-wrap:wrap;margin:-3px 0 3px -5px}
+/* The square is drawn inside a target of 24 px, large enough to touch. */
+.rel .t a{display:grid;place-items:center;width:24px;height:24px}
+.rel .t a::before{content:'';width:14px;height:14px;border:1px solid var(--line2);border-radius:3px}
+.rel .t a.s::before{background:var(--acc);border-color:var(--acc)}
+.rel .t a:hover::before{border-color:var(--ink)}
 .rel p{margin:0;color:var(--mute)}
 .rel p strong{color:var(--ink);font-weight:500}
 .tag{display:inline-block;font-size:12px;border:1px solid var(--line2);border-radius:3px;padding:0 6px;margin-left:8px;vertical-align:3px;font-family:var(--sans);color:var(--mute)}
@@ -229,6 +231,8 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
   </div>
   <p class="lead">Each release has a <code>SHA256SUMS</code> file and a build provenance attestation. In the folder with the downloaded files:</p>
   <div class="cmd"><pre id="sum">sha256sum -c --ignore-missing SHA256SUMS</pre><button type="button" id="copy">Copy</button></div>
+  <p class="lead" style="margin-top:20px">The checksum finds a damaged download. A replaced file is found only by the attestation, with the <a href="https://cli.github.com/">GitHub CLI</a>:</p>
+  <div class="cmd"><pre>gh attestation verify keja_&lt;version&gt;_amd64.deb --repo KazmirBO/keja</pre></div>
 
   <div class="chk">
     <div class="ok"><h3>Checked in everyday use</h3><ul>
@@ -261,7 +265,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
 
 <script>
 {
-// Release list [version, date], newest first. site/build.mjs fills it from the headings of CHANGELOG.md.
+// Release list [version, date, files missing from the release], newest first, filled by site/build.mjs.
 const R=/*@RELEASES@*/[];
 // One line per release line (major.minor.patch without -rc), newest first. A line without an entry shows no summary.
 const S={
@@ -287,7 +291,8 @@ if(stable){
   $('dl').textContent='Download '+stable[0];
   const v=stable[0];
   for(const[id,file]of[['f-deb',`keja_${v}_amd64.deb`],['f-exe',`keja_${v}_x64-setup.exe`],['f-dmg',`keja_${v}_aarch64.dmg`]]){
-    $(id).textContent=file;$(id).href=`${REPO}/releases/download/v${v}/${file}`;
+    const out=stable[2].includes(file);
+    $(id).textContent=out?'Not available yet':file;$(id).href=out?tagUrl(v):`${REPO}/releases/download/v${v}/${file}`;
   }
 }
 

@@ -1,12 +1,11 @@
 //! An SSH server like an old switch: of key exchanges it knows only
 //! `diffie-hellman-group-exchange-sha1` and `diffie-hellman-group1-sha1`, and in group-exchange it
 //! gives a 1024-bit group regardless of what the client asks for. The server is `russh::server` in
-//! the same process; the host key is made by `ssh-keygen` (without it the tests are skipped).
-#![cfg(unix)]
+//! the same process.
+
+mod common;
 
 use std::borrow::Cow;
-use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,37 +55,9 @@ impl Handler for OldSwitch {
     }
 }
 
-/// Directory with the host key, removed after the test.
-struct Dir(PathBuf);
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_dir(tag: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("keja-gex-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
-}
-
-/// Text of an Ed25519 host key without a passphrase; `None` without `ssh-keygen`.
-fn host_key(dir: &Dir) -> Option<String> {
-    let path = dir.0.join("host");
-    let ok = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .ok()?
-        .success();
-    ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
-}
-
 /// Starts the server on a local port and returns the port.
-async fn server(dir: &Dir) -> Option<u16> {
-    let host = russh::keys::decode_secret_key(&host_key(dir)?, None).ok()?;
+async fn server() -> u16 {
+    let host = common::key("host");
     let config = Arc::new(Config {
         methods: MethodSet::from(&[MethodKind::Password][..]),
         auth_rejection_time: Duration::from_millis(10),
@@ -98,8 +69,8 @@ async fn server(dir: &Dir) -> Option<u16> {
         },
         ..Default::default()
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
-    let port = listener.local_addr().ok()?.port();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let config = config.clone();
@@ -110,7 +81,7 @@ async fn server(dir: &Dir) -> Option<u16> {
             });
         }
     });
-    Some(port)
+    port
 }
 
 fn accept_all() -> HostKeyVerifier {
@@ -133,10 +104,7 @@ fn hop(port: u16, legacy: bool) -> Hop {
 /// Without legacy algorithms there is no common key exchange, and the message says what to enable.
 #[tokio::test]
 async fn modern_mode_points_at_legacy_algorithms() {
-    let dir = temp_dir("modern");
-    let Some(port) = server(&dir).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let port = server().await;
     let err = Session::connect(&[hop(port, false)], accept_all())
         .await
         .err()
@@ -165,10 +133,7 @@ async fn modern_mode_points_at_legacy_algorithms() {
 /// "Key exchange init failed" error. The next connection skips group-exchange right away.
 #[tokio::test]
 async fn legacy_mode_falls_back_from_group_exchange() {
-    let dir = temp_dir("legacy");
-    let Some(port) = server(&dir).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let port = server().await;
     let session = Session::connect(&[hop(port, true)], accept_all())
         .await
         .unwrap();

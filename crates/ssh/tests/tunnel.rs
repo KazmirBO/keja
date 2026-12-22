@@ -2,6 +2,7 @@
 //! that forwards `direct-tcpip` channels only to one allowed port. It needs no external programs,
 //! so it runs everywhere; `sshd.rs` repeats the main case with OpenSSH.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -95,18 +96,25 @@ async fn server(allowed: u16) -> u16 {
 }
 
 /// Echo server on a free local port: the target of the tunnel.
-async fn echo_server() -> u16 {
+async fn counting_echo_server() -> (u16, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
     tokio::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
+            seen.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 let (mut r, mut w) = s.split();
                 let _ = tokio::io::copy(&mut r, &mut w).await;
             });
         }
     });
-    port
+    (port, count)
+}
+
+async fn echo_server() -> u16 {
+    counting_echo_server().await.0
 }
 
 async fn echo_through(port: u16, text: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -134,7 +142,7 @@ async fn connect(port: u16) -> ssh::Session {
 
 #[tokio::test]
 async fn tunnel_forwards_connections_and_closes_after_the_limit() {
-    let target = echo_server().await;
+    let (target, count) = counting_echo_server().await;
     let session = connect(server(target).await).await;
     let entries = Arc::new(Mutex::new(Vec::<String>::new()));
     let e2 = entries.clone();
@@ -154,8 +162,12 @@ async fn tunnel_forwards_connections_and_closes_after_the_limit() {
             text.as_bytes()
         );
     }
-    assert!(
-        echo_through(port, b"one too many").await.is_err(),
+    // The connections that came out at the target are counted, because another test may get the same
+    // local port right after it is closed.
+    let _ = echo_through(port, b"one too many").await;
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        ssh::MAX_TUNNEL_CONNECTIONS,
         "after the limit the local port is closed"
     );
     assert!(
@@ -186,7 +198,7 @@ async fn refused_forwarding_is_reported_before_listening() {
 
 #[tokio::test]
 async fn closing_the_tunnel_ends_forwarded_connections() {
-    let target = echo_server().await;
+    let (target, count) = counting_echo_server().await;
     let session = connect(server(target).await).await;
     let tunnel = session
         .tunnel("127.0.0.1".into(), target, Arc::new(|_| {}))
@@ -206,12 +218,8 @@ async fn closing_the_tunnel_ends_forwarded_connections() {
         matches!(read, Ok(Ok(0)) | Ok(Err(_))),
         "the forwarded connection ends with the tunnel"
     );
-    assert!(
-        tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_err(),
-        "the local port is closed"
-    );
+    let _ = echo_through(port, b"after the end").await;
+    assert_eq!(count.load(Ordering::SeqCst), 1, "the local port is closed");
 }
 
 #[tokio::test]

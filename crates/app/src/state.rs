@@ -1058,6 +1058,72 @@ mod tests {
         None
     }
 
+    /// An FTP server that answers just enough to sign in; returns its port.
+    fn tiny_ftp_server() -> u16 {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let Ok((mut out, _)) = listener.accept() else {
+                return;
+            };
+            let input = BufReader::new(out.try_clone().unwrap());
+            let _ = out.write_all(b"220 test\r\n");
+            for line in input.lines().map_while(Result::ok) {
+                let reply = match line.split(' ').next().unwrap_or_default() {
+                    "USER" => "331 go on",
+                    "PASS" => "230 signed in",
+                    "FEAT" => "502 no",
+                    "PWD" => "257 \"/\"",
+                    "QUIT" => "221 bye",
+                    _ => "200 ok",
+                };
+                let _ = out.write_all(format!("{reply}\r\n").as_bytes());
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn lock_closes_ftp_vnc_and_rdp_sessions() {
+        let state = unlocked("lock-all").await;
+        let params = ftp::Params {
+            host: "127.0.0.1".into(),
+            port: tiny_ftp_server(),
+            username: "u".into(),
+            password: zeroize::Zeroizing::new(String::new()),
+            tls: false,
+        };
+        let client = ftp::Client::connect(params, |_| async { false })
+            .await
+            .unwrap();
+        state.ftp.lock().unwrap().insert(
+            Uuid::new_v4(),
+            Arc::new(FtpLive {
+                client: client.clone(),
+                name: "files".into(),
+            }),
+        );
+        let (vnc, vnc_ended) = crate::vnc_sessions::VncLive::for_test();
+        state.vnc.lock().unwrap().insert(Uuid::new_v4(), vnc);
+        let rdp = insert_fake_rdp(&state);
+        assert_eq!(state.live_sessions(), if rdp.is_some() { 3 } else { 2 });
+
+        crate::commands::lock_and_close(&state).await;
+        assert_eq!(state.live_sessions(), 0);
+        assert!(state.read(|_| Ok(())).await.is_err(), "the file is locked");
+        assert!(client.is_closed(), "the FTP client was not closed");
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, vnc_ended)
+            .await
+            .expect("the VNC session was not told to end");
+        if let Some(mut rdp) = rdp {
+            tokio::time::timeout(limit, rdp.recv())
+                .await
+                .expect("the RDP client was not closed");
+        }
+    }
+
     #[tokio::test]
     async fn reload_closes_sessions_and_trust_but_keeps_file_unlocked() {
         let state = unlocked("reload").await;

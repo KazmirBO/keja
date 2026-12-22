@@ -2,8 +2,9 @@ name: pages
 
 # The project website on GitHub Pages, built from site/, CHANGELOG.md and design/screenshots by
 # site/build.mjs. Settings, Pages, Source must be set to "GitHub Actions". The page is rebuilt after
-# a successful release run started by hand, not on a change of CHANGELOG.md, so that it never links
-# to a release that is not published yet. Actions are pinned to full SHAs (the comment gives the
+# a release run started by hand, also a failed one: a release without the macOS image is published,
+# but its run ends as failed. The page shows only the releases and files that GitHub lists as
+# published, so a version from CHANGELOG.md that is not out yet never appears. Actions are pinned to full SHAs (the comment gives the
 # version), like in the other workflows.
 on:
   push:
@@ -26,13 +27,21 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.conclusion == 'success')
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.conclusion != 'cancelled')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: node site/build.mjs _site
+      # One line per published release: the tag and then its files.
+      - name: Published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | [.tag_name, .assets[].name] | join(" ")' > published.txt
+          wc -l published.txt
+      - run: node site/build.mjs _site published.txt
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: _site

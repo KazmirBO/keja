@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1653,11 +1654,13 @@ async fn command_runs_in_pty_instead_of_login_shell() {
             ssh::DEFAULT_TERM,
             100,
             30,
-            "sh -c 'echo cmd-$((40+2)); exec sh'",
+            "sh -c 'echo cmd-$((40+2)); PS1=ready- exec sh'",
         )
         .await
         .unwrap();
-    read_until(&mut rx, "cmd-42").await;
+    // The second shell sets up its terminal first and may drop what was typed before its prompt.
+    let start = read_until(&mut rx, "ready-").await;
+    assert!(start.contains("cmd-42"), "{start:?}");
     shell.write(b"tty; stty size\n".to_vec()).unwrap();
     read_until(&mut rx, "30 100").await;
     shell.resize(120, 40).unwrap();
@@ -1676,19 +1679,27 @@ async fn command_runs_in_pty_instead_of_login_shell() {
     session.disconnect().await;
 }
 
-/// Echo server on a free local port: the target of the tunnel tests.
-async fn echo_server() -> u16 {
+/// Echo server on a free local port: the target of the tunnel tests. The counter holds the
+/// connections it got.
+async fn counting_echo_server() -> (u16, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
     tokio::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
+            seen.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 let (mut r, mut w) = s.split();
                 let _ = tokio::io::copy(&mut r, &mut w).await;
             });
         }
     });
-    port
+    (port, count)
+}
+
+async fn echo_server() -> u16 {
+    counting_echo_server().await.0
 }
 
 async fn echo_through(port: u16, text: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -1707,7 +1718,7 @@ async fn tunnel_forwards_connections_and_closes_after_the_limit() {
     let Some(env) = setup() else {
         return eprintln!("skipped: no sshd/ssh-agent");
     };
-    let target = echo_server().await;
+    let (target, count) = counting_echo_server().await;
     let (verifier, _) = accept_all();
     let session = Session::connect(
         &[hop(&env, vec![Auth::AgentSocket(env.good_agent.clone())])],
@@ -1734,8 +1745,12 @@ async fn tunnel_forwards_connections_and_closes_after_the_limit() {
             text.as_bytes()
         );
     }
-    assert!(
-        echo_through(port, b"one too many").await.is_err(),
+    // The connections that came out at the target are counted, because another test may get the same
+    // local port right after it is closed.
+    let _ = echo_through(port, b"one too many").await;
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        ssh::MAX_TUNNEL_CONNECTIONS,
         "after the limit the local port is closed"
     );
     assert!(

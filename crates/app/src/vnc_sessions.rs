@@ -48,6 +48,17 @@ pub struct VncLive {
     commands: mpsc::UnboundedSender<Command>,
 }
 
+#[cfg(test)]
+impl VncLive {
+    /// A session without a server; the returned future ends when the session is told to end.
+    pub fn for_test() -> (Self, impl Future<Output = ()>) {
+        let (commands, mut rx) = mpsc::unbounded_channel();
+        (Self { commands }, async move {
+            while rx.recv().await.is_some() {}
+        })
+    }
+}
+
 enum Command {
     Input(rfb::Input),
     /// The interface lost its image (a lost WebGL context): the whole framebuffer again.

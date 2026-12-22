@@ -50,13 +50,15 @@ sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify keja_<version>_x64-setup.exe --repo KazmirBO/keja
 ```
 
+The checksum finds a damaged download; a package replaced in the release is found only by the attestation.
+
 When the window stays blank (on Linux usually the NVIDIA driver with WebKitGTK), start Keja with `WEBKIT_DISABLE_DMABUF_RENDERER=1` or set `"hardware_acceleration": false` in `config.json` in the data directory.
 
 ## First run
 
 On the first run you set the master password (at least 8 characters). It cannot be recovered: without it the hosts file cannot be decrypted. If you already have a hosts file from another computer, choose "I already have a hosts file..." and point at its `hosts.mrm`; the program copies it to the data directory and asks for its password, without changing the file you pointed at.
 
-The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/dev.multiremotemanager.client/`, on macOS `~/Library/Application Support/dev.multiremotemanager.client/` (the identifier comes from the program's early working name and stays so that existing data is found). To try the program without touching your own data: `env XDG_DATA_HOME=/tmp/trial keja`.
+The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/dev.multiremotemanager.client/`, on macOS `~/Library/Application Support/dev.multiremotemanager.client/` (the identifier comes from the program's early working name and stays so that existing data is found). To try the program without touching your own data, quit Keja and start it with `env XDG_DATA_HOME=/tmp/trial keja`. While another Keja is running, that command only shows its window, with your real hosts.
 
 ## Security
 
