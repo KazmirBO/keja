@@ -168,6 +168,8 @@ export const settings = {
   'settings.snippets.text': 'Treść',
   'settings.snippets.text_hint': 'Kilka linii idzie razem, jak przy wklejaniu. Znaki sterujące (np. Ctrl+C) idą jak wpisane.',
   'settings.snippets.enter': 'Naciśnij Enter po tekście',
+  'settings.snippets.incomplete': 'Fragment musi mieć nazwę i treść. Uzupełnij oba pola albo je wyczyść.',
+  'settings.snippets.draft_not_saved': 'Wpisany fragment nie jest zapisany.',
   'settings.snippets.save': 'Zapisz fragment',
   'settings.snippets.edit': 'Edytuj',
   'settings.snippets.remove': 'Usuń',

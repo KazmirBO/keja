@@ -155,6 +155,7 @@ export const shell = {
   'shell.prompt.from_server': 'Text from the server',
   'shell.prompt.answer': 'Answer',
   'shell.prompt.note': 'The question text comes from the server. Answers go only to it and are not saved.',
+  'shell.prompt.waiting': 'A connection has a question. It will appear when you close the open window.',
   'shell.prompt.send': 'Send answer',
 
   // Notifications

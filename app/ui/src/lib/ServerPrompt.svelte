@@ -10,15 +10,28 @@
   // Question from the SSH server at login (keyboard-interactive), e.g. for a one-time code. The
   // window is created anew for every question (`{#key}` in `App.svelte`), so answers do not carry
   // over from one question to the next.
-  let { request, ondone }: { request: ServerPromptRequest; ondone: () => void } = $props();
+  let { request, focus, ondone }: {
+    request: ServerPromptRequest;
+    /** Where focus goes: to the window when the user may be typing something else (`App.svelte`). */
+    focus: 'field' | 'window';
+    ondone: () => void;
+  } = $props();
   let answers = $state(untrack(() => request.fields.map(() => '')));
   const notes = $derived([...serverLines(request.name), ...serverLines(request.instructions)]);
+
+  // The server chooses the moment of the question, so for a moment after showing the window takes no
+  // answer and does not close: a key pressed for another window must not decide here.
+  let ready = $state(false);
+  $effect(() => {
+    const timer = setTimeout(() => (ready = true), 500);
+    return () => clearTimeout(timer);
+  });
 
   // The answer goes once: a second click or Escape during the call must not take off the next
   // question.
   let answering = false;
   async function answer(values: string[] | null) {
-    if (answering) return;
+    if (answering || !ready) return;
     answering = true;
     try {
       await api.answerSshPrompt(request.id, values);
@@ -29,7 +42,7 @@
   }
 </script>
 
-<Modal title={t('shell.prompt.title')} onclose={() => answer(null)} width={480}>
+<Modal title={t('shell.prompt.title')} onclose={() => answer(null)} width={480} {focus}>
   <form id="server-prompt" onsubmit={(e) => { e.preventDefault(); void answer($state.snapshot(answers)); }}>
     <div class="head">
       <Icon name="key" size={28} />
@@ -54,7 +67,7 @@
   </form>
   {#snippet footer()}
     <button class="btn" type="button" onclick={() => answer(null)}>{t('common.cancel')}</button>
-    <button class="btn primary" type="submit" form="server-prompt">{t('shell.prompt.send')}</button>
+    <button class="btn primary" type="submit" form="server-prompt" disabled={!ready}>{t('shell.prompt.send')}</button>
   {/snippet}
 </Modal>
 

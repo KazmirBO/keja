@@ -157,6 +157,7 @@ export const shell = {
   'shell.prompt.from_server': 'Tekst od serwera',
   'shell.prompt.answer': 'Odpowiedź',
   'shell.prompt.note': 'Treść pytania pochodzi z serwera. Odpowiedzi idą tylko do niego i nie są zapisywane.',
+  'shell.prompt.waiting': 'Połączenie ma pytanie. Pojawi się, gdy zamkniesz otwarte okno.',
   'shell.prompt.send': 'Wyślij odpowiedź',
 
   // Notifications

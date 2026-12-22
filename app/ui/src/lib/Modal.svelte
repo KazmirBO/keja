@@ -5,7 +5,7 @@
   import { t } from './i18n/index.svelte';
 
   let {
-    title, onclose, children, footer, width = 520, dismissible = true, height, flush = false,
+    title, onclose, children, footer, width = 520, dismissible = true, height, flush = false, focus = 'field',
   }: {
     title: string; onclose: () => void; children: Snippet; footer?: Snippet;
     width?: number; dismissible?: boolean;
@@ -13,6 +13,10 @@
     height?: number;
     /** Content without padding and without scrolling (the parent manages the layout). */
     flush?: boolean;
+    /** What gets focus after opening. `window`: a window that opened by itself while the user may be
+     *  typing somewhere else, so that the rest of what they type goes nowhere; Tab goes to the first
+     *  field. */
+    focus?: 'field' | 'window';
   } = $props();
 
   let dialog: HTMLDivElement;
@@ -25,7 +29,7 @@
     // work right away.
     const found = [...dialog.querySelectorAll<HTMLElement>('input:not([type=hidden]), select, textarea, button.primary')]
       .filter((el) => el.tabIndex >= 0 && !el.closest('[hidden]'));
-    const i = initialFocusIndex(found.map((el) => ({ disabled: (el as HTMLButtonElement).disabled })));
+    const i = focus === 'window' ? null : initialFocusIndex(found.map((el) => ({ disabled: (el as HTMLButtonElement).disabled })));
     (i === null ? dialog : found[i]).focus();
     return () => {
       // Focus returns only when nobody else took it over (e.g. the terminal after the connection is
@@ -50,8 +54,10 @@
       if (!items.length) return;
       const first = items[0], last = items[items.length - 1];
       // Focus on the window itself (e.g. with the primary button disabled): Tab goes to the first
-      // element, Shift+Tab to the last, instead of leaving the window.
-      if (document.activeElement === dialog) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+      // field, and without one to the first element, Shift+Tab to the last, instead of leaving the
+      // window.
+      const field = items.find((el) => el.matches('input, select, textarea'));
+      if (document.activeElement === dialog) { e.preventDefault(); (e.shiftKey ? last : (field ?? first)).focus(); }
       else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     }

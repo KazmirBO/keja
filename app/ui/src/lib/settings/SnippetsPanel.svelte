@@ -16,6 +16,15 @@
 
   const list = $derived(filterSnippets(ui.doc?.snippets ?? [], ''));
 
+  let nameInput = $state<HTMLInputElement>();
+
+  /** Fills the editor and shows it: with a longer list it is below the visible part. */
+  function open(s: Snippet) {
+    edit(s);
+    nameInput?.focus({ preventScroll: true });
+    nameInput?.closest('.editor')?.scrollIntoView({ block: 'nearest' });
+  }
+
   function edit(s: Snippet | null) {
     editing = s?.id ?? null;
     name = s?.name ?? '';
@@ -43,6 +52,22 @@
     edit(null);
   });
 
+  /**
+   * For the Save button of the Settings window, which closes it: saves a snippet typed and not saved
+   * yet. Returns false when it cannot be saved; the panel then shows why.
+   */
+  export async function saveDraft(): Promise<boolean> {
+    const saved = ui.doc?.snippets.find((s) => s.id === editing);
+    const dirty = saved ? name !== saved.name || text !== saved.text || enter !== saved.enter : !!(name.trim() || text);
+    if (!dirty) return true;
+    if (!name.trim() || !text) {
+      error = t('settings.snippets.incomplete');
+      return false;
+    }
+    await save();
+    return !error;
+  }
+
   // The panel is inside the form of the Settings window, so Enter in the name field saves the
   // snippet instead of submitting that form.
   function nameKey(e: KeyboardEvent) {
@@ -67,7 +92,7 @@
         <span class="name">{s.name}</span>
         <span class="preview mono muted">{previewText(s.text)}</span>
       </div>
-      <button type="button" class="btn compact" disabled={busy} onclick={() => edit(s)}><Icon name="pencil" size={14} /> {t('settings.snippets.edit')}</button>
+      <button type="button" class="btn compact" disabled={busy} onclick={() => open(s)}><Icon name="pencil" size={14} /> {t('settings.snippets.edit')}</button>
       <button type="button" class="btn compact" disabled={busy} onclick={() => remove(s)}><Icon name="trash" size={14} /> {t('settings.snippets.remove')}</button>
     </li>
   {:else}
@@ -80,7 +105,7 @@
   <h3 class="section-title">{editing ? t('settings.snippets.edit_title') : t('settings.snippets.new')}</h3>
   <div class="field">
     <label for="snippet-name">{t('settings.snippets.name')}</label>
-    <input id="snippet-name" type="text" maxlength="100" bind:value={name} autocomplete="off" onkeydown={nameKey} />
+    <input id="snippet-name" type="text" maxlength="100" bind:this={nameInput} bind:value={name} autocomplete="off" onkeydown={nameKey} />
   </div>
   <div class="field">
     <label for="snippet-body">{t('settings.snippets.text')}</label>

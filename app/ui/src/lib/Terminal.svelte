@@ -45,6 +45,8 @@
   let forwardsOpen = $state(false);
   let forwardsPop = $state<HTMLDivElement>();
   let forwardsBtn = $state<HTMLButtonElement>();
+  // The failed ones first: a long list scrolls.
+  const forwardsSorted = $derived([...forwardStates].sort((a, b) => Number(a.listening !== null) - Number(b.listening !== null)));
   const forwardsFailed = $derived(failedCount(forwardStates));
   $effect(() => {
     if (!forwardsOpen) return;
@@ -467,6 +469,8 @@
           files?.outputSeen();
         },
         (c) => {
+          // The tab may already belong to the next connection (`reconnect`).
+          if (disposed) return;
           // After `exit` a `closed` always follows; the message with the exit code stays.
           if (c.t !== 'exit' && status === 'closed') return;
           status = 'closed';
@@ -509,6 +513,8 @@
         if (active && !modalOpen()) term?.focus();
       })
       .catch((e) => {
+        // A late error of an abandoned attempt must not mark the new connection as closed.
+        if (disposed) return;
         status = 'error';
         setTabLive(tabId, false);
         message = String(e);
@@ -588,7 +594,7 @@
         style:right={filesOpen ? 'calc(var(--files-w) + 18px)' : '18px'}
       >
         <ul>
-          {#each forwardStates as s, i (i)}
+          {#each forwardsSorted as s, i (i)}
             <li class:failed={s.listening === null}>
               <Icon name={s.listening === null ? 'x-circle' : 'check-circle'} size={14} />
               <span class="what mono">{describeForward(s.forward)}</span>
@@ -650,7 +656,7 @@
   .files-btn { right: 18px; }
   /* List of the session's port forwards under its corner button. */
   .fwd-pop {
-    position: absolute; top: 40px; z-index: 2; max-width: min(460px, calc(100% - 26px)); padding: 6px 10px;
+    position: absolute; top: 40px; z-index: 2; max-width: min(460px, calc(100% - 26px)); max-height: calc(100% - 50px); overflow-y: auto; padding: 6px 10px;
     border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--panel);
     animation: bar-in var(--dur) var(--ease-out); font-size: 12px;
   }
