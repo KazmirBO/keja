@@ -15,7 +15,15 @@
   const results = $derived(quickResults(ui.doc?.hosts ?? [], query, ui.recent));
   const recent = $derived(new Set(query.trim() ? [] : ui.recent));
   $effect(() => { query; index = 0; });
-  $effect(() => input.focus());
+  // Focus returns to where it was (e.g. the terminal), unless the chosen host took it over.
+  $effect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    input.focus();
+    return () => {
+      const a = document.activeElement;
+      if (!a || a === document.body) previous?.focus?.();
+    };
+  });
 
   function choose(h: HostView) {
     openHost(h);
@@ -23,6 +31,8 @@
   }
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape') onclose();
+    // The list is walked with the arrows; Tab must not leave the window.
+    else if (e.key === 'Tab') e.preventDefault();
     else if (e.key === 'ArrowDown') { e.preventDefault(); index = Math.min(index + 1, results.length - 1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); index = Math.max(index - 1, 0); }
     else if (e.key === 'Enter' && isLink) { onlink(query.trim()); onclose(); }
@@ -40,7 +50,7 @@
     <ul role="listbox">
       {#if isLink}
         <li role="option" aria-selected="true" class="in">
-          <button class="sel" onclick={() => { onlink(query.trim()); onclose(); }}>
+          <button tabindex="-1" class="sel" onclick={() => { onlink(query.trim()); onclose(); }}>
             <Icon name="link" size={16} />
             <span class="name">{t('shell.quick.open_link')}</span>
             <span class="addr mono muted">{query.trim()}</span>
@@ -49,7 +59,7 @@
       {/if}
       {#each results as h, i (h.id)}
         <li role="option" aria-selected={i === index} class="in" style:animation-delay="{i < 6 ? i * 25 : 0}ms">
-          <button class:sel={i === index} onclick={() => choose(h)} onmousemove={() => (index = i)}>
+          <button tabindex="-1" class:sel={i === index} onclick={() => choose(h)} onmousemove={() => (index = i)}>
             <span class="badge {h.protocol}">{h.protocol.toUpperCase()}</span>
             <span class="name">{h.name}</span>
             {#if recent.has(h.id)}<span class="recent muted" role="img" aria-label={t('shell.quick.recent')} title={t('shell.quick.recent')}><Icon name="clock" size={12} /></span>{/if}

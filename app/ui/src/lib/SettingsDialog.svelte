@@ -37,6 +37,8 @@
   let oldPw = $state('');
   let newPw = $state('');
   let newPw2 = $state('');
+  /** The snippets panel: it holds a snippet that may be typed and not saved yet. */
+  let snippets = $state<ReturnType<typeof SnippetsPanel>>();
   let error = $state('');
   let invalid = $state<SettingsCategory | null>(null);
   let busy = $state(false);
@@ -119,6 +121,10 @@
     const pw = passwordChangeError(oldPw, newPw, newPw2);
     if (pw) return fail('security', pw);
     busy = true;
+    if (snippets && !(await snippets.saveDraft())) {
+      busy = false;
+      return fail('snippets', t('settings.snippets.draft_not_saved'));
+    }
     try {
       // The password change goes first: a wrong current password is only detected by the backend,
       // and then nothing else may have been saved yet. The fields are cleared so that saving again
@@ -323,7 +329,7 @@
   {:else if id === 'transfer'}
     <TransferPanel folder={exportFolder} />
   {:else if id === 'snippets'}
-    <SnippetsPanel />
+    <SnippetsPanel bind:this={snippets} />
   {:else if id === 'shortcuts'}
     <ShortcutsPanel bind:settings />
   {:else if id === 'tools'}

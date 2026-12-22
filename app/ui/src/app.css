@@ -60,6 +60,8 @@ select {
   background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%;
   background-size: 5px 5px; background-repeat: no-repeat;
 }
+/* Without it the browser draws its own blue. */
+input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 select option { background: var(--surface); color: var(--text); }
 input.invalid { border-color: var(--text); }
 .badge {

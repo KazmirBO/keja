@@ -22,8 +22,10 @@
   let text = $state('');
   let enter = $state(true);
   const paneIds = $derived(ui.layout ? panes(ui.layout) : []);
+  // The tab the window was opened for; more sessions are chosen on purpose, because a sent command
+  // cannot be taken back.
   // svelte-ignore state_referenced_locally
-  let target = $state<SnippetTarget>(ui.layout && paneIds.length > 1 ? 'panes' : 'tab');
+  let target = $state<SnippetTarget>(tabId ? 'tab' : 'chosen');
   // svelte-ignore state_referenced_locally
   let chosen = $state<Set<string>>(new Set(tabId ? [tabId] : []));
 
@@ -37,6 +39,14 @@
     chosenSnippet = s.id;
     text = s.text;
     enter = s.enter;
+  }
+
+  // Enter in the filter chooses the first result. It must not submit the form: the text to send
+  // may still be the one chosen before.
+  function filterKey(e: KeyboardEvent) {
+    if (e.key !== 'Enter' || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    if (list[0]) pick(list[0]);
   }
 
   function toggle(id: string, on: boolean) {
@@ -66,7 +76,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <form id="snippet-send" class="layout" novalidate onsubmit={send} onkeydown={key}>
     <div class="list">
-      <input type="search" bind:value={filter} placeholder={t('shell.snippets.filter')} aria-label={t('shell.snippets.filter')} />
+      <input type="search" bind:value={filter} onkeydown={filterKey} placeholder={t('shell.snippets.filter')} aria-label={t('shell.snippets.filter')} />
       <ul aria-label={t('shell.snippets.list')}>
         {#each list as s (s.id)}
           <li>

@@ -167,6 +167,8 @@ export const settings = {
   'settings.snippets.text': 'Text',
   'settings.snippets.text_hint': 'Several lines go together, like a paste. Control characters (e.g. Ctrl+C) are sent as typed.',
   'settings.snippets.enter': 'Press Enter after the text',
+  'settings.snippets.incomplete': 'A snippet needs a name and text. Fill in both or clear them.',
+  'settings.snippets.draft_not_saved': 'The snippet you typed is not saved.',
   'settings.snippets.save': 'Save snippet',
   'settings.snippets.edit': 'Edit',
   'settings.snippets.remove': 'Remove',

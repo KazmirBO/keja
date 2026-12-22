@@ -49,7 +49,7 @@
     const h = hostById(hostId);
 
     const onClosed = () => {
-      if (status === 'closed') return;
+      if (disposed || status === 'closed') return;
       status = 'closed';
       setTabLive(tabId, false);
       message = t('shell.session.closed');
@@ -94,6 +94,8 @@
         setTabLive(tabId, status === 'connected');
       })
       .catch((e) => {
+        // A late error of an abandoned attempt must not mark the new connection as closed.
+        if (disposed) return;
         status = 'error';
         setTabLive(tabId, false);
         message = String(e);
