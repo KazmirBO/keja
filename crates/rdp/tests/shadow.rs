@@ -249,6 +249,19 @@ async fn next(rx: &mut Receiver<Event>) -> Event {
         .expect("channel closed")
 }
 
+/// Waits for the question about the certificate (diagnostic entries come before it) and returns the
+/// fingerprint.
+async fn certificate(rx: &mut Receiver<Event>) -> String {
+    loop {
+        match next(rx).await {
+            Event::Worker(FromWorker::Cert { fingerprint, .. }) => return fingerprint,
+            Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
+            Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
+            _ => panic!("expected the certificate"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn nla_login_delivers_frames_and_accepts_input() {
     let Some((worker, server)) = setup() else {
@@ -257,9 +270,7 @@ async fn nla_login_delivers_frames_and_accepts_input() {
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
 
-    let Event::Worker(FromWorker::Cert { fingerprint, .. }) = next(&mut rx).await else {
-        panic!("expected Cert")
-    };
+    let fingerprint = certificate(&mut rx).await;
     assert_eq!(
         fingerprint.split(':').count(),
         32,
@@ -329,10 +340,7 @@ async fn wrong_password_is_reported_as_error() {
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, "wrong-pass"), tx).unwrap();
-    assert!(matches!(
-        next(&mut rx).await,
-        Event::Worker(FromWorker::Cert { .. })
-    ));
+    certificate(&mut rx).await;
     client.send(&ToWorker::Trust { accept: true }).unwrap();
     loop {
         match next(&mut rx).await {
@@ -362,13 +370,14 @@ async fn rejected_certificate_stops_before_credentials() {
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
-    assert!(matches!(
-        next(&mut rx).await,
-        Event::Worker(FromWorker::Cert { .. })
-    ));
+    certificate(&mut rx).await;
     client.send(&ToWorker::Trust { accept: false }).unwrap();
-    let Event::Worker(FromWorker::Error { message }) = next(&mut rx).await else {
-        panic!("expected Error")
+    let message = loop {
+        match next(&mut rx).await {
+            Event::Worker(FromWorker::Error { message }) => break message,
+            Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
+            _ => panic!("expected Error"),
+        }
     };
     assert!(message.contains("rejected"), "{message}");
 }
@@ -380,10 +389,7 @@ async fn resize_request_is_answered_and_never_silent() {
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
-    assert!(matches!(
-        next(&mut rx).await,
-        Event::Worker(FromWorker::Cert { .. })
-    ));
+    certificate(&mut rx).await;
     client.send(&ToWorker::Trust { accept: true }).unwrap();
     loop {
         match next(&mut rx).await {
@@ -434,10 +440,7 @@ async fn slow_profile_connects_and_delivers_frames() {
         tx,
     )
     .unwrap();
-    assert!(matches!(
-        next(&mut rx).await,
-        Event::Worker(FromWorker::Cert { .. })
-    ));
+    certificate(&mut rx).await;
     client.send(&ToWorker::Trust { accept: true }).unwrap();
     let (mut connected, mut pixels) = (false, 0usize);
     // Pointer: shapes, the default and the hidden one (the test server may send none).

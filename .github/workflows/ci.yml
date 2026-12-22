@@ -98,12 +98,14 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       # The RDP process against a real server (FreeRDP) that shares a corner of a virtual screen.
-      # The run above has no screen, so it skips these tests.
+      # The run above has no screen, so it skips these tests. Without -noreset Xvfb starts anew when
+      # the last program disconnects and refuses connections for a moment, so the servers of
+      # consecutive tests would sometimes find no screen.
       - name: RDP tests with a server (Linux)
         if: runner.os == 'Linux'
         env:
           KEJA_RDP_SERVER_TESTS: required
-        run: xvfb-run -a cargo test --locked -p rdp --test shadow -- --nocapture
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --locked -p rdp --test shadow -- --nocapture --test-threads=1
   # Security advisories (RustSec) for both Cargo.lock files. "unmaintained" and "unsound" reports
   # are only warnings; a vulnerability is an error. The ignored identifier concerns `rsa`, whose
   # version is set by `sspi` and `picky` in `tools/rdp`. A newer `sspi` cannot come in on its own:
