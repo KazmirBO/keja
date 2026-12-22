@@ -1,13 +1,11 @@
 //! SSH servers that behave unusually or with hostility: they open channels to the client, do not
 //! confirm the shell, repeat the exit code, do not open the channel window, accept the password
 //! only through keyboard-interactive or disconnect after two rejected keys. The server is
-//! `russh::server` in the same process; keys are made by `ssh-keygen` (without it the tests are
-//! skipped).
-#![cfg(unix)]
+//! `russh::server` in the same process.
+
+mod common;
 
 use std::borrow::Cow;
-use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,37 +146,9 @@ impl Handler for Srv {
     }
 }
 
-/// Directory with keys, removed after the test.
-struct Dir(PathBuf);
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp_dir(tag: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("keja-hostile-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
-}
-
-/// An Ed25519 key without a passphrase (OpenSSH text); `None` without `ssh-keygen`.
-fn keygen(dir: &Dir, name: &str) -> Option<String> {
-    let path = dir.0.join(name);
-    let ok = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .ok()?
-        .success();
-    ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
-}
-
 /// Starts the server in the given mode; returns the port and the receiver of the server's reports.
-async fn server(dir: &Dir, mode: Mode) -> Option<(u16, mpsc::UnboundedReceiver<bool>)> {
-    let host = russh::keys::decode_secret_key(&keygen(dir, "host")?, None).ok()?;
+async fn server(mode: Mode) -> (u16, mpsc::UnboundedReceiver<bool>) {
+    let host = common::key("host");
     let methods: &[MethodKind] = match mode {
         Mode::KeyboardInteractive => &[MethodKind::KeyboardInteractive],
         Mode::KeysOnly => &[MethodKind::PublicKey],
@@ -197,8 +167,8 @@ async fn server(dir: &Dir, mode: Mode) -> Option<(u16, mpsc::UnboundedReceiver<b
         keys: vec![host],
         ..Default::default()
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
-    let port = listener.local_addr().ok()?.port();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     let (report, rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
@@ -216,7 +186,7 @@ async fn server(dir: &Dir, mode: Mode) -> Option<(u16, mpsc::UnboundedReceiver<b
             });
         }
     });
-    Some((port, rx))
+    (port, rx)
 }
 
 fn accept_all() -> HostKeyVerifier {
@@ -246,10 +216,7 @@ async fn connect(port: u16, limit: Duration) -> Session {
 
 #[tokio::test]
 async fn channels_opened_by_the_server_are_refused() {
-    let dir = temp_dir("open");
-    let Some((port, mut reports)) = server(&dir, Mode::OpenChannels).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (port, mut reports) = server(Mode::OpenChannels).await;
     let session = connect(port, Duration::from_secs(10)).await;
     assert!(matches!(session.auth_used(), [AuthUsed::None]));
     let (_shell, _rx) = session.open_shell("xterm", 80, 24).await.unwrap();
@@ -268,15 +235,13 @@ async fn channels_opened_by_the_server_are_refused() {
 
 #[tokio::test]
 async fn shell_that_is_never_confirmed_times_out() {
-    let dir = temp_dir("silent");
-    let Some((port, _reports)) = server(&dir, Mode::SilentSession).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (port, _reports) = server(Mode::SilentSession).await;
     let session = connect(port, Duration::from_millis(500)).await;
     let started = std::time::Instant::now();
     let err = session.open_shell("xterm", 80, 24).await.err().unwrap();
     assert!(matches!(err, Error::Timeout(_)), "{err:?}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Far below the 30 s of an ordinary connection, with room for a loaded machine.
+    assert!(started.elapsed() < Duration::from_secs(20));
     // Disconnecting must not hang on a server that does not answer.
     tokio::time::timeout(Duration::from_secs(15), session.disconnect())
         .await
@@ -285,10 +250,7 @@ async fn shell_that_is_never_confirmed_times_out() {
 
 #[tokio::test]
 async fn repeated_exit_status_is_reported_once() {
-    let dir = temp_dir("exit");
-    let Some((port, _reports)) = server(&dir, Mode::RepeatedExit).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (port, _reports) = server(Mode::RepeatedExit).await;
     let session = connect(port, Duration::from_secs(10)).await;
     let (_shell, mut rx) = session.open_shell("xterm", 80, 24).await.unwrap();
     let mut exits = Vec::new();
@@ -310,10 +272,7 @@ async fn repeated_exit_status_is_reported_once() {
 
 #[tokio::test]
 async fn writes_stop_when_the_server_never_opens_the_window() {
-    let dir = temp_dir("window");
-    let Some((port, _reports)) = server(&dir, Mode::ZeroWindow).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (port, _reports) = server(Mode::ZeroWindow).await;
     let session = connect(port, Duration::from_secs(10)).await;
     let (shell, _rx) = session.open_shell("xterm", 80, 24).await.unwrap();
     // Terminal replies to the server's queries (e.g. `ESC[24;80R`): small writes without end.
@@ -341,10 +300,7 @@ async fn writes_stop_when_the_server_never_opens_the_window() {
 
 #[tokio::test]
 async fn password_goes_through_keyboard_interactive() {
-    let dir = temp_dir("kbd");
-    let Some((port, _reports)) = server(&dir, Mode::KeyboardInteractive).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (port, _reports) = server(Mode::KeyboardInteractive).await;
     let session = Session::connect(
         &[hop(port, vec![Auth::Agent, password(test_password())])],
         accept_all(),
@@ -367,13 +323,10 @@ async fn password_goes_through_keyboard_interactive() {
 
 #[tokio::test]
 async fn server_dropping_after_rejected_keys_gives_auth_failure() {
-    let dir = temp_dir("keys");
-    let Some((port, _reports)) = server(&dir, Mode::KeysOnly).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (port, _reports) = server(Mode::KeysOnly).await;
     let keys: Vec<Auth> = (0..4)
         .map(|i| Auth::Key {
-            key: ssh::parse_key(&keygen(&dir, &format!("k{i}")).unwrap(), None).unwrap(),
+            key: ssh::parse_key(&common::key_text(&format!("k{i}")), None).unwrap(),
             origin: KeyOrigin::Stored,
         })
         .collect();

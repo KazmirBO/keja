@@ -1,12 +1,11 @@
 //! Hostile or unusual SFTP servers: a directory that never ends, repeated and impossible names, a
 //! file bigger than its attributes say and a read the server does not answer. The server is
-//! `russh::server` with `russh_sftp::server` in the same process; the host key is made by
-//! `ssh-keygen` (without it the tests are skipped).
-#![cfg(unix)]
+//! `russh::server` with `russh_sftp::server` in the same process.
+
+mod common;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -221,30 +220,17 @@ fn temp_dir(tag: &str) -> Dir {
     Dir(d)
 }
 
-/// An Ed25519 key without a passphrase (OpenSSH text); `None` without `ssh-keygen`.
-fn keygen(dir: &Dir) -> Option<String> {
-    let path = dir.0.join("host");
-    let ok = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .ok()?
-        .success();
-    ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
-}
-
 /// Starts the server and connects to it; returns the SFTP session (and the SSH session, which must
 /// stay alive).
-async fn connect(dir: &Dir, fs: Fs) -> Option<(Session, ssh::Sftp)> {
-    let host = russh::keys::decode_secret_key(&keygen(dir)?, None).ok()?;
+async fn connect(fs: Fs) -> (Session, ssh::Sftp) {
+    let host = common::key("host");
     let config = Arc::new(Config {
         methods: MethodSet::from(&[MethodKind::None][..]),
         keys: vec![host],
         ..Default::default()
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
-    let port = listener.local_addr().ok()?.port();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let config = config.clone();
@@ -270,15 +256,12 @@ async fn connect(dir: &Dir, fs: Fs) -> Option<(Session, ssh::Sftp)> {
     };
     let session = Session::connect(&[hop], verifier).await.unwrap();
     let sftp = session.open_sftp().await.unwrap();
-    Some((session, sftp))
+    (session, sftp)
 }
 
 #[tokio::test]
 async fn endless_directory_is_read_with_a_limit() {
-    let dir = temp_dir("endless");
-    let Some((session, sftp)) = connect(&dir, Fs::EndlessDir).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (session, sftp) = connect(Fs::EndlessDir).await;
     // Panel: the first entries and a lower bound of the rest, instead of collecting a directory
     // without end.
     let list = tokio::time::timeout(Duration::from_secs(60), sftp.list("/d"))
@@ -298,10 +281,7 @@ async fn endless_directory_is_read_with_a_limit() {
 
 #[tokio::test]
 async fn repeated_and_impossible_names_are_skipped() {
-    let dir = temp_dir("odd");
-    let Some((session, sftp)) = connect(&dir, Fs::OddNames).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (session, sftp) = connect(Fs::OddNames).await;
     let list = sftp.list("/d").await.unwrap();
     let names: Vec<&str> = list.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["a", "b"]);
@@ -317,9 +297,7 @@ async fn repeated_and_impossible_names_are_skipped() {
 #[tokio::test]
 async fn file_larger_than_announced_does_not_fill_the_disk() {
     let dir = temp_dir("big");
-    let Some((session, sftp)) = connect(&dir, Fs::EndlessFile).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (session, sftp) = connect(Fs::EndlessFile).await;
     let tree = sftp.scan("/f").await.unwrap();
     assert_eq!((tree.kind, tree.size), (ssh::TreeKind::File, 10));
     let never = AtomicBool::new(false);
@@ -343,9 +321,7 @@ async fn file_larger_than_announced_does_not_fill_the_disk() {
 #[tokio::test]
 async fn cancel_does_not_wait_for_a_silent_server() {
     let dir = temp_dir("silent");
-    let Some((session, sftp)) = connect(&dir, Fs::SilentRead).await else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (session, sftp) = connect(Fs::SilentRead).await;
     let tree = sftp.scan("/f").await.unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();

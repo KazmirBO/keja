@@ -50,6 +50,11 @@ arboard = { version = "3", features = ["wayland-data-control"] }
 # through `cmd`), the address always as one argument.
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 
+# The window with the reason when the program cannot start (`startup_error`); on Linux GTK does it.
+# The same version as in the dialog plugin, so no new packages.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "0.18", default-features = false }
+
 # Keyboard grab through GDK (Linux). The same version and feature as in tauri, so no new packages;
 # `gdk` is available as `gtk::gdk`.
 [target.'cfg(target_os = "linux")'.dependencies]

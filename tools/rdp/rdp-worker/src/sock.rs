@@ -154,7 +154,8 @@ mod tests {
         let started = Instant::now();
         let err = sock.read(&mut buf).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // Below the write time limit of the pair (5 s), which a blocking socket would wait for.
+        assert!(started.elapsed() < Duration::from_secs(4));
         server.write_all(b"abc").unwrap();
         let mut got = Vec::new();
         while got.len() < 3 {
@@ -204,7 +205,7 @@ mod tests {
         }
         let started = Instant::now();
         sock.write_all(b"key").unwrap();
-        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(started.elapsed() < Duration::from_secs(4));
         let reader = std::thread::spawn(move || {
             let mut got = vec![0u8; total + 3];
             server.read_exact(&mut got).unwrap();

@@ -335,10 +335,15 @@ pub async fn lock(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(
 /// interface hides the tree and the tabs.
 pub async fn lock_all(app: &tauri::AppHandle, state: &AppState, log: &str) {
     use tauri::Emitter;
-    lock_document(state).await;
-    close_all_sessions(state).await;
+    lock_and_close(state).await;
     state.log(log);
     let _ = app.emit("vault-locked", ());
+}
+
+/// `lock_all` without the log entry and the event, so that it can be checked without a window.
+pub(crate) async fn lock_and_close(state: &AppState) {
+    lock_document(state).await;
+    close_all_sessions(state).await;
 }
 
 /// The first part of `lock_all`: removes the key and the decrypted document from memory, without

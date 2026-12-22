@@ -558,6 +558,50 @@ mod tests {
         );
     }
 
+    /// Contents of the `*.conflict-<time>` copies next to the local file.
+    fn conflict_copies(state: &AppState) -> Vec<Vec<u8>> {
+        std::fs::read_dir(state.path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.file_name().to_string_lossy().contains(".conflict-"))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_failed_upload_after_the_merge_keeps_the_merged_file() {
+        let (state, remote, base) = in_sync("upload-fails").await;
+        let mut added = None;
+        change_elsewhere(&remote, |d| added = Some(new_host(d, "theirs")));
+        let ours = add_host(&state, "ours").await;
+        let before = std::fs::read(&state.path).unwrap();
+        let p = plan_in(&state, &remote, Some(&base)).await.unwrap();
+        // The merge reads the remote file first and then waits for the document lock; the folder
+        // disappears in the meantime.
+        let guard = state.inner.lock().await;
+        let hashes = (p.local.as_str(), p.remote.as_str());
+        let merge = merge_in(&state, &remote, Some(&base), Vec::new(), hashes);
+        tokio::pin!(merge);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut merge)
+                .await
+                .is_err(),
+            "the merge waits for the document"
+        );
+        std::fs::remove_dir_all(&remote).unwrap();
+        drop(guard);
+        merge.await.unwrap_err();
+
+        let guard = state.inner.lock().await;
+        let u = guard.as_ref().expect("still unlocked");
+        assert!(u.doc.tree.host(ours).is_some());
+        assert!(u.doc.tree.host(added.unwrap()).is_some());
+        let local = std::fs::read(&state.path).unwrap();
+        let from_file: Document = u.vault.read_bytes(&local).unwrap().unwrap();
+        assert_eq!(from_file, u.doc);
+        assert_eq!(conflict_copies(&state), [before]);
+    }
+
     #[tokio::test]
     async fn changes_on_both_sides_merge_and_upload() {
         let (state, remote, base) = in_sync("both").await;
@@ -565,6 +609,7 @@ mod tests {
         change_elsewhere(&remote, |d| added = Some(new_host(d, "theirs")));
         let theirs = added.unwrap();
         let ours = add_host(&state, "ours").await;
+        let before = std::fs::read(&state.path).unwrap();
 
         let p = plan_in(&state, &remote, Some(&base)).await.unwrap();
         assert!(p.plan.conflicts.is_empty());
@@ -589,6 +634,8 @@ mod tests {
         assert_eq!(sync::read_bases(&state.path)[0], local);
         let from_file: Document = u.vault.read_bytes(&local).unwrap().unwrap();
         assert_eq!(from_file, u.doc);
+        // The version from before the merge stays next to the file.
+        assert_eq!(conflict_copies(&state), [before]);
     }
 
     #[tokio::test]

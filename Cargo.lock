@@ -115,6 +115,7 @@ dependencies = [
  "open",
  "rdp",
  "rfb",
+ "rfd",
  "serde",
  "serde_json",
  "socket2",

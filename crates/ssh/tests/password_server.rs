@@ -1,10 +1,8 @@
 //! An SSH server that accepts only a password and disconnects after two failed attempts, like many
-//! network switches. The server is `russh::server` in the same process; keys are made by
-//! `ssh-keygen` (without it the tests are skipped).
-#![cfg(unix)]
+//! network switches. The server is `russh::server` in the same process.
 
-use std::path::PathBuf;
-use std::process::Command;
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,34 +44,9 @@ impl Handler for PasswordOnly {
     }
 }
 
-/// Directory with keys, removed after the test.
-struct Dir(PathBuf);
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Creates an Ed25519 key without a passphrase and returns its OpenSSH text; `None` without
-/// `ssh-keygen`. Every key gets a new name, and the input is closed: with an existing file
-/// `ssh-keygen` asks about overwriting and would wait forever.
-fn keygen(dir: &Dir, name: &str) -> Option<String> {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = dir.0.join(format!("{name}-{n}"));
-    let ok = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .ok()?
-        .success();
-    ok.then(|| std::fs::read_to_string(&path).ok()).flatten()
-}
-
 /// Starts the server on a local port and returns the port.
-async fn server(dir: &Dir) -> Option<u16> {
-    let host = russh::keys::decode_secret_key(&keygen(dir, "host")?, None).ok()?;
+async fn server() -> u16 {
+    let host = common::key("host");
     let config = Arc::new(Config {
         methods: MethodSet::from(&[MethodKind::Password][..]),
         max_auth_attempts: 2,
@@ -82,8 +55,8 @@ async fn server(dir: &Dir) -> Option<u16> {
         keys: vec![host],
         ..Default::default()
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
-    let port = listener.local_addr().ok()?.port();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let config = config.clone();
@@ -94,7 +67,7 @@ async fn server(dir: &Dir) -> Option<u16> {
             });
         }
     });
-    Some(port)
+    port
 }
 
 fn accept_all() -> HostKeyVerifier {
@@ -117,31 +90,18 @@ fn password(p: &str) -> Auth {
 }
 
 /// Three keys that the server will not accept anyway (the publickey method is disabled).
-fn keys(dir: &Dir) -> Option<Vec<Auth>> {
+fn keys() -> Vec<Auth> {
     (0..3)
-        .map(|i| {
-            let text = keygen(dir, &format!("k{i}"))?;
-            Some(Auth::Key {
-                key: ssh::parse_key(&text, None).ok()?,
-                origin: KeyOrigin::Stored,
-            })
+        .map(|i| Auth::Key {
+            key: ssh::parse_key(&common::key_text(&format!("k{i}")), None).unwrap(),
+            origin: KeyOrigin::Stored,
         })
         .collect()
 }
 
-fn temp_dir(tag: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("keja-pw-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
-}
-
 #[tokio::test]
 async fn password_only_server_gets_the_password_despite_keys() {
-    let dir = temp_dir("ok");
-    let (Some(port), Some(mut methods)) = (server(&dir).await, keys(&dir)) else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (port, mut methods) = (server().await, keys());
     // Keys before the password, as in the program (key from the hosts file, key file, agent,
     // password). Without asking for the methods three keys would use up the limit of two attempts
     // and the server would disconnect.
@@ -155,10 +115,7 @@ async fn password_only_server_gets_the_password_despite_keys() {
 
 #[tokio::test]
 async fn failed_login_names_user_and_methods() {
-    let dir = temp_dir("bad");
-    let (Some(port), Some(mut methods)) = (server(&dir).await, keys(&dir)) else {
-        return eprintln!("skipped: no ssh-keygen");
-    };
+    let (port, mut methods) = (server().await, keys());
     let wrong = format!("{}-other", test_password());
     methods.push(password(&wrong));
     let err = Session::connect(&[hop(port, methods)], accept_all())
@@ -193,7 +150,7 @@ async fn failed_login_names_user_and_methods() {
 
     // Keys only: no attempt at all, the message says what the server wants (the program will then
     // ask for the password).
-    let err = Session::connect(&[hop(port, keys(&dir).unwrap())], accept_all())
+    let err = Session::connect(&[hop(port, keys())], accept_all())
         .await
         .err()
         .unwrap();

@@ -52,13 +52,15 @@ sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify keja_<wersja>_x64-setup.exe --repo KazmirBO/keja
 ```
 
+Suma kontrolna wykrywa uszkodzone pobranie; podmianę pakietu w wydaniu wykrywa dopiero atestacja.
+
 Gdy okno zostaje puste (na Linuksie zwykle sterownik NVIDIA z WebKitGTK), uruchom Keja z `WEBKIT_DISABLE_DMABUF_RENDERER=1` albo ustaw `"hardware_acceleration": false` w `config.json` w katalogu danych.
 
 ## Pierwsze uruchomienie
 
 Przy pierwszym uruchomieniu ustawiasz hasło główne (co najmniej 8 znaków). Nie da się go odzyskać: bez niego pliku hostów nie można odszyfrować. Jeśli masz już plik z hostami z innego komputera, wybierz "Mam już plik z hostami..." i wskaż jego `hosts.mrm`; program kopiuje go do katalogu danych i pyta o jego hasło, nie zmieniając wskazanego pliku.
 
-Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/dev.multiremotemanager.client/`, na macOS `~/Library/Application Support/dev.multiremotemanager.client/` (identyfikator pochodzi z wczesnej roboczej nazwy programu i zostaje, żeby istniejące dane się odnalazły). Żeby wypróbować program bez dotykania własnych danych: `env XDG_DATA_HOME=/tmp/proba keja`.
+Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/dev.multiremotemanager.client/`, na macOS `~/Library/Application Support/dev.multiremotemanager.client/` (identyfikator pochodzi z wczesnej roboczej nazwy programu i zostaje, żeby istniejące dane się odnalazły). Żeby wypróbować program bez dotykania własnych danych, zakończ Keję i uruchom ją poleceniem `env XDG_DATA_HOME=/tmp/proba keja`. Gdy inna Keja już działa, to polecenie tylko pokaże jej okno, z prawdziwymi hostami.
 
 ## Bezpieczeństwo
 

@@ -52,8 +52,8 @@ jobs:
             bundle: deb
           - os: windows-latest
             bundle: nsis
-          # Apple silicon. The image is not signed or notarized (no Apple Developer certificate),
-          # so Gatekeeper asks before the first start (README). The label can be switched with the
+          # Apple silicon. The program has only an ad hoc signature and is not notarized (no Apple
+          # Developer certificate), so Gatekeeper asks before the first start (README). The label can be switched with the
           # MACOS_RUNNER repository variable without a commit.
           - os: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
             bundle: dmg
@@ -102,13 +102,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
-      # Compiled dependencies of the release profile, saved only by runs from main (see ci.yml).
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            . -> target
-            tools/rdp -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # No cache of compiled dependencies here, unlike in ci.yml: code that runs only in tests or in
+      # the frontend build could write a cache entry, and a release must come from its sources alone.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/ui/package.json
@@ -151,6 +146,11 @@ jobs:
             *libasound2*) ;;
             *) echo "The Depends field lacks libasound2" >&2; exit 1 ;;
           esac
+          # Loaded at run time for the tray icon, so no linker or ldd shows it; Tauri adds it.
+          case "$depends" in
+            *appindicator3*) ;;
+            *) echo "The Depends field lacks the appindicator library" >&2; exit 1 ;;
+          esac
           case "$depends" in
             *libssl3*) ;;
             *) echo "The Depends field lacks libssl3" >&2; exit 1 ;;
@@ -189,13 +189,16 @@ jobs:
       # link anything outside /System and /usr/lib (OpenSSL of the RDP process is built in, the
       # `vendored` feature). They are read from the disk image itself, because Tauri removes
       # bundle/macos/Keja.app when only the dmg is asked for.
-      - name: Check the linked libraries (macOS)
+      - name: Check the signature and the linked libraries (macOS)
         if: matrix.bundle == 'dmg'
         shell: bash
         run: |
           mnt="$(mktemp -d)"
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" dist/*.dmg
           trap 'hdiutil detach "$mnt"' EXIT
+          # The ad hoc signature: without one macOS calls a downloaded program damaged and gives no
+          # way to allow it in System Settings.
+          codesign --verify --deep --strict --verbose=2 "$mnt/Keja.app"
           shopt -s nullglob
           files=("$mnt"/Keja.app/Contents/MacOS/*)
           if [ "${#files[@]}" -lt 2 ]; then

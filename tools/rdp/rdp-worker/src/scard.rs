@@ -2015,7 +2015,17 @@ mod tests {
         );
         assert!(matches!(body, Body::States(E_TIMEOUT, _)));
         assert!(started.elapsed() >= Duration::from_millis(60));
-        assert!(started.elapsed() < Duration::from_millis(u64::from(WAIT_SLICE_MS)));
+        // The time asked of the system, not the time that passed: a loaded machine may be late.
+        let prefix = format!("wait {YUBI} ");
+        let events = rig.world.events();
+        let waits: Vec<u32> = events
+            .iter()
+            .filter_map(|e| e.strip_prefix(&prefix)?.parse().ok())
+            .collect();
+        assert!(
+            !waits.is_empty() && waits.iter().all(|&ms| ms <= 60),
+            "{events:?}"
+        );
     }
 
     #[test]
