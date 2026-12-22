@@ -34,6 +34,10 @@ use serde::de::DeserializeOwned;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+mod days;
+
+pub use days::{DAYS, civil_date, day_file, day_files, keep_day};
+
 const MAGIC: &[u8; 4] = b"MRMV";
 /// Marker of a hosts export package. The header layout and the cipher are the same as in the hosts
 /// file, but the different marker means that a package cannot be opened, restored or synchronized
@@ -895,6 +899,14 @@ impl Vault {
         decrypt(&key, &data, &h)
     }
 
+    /// Whether the file needs exactly the same password and security keys as this one. `false` means
+    /// a copy from before the password or the list of keys changed, which still opens with what
+    /// protected the file then. An error means a file that cannot be opened at all.
+    pub fn protected_alike(&self, file: &Path) -> Result<bool> {
+        let h = parse_header(&read_limited(file)?)?;
+        Ok(h.salt == self.salt && h.keys == self.keys)
+    }
+
     /// Whether the given password is the current master password. Compares the key derived from the
     /// password with the key in memory, so it also works for a file with a security key, which
     /// cannot be opened with the password alone.
@@ -1064,6 +1076,7 @@ impl Vault {
         let tmp = write_tmp(&self.path, &out)?;
         let committed = (|| -> io::Result<()> {
             if rotate && self.backups > 0 && self.path.exists() {
+                days::keep_day(&self.path)?;
                 self.rotate_backups()?;
             }
             fs::rename(&tmp, &self.path)
@@ -1319,13 +1332,13 @@ pub fn header_info(data: &[u8]) -> Result<HeaderInfo> {
     })
 }
 
-/// Sets backup number `n` as the main file `path` (when the file is missing or damaged). The backup
+/// Sets the file `backup` as the main file `path` (when the file is missing or damaged). The backup
 /// must have the structure of a hosts file and stays in place. An existing main file is not
 /// removed: it gets the name `<file>.damaged-<time>`, which the function returns. The backup
 /// goes into place through a temporary file and `rename`, so an interrupted operation does not
 /// leave half a file.
-pub fn promote_backup(path: &Path, n: usize) -> Result<Option<PathBuf>> {
-    let data = read_limited(&backup_path(path, n))?;
+pub fn promote_backup(path: &Path, backup: &Path) -> Result<Option<PathBuf>> {
+    let data = read_limited(backup)?;
     validate_bytes(&data)?;
     let tmp = write_tmp(path, &data)?;
     let aside = if path.exists() {
@@ -2471,7 +2484,7 @@ mod tests {
         drop(v);
         // The damaged main file goes away under its own name, backup number 1 takes its place.
         fs::write(&*p, b"MRMV broken").unwrap();
-        let aside = promote_backup(&p, 1)
+        let aside = promote_backup(&p, &backup_path(&p, 1))
             .unwrap()
             .expect("the damaged file is kept");
         assert_eq!(fs::read(&aside).unwrap(), b"MRMV broken");
@@ -2486,14 +2499,20 @@ mod tests {
         assert!(backup_file(&p, 1).exists(), "the backup stays in place");
         // No main file: the backup comes back without setting anything aside.
         fs::remove_file(&*p).unwrap();
-        assert_eq!(promote_backup(&p, 1).unwrap(), None);
+        assert_eq!(promote_backup(&p, &backup_path(&p, 1)).unwrap(), None);
         assert_eq!(Vault::open::<Doc>(&p, "x").unwrap().1, doc(1));
         // A backup without the structure of a hosts file is not restored, the main file stays.
         fs::write(backup_file(&p, 2), b"something else").unwrap();
         let before = fs::read(&*p).unwrap();
-        assert!(matches!(promote_backup(&p, 2), Err(Error::BadMagic)));
+        assert!(matches!(
+            promote_backup(&p, &backup_path(&p, 2)),
+            Err(Error::BadMagic)
+        ));
         assert_eq!(fs::read(&*p).unwrap(), before);
-        assert!(promote_backup(&p, 4).is_err(), "no such backup");
+        assert!(
+            promote_backup(&p, &backup_path(&p, 4)).is_err(),
+            "no such backup"
+        );
         assert_eq!(leftovers(&p), 0);
     }
 

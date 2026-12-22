@@ -111,7 +111,7 @@ pub async fn connect_vnc(
             };
             let creds = rfb::Credentials {
                 password: typed
-                    .or_else(|| r.fields.password.clone())
+                    .or_else(|| r.fields.password.as_deref().map(str::to_owned))
                     .map(Zeroizing::new),
                 username: r.fields.username.clone().filter(|_| !inherited.username),
             };

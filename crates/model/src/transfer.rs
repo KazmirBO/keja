@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, Fields, Folder, Host, Id, Protocol, TrustedKey};
+use crate::{Document, Fields, Folder, Host, Id, Protocol, TrustedKey, Unknown};
 
 /// Version of the package format.
 pub const FORMAT: u32 = 1;
@@ -203,6 +203,8 @@ fn mix(local: &Fields, file: &Fields, parts: Parts, overlay: bool) -> Fields {
         cli_port,
         cli_shell,
         ftp_plain,
+        // Nobody here knows what they mean, so a file neither brings nor changes them.
+        unknown: _,
     } = file;
     Fields {
         port: p.take(parts.options, &local.port, port),
@@ -233,6 +235,7 @@ fn mix(local: &Fields, file: &Fields, parts: Parts, overlay: bool) -> Fields {
         cli_port: p.take(parts.options, &local.cli_port, cli_port),
         cli_shell: p.take(parts.options, &local.cli_shell, cli_shell),
         ftp_plain: p.take(parts.route, &local.ftp_plain, ftp_plain),
+        unknown: local.unknown.clone(),
     }
 }
 
@@ -288,7 +291,10 @@ impl FieldPart {
 pub fn differing(a: &Fields, b: &Fields) -> Vec<FieldPart> {
     FieldPart::ALL
         .into_iter()
-        .filter(|part| keep(a, part.parts()) != keep(b, part.parts()))
+        .filter(|part| {
+            keep(a, part.parts()) != keep(b, part.parts())
+                || (*part == FieldPart::Options && a.unknown != b.unknown)
+        })
         .collect()
 }
 
@@ -351,6 +357,7 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
             fields: keep(&f.fields, parts),
             // The root of an exported folder lands among other siblings, so it carries no place.
             position: if root == Some(f.id) { None } else { f.position },
+            unknown: Unknown::default(),
         })
         .collect();
     let hosts: Vec<Host> = tree
@@ -377,6 +384,7 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
             position: h.position,
             // Forwards name ports of one computer, so they stay out of a package.
             forwards: Vec::new(),
+            unknown: Unknown::default(),
         })
         .collect();
     let trusted_keys = if parts.trusted_keys {
@@ -909,6 +917,7 @@ pub fn import(
                     } else {
                         f.position
                     },
+                    unknown: Unknown::default(),
                 });
                 from_file.fields.insert(f.id, &f.fields);
                 report.folders_added += 1;
@@ -940,6 +949,8 @@ pub fn import(
                     cleared.password = None;
                     cleared.ssh_key = None;
                     cleared.ssh_key_path = None;
+                    // Some of them may be secrets of the old address too.
+                    cleared.unknown = Unknown::default();
                     clear_rdp_auth(&mut cleared);
                     keep_address = inherits_local_secret(
                         &doc.tree.folders,
@@ -1011,6 +1022,7 @@ pub fn import(
                     fields: keep(&h.fields, parts),
                     position: h.position,
                     forwards: Vec::new(),
+                    unknown: Unknown::default(),
                 });
                 report.hosts_added += 1;
             }
@@ -1496,6 +1508,7 @@ mod tests {
             parent: None,
             fields: Fields::default(),
             position: None,
+            unknown: Unknown::default(),
         });
         doc.tree.folders.push(Folder {
             id: s.company,
@@ -1503,6 +1516,7 @@ mod tests {
             parent: Some(s.prod),
             fields: Fields::default(),
             position: None,
+            unknown: Unknown::default(),
         });
         // Skipping the existing ones leaves the local structure: no cycle.
         let mut skip = doc.clone();
@@ -1741,6 +1755,7 @@ mod tests {
                     parent,
                     fields: Fields::default(),
                     position: None,
+                    unknown: Unknown::default(),
                 };
                 parent = Some(id);
                 f

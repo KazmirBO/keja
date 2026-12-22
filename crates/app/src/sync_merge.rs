@@ -17,8 +17,8 @@
 
 use std::collections::HashMap;
 
-use model::Document;
 use model::merge::{Key, Pick, Plan};
+use model::{Document, wipe};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -66,8 +66,9 @@ fn other_key() -> String {
 }
 
 /// Whether every key of `raw` (the file as written) is in `known` (the same file read into
-/// `Document` and written again), at every level. A key that the program does not know comes from
-/// a newer version, and a merge would drop it without a word; a `null` counts as absent.
+/// `Document` and written again), at every level. Folders, hosts and the document keep the keys of a
+/// newer version (`model::Unknown`); one inside something that does not (a port forward, a snippet)
+/// would be dropped by a merge without a word. A `null` counts as absent.
 fn covers(known: &serde_json::Value, raw: &serde_json::Value) -> bool {
     use serde_json::Value;
     match (known, raw) {
@@ -105,7 +106,7 @@ fn read_remote_doc(u: &Unlocked, data: &[u8]) -> Result<Document, String> {
     if !same_keys(u, data) {
         return Err(other_key());
     }
-    let raw = match u.vault.read_bytes::<serde_json::Value>(data) {
+    let mut raw = match u.vault.read_bytes::<serde_json::Value>(data) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Err(other_key()),
         Err(vault::Error::Decrypt) => {
@@ -129,12 +130,21 @@ fn read_remote_doc(u: &Unlocked, data: &[u8]) -> Result<Document, String> {
         )
         .into()
     };
-    let doc: Document = serde_json::from_value(raw.clone()).map_err(|_| newer())?;
-    let known = serde_json::to_value(&doc).map_err(err)?;
-    if !covers(&known, &raw) {
+    let doc = Document::deserialize(&raw).map_err(|_| newer());
+    let covered = match &doc {
+        Ok(doc) => serde_json::to_value(doc).map(|mut known| {
+            let covered = covers(&known, &raw);
+            wipe(&mut known);
+            covered
+        }),
+        Err(_) => Ok(true),
+    };
+    // Both hold every password and key of the file as plain text.
+    wipe(&mut raw);
+    if !covered.map_err(err)? {
         return Err(newer());
     }
-    Ok(doc)
+    doc
 }
 
 /// Reads and checks the three versions. `local` and `remote` are the bytes of the two files read

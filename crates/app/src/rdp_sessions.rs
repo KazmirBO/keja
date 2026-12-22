@@ -81,7 +81,7 @@ pub async fn connect_rdp(
             let password = password
                 .clone()
                 .filter(|p| !p.is_empty())
-                .or_else(|| r.fields.password.clone())
+                .or_else(|| r.fields.password.as_deref().map(str::to_owned))
                 .ok_or_else(|| {
                     lang::tr!(
                         "NEEDS_PASSWORD:Host {} has no saved password, and RDP with NLA requires one.", "NEEDS_PASSWORD:Host {} nie ma zapisanego hasła, a RDP z NLA go wymaga.",

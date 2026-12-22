@@ -60,13 +60,13 @@ The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/
 
 ## Security
 
-- The hosts file is encrypted as a whole with XChaCha20-Poly1305 and a key derived from the master password with Argon2id. It is decrypted only in the Rust backend, and passwords never reach the interface layer. Saves are atomic, with rotated backups (five by default, up to 20) that you can restore from the program.
-- Optionally a **FIDO2 hardware key** becomes part of the encryption (the hmac-secret extension): the file then opens only with the password and one of up to four registered keys. The key must have a PIN. Register two and keep the second in a safe place, because there is no recovery code. Backups from before adding the key still open with the password alone.
+- The hosts file is encrypted as a whole with XChaCha20-Poly1305 and a key derived from the master password with Argon2id. It is decrypted only in the Rust backend, and passwords never reach the interface layer. Saves are atomic, with rotated backups (five by default, up to 20) and the first version of each of the last 7 days with changes, which you can restore from the program.
+- Optionally a **FIDO2 hardware key** becomes part of the encryption (the hmac-secret extension): the file then opens only with the password and one of up to four registered keys. The key must have a PIN. Register two and keep the second in a safe place, because there is no recovery code. Backups from before adding the key still open with the password alone, so after adding a key or changing the password the program lists the older copies and offers to delete them.
 - Optionally a **one-time code (TOTP)** is required before the file opens, with backup codes. It is a gate in the program, not part of the encryption. A file with a hardware key or codes has a newer format that older versions of the program cannot open.
 - An SSH private key can be stored in the hosts file, protected by the master password, or given by a path.
 - Host keys and RDP and FTPS certificates are remembered, with a warning when one changes. The same private address behind two bastions counts as two servers.
 - The RDP clipboard works only while the session view has focus and can be turned off for a host or folder, or for all of them in Settings. A server that redirects a security key can use it only then too.
-- The session log, if you turn it on, writes the terminal output in plain text to the `logs` directory. The diagnostic log leaves secrets out.
+- The session log, if you turn it on, writes the terminal output in plain text to the `logs` directory. The diagnostic log leaves secrets out, but it names hosts, addresses and logins; "Copy for a report" replaces them with markers.
 - The only connection Keja makes on its own is a check for new releases on `api.github.com` after start. It sends no data from the program, downloads nothing and can be turned off in Settings, Tools.
 
 ## Status

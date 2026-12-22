@@ -221,10 +221,7 @@ pub async fn download_start(
     on_event: Channel<Event>,
 ) -> Result<(), String> {
     let job = job(&state, token)?;
-    if let Some(dir) = target_text(&target)?.parent() {
-        let defaults: Vec<PathBuf> = crate::picker::default_dir(&app).into_iter().collect();
-        crate::picker::confirm_write_dir(&window, &state, dir, &defaults).await?;
-    }
+    crate::picker::confirm_new_file(&window, &state, &target_text(&target)?).await?;
     let target = target_path(&target)?;
     let (files, _) = files(&state, job.session).await?;
     let proto = files.proto();

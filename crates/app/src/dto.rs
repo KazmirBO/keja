@@ -303,7 +303,7 @@ impl FieldsIo {
             .filter(|p| !p.is_empty());
         match ssh::import_key(&text, pass) {
             Ok((openssh, info)) => Ok(Some(StoredKey {
-                openssh: openssh.to_string(),
+                openssh: openssh.as_str().into(),
                 algorithm: info.algorithm,
                 fingerprint: info.fingerprint,
             })),
@@ -337,7 +337,7 @@ impl FieldsIo {
             None
         } else {
             match self.password {
-                Some(p) if !p.is_empty() => Some(p),
+                Some(p) if !p.is_empty() => Some(p.into()),
                 _ => existing.password.clone(),
             }
         };
@@ -366,6 +366,7 @@ impl FieldsIo {
             cli_port: self.cli_port,
             cli_shell: self.cli_shell,
             ftp_plain: self.ftp_plain,
+            unknown: existing.unknown.clone(),
         }
     }
 }

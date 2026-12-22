@@ -13,8 +13,13 @@ pub mod lineage;
 pub mod link;
 pub mod merge;
 pub mod mfa;
+mod secret;
 pub mod snippet;
 pub mod transfer;
+mod unknown;
+
+pub use secret::Secret;
+pub use unknown::{Unknown, wipe};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -149,7 +154,7 @@ pub const CLI_DEFAULT_PORT: u16 = 22;
 pub struct StoredKey {
     /// Secret: the text "-----BEGIN OPENSSH PRIVATE KEY-----" without a passphrase. It must not be
     /// logged.
-    pub openssh: String,
+    pub openssh: Secret,
     /// E.g. "ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa".
     pub algorithm: String,
     /// E.g. "SHA256:AbC...".
@@ -176,6 +181,9 @@ macro_rules! fields {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 pub $name: Option<$ty>,
             )*
+            /// Fields of a newer version of the program; never inherited.
+            #[serde(flatten)]
+            pub unknown: Unknown,
         }
 
         /// Manual `Debug`: the `password` field is masked so that `{:?}` on a document, host or
@@ -190,6 +198,7 @@ macro_rules! fields {
                         d.field(stringify!($name), &self.$name);
                     }
                 )*
+                d.field("unknown", &self.unknown);
                 d.finish()
             }
         }
@@ -219,7 +228,7 @@ macro_rules! fields {
             /// All fields set (for completeness tests).
             #[cfg(test)]
             fn all_set() -> Self {
-                Self { $($name: Some(<$ty>::default()),)* }
+                Self { $($name: Some(<$ty>::default()),)* unknown: Unknown::default() }
             }
 
             /// Fills the empty fields with values from `lower`, recording the source in `src`.
@@ -240,7 +249,7 @@ fields! {
     username: String,
     domain: String,
     // Secret: it must not be logged.
-    password: String,
+    password: Secret,
     // Secret: the decrypted SSH private key from the hosts file.
     ssh_key: StoredKey,
     // Path to an SSH private key file on disk, read when connecting.
@@ -293,6 +302,9 @@ pub struct Folder {
     /// written when empty, so a file without a custom order looks as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
+    /// Fields of a newer version of the program.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -317,6 +329,9 @@ pub struct Host {
     /// inherited. Not written when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwards: Vec<forward::Forward>,
+    /// Fields of a newer version of the program.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 /// Numbers the identifiers of `order` in turn; `sibling` says whether an id belongs to the ordered
@@ -374,6 +389,7 @@ impl Tree {
             parent,
             fields: Fields::default(),
             position: None,
+            unknown: Unknown::default(),
         });
         Ok(id)
     }
@@ -400,6 +416,7 @@ impl Tree {
             fields: Fields::default(),
             position: None,
             forwards: Vec::new(),
+            unknown: Unknown::default(),
         });
         Ok(id)
     }
@@ -853,6 +870,10 @@ pub struct Settings {
     /// Order of folders and hosts in the tree.
     #[serde(default)]
     pub tree_sort: TreeSort,
+    /// Fields of a newer version of the program. The interface does not get them, so the commands
+    /// that save the settings keep the ones from the file.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 /// Order of folders and hosts in the tree. Folders always come before the hosts of the same folder.
@@ -976,6 +997,7 @@ impl Default for Settings {
             ssh_keepalive_secs: default_keepalive_secs(),
             auto_lock_minutes: 0,
             tree_sort: TreeSort::default(),
+            unknown: Unknown::default(),
         }
     }
 }
@@ -1002,6 +1024,9 @@ pub struct Document {
     /// file; the order is then unknown and the user is asked.
     #[serde(default, skip_serializing_if = "lineage::Lineage::is_empty")]
     pub lineage: lineage::Lineage,
+    /// Fields of a newer version of the program.
+    #[serde(flatten)]
+    pub unknown: Unknown,
 }
 
 impl Document {
@@ -1831,7 +1856,7 @@ mod tests {
 
     fn stored_key(tag: &str) -> StoredKey {
         StoredKey {
-            openssh: format!("hidden-{tag}"),
+            openssh: format!("hidden-{tag}").into(),
             algorithm: "ssh-ed25519".into(),
             fingerprint: format!("SHA256:{tag}"),
         }
