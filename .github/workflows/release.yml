@@ -40,26 +40,21 @@ jobs:
       # A failure on one system does not stop the other: the result of each is needed separately.
       fail-fast: false
       matrix:
-        include:
-          # The deb package is built on the oldest supported system, because the binaries require
-          # the glibc of the build system (Ubuntu 22.04: 2.35, which is what
-          # bundle.linux.deb.depends declares). The runner image ubuntu-22.04 is being retired
-          # (runner-images #14254), so the build runs in an ubuntu:22.04 container pinned by digest
-          # on a newer runner; the requirement then does not grow by itself between releases. The
-          # digest is updated by hand.
-          - os: ubuntu-24.04
-            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
-            bundle: deb
-          - os: windows-latest
-            bundle: nsis
-          # Apple silicon. The program has only an ad hoc signature and is not notarized (no Apple
-          # Developer certificate), so Gatekeeper asks before the first start (README). The label can be switched with the
-          # MACOS_RUNNER repository variable without a commit.
-          - os: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
-            bundle: dmg
-    runs-on: ${{ matrix.os }}
-    # An empty value runs the job directly on the runner.
-    container: ${{ matrix.container || '' }}
+        # The disk image is built only for a release, not in the trial build of a pull request, for
+        # the same reason as in ci.yml: macOS runners are often not available.
+        bundle: ${{ fromJSON(github.event_name == 'pull_request' && '["deb", "nsis"]' || '["deb", "nsis", "dmg"]') }}
+    # The disk image is for Apple silicon. The program has only an ad hoc signature and is not
+    # notarized (no Apple Developer certificate), so Gatekeeper asks before the first start
+    # (README). The macOS label can be switched with the MACOS_RUNNER repository variable without a
+    # commit.
+    runs-on: ${{ matrix.bundle == 'deb' && 'ubuntu-24.04' || matrix.bundle == 'nsis' && 'windows-latest' || vars.MACOS_RUNNER || 'macos-latest' }}
+    # The deb package is built on the oldest supported system, because the binaries require the
+    # glibc of the build system (Ubuntu 22.04: 2.35, which is what bundle.linux.deb.depends
+    # declares). The runner image ubuntu-22.04 is being retired (runner-images #14254), so the build
+    # runs in an ubuntu:22.04 container pinned by digest on a newer runner; the requirement then
+    # does not grow by itself between releases. The digest is updated by hand. An empty value runs
+    # the job directly on the runner.
+    container: ${{ matrix.bundle == 'deb' && 'ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f' || '' }}
     timeout-minutes: 120
     steps:
       # Packaging (unlike compilation alone) needs the appindicator library visible through
