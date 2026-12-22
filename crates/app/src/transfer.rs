@@ -671,6 +671,7 @@ mod tests {
             port: 2222,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:db".into(),
+            via: None,
         });
         (doc, prod, bastion, db)
     }

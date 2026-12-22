@@ -29,6 +29,11 @@ struct TrustRequest {
     protocol: Protocol,
     host: String,
     port: u16,
+    /// Name of the host on the list: private addresses repeat, so the address alone does not say
+    /// which server the question is about.
+    name: String,
+    /// The bastion the server is reached through, by name and address.
+    via: Option<String>,
     algorithm: String,
     fingerprint: String,
     /// The fingerprint remembered earlier, if the server presented a different one: for the same
@@ -37,10 +42,57 @@ struct TrustRequest {
     previous: Option<String>,
 }
 
+/// A server whose identity is checked: its host on the list, its address and the way to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Peer {
+    name: String,
+    host: String,
+    port: u16,
+    /// Name and address of the last bastion before the server.
+    via: Option<(String, String)>,
+}
+
+impl Peer {
+    /// The server `host:port` behind `bastions` (directly, when there are none).
+    pub(crate) fn new(name: String, host: String, port: u16, bastions: &[HopPlan]) -> Self {
+        Self {
+            name,
+            host,
+            port,
+            via: bastions
+                .last()
+                .map(|b| (b.name.clone(), model::route(&b.host, b.port))),
+        }
+    }
+
+    /// The hops of an SSH connection, each one reached through the one before it.
+    fn hops(plans: &[HopPlan]) -> Vec<Self> {
+        plans
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Self::new(p.name.clone(), p.host.clone(), p.port, &plans[..i]))
+            .collect()
+    }
+}
+
+/// Checks the host keys of a connection through `hops` (see `ask_ssh_trust`).
+fn verifier(app: &AppHandle, hops: Vec<Peer>, reloads: u64) -> HostKeyVerifier {
+    let app = app.clone();
+    Arc::new(move |info| {
+        let (app, peer) = (app.clone(), hops.get(info.hop).cloned());
+        Box::pin(async move {
+            match peer {
+                Some(peer) => ask_ssh_trust(app, peer, info, reloads).await,
+                None => false,
+            }
+        })
+    })
+}
+
 /// A host key question from a connection that started before an interface reload must not reach the
 /// new interface (it has no tab for this session): we check the reload counter before the question
 /// and every 200 ms while it lasts.
-async fn ask_ssh_trust(app: AppHandle, info: HostKeyInfo, reloads: u64) -> bool {
+async fn ask_ssh_trust(app: AppHandle, peer: Peer, info: HostKeyInfo, reloads: u64) -> bool {
     let state = app.state::<AppState>();
     if state.reloads.load(Ordering::SeqCst) != reloads {
         return false;
@@ -49,8 +101,7 @@ async fn ask_ssh_trust(app: AppHandle, info: HostKeyInfo, reloads: u64) -> bool 
     ask_trust(
         app,
         Protocol::Ssh,
-        info.host,
-        info.port,
+        peer,
         info.algorithm,
         info.fingerprint,
         reloaded,
@@ -72,25 +123,27 @@ pub(crate) async fn reloaded(app: AppHandle, reloads: u64) {
 pub async fn ask_trust(
     app: AppHandle,
     protocol: Protocol,
-    host: String,
-    port: u16,
+    peer: Peer,
     algorithm: String,
     fingerprint: String,
     cancel: impl std::future::Future<Output = ()>,
 ) -> bool {
     let info = TrustSubject {
-        host,
-        port,
+        host: peer.host,
+        port: peer.port,
         algorithm,
         fingerprint,
     };
+    let route = peer.via.as_ref().map(|(_, route)| route.clone());
     let state = app.state::<AppState>();
     let previous = {
         let guard = state.inner.lock().await;
         let Some(u) = guard.as_ref() else {
             return false;
         };
-        let known = u.doc.trusted(protocol, &info.host, info.port);
+        let known = u
+            .doc
+            .trusted(protocol, &info.host, info.port, route.as_deref());
         match previous_key(&known, &info.algorithm, &info.fingerprint) {
             None => return true,
             Some(previous) => previous,
@@ -110,6 +163,10 @@ pub async fn ask_trust(
             "VNC {}:{}: address for a password from a folder",
             info.host, info.port
         ),
+    };
+    let subject = match &route {
+        Some(r) => format!("{subject} (through {r})"),
+        None => subject,
     };
     state.log(format!(
         "{subject} {} ({}): trust question",
@@ -138,6 +195,8 @@ pub async fn ask_trust(
         protocol,
         host: info.host.clone(),
         port: info.port,
+        name: peer.name,
+        via: peer.via.map(|(name, route)| format!("{name} ({route})")),
         algorithm: info.algorithm.clone(),
         fingerprint: info.fingerprint.clone(),
         previous,
@@ -184,6 +243,7 @@ pub async fn ask_trust(
                     port: info.port,
                     algorithm: info.algorithm,
                     fingerprint: info.fingerprint,
+                    via: route,
                 };
                 if let Err(e) = state
                     .mutate(|doc| {
@@ -711,6 +771,7 @@ pub(crate) async fn connect_bastions(
 ) -> Result<ssh::Session, String> {
     let state = app.state::<AppState>();
     let keepalive = keepalive(keepalive_secs);
+    let peers = Peer::hops(&plans);
     let built = tokio::task::spawn_blocking(move || {
         plans
             .into_iter()
@@ -731,11 +792,7 @@ pub(crate) async fn connect_bastions(
         .collect::<Vec<_>>()
         .join(" -> ");
     state.log(format!("SSH tunnel: {who}: connecting through {route}"));
-    let app2 = app.clone();
-    let verifier: HostKeyVerifier = Arc::new(move |info| {
-        let app = app2.clone();
-        Box::pin(ask_ssh_trust(app, info, reloads))
-    });
+    let verifier = verifier(app, peers, reloads);
     let app3 = app.clone();
     let responder: KbdResponder = Arc::new(move |question| {
         let app = app3.clone();
@@ -978,6 +1035,7 @@ pub async fn connect_ssh(
     let login_command = plans.last().and_then(|p| p.login_command.clone());
     let command = plans.last().and_then(|p| p.command);
     let keepalive = keepalive(keepalive_secs);
+    let peers = Peer::hops(&plans);
     let legacy_hops = plans.iter().filter(|p| p.legacy).count();
     let last = plans.len().saturating_sub(1);
     // Reading the key file and decrypting it (KDF) outside the document lock.
@@ -1037,11 +1095,7 @@ pub async fn connect_ssh(
         ));
     }
 
-    let app2 = app.clone();
-    let verifier: HostKeyVerifier = Arc::new(move |info| {
-        let app = app2.clone();
-        Box::pin(ask_ssh_trust(app, info, reloads))
-    });
+    let verifier = verifier(&app, peers, reloads);
 
     let app3 = app.clone();
     let responder: KbdResponder = Arc::new(move |question| {
@@ -1316,6 +1370,10 @@ async fn end_session(app: &AppHandle, id: Uuid, who: &str, opened_at: Instant, e
     // An upload started between the first take and the removal of the session is in the map
     // already (`upload_start` checks the session only after inserting).
     uploads.extend(crate::upload::take_session_uploads(&state, Some(id)));
+    // The ports of the forwards are free at once, for a reconnected session (see `close_live`).
+    if let Some(live) = &live {
+        drop(live.forwards.lock().expect("forwards").take());
+    }
     // We abort the uploads before disconnecting, so that the temporary files disappear from the
     // server.
     crate::upload::abort_pending(uploads).await;
@@ -1451,9 +1509,11 @@ pub(crate) async fn close_live(
     live: Arc<Live>,
     uploads: Vec<Arc<crate::upload::Pending>>,
 ) -> Option<String> {
-    crate::upload::abort_pending(uploads).await;
     // The listeners close first, so no new forwarded connection starts during the disconnect.
+    // Aborting the uploads may take seconds on a dead link, and a reconnected session waits for the
+    // same ports.
     drop(live.forwards.lock().expect("forwards").take());
+    crate::upload::abort_pending(uploads).await;
     let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
         if let Some(shell) = &live.shell {
             let _ = shell.close().await;
@@ -1580,6 +1640,38 @@ pub async fn ssh_close(state: State<'_, AppState>, id: Uuid) -> Result<(), Strin
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_hop_is_named_with_the_bastion_before_it() {
+        let plan = |name: &str, host: &str, port| HopPlan {
+            name: name.into(),
+            host: host.into(),
+            port,
+            username: String::new(),
+            stored_key: None,
+            key_path: None,
+            password: None,
+            legacy: false,
+            term: None,
+            login_command: None,
+            command: None,
+        };
+        let peers = Peer::hops(&[
+            plan("outer", "GW.example", 22),
+            plan("inner", "10.0.0.1", 2222),
+            plan("target", "10.0.0.5", 22),
+        ]);
+        let via: Vec<_> = peers.iter().map(|p| p.via.clone()).collect();
+        assert_eq!(peers[2].name, "target");
+        assert_eq!(
+            via,
+            [
+                None,
+                Some(("outer".into(), "gw.example:22".into())),
+                Some(("inner".into(), "10.0.0.1:2222".into())),
+            ]
+        );
+    }
+
     fn data(b: &[u8]) -> ShellEvent {
         ShellEvent::Data(b.to_vec())
     }
@@ -1638,6 +1730,7 @@ mod tests {
             port: 22,
             algorithm: alg.into(),
             fingerprint: fp.into(),
+            via: None,
         }
     }
 

@@ -66,7 +66,7 @@ Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/de
 - Opcjonalnie **klucz sprzętowy FIDO2** staje się częścią szyfrowania (rozszerzenie hmac-secret): plik otwiera wtedy tylko hasło razem z jednym z maksymalnie czterech zarejestrowanych kluczy. Klucz musi mieć PIN. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu, bo kodu odzyskiwania nie ma. Kopie zapasowe sprzed dodania klucza nadal otwiera samo hasło.
 - Opcjonalnie przed otwarciem pliku wymagany jest **kod jednorazowy (TOTP)**, z kodami zapasowymi. To bramka w programie, a nie część szyfrowania. Plik z kluczem sprzętowym albo kodami ma nowszą wersję formatu, której starsze wersje programu nie otworzą.
 - Klucz prywatny SSH można zapisać w pliku hostów, pod ochroną hasła głównego, albo wskazać ścieżką.
-- Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie.
+- Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie. Ten sam adres prywatny za dwoma bastionami to dwa różne serwery.
 - Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć w Ustawieniach.
 - Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs`. Dziennik diagnostyczny pomija sekrety.
 - Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia.

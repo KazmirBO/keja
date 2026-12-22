@@ -32,6 +32,7 @@ pub use manage::{RemovalKind, RemovalPlan};
 mod tunnel;
 pub use tunnel::{MAX_TUNNEL_CONNECTIONS, Tunnel, TunnelLog};
 mod forward;
+mod relay;
 pub use forward::{
     ForwardSpec, ForwardState, Forwards, MAX_FORWARD_CONNECTIONS, MAX_FORWARDS, SOCKS_HANDSHAKE,
 };
@@ -365,6 +366,9 @@ pub struct HostKeyInfo {
     pub algorithm: String,
     /// Fingerprint in the `SHA256:...` format.
     pub fingerprint: String,
+    /// Index of the hop on the list given to `connect`: one address may stand for two servers, one
+    /// of them behind the other.
+    pub hop: usize,
 }
 
 /// Decision about trusting a key: `true` = continue.
@@ -418,6 +422,8 @@ pub const KBD_USER_TIMEOUT: Duration = Duration::from_secs(120);
 struct Client {
     host: String,
     port: u16,
+    /// Index on the list of hops.
+    hop: usize,
     verifier: HostKeyVerifier,
     rejected: Option<oneshot::Sender<()>>,
     /// Set for the time the user is asked about trust: that time does not count towards the
@@ -444,6 +450,7 @@ impl client::Handler for Client {
             port: self.port,
             algorithm: pk.algorithm().to_string(),
             fingerprint: pk.fingerprint(HashAlg::Sha256).to_string(),
+            hop: self.hop,
         };
         self.asking.store(true, Ordering::Relaxed);
         let ok = (self.verifier)(info).await;
@@ -1353,9 +1360,9 @@ enum Dialed {
 }
 
 /// Sets up a connection to one hop: directly or through a `direct-tcpip` channel through the
-/// previous hop. `gex: false` skips group-exchange in the key exchange.
+/// last of the hops already connected. `gex: false` skips group-exchange in the key exchange.
 async fn dial(
-    prev: Option<&Handle<Client>>,
+    connected: &[Handle<Client>],
     hop: &Hop,
     verifier: &HostKeyVerifier,
     asking: &Arc<AtomicBool>,
@@ -1367,6 +1374,7 @@ async fn dial(
     let handler = Client {
         host: hop.host.clone(),
         port: hop.port,
+        hop: connected.len(),
         verifier: verifier.clone(),
         rejected: Some(rej_tx),
         asking: asking.clone(),
@@ -1375,7 +1383,7 @@ async fn dial(
     let target = format!("{}:{}", hop.host, hop.port);
     let cfg = config(hop.legacy, gex, hop.keepalive);
     let connecting = async {
-        match prev {
+        match connected.last() {
             None => {
                 Ok::<_, Error>(client::connect(cfg, (hop.host.as_str(), hop.port), handler).await)
             }
@@ -1662,13 +1670,7 @@ impl Session {
             // is checked, so the trust question does not appear twice.
             let skip_gex = gex_failed(&target);
             let mut handle = match dial(
-                handles.last(),
-                hop,
-                &verifier,
-                &asking,
-                &remote,
-                limit,
-                !skip_gex,
+                &handles, hop, &verifier, &asking, &remote, limit, !skip_gex,
             )
             .await?
             {
@@ -1682,17 +1684,7 @@ impl Session {
                 }
                 Dialed::KexFailed if skip_gex => return Err(kex_failed(&target)),
                 Dialed::KexFailed => {
-                    match dial(
-                        handles.last(),
-                        hop,
-                        &verifier,
-                        &asking,
-                        &remote,
-                        limit,
-                        false,
-                    )
-                    .await
-                    {
+                    match dial(&handles, hop, &verifier, &asking, &remote, limit, false).await {
                         Ok(Dialed::Connected(handle)) => {
                             remember_gex_failed(&target);
                             notes.push(format!(

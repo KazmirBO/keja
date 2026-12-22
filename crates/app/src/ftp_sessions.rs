@@ -18,7 +18,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::sessions::{
-    CLOSED_IN_PROGRAM, ask_trust, closed_message, duration_text, interrupted_message, session_tag,
+    CLOSED_IN_PROGRAM, Peer, ask_trust, closed_message, duration_text, interrupted_message,
+    reloaded, session_tag,
 };
 use crate::state::{AppState, FtpLive};
 
@@ -119,7 +120,7 @@ pub async fn connect_ftp(
     } else {
         state.log(format!("FTP: connecting to {who} (explicit FTPS)"));
     }
-    let (host, port) = (plan.host.clone(), plan.port);
+    let peer = Peer::new(plan.name.clone(), plan.host.clone(), plan.port, &[]);
     let params = ftp::Params {
         host: plan.host,
         port: plan.port,
@@ -129,25 +130,14 @@ pub async fn connect_ftp(
     };
     let app2 = app.clone();
     let verify = move |fingerprint: String| async move {
-        let reloaded = {
-            let app = app2.clone();
-            async move {
-                loop {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    if app.state::<AppState>().reloads.load(Ordering::SeqCst) != reloads {
-                        return;
-                    }
-                }
-            }
-        };
+        let reloaded = reloaded(app2.clone(), reloads);
         if app2.state::<AppState>().reloads.load(Ordering::SeqCst) != reloads {
             return false;
         }
         ask_trust(
             app2,
             Protocol::Ftp,
-            host,
-            port,
+            peer,
             model::RDP_CERT_ALGORITHM.into(),
             fingerprint,
             reloaded,

@@ -20,6 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::relay::relay;
 use crate::{Client, Session, TunnelLog};
 
 /// Most forwards started for one session.
@@ -379,14 +380,13 @@ async fn serve_local(
 async fn carry(
     handles: &[Handle<Client>],
     limit: Duration,
-    mut tcp: TcpStream,
+    tcp: TcpStream,
     host: &str,
     port: u16,
     from: SocketAddr,
 ) -> io::Result<()> {
-    let mut channel = open_direct(handles, limit, host, port, from).await?;
-    tokio::io::copy_bidirectional(&mut tcp, &mut channel).await?;
-    Ok(())
+    let channel = open_direct(handles, limit, host, port, from).await?;
+    relay(tcp, channel).await
 }
 
 // ---------- SOCKS5 (RFC 1928), CONNECT only, without authentication ----------
@@ -497,7 +497,7 @@ async fn socks(
     let Some(req) = request else {
         return Ok(());
     };
-    let mut channel = match open_direct(handles, limit, &req.host, req.port, from).await {
+    let channel = match open_direct(handles, limit, &req.host, req.port, from).await {
         Ok(c) => c,
         Err(e) => {
             let code = if e.kind() == io::ErrorKind::ConnectionRefused {
@@ -510,8 +510,7 @@ async fn socks(
         }
     };
     reply(&mut tcp, SOCKS_OK).await?;
-    tokio::io::copy_bidirectional(&mut tcp, &mut channel).await?;
-    Ok(())
+    relay(tcp, channel).await
 }
 
 // ---------- remote forwards ----------
@@ -636,16 +635,14 @@ impl RemoteForwards {
         reply.accept().await;
         tokio::spawn(async move {
             let work = async {
-                let mut tcp = tokio::time::timeout(
+                let tcp = tokio::time::timeout(
                     LOCAL_CONNECT,
                     TcpStream::connect((host.as_str(), host_port)),
                 )
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connecting timed out"))??;
                 let _ = tcp.set_nodelay(true);
-                let mut stream = channel.into_stream();
-                tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
-                Ok::<_, io::Error>(())
+                relay(tcp, channel.into_stream()).await
             };
             tokio::select! {
                 r = work => if let Err(e) = r {

@@ -318,6 +318,7 @@ mod tests {
             port: 22,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:db".into(),
+            via: None,
         });
         Sample {
             doc,
@@ -502,6 +503,7 @@ mod tests {
             port: 3389,
             algorithm: "x509".into(),
             fingerprint: "SHA256:pc".into(),
+            via: None,
         });
         remote.settings.theme = "light".into();
         let d = diff(&s.doc, &remote);

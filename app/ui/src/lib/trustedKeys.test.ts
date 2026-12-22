@@ -14,6 +14,7 @@ describe('trusted keys list', () => {
     expect(keyId(key('srv', 22))).not.toBe(keyId(key('srv', 2222)));
     expect(keyId(key('srv', 22))).not.toBe(keyId(key('srv', 22, 'rdp')));
     expect(keyId(key('srv', 22))).not.toBe(keyId(key('srv', 22, 'ssh', 'SHA256:other')));
+    expect(keyId(key('srv', 22))).not.toBe(keyId({ ...key('srv', 22), via: 'gw:22' }));
   });
   it('searches by address with port, algorithm and fingerprint', () => {
     expect(filterKeys(keys, '')).toEqual(keys);
@@ -22,6 +23,7 @@ describe('trusted keys list', () => {
     expect(filterKeys(keys, 'ed25519')).toHaveLength(2);
     expect(filterKeys(keys, 'xyz').map((k) => k.host)).toEqual(['dc01.corp.example']);
     expect(filterKeys(keys, 'nothing')).toEqual([]);
+    expect(filterKeys([...keys, { ...key('10.0.5.21', 22), via: 'gw.client:22' }], 'gw.client')).toHaveLength(1);
   });
   it('the selection does not keep entries that no longer exist', () => {
     const selected = new Set([keyId(keys[0]), keyId(keys[2])]);

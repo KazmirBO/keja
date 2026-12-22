@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 use crate::state::AppState;
 
@@ -46,24 +46,50 @@ pub fn spawn(app: AppHandle) {
             // Abandoned unlock steps expire also with the file locked.
             crate::mfa::expire(&state);
             crate::hwkey::expire(&state);
-            // Lock taken: we skip this round. No document: the file is already locked.
-            let minutes = match state.inner.try_lock() {
-                Ok(g) => g.as_ref().map(|u| u.doc.settings.auto_lock_minutes),
-                Err(_) => continue,
-            };
-            let Some(minutes) = minutes else { continue };
-            let idle = state.activity.lock().expect("activity").idle_for();
-            if should_lock(minutes, idle) {
-                crate::commands::lock_all(&app, &state, "hosts file locked (inactivity)").await;
+            if overdue(&state) {
+                lock(&app).await;
             }
         }
     });
 }
 
+/// Whether the file is open longer without activity than the settings allow. `false` when the file
+/// is locked already or in use at this moment (the next check comes soon).
+fn overdue(state: &AppState) -> bool {
+    let minutes = match state.inner.try_lock() {
+        Ok(g) => g.as_ref().map(|u| u.doc.settings.auto_lock_minutes),
+        Err(_) => None,
+    };
+    minutes.is_some_and(|m| should_lock(m, state.activity.lock().expect("activity").idle_for()))
+}
+
+async fn lock(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    crate::commands::lock_all(app, &state, "hosts file locked (inactivity)").await;
+}
+
+/// The user has just used the program. When the time has already passed, the file is locked instead:
+/// after waking the computer up the first mouse move often comes before the periodic check and
+/// would hide the hours of sleep.
+pub fn activity(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if overdue(&state) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            // Two events in a row must not lock twice (a lock closes the sessions and is logged).
+            if overdue(&app.state::<AppState>()) {
+                lock(&app).await;
+            }
+        });
+    } else {
+        state.touch_activity();
+    }
+}
+
 /// The interface reports activity (keyboard, mouse in the program window).
 #[tauri::command]
-pub fn user_activity(state: State<'_, AppState>) {
-    state.touch_activity();
+pub fn user_activity(app: AppHandle) {
+    activity(&app);
 }
 
 #[cfg(test)]

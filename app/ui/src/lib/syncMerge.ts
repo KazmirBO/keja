@@ -10,7 +10,7 @@ export type MergeKey =
   | { kind: 'host'; id: Id }
   | { kind: 'defaults' }
   | { kind: 'settings' }
-  | { kind: 'trusted'; protocol: Protocol; host: string; port: number }
+  | { kind: 'trusted'; protocol: Protocol; host: string; port: number; via?: string | null }
   | { kind: 'mfa' }
   | { kind: 'snippet'; id: Id };
 export type MergeEdit = 'added' | 'changed' | 'removed';
@@ -49,7 +49,7 @@ export function keyId(k: MergeKey): string {
     case 'snippet':
       return `${k.kind}:${k.id}`;
     case 'trusted':
-      return `trusted:${k.protocol}:${k.host}:${k.port}`;
+      return `trusted:${k.protocol}:${k.host}:${k.port}:${k.via ?? ''}`;
     default:
       return k.kind;
   }
@@ -65,7 +65,8 @@ export function conflictTitle(c: MergeConflict): string {
     case 'settings':
       return t('data.merge.settings');
     case 'trusted':
-      return t('data.merge.trusted', { protocol: c.key.protocol.toUpperCase(), host: c.key.host, port: c.key.port });
+      return t('data.merge.trusted', { protocol: c.key.protocol.toUpperCase(), host: c.key.host, port: c.key.port })
+        + (c.key.via ? ` (${t('shell.trusted.via', { via: c.key.via })})` : '');
     case 'mfa':
       return t('data.merge.mfa');
     case 'snippet':
