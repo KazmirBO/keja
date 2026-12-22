@@ -436,9 +436,11 @@ pub(crate) async fn add(
         let mut guard = state.inner.lock().await;
         let u = guard.as_mut().ok_or(locked())?;
         let pre = state.sync_pre().await;
+        state.extend_lineage(&mut u.doc);
         u.vault
             .add_key(&u.doc, &name, &answer.credential, &salt, &answer.secret)
             .map_err(save_err)?;
+        crate::maintenance::drop_old_bases(state);
         pre
     };
     // Upload after the document lock is released, as in `AppState::mutate`.
@@ -454,6 +456,7 @@ pub(crate) async fn add(
 /// checks the sync state before saving (`sync_pre`) and uploads the file after releasing the
 /// document lock.
 fn write_removal(
+    state: &AppState,
     u: &mut Unlocked,
     target: &[u8],
     new_salt: &[u8; vault::KEY_SECRET_LEN],
@@ -461,10 +464,12 @@ fn write_removal(
 ) -> Result<(), String> {
     let was_protected = u.vault.protected();
     u.vault.set_protected(!u.doc.mfa.is_empty());
+    state.extend_lineage(&mut u.doc);
     if let Err(e) = u.vault.remove_key(&u.doc, target, new_salt, remaining) {
         u.vault.set_protected(was_protected);
         return Err(save_err(e));
     }
+    crate::maintenance::drop_old_bases(state);
     Ok(())
 }
 
@@ -520,7 +525,7 @@ pub(crate) async fn remove(
         }
         let unused = Vault::new_key_salt().map_err(|e| e.to_string())?;
         let pre = state.sync_pre().await;
-        write_removal(u, &target, &unused, &[])?;
+        write_removal(state, u, &target, &unused, &[])?;
         drop(guard);
         state.sync_post(pre).await;
         *state.key_removal.lock().expect("key_removal") = None;
@@ -592,7 +597,7 @@ pub(crate) async fn remove(
                 .to_string());
             }
             let pre = state.sync_pre().await;
-            write_removal(u, &target, &new_salt, &secrets).map(|()| pre)
+            write_removal(state, u, &target, &new_salt, &secrets).map(|()| pre)
         }
         .await;
         for (_, s) in &mut secrets {

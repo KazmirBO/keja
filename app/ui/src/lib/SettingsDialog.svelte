@@ -22,6 +22,7 @@
   import { applyTheme, notify, refresh, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
   import { fetchUpdate, parseVersion } from './updateCheck';
+  import { rebaseSettings } from './settings/rebase';
 
   let { onclose, initial = 'appearance', exportFolder = null }: {
     onclose: () => void;
@@ -31,6 +32,17 @@
   } = $props();
   // svelte-ignore state_referenced_locally
   let settings = $state<Settings>(structuredClone($state.snapshot(ui.doc!.settings)));
+  // svelte-ignore state_referenced_locally
+  let opened: Settings = structuredClone($state.snapshot(ui.doc!.settings));
+
+  // A merge of two synchronized versions may change the settings under the open window. The
+  // fields the user has not touched take the new values; without this Save would write the old ones.
+  function takeMergedSettings() {
+    if (!ui.doc) return;
+    const now = structuredClone($state.snapshot(ui.doc.settings));
+    settings = rebaseSettings(opened, $state.snapshot(settings), now);
+    opened = now;
+  }
   // svelte-ignore state_referenced_locally
   let selected = $state<string>(initial);
   let local = $state<LocalConfig | null>(null);
@@ -319,7 +331,7 @@
     <KeysPanel />
     <MfaPanel />
   {:else if id === 'sync'}
-    <SyncPanel {onclose} />
+    <SyncPanel {onclose} onmerged={takeMergedSettings} />
   {:else if id === 'transfer'}
     <TransferPanel folder={exportFolder} />
   {:else if id === 'snippets'}

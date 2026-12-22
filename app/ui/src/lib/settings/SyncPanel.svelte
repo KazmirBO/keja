@@ -9,18 +9,21 @@
   import type { MergeKey, MergePick, MergePlan } from '../syncMerge';
   import SyncMerge from './SyncMerge.svelte';
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { onclose, onmerged }: { onclose: () => void; onmerged?: () => void } = $props();
   // svelte-ignore state_referenced_locally
   let folder = $state(ui.sync?.folder ?? '');
   let error = $state('');
   let busy = $state(false);
+
+  /** The version in the folder may lack local changes: the user sees them and chooses. */
+  const review = $derived(ui.sync?.status === 'remote_changes' && ui.sync.review);
 
   // Getters, so that the text depends on the current language at the time of use.
   const texts: Record<SyncStatus, string> = {
     get in_sync() { return t('data.sync.status_current'); },
     get no_file() { return t('data.sync.status_missing'); },
     get local_changes() { return t('data.sync.status_local'); },
-    get remote_changes() { return t('data.sync.status_remote'); },
+    get remote_changes() { return t(review ? 'data.sync.status_review' : 'data.sync.status_remote'); },
     get conflict() { return t('data.sync.status_conflict'); },
   };
 
@@ -45,6 +48,12 @@
     } finally {
       busy = false;
     }
+  }
+
+  /** Taking the version from the folder in place of the local one: first what would be lost. */
+  function takeRemote() {
+    if (review && !diff) return toggleDiff();
+    return sync('remote');
   }
 
   // The merge plan of a conflict; it disappears after every operation, like the differences.
@@ -84,6 +93,7 @@
       await api.syncMerge(choices, plan.local, plan.remote);
       // The merged document replaced the one in memory.
       await refresh();
+      onmerged?.();
       notify(t('data.sync.merged'));
     });
   }
@@ -104,7 +114,7 @@
 
   {#if ui.sync?.folder}
     <div class="state" class:busy role="status">
-      <Icon name={ui.sync.status === 'conflict' ? 'alert' : ui.sync.status === 'in_sync' ? 'check-circle' : 'sync'} size={20} />
+      <Icon name={ui.sync.status === 'conflict' || review ? 'alert' : ui.sync.status === 'in_sync' ? 'check-circle' : 'sync'} size={20} />
       <span>{ui.sync.error ?? (ui.sync.status ? texts[ui.sync.status] : '')}</span>
     </div>
     {#if canDiff}
@@ -159,11 +169,16 @@
       {@const plan = merge}
       <SyncMerge {plan} {busy} onapply={(choices) => applyMerge(plan, choices)} oncancel={() => (merge = null)} />
     {:else if ui.sync.status === 'conflict'}
-      {#if !ui.sync.mergeable}<p class="diff-note">{t('data.sync.merge_no_base')}</p>{/if}
+      {#if !ui.sync.mergeable}<p class="diff-note">{t('data.sync.merge_other_key')}</p>{/if}
       <div class="actions">
         <button type="button" class="btn primary" disabled={busy || !ui.sync.mergeable} onclick={planMerge}><Icon name="sync" /> {t('data.sync.merge')}</button>
         <button type="button" class="btn" disabled={busy} onclick={() => sync('local')}><Icon name="upload" /> {t('data.sync.keep_local')}</button>
         <button type="button" class="btn" disabled={busy} onclick={() => sync('remote')}><Icon name="download" /> {t('data.sync.keep_remote')}</button>
+      </div>
+    {:else if review}
+      <div class="actions">
+        <button type="button" class="btn" class:primary={!diff} disabled={busy} onclick={takeRemote}><Icon name="download" /> {t(diff ? 'data.sync.keep_remote' : 'data.sync.review_remote')}</button>
+        <button type="button" class="btn" disabled={busy} onclick={() => sync('local')}><Icon name="upload" /> {t('data.sync.keep_local')}</button>
       </div>
     {:else}
       <div class="actions">

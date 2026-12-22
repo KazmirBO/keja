@@ -33,7 +33,13 @@ export interface MergePlanData {
   kept: number;
 }
 /** The plan with the hashes of the files it was made from. */
-export interface MergePlan { plan: MergePlanData; local: string; remote: string }
+export interface MergePlan {
+  plan: MergePlanData;
+  /** A version from before the changes of both sides was found to compare with. */
+  common: boolean;
+  local: string;
+  remote: string;
+}
 
 /** Stable text key of a conflict, for the choices map and the list keys. */
 export function keyId(k: MergeKey): string {

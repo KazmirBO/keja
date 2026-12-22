@@ -51,7 +51,7 @@
     <ul>
       {#each backups as b (b.n)}
         <li>
-          <div><div>{fmt(b.modified)}</div><div class="muted mono">{t('shell.backups.item', { n: b.n, size: kb(b.size) })}</div></div>
+          <div><div>{fmt(b.modified)}</div><div class="muted mono">{b.n ? t('shell.backups.item', { n: b.n, size: kb(b.size) }) : t('shell.backups.item_download', { size: kb(b.size) })}</div></div>
           <button class="btn compact" onclick={() => { restoring = b.n; password = ''; error = ''; }}>{t('shell.backups.restore')}</button>
         </li>
       {/each}
@@ -63,7 +63,7 @@
         <label for="bk-pw">{t('shell.backups.password')}</label>
         <input id="bk-pw" type="password" bind:value={password} autocomplete="off" />
       </div>
-      <button class="btn primary" disabled={busy || !password}>{t('shell.backups.restore_n', { n: restoring })}</button>
+      <button class="btn primary" disabled={busy || !password}>{restoring ? t('shell.backups.restore_n', { n: restoring }) : t('shell.backups.restore_download')}</button>
     </form>
   {/if}
   {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}

@@ -176,6 +176,8 @@ export const shell = {
   'shell.backups.loading': 'Wczytywanie...',
   'shell.backups.empty': 'Brak kopii. Pojawią się po pierwszej zmianie.',
   'shell.backups.item': 'kopia {n} · {size}',
+  'shell.backups.item_download': 'sprzed ostatniego pobrania z folderu synchronizacji · {size}',
+  'shell.backups.restore_download': 'Przywróć wersję sprzed pobrania',
   'shell.backups.restore': 'Przywróć',
   'shell.backups.password': 'Hasło główne tej kopii (mogło być inne niż obecne)',
   'shell.backups.restore_n': 'Przywróć kopię {n}',
