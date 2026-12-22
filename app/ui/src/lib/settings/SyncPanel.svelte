@@ -192,6 +192,7 @@
   .note { font-size: 12px; margin: 0 0 16px; }
   .row { display: flex; gap: 8px; }
   .state { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 12px; margin-bottom: 12px; }
+  .state :global(svg) { flex: none; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .diff-toggle { margin-bottom: 12px; }
   .diff { border: 1px solid var(--border); border-radius: var(--radius-control); padding: 12px; margin-bottom: 12px; min-width: 0; }
