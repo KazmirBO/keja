@@ -490,6 +490,9 @@ impl Chain {
             Err(e) => {
                 self.failures += 1;
                 self.stats.errors += 1;
+                // The skipped picture leaves the old content of the screen behind, and the next ones
+                // build on it: also a single error needs a new stream.
+                self.shared.want_key_frame();
                 let name = candidate.name.clone();
                 if self.failures >= FAILURES_BEFORE_SWITCH {
                     self.switch(&name, &e);
@@ -774,7 +777,10 @@ mod tests {
             shared.clone(),
         );
         assert!(chain.decode_yuv420(IDR).is_err());
-        assert!(!shared.take_key_frame());
+        assert!(
+            shared.take_key_frame(),
+            "the skipped picture leaves old content behind"
+        );
         assert_eq!(
             chain.current.as_ref().map(|(c, _)| c.name.as_str()),
             Some("gpu")

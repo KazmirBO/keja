@@ -239,6 +239,7 @@ fn params_with(s: &Server, password: &str, profile: LinkProfile) -> ConnectParam
         hardware_decoding: true,
         tunnel_port: None,
         audio: false,
+        scale: 100,
     }
 }
 
@@ -319,6 +320,7 @@ async fn nla_login_delivers_frames_and_accepts_input() {
         .send(&ToWorker::Resize {
             width: 320,
             height: 240,
+            scale: 100,
         })
         .unwrap();
     client.send(&ToWorker::Close).unwrap();
@@ -402,6 +404,7 @@ async fn resize_request_is_answered_and_never_silent() {
         .send(&ToWorker::Resize {
             width: 320,
             height: 240,
+            scale: 100,
         })
         .unwrap();
     // The server either changes the resolution (`Resized`) or the process reports that the server

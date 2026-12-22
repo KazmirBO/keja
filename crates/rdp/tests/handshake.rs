@@ -63,6 +63,7 @@ fn params() -> ConnectParams {
         hardware_decoding: true,
         tunnel_port: None,
         audio: false,
+        scale: 100,
     }
 }
 

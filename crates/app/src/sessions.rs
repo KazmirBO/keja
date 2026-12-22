@@ -568,6 +568,9 @@ fn cli_username(user: String, domain: Option<&str>) -> String {
 }
 
 /// Keepalive interval from the settings (seconds); 0 turns it off.
+/// Keepalive of the bastions of a tunnel when the settings turn it off.
+const TUNNEL_KEEPALIVE_SECS: u16 = 30;
+
 fn keepalive(secs: u16) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs.into()))
 }
@@ -736,6 +739,12 @@ pub(crate) async fn open_tunnel(
         return Ok(None);
     }
     let state = app.state::<AppState>();
+    // The session inside sees only the local end of the tunnel, so with keepalive turned off nothing
+    // would notice a lost network and the image would freeze without a word.
+    let keepalive_secs = match keepalive_secs {
+        0 => TUNNEL_KEEPALIVE_SECS,
+        secs => secs,
+    };
     let session = connect_bastions(app, bastions, keepalive_secs, who, reloads).await?;
     let log_app = app.clone();
     let log_who = who.to_owned();

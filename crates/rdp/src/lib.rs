@@ -5,7 +5,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc::Sender;
@@ -210,11 +210,13 @@ impl RdpClient {
                 }
             }
             if !finished {
-                let code = inner.upgrade().and_then(|i| reap(&i));
-                let message = match code {
-                    Some(c) => lang::tr!(
-                        "the RDP process ended unexpectedly (code {c})",
-                        "proces RDP zakończył się nieoczekiwanie (kod {c})"
+                let status = inner.upgrade().and_then(|i| reap(&i));
+                let message = match status {
+                    // The status names the code or, outside Windows, the signal: out of memory and
+                    // a crash look the same without it.
+                    Some(s) => lang::tr!(
+                        "the RDP process ended unexpectedly ({s})",
+                        "proces RDP zakończył się nieoczekiwanie ({s})"
                     ),
                     None => lang::pick(
                         "the RDP process ended unexpectedly",
@@ -269,18 +271,18 @@ impl RdpClient {
 /// Waits a moment for the end of the process (without holding the lock, so that `close` can work)
 /// and then ends it. Without this a damaged frame with a live process hung the thread in `wait()`
 /// forever.
-fn reap(inner: &Inner) -> Option<i32> {
+fn reap(inner: &Inner) -> Option<ExitStatus> {
     for _ in 0..20 {
         if let Ok(mut c) = inner.child.lock()
             && let Ok(Some(status)) = c.try_wait()
         {
-            return status.code();
+            return Some(status);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let mut c = inner.child.lock().ok()?;
     let _ = c.kill();
-    c.wait().ok()?.code()
+    c.wait().ok()
 }
 
 impl Drop for Inner {
@@ -354,6 +356,7 @@ mod tests {
             hardware_decoding: true,
             tunnel_port: None,
             audio: false,
+            scale: 100,
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(EVENT_QUEUE);
         // A freshly written script is sometimes "busy" for a moment (ETXTBSY) when another test

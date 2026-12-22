@@ -14,3 +14,14 @@ export function validPointer(p: PointerShape): PointerShape | null {
   const clamp = (n: number, max: number) => (Number.isFinite(n) ? Math.max(0, Math.min(max - 1, Math.trunc(n))) : 0);
   return { ...p, hot_x: clamp(p.hot_x, p.width), hot_y: clamp(p.hot_y, p.height) };
 }
+
+/** CSS cursor of a remote pointer: its pixels are physical like those of the desktop, so on a scaled
+ * screen the picture has to be drawn `ratio` times denser. `bitmap` gives the picture as a URL,
+ * reduced by the given factor; it is reduced only when the engine does not know `image-set` in a
+ * cursor (`imageSet`). */
+export function pointerCss(p: PointerShape, ratio: number, imageSet: boolean, bitmap: (reduce: number) => string): string {
+  if (ratio === 1) return `url(${bitmap(1)}) ${p.hot_x} ${p.hot_y}, default`;
+  const x = Math.floor(p.hot_x / ratio);
+  const y = Math.floor(p.hot_y / ratio);
+  return imageSet ? `image-set(url(${bitmap(1)}) ${ratio}x) ${x} ${y}, default` : `url(${bitmap(ratio)}) ${x} ${y}, default`;
+}

@@ -4,6 +4,7 @@
 //! items and the total size are limited, and reading local files concerns only items announced
 //! earlier (by index, no arbitrary paths, no symbolic links).
 
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ const DATA_LIMIT: usize = 32 * 1024 * 1024;
 const FILE_CHUNK: u32 = 256 * 1024;
 /// The biggest file chunk given to the server in one response.
 const SERVE_CHUNK: usize = 4 * 1024 * 1024;
+/// Requests of the server for local files that may wait for a read; further ones are refused.
+const MAX_FILE_REQUESTS: usize = 64;
 /// Total limit of downloaded files.
 const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5000;
@@ -80,6 +83,11 @@ pub enum ClipEvent {
     LocalFiles {
         listing: u64,
         files: LocalFiles,
+    },
+    /// Content of a local file for the server (from a helper thread, see `serve_file`).
+    LocalRead {
+        read: u64,
+        response: FileContentsResponse<'static>,
     },
 }
 
@@ -311,6 +319,7 @@ enum Pending {
     Files,
 }
 
+#[derive(Clone)]
 pub struct LocalEntry {
     path: PathBuf,
     is_dir: bool,
@@ -318,6 +327,39 @@ pub struct LocalEntry {
     /// it with the opened file, so replacing the path with a link after the announcement achieves
     /// nothing.
     id: Option<(u64, u64)>,
+}
+
+/// Reads an announced item for the server; links and directories are rejected.
+fn read_entry(
+    entry: &LocalEntry,
+    req: &FileContentsRequest,
+) -> Option<FileContentsResponse<'static>> {
+    if entry.is_dir {
+        return None;
+    }
+    let meta = fs::symlink_metadata(&entry.path).ok()?;
+    if !meta.is_file() || file_id(&meta) != entry.id {
+        return None;
+    }
+    if req.flags.contains(FileContentsFlags::SIZE) {
+        return Some(FileContentsResponse::new_size_response(
+            req.stream_id,
+            meta.len(),
+        ));
+    }
+    if !req.flags.contains(FileContentsFlags::RANGE) {
+        return None;
+    }
+    let want = usize::try_from(req.requested_size).ok()?.min(SERVE_CHUNK);
+    let mut f = File::open(&entry.path).ok()?;
+    let opened = f.metadata().ok()?;
+    if !opened.is_file() || file_id(&opened) != entry.id {
+        return None;
+    }
+    f.seek(SeekFrom::Start(req.position)).ok()?;
+    let mut data = Vec::with_capacity(want.min(1 << 20));
+    f.take(want as u64).read_to_end(&mut data).ok()?;
+    Some(FileContentsResponse::new_data_response(req.stream_id, data))
 }
 
 #[cfg(unix)]
@@ -387,6 +429,12 @@ pub struct ClipState {
     events: Option<Sender<ClipEvent>>,
     /// Number of the current enumeration of local files; a result with an older number is ignored.
     listing: u64,
+    /// Requests of the server for local files waiting for the read in progress, with the item each
+    /// one named when it arrived: an index means another file after a new announcement.
+    file_requests: VecDeque<(Option<LocalEntry>, FileContentsRequest)>,
+    /// Number of the last read of a local file and whether it is still in progress.
+    read: u64,
+    reading: bool,
 }
 
 fn notice(message: impl Into<String>) {
@@ -530,7 +578,7 @@ impl ClipState {
                 self.remote_files = files;
                 crate::emit(&FromWorker::ClipFiles { files: list });
             }
-            ClipEvent::FileRequest(req) => self.serve_file(&req, stage, out)?,
+            ClipEvent::FileRequest(req) => self.serve_file(req, stage, out)?,
             ClipEvent::FileResponse {
                 stream_id,
                 data,
@@ -541,6 +589,13 @@ impl ClipState {
             ClipEvent::LocalFiles { listing, files } => {
                 if let Some(descs) = self.listing_ready(listing, files) {
                     self.send_file_list(descs, stage, out)?;
+                }
+            }
+            ClipEvent::LocalRead { read, response } => {
+                self.send_file_contents(response, stage, out)?;
+                if read == self.read {
+                    self.reading = false;
+                    self.next_read(stage, out)?;
                 }
             }
         }
@@ -712,6 +767,8 @@ impl ClipState {
     /// previous announcement.
     fn begin_listing(&mut self, paths: Vec<String>) {
         self.local_files.clear();
+        // A read stuck on a network share must not hold up the files announced now.
+        self.reading = false;
         self.listing = self.listing.wrapping_add(1);
         let Some(tx) = self.events.clone() else {
             return;
@@ -891,15 +948,69 @@ impl ClipState {
 
     // ---- local files served to the server ----
 
+    /// Answers a request for a local file. The read happens in a helper thread, one at a time: a slow
+    /// disk or a network share that does not answer would hold up the image and the input of the
+    /// session. Its result comes back as `ClipEvent::LocalRead`.
     fn serve_file(
-        &self,
-        req: &FileContentsRequest,
+        &mut self,
+        req: FileContentsRequest,
         stage: &mut ActiveStage,
         out: &mut Out<'_>,
     ) -> anyhow::Result<()> {
-        let resp = self
-            .read_local(req)
-            .unwrap_or_else(|| FileContentsResponse::new_error(req.stream_id));
+        if self.file_requests.len() >= MAX_FILE_REQUESTS {
+            let refusal = FileContentsResponse::new_error(req.stream_id);
+            return self.send_file_contents(refusal, stage, out);
+        }
+        let entry = usize::try_from(req.index)
+            .ok()
+            .and_then(|i| self.local_files.get(i))
+            .cloned();
+        self.file_requests.push_back((entry, req));
+        self.next_read(stage, out)
+    }
+
+    fn next_read(&mut self, stage: &mut ActiveStage, out: &mut Out<'_>) -> anyhow::Result<()> {
+        while !self.reading
+            && let Some((entry, req)) = self.file_requests.pop_front()
+        {
+            let stream_id = req.stream_id;
+            if !entry.is_some_and(|entry| self.begin_read(entry, req)) {
+                let refusal = FileContentsResponse::new_error(stream_id);
+                self.send_file_contents(refusal, stage, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts reading a local file; `false` when the thread cannot start.
+    fn begin_read(&mut self, entry: LocalEntry, req: FileContentsRequest) -> bool {
+        let Some(tx) = self.events.clone() else {
+            return false;
+        };
+        let read = self.read.wrapping_add(1);
+        let work = move || {
+            let response = read_entry(&entry, &req)
+                .unwrap_or_else(|| FileContentsResponse::new_error(req.stream_id));
+            let _ = tx.send(ClipEvent::LocalRead { read, response });
+        };
+        let started = std::thread::Builder::new()
+            .name("clipboard-read".into())
+            .spawn(work);
+        if let Err(e) = started {
+            crate::log(format!("clipboard: could not start reading a file: {e}"));
+            return false;
+        }
+        self.read = read;
+        self.reading = true;
+        true
+    }
+
+    fn send_file_contents(
+        &self,
+        resp: FileContentsResponse<'static>,
+        stage: &mut ActiveStage,
+        out: &mut Out<'_>,
+    ) -> anyhow::Result<()> {
         let msgs = stage
             .get_svc_processor::<ClipChannel>()
             .map(|c| c.0.submit_file_contents(resp));
@@ -907,37 +1018,6 @@ impl ClipState {
             send(stage, out, msgs)?;
         }
         Ok(())
-    }
-
-    /// Reads only an announced item by index; links and directories are rejected.
-    fn read_local(&self, req: &FileContentsRequest) -> Option<FileContentsResponse<'static>> {
-        let entry = self.local_files.get(usize::try_from(req.index).ok()?)?;
-        if entry.is_dir {
-            return None;
-        }
-        let meta = fs::symlink_metadata(&entry.path).ok()?;
-        if !meta.is_file() || file_id(&meta) != entry.id {
-            return None;
-        }
-        if req.flags.contains(FileContentsFlags::SIZE) {
-            return Some(FileContentsResponse::new_size_response(
-                req.stream_id,
-                meta.len(),
-            ));
-        }
-        if !req.flags.contains(FileContentsFlags::RANGE) {
-            return None;
-        }
-        let want = usize::try_from(req.requested_size).ok()?.min(SERVE_CHUNK);
-        let mut f = File::open(&entry.path).ok()?;
-        let opened = f.metadata().ok()?;
-        if !opened.is_file() || file_id(&opened) != entry.id {
-            return None;
-        }
-        f.seek(SeekFrom::Start(req.position)).ok()?;
-        let mut data = Vec::with_capacity(want.min(1 << 20));
-        f.take(want as u64).read_to_end(&mut data).ok()?;
-        Some(FileContentsResponse::new_data_response(req.stream_id, data))
     }
 
     // ---- downloading remote files ----
@@ -1590,6 +1670,31 @@ mod tests {
         fs::remove_file(root.join("public.txt")).unwrap();
         fs::rename(root.join("hidden.txt"), root.join("public.txt")).unwrap();
         assert!(st.read_local(&range(0, 0, 5)).is_none());
+    }
+
+    impl ClipState {
+        /// The answer of the reading thread, without the queue.
+        fn read_local(&self, req: &FileContentsRequest) -> Option<FileContentsResponse<'static>> {
+            read_entry(self.local_files.get(usize::try_from(req.index).ok()?)?, req)
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_in_a_thread_and_the_answer_comes_as_an_event() {
+        let root = tmp("thread");
+        fs::write(root.join("a.bin"), b"0123456789").unwrap();
+        let LocalFiles { entries, .. } =
+            build_local_files(&[root.join("a.bin").to_string_lossy().into_owned()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut st = ClipState::with_events(tx);
+        assert!(st.begin_read(entries[0].clone(), range(0, 3, 4)));
+        assert!(st.reading);
+        let Ok(ClipEvent::LocalRead { read, response }) = rx.recv_timeout(Duration::from_secs(5))
+        else {
+            panic!("no answer");
+        };
+        assert_eq!((read, response.data()), (st.read, &b"3456"[..]));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

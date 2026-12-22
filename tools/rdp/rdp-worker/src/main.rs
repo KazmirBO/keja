@@ -19,6 +19,7 @@ use ironrdp_connector::credssp::KerberosConfig;
 use ironrdp_connector::{BitmapConfig, ConnectionResult, Credentials, Sequence as _};
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
+use ironrdp_displaycontrol::pdu::DeviceScaleFactor;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_egfx::client::{
     BitmapUpdate, GraphicsPipelineClient, GraphicsPipelineHandler, Surface,
@@ -27,6 +28,7 @@ use ironrdp_egfx::pdu::{CapabilitySet, Codec1Type};
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::pointer::{DecodedPointer, PointerError};
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
+use ironrdp_pdu::Action;
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
 use ironrdp_pdu::rdp::capability_sets::{
     BitmapCodecs, MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
@@ -47,6 +49,7 @@ use tokio_rustls::rustls;
 mod clip;
 mod finalize;
 mod h264;
+mod link;
 #[allow(unsafe_code)]
 mod memlimit;
 // Outside Windows there is no card service, so there these modules work only in tests.
@@ -63,6 +66,7 @@ mod sound;
 mod tls;
 mod webauthn;
 
+use link::Link;
 use tls::Tls;
 
 type Framed = ironrdp_blocking::Framed<Tls>;
@@ -95,6 +99,14 @@ const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 /// The longest time of one write to the socket; exceeding it ends the session like any write error.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Send buffer of the system: small enough that a key press behind a piece of the clipboard reaches
+/// a slow link quickly (0.1 s at 20 Mb/s), large enough for the uploads of a fast one.
+const SEND_BUFFER: usize = 256 * 1024;
+/// How long the process waits at the end of a session for the last frames to leave.
+const LAST_FRAMES: Duration = Duration::from_secs(1);
+/// The longest reactivation: every packet renews the time limit of a read, so a server sending only
+/// packets of other channels would keep it going without end.
+const REACTIVATION_LIMIT: Duration = Duration::from_secs(60);
 /// How long we wait for the server to open the Display Control channel and report its capabilities
 /// before we decide that it does not support resolution changes during a session.
 const RESIZE_WAIT: Duration = Duration::from_secs(5);
@@ -123,6 +135,24 @@ pub(crate) fn log(message: impl Into<String>) {
     emit(&FromWorker::Log {
         message: clip_log(message.into()),
     });
+}
+
+/// Sends the place of a panic to the application's log: stderr of the process is not kept, and the
+/// application sees only the exit code. Without the text of the panic, which may quote session
+/// data.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let place = info
+            .location()
+            .map_or_else(|| "unknown place".to_owned(), ToString::to_string);
+        let thread = std::thread::current();
+        log(format!(
+            "panic in the thread {} at {place}",
+            thread.name().unwrap_or("without a name")
+        ));
+        default(info);
+    }));
 }
 
 /// Longest log entry sent to the application, in bytes (the application cuts at the same length).
@@ -173,6 +203,7 @@ fn main() {
     // The language is fixed for the whole session: the application gives it when starting the
     // process.
     lang::set(language_from_args(std::env::args().skip(1)));
+    log_panics();
     // The first message: the protocol version, by which the application recognizes an incompatible
     // (old) process.
     emit(&FromWorker::Hello {
@@ -285,6 +316,7 @@ fn run(
     video: &h264::Shared,
 ) -> anyhow::Result<Ended> {
     let config = build_config(&params);
+    let params_scale = u32::from(params.scale);
     let kerberos = if params.kerberos {
         Some(
             KerberosConfig::new(params.kdc.clone(), hostname()).context(lang::pick(
@@ -369,6 +401,11 @@ fn run(
         ConnectionActivationFactory::new(config, result.io_channel_id, result.user_channel_id);
     let (w, h) = validate_desktop_size(result.desktop_size.width, result.desktop_size.height)?;
     let mut image = DecodedImage::new(PixelFormat::RgbA32, w, h);
+    let clipboard_channel = result
+        .static_channels
+        .get_channel_id_by_type::<clip::ClipChannel>();
+    let message_channel = result.message_channel_id;
+    let mut link = Link::new(framed, clipboard_channel);
     let mut stage = ActiveStageBuilder {
         static_channels: result.static_channels,
         user_channel_id: result.user_channel_id,
@@ -413,6 +450,9 @@ fn run(
     let mut pending_resize: Option<(u32, u32, Instant)> = None;
     let mut resize_refused = false;
     let mut last_key_request: Option<Instant> = None;
+    // The view is hidden: the server is asked to stop sending the image.
+    let mut hidden = false;
+    let mut scale = params_scale;
     video.set_desktop(u32::from(w), u32::from(h));
     loop {
         memlimit::check_soft()?;
@@ -422,15 +462,21 @@ fn run(
                     if let Ok(outs) = stage.graceful_shutdown() {
                         for o in outs {
                             if let ActiveStageOutput::ResponseFrame(f) = o {
-                                let _ = framed.write_all(&f);
+                                let _ = link.send(&f);
                             }
                         }
                     }
+                    link.drain(LAST_FRAMES);
                     return Ok(Ended::new(|| {
                         lang::pick("closed by the user", "zamknięto przez użytkownika").into()
                     }));
                 }
-                Ok(ToWorker::Resize { width, height }) => {
+                Ok(ToWorker::Resize {
+                    width,
+                    height,
+                    scale: percent,
+                }) => {
+                    scale = u32::from(percent);
                     // The width must be even and fit in 200..=8192.
                     let (w, h) = (
                         u32::from(width.clamp(200, 8192) & !1),
@@ -449,15 +495,26 @@ fn run(
                     }
                     log("image: the interface lost its image, sending the whole desktop again");
                 }
+                Ok(ToWorker::Visible { visible }) => {
+                    if hidden == visible {
+                        hidden = !visible;
+                        suppress_output(&stage, &image, redraw, hidden, &mut link)?;
+                    }
+                }
+                Ok(ToWorker::Locks { caps, num, scroll }) => {
+                    let event = ironrdp_input::synchronize_event(scroll, num, caps, false);
+                    let outs = stage.process_fastpath_input(&mut image, &[event])?;
+                    handle(outs, &mut link, &mut dirty, &mut pointer)?;
+                }
                 Ok(cmd) => {
-                    if clip.on_command(&cmd, &mut stage, &mut |b| framed.write_all(b))? {
+                    if clip.on_command(&cmd, &mut stage, &mut |b| link.send(b))? {
                         continue;
                     }
                     let ops = operations_for(&cmd);
                     if !ops.is_empty() {
                         let events = input.apply(ops);
                         let outs = stage.process_fastpath_input(&mut image, &events)?;
-                        handle(outs, &mut framed, &mut dirty, &mut pointer)?;
+                        handle(outs, &mut link, &mut dirty, &mut pointer)?;
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -468,7 +525,7 @@ fn run(
         while let Ok(reply) = webauthn_rx.try_recv() {
             match webauthn::encode_reply(reply) {
                 Ok(messages) => match stage.encode_dvc_messages(messages) {
-                    Ok(frame) => framed.write_all(&frame).context(lang::pick(
+                    Ok(frame) => link.send(&frame).context(lang::pick(
                         "sending the WebAuthn response",
                         "wysyłka odpowiedzi WebAuthn",
                     ))?,
@@ -484,7 +541,7 @@ fn run(
         while let Ok(reply) = scard_rx.try_recv() {
             let messages = SvcProcessorMessages::<scard::Channel>::new(vec![scard::encode(reply)]);
             match stage.process_svc_processor_messages(messages) {
-                Ok(frame) => framed.write_all(&frame).context(lang::pick(
+                Ok(frame) => link.send(&frame).context(lang::pick(
                     "sending the smart card reader response",
                     "wysyłka odpowiedzi czytnika kart",
                 ))?,
@@ -496,9 +553,9 @@ fn run(
             let sent = match resize_step(display_control_ready(&mut stage), since.elapsed()) {
                 ResizeStep::Wait => None,
                 ResizeStep::GiveUp => Some(false),
-                ResizeStep::Send => match stage.encode_resize(w, h, None, None) {
+                ResizeStep::Send => match stage.encode_resize(w, h, Some(scale), None) {
                     Some(Ok(frame)) => {
-                        framed.write_all(&frame).context(lang::pick(
+                        link.send(&frame).context(lang::pick(
                             "writing the resize request",
                             "zapis zmiany rozmiaru",
                         ))?;
@@ -520,16 +577,28 @@ fn run(
             }
         }
 
-        while let Ok(ev) = clip_rx.try_recv() {
-            clip.on_event(ev, &mut stage, &mut |b| framed.write_all(b))?;
+        while !link.congested()
+            && let Ok(ev) = clip_rx.try_recv()
+        {
+            clip.on_event(ev, &mut stage, &mut |b| link.send(b))?;
         }
         clip.tick();
+        link.pump()
+            .context(lang::pick("clipboard: write", "schowek: zapis"))?;
 
-        match framed.read_pdu() {
-            Ok((action, payload)) => {
+        // An H.264 decoder waits for a key frame (it was replaced, failed or started in the middle
+        // of a stream): the server is asked for a new stream, at most once per `KEY_FRAME_GAP`. The
+        // wish stays until the gap has passed, because on a still desktop no other picture repeats
+        // it.
+        if last_key_request.is_none_or(|t| t.elapsed() >= KEY_FRAME_GAP) && video.take_key_frame() {
+            last_key_request = Some(Instant::now());
+            request_key_frame(&mut stage, &image, redraw, hidden, &mut link)?;
+        }
+
+        match link.read_pdu() {
+            Ok((action, payload, received_at)) => {
                 pending_reads = 0;
                 last_data = Instant::now();
-                let received_at = framed.last_read_at();
                 let size_before = (image.width(), image.height());
                 let outs = match stage.process(&mut image, action, &payload, received_at) {
                     Ok(outs) => outs,
@@ -580,7 +649,7 @@ fn run(
                         ActiveStageOutput::GraphicsUpdate(_) => {}
                         other => {
                             if let Some(reason) =
-                                handle_one(other, &mut framed, &mut dirty, &mut pointer)?
+                                handle_one(other, &mut link, &mut dirty, &mut pointer)?
                             {
                                 flush_all(&image, &mut dirty, &mut pointer);
                                 return Ok(reason);
@@ -597,25 +666,17 @@ fn run(
                         &stage,
                         &image,
                         redraw,
-                        &mut framed,
+                        hidden,
+                        &mut link,
                         "rejected a faulty bitmap from the server",
                     )?;
-                }
-                // An H.264 decoder waits for a key frame (it was replaced or started in the middle of
-                // a stream): the server is asked for a new stream, at most once per
-                // `KEY_FRAME_GAP`, because every picture without a key frame repeats the wish.
-                if video.take_key_frame()
-                    && !reactivate_needed
-                    && last_key_request.is_none_or(|t| t.elapsed() >= KEY_FRAME_GAP)
-                {
-                    last_key_request = Some(Instant::now());
-                    request_key_frame(&mut stage, &image, redraw, &mut framed)?;
                 }
                 report_video(video);
                 if reactivate_needed {
                     let (w, h, new_share_id, new_redraw) = reactivate(
-                        &mut framed,
+                        &mut link,
                         &factory,
+                        message_channel,
                         &mut stage,
                         &mut image,
                         pointer_shapes,
@@ -623,6 +684,9 @@ fn run(
                     share_id = new_share_id;
                     redraw = new_redraw;
                     log(format!("reactivation: desktop {w}x{h}"));
+                    if hidden {
+                        suppress_output(&stage, &image, redraw, true, &mut link)?;
+                    }
                     // A new processor has an empty shape cache, so we do not know what cursor the
                     // server shows: until a new shape the local cursor is the default one.
                     pointer.set(PointerShape::Default);
@@ -730,15 +794,19 @@ fn validate_desktop_size(width: u16, height: u16) -> anyhow::Result<(u16, u16)> 
 }
 
 /// The deactivation and reactivation sequence (MS-RDPBCGR 1.3.1.3): the server changes the desktop
-/// parameters.
+/// parameters. The library takes every packet for a part of the sequence, but the server may still
+/// send the data of other channels (sound) and measure the connection: a measurement is answered at
+/// once, and the data waits in `link` until the new activation is complete.
 fn reactivate(
-    framed: &mut Framed,
+    link: &mut Link,
     factory: &ConnectionActivationFactory,
+    message_channel: Option<u16>,
     stage: &mut ActiveStage,
     image: &mut DecodedImage,
     pointer_shapes: bool,
 ) -> anyhow::Result<(u16, u16, u32, Redraw)> {
-    set_blocking(framed, CONNECT_TIMEOUT)?;
+    let started = Instant::now();
+    set_blocking(&mut link.framed, CONNECT_TIMEOUT)?;
     let mut seq = factory.create();
     let mut buf = WriteBuf::new();
     let (desktop, share_id, server_pointer, software_pointer, chunk_size, redraw) = loop {
@@ -768,20 +836,45 @@ fn reactivate(
         buf.clear();
         let written = match seq.next_pdu_hint() {
             Some(hint) => {
-                let pdu = framed
+                let pdu = link
+                    .framed
                     .read_by_hint(hint)
                     .context(lang::pick("reactivation: read", "reaktywacja: odczyt"))?;
-                seq.step(&pdu, framed.last_read_at(), &mut buf)
-                    .map_err(|e| {
-                        anyhow!("{}", lang::tr!("reactivation: {e}", "reaktywacja: {e}"))
-                    })?
+                let received_at = link.framed.last_read_at();
+                let channel = link::received_channel(&pdu);
+                if channel.is_some_and(|c| c != factory.io_channel_id()) {
+                    let kept = if channel == message_channel {
+                        let outs = stage.process(image, Action::X224, &pdu, received_at)?;
+                        for out in outs {
+                            if let ActiveStageOutput::ResponseFrame(frame) = out {
+                                link.framed.write_all(&frame).context(lang::pick(
+                                    "reactivation: write",
+                                    "reaktywacja: zapis",
+                                ))?;
+                            }
+                        }
+                        true
+                    } else {
+                        link.hold(&pdu)
+                    };
+                    if !kept || started.elapsed() > REACTIVATION_LIMIT {
+                        bail!(lang::pick(
+                            "reactivation: the server does not finish it",
+                            "reaktywacja: serwer jej nie kończy",
+                        ));
+                    }
+                    continue;
+                }
+                seq.step(&pdu, received_at, &mut buf).map_err(|e| {
+                    anyhow!("{}", lang::tr!("reactivation: {e}", "reaktywacja: {e}"))
+                })?
             }
             None => seq
                 .step_no_input(&mut buf)
                 .map_err(|e| anyhow!("{}", lang::tr!("reactivation: {e}", "reaktywacja: {e}")))?,
         };
         if let Some(n) = written.size() {
-            framed
+            link.framed
                 .write_all(&buf[..n])
                 .context(lang::pick("reactivation: write", "reaktywacja: zapis"))?;
         }
@@ -812,7 +905,7 @@ fn reactivate(
     }
     let (w, h) = validate_desktop_size(desktop.width, desktop.height)?;
     *image = DecodedImage::new(PixelFormat::RgbA32, w, h);
-    set_polling(framed)?;
+    set_polling(&mut link.framed)?;
     Ok((w, h, share_id, redraw))
 }
 
@@ -823,17 +916,42 @@ struct Redraw {
     suppress_output: bool,
 }
 
+/// Tells the server that the view is hidden (`hidden`), so that it stops sending the image, or shown
+/// again, after which it draws the whole desktop. A server without support for it keeps sending.
+fn suppress_output(
+    stage: &ActiveStage,
+    image: &DecodedImage,
+    redraw: Redraw,
+    hidden: bool,
+    link: &mut Link,
+) -> anyhow::Result<()> {
+    if !redraw.suppress_output {
+        return Ok(());
+    }
+    let resume = (!hidden).then(|| (image.width(), image.height()));
+    let frame = stage.encode_suppress_output(resume)?;
+    link.send(&frame).context(lang::pick(
+        "writing the image pause request",
+        "zapis prośby o wstrzymanie obrazu",
+    ))
+}
+
 /// Asks the server to redraw the whole desktop, after a faulty bitmap was rejected or after an
 /// H.264 decoder was replaced (`reason` for the log). The library chooses a PDU the server allows
 /// (suppressing and resuming the output, or Refresh Rect); when the server accepts none, a log
-/// entry remains.
+/// entry remains. In a hidden view (`hidden`) nothing is asked for: the request would resume the
+/// image, and the server draws the whole desktop anyway when the view is shown.
 fn request_redraw(
     stage: &ActiveStage,
     image: &DecodedImage,
     redraw: Redraw,
-    framed: &mut Framed,
+    hidden: bool,
+    link: &mut Link,
     reason: &str,
 ) -> anyhow::Result<()> {
+    if hidden && redraw.suppress_output {
+        return Ok(());
+    }
     let frames = stage.request_full_redraw(
         image.width(),
         image.height(),
@@ -846,7 +964,7 @@ fn request_redraw(
         format!("image: {reason}, asking the server to draw the desktop again")
     });
     for frame in frames {
-        framed.write_all(&frame).context(lang::pick(
+        link.send(&frame).context(lang::pick(
             "writing the image refresh request",
             "zapis prośby o odświeżenie obrazu",
         ))?;
@@ -865,7 +983,8 @@ fn request_key_frame(
     stage: &mut ActiveStage,
     image: &DecodedImage,
     redraw: Redraw,
-    framed: &mut Framed,
+    hidden: bool,
+    link: &mut Link,
 ) -> anyhow::Result<()> {
     let reset = stage
         .get_dvc_mut::<GraphicsPipelineClient>()
@@ -880,7 +999,8 @@ fn request_key_frame(
             stage,
             image,
             redraw,
-            framed,
+            hidden,
+            link,
             "an H.264 decoder waits for a key frame",
         );
     };
@@ -892,7 +1012,7 @@ fn request_key_frame(
     .map_err(|e| anyhow!("{e}"))?;
     let frame = stage.encode_dvc_messages(messages)?;
     log("image: an H.264 decoder waits for a key frame, resetting the graphics pipeline");
-    framed.write_all(&frame).context(lang::pick(
+    link.send(&frame).context(lang::pick(
         "writing the graphics pipeline reset",
         "zapis resetu potoku graficznego",
     ))
@@ -1027,12 +1147,12 @@ fn fast_path_processor(
 
 fn handle(
     outs: Vec<ActiveStageOutput>,
-    framed: &mut Framed,
+    link: &mut Link,
     dirty: &mut Dirty,
     pointer: &mut PointerState,
 ) -> anyhow::Result<()> {
     for o in outs {
-        handle_one(o, framed, dirty, pointer)?;
+        handle_one(o, link, dirty, pointer)?;
     }
     Ok(())
 }
@@ -1040,13 +1160,13 @@ fn handle(
 /// Returns the reason the session ended, if the server closed it.
 fn handle_one(
     out: ActiveStageOutput,
-    framed: &mut Framed,
+    link: &mut Link,
     dirty: &mut Dirty,
     pointer: &mut PointerState,
 ) -> anyhow::Result<Option<Ended>> {
     match out {
-        ActiveStageOutput::ResponseFrame(frame) => framed
-            .write_all(&frame)
+        ActiveStageOutput::ResponseFrame(frame) => link
+            .send(&frame)
             .context(lang::pick("writing the response", "zapis odpowiedzi"))?,
         ActiveStageOutput::GraphicsUpdate(r) => dirty.add(r.left, r.top, r.right, r.bottom),
         // We only remember the pointer; the last state goes to the application with the image
@@ -1508,8 +1628,15 @@ fn tune_socket(tcp: &TcpStream) -> io::Result<()> {
         tcp.set_nodelay(true),
         tcp.set_write_timeout(Some(WRITE_TIMEOUT)),
         socket2::SockRef::from(tcp).set_tcp_keepalive(&keepalive),
+        socket2::SockRef::from(tcp).set_send_buffer_size(SEND_BUFFER),
     ];
     results.into_iter().collect()
+}
+
+/// Scale of the device next to the scale of the desktop ([MS-RDPBCGR] 2.2.1.3.2 allows 100, 140 and
+/// 180).
+fn device_scale(desktop: u16) -> u32 {
+    DeviceScaleFactor::from_desktop_scale_factor(u32::from(desktop)).value()
 }
 
 fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
@@ -1531,7 +1658,7 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         monitor_extended_layout: None,
         desktop_physical_size: None,
         desktop_orientation: None,
-        device_scale_factor: None,
+        device_scale_factor: Some(device_scale(p.scale)),
         relative_mouse_input: false,
         enable_standard_rdp_security: false,
         connection_type: ConnectionType::Lan,
@@ -1573,7 +1700,7 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         pointer_software_rendering: false,
         multitransport_flags: None,
         performance_flags: performance_flags(p.profile),
-        desktop_scale_factor: 0,
+        desktop_scale_factor: u32::from(p.scale),
         hardware_id: None,
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
@@ -2003,6 +2130,135 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCert {
 mod tests {
     use super::*;
 
+    /// PDU of the server on the MCS channel `channel_id`.
+    fn from_server(channel_id: u16, pdu: &impl ironrdp_core::Encode) -> Vec<u8> {
+        use ironrdp_pdu::mcs::{McsMessage, SendDataIndication};
+        ironrdp_core::encode_vec(&ironrdp_pdu::x224::X224(McsMessage::SendDataIndication(
+            SendDataIndication {
+                initiator_id: 1002,
+                channel_id,
+                user_data: ironrdp_core::encode_vec(pdu).unwrap().into(),
+            },
+        )))
+        .unwrap()
+    }
+
+    /// Sound and a measurement of the connection between Demand Active and Font Map used to end the
+    /// session: the library decodes every packet as a part of the sequence.
+    #[test]
+    fn other_channels_do_not_break_a_reactivation() {
+        use ironrdp_pdu::rdp::autodetect::{AutoDetectReqPdu, AutoDetectRequest};
+        use ironrdp_pdu::rdp::capability_sets::{
+            Bitmap, BitmapDrawingFlags, CapabilitySet, DemandActive, General, ServerDemandActive,
+        };
+        use ironrdp_pdu::rdp::client_info::CompressionType;
+        use ironrdp_pdu::rdp::finalization_messages::FontPdu;
+        use ironrdp_pdu::rdp::headers::{
+            CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
+            StreamPriority,
+        };
+        const IO: u16 = 1003;
+        const SOUND: u16 = 1005;
+        const MESSAGES: u16 = 1008;
+        let share = |share_control_pdu| ShareControlHeader {
+            share_control_pdu,
+            pdu_source: 1002,
+            share_id: 0x1_03ea,
+        };
+        let demand = share(ShareControlPdu::ServerDemandActive(ServerDemandActive {
+            pdu: DemandActive {
+                source_descriptor: String::new(),
+                capability_sets: vec![
+                    CapabilitySet::General(General {
+                        suppress_output_support: true,
+                        ..General::default()
+                    }),
+                    CapabilitySet::Bitmap(Bitmap {
+                        pref_bits_per_pix: 32,
+                        desktop_width: 1024,
+                        desktop_height: 768,
+                        desktop_resize_flag: true,
+                        drawing_flags: BitmapDrawingFlags::empty(),
+                    }),
+                ],
+            },
+        }));
+        let font_map = share(ShareControlPdu::Data(ShareDataHeader {
+            share_data_pdu: ShareDataPdu::FontMap(FontPdu::default()),
+            stream_priority: StreamPriority::Medium,
+            compression_flags: CompressionFlags::empty(),
+            compression_type: CompressionType::K8,
+        }));
+        let sound = from_server(
+            SOUND,
+            &AutoDetectReqPdu::new(AutoDetectRequest::rtt_connect_time(1)),
+        );
+        let rtt = from_server(
+            MESSAGES,
+            &AutoDetectReqPdu::new(AutoDetectRequest::rtt_continuous(7)),
+        );
+        let sent = [
+            sound.clone(),
+            from_server(IO, &demand),
+            sound.clone(),
+            rtt,
+            from_server(IO, &font_map),
+        ]
+        .concat();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.write_all(&sent).unwrap();
+        let sock = sock::Sock::new(tcp, WRITE_TIMEOUT);
+        let mut link = Link::new(ironrdp_blocking::Framed::new(Tls::Plain(sock)), None);
+        let config = build_config(&connect_params());
+        let factory = ConnectionActivationFactory::new(config, IO, 1007);
+        let mut stage = ActiveStageBuilder {
+            static_channels: ironrdp_svc::StaticChannelSet::new(),
+            user_channel_id: 1007,
+            io_channel_id: IO,
+            message_channel_id: Some(MESSAGES),
+            share_id: 0,
+            compression_type: None,
+            enable_server_pointer: true,
+            pointer_software_rendering: false,
+        }
+        .build();
+        let mut image = DecodedImage::new(PixelFormat::RgbA32, 800, 600);
+        let (w, h, share_id, redraw) = reactivate(
+            &mut link,
+            &factory,
+            Some(MESSAGES),
+            &mut stage,
+            &mut image,
+            true,
+        )
+        .unwrap();
+        assert_eq!((w, h, share_id), (1024, 768, 0x1_03ea));
+        assert!(redraw.suppress_output);
+        // The sound waits for the session loop, in order.
+        for _ in 0..2 {
+            assert_eq!(link.read_pdu().unwrap().1, sound);
+        }
+        assert_eq!(
+            link.read_pdu().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        // The measurement was answered during the reactivation.
+        drop(link);
+        let mut answers = Vec::new();
+        io::Read::read_to_end(&mut server, &mut answers).unwrap();
+        let mut rest = &answers[..];
+        let mut on_messages = 0;
+        while !rest.is_empty() {
+            let len = usize::from(u16::from_be_bytes([rest[2], rest[3]]));
+            on_messages += usize::from(link::sent_channel(&rest[..len]) == Some(MESSAGES));
+            rest = &rest[len..];
+        }
+        assert_eq!(on_messages, 1);
+    }
+
     #[test]
     fn long_log_entries_are_cut_on_a_character_boundary() {
         assert_eq!(clip_log("short".into()), "short");
@@ -2357,9 +2613,8 @@ mod tests {
         assert!(!is_pointer_decode_error(&io));
     }
 
-    #[test]
-    fn config_uses_local_cursor_and_link_profile() {
-        let c = build_config(&ConnectParams {
+    fn connect_params() -> ConnectParams {
+        ConnectParams {
             host: "h".into(),
             port: 3389,
             username: "u".into(),
@@ -2375,9 +2630,17 @@ mod tests {
             hardware_decoding: true,
             tunnel_port: None,
             audio: false,
-        });
+            scale: 150,
+        }
+    }
+
+    #[test]
+    fn config_uses_local_cursor_and_link_profile() {
+        let c = build_config(&connect_params());
         assert!(c.enable_server_pointer);
         assert!(!c.pointer_software_rendering);
+        assert_eq!(c.desktop_scale_factor, 150);
+        assert_eq!(c.device_scale_factor, Some(140));
         // The graphics pipeline (EGFX) is on, so the server can send H.264.
         assert!(c.support_dyn_vc_gfx_protocol);
         assert!(c.compression_type.is_none());

@@ -1,22 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { desktopSize, fittedSize } from './rdpSize';
+import { desktopFor, fittedSize } from './rdpSize';
 
-describe('desktopSize', () => {
+describe('desktopFor', () => {
   it('rounds down to a multiple of 4, so that the desktop fits in the window without scaling', () => {
-    expect(desktopSize(1283, 721)).toEqual({ width: 1280, height: 720 });
-    expect(desktopSize(1280, 720)).toEqual({ width: 1280, height: 720 });
+    expect(desktopFor(1283, 721, 1)).toEqual({ width: 1280, height: 720, scale: 100 });
+    expect(desktopFor(1280, 720, 1)).toEqual({ width: 1280, height: 720, scale: 100 });
+  });
+  it('asks for physical pixels and gives the scale of the screen', () => {
+    expect(desktopFor(1280, 720, 2)).toEqual({ width: 2560, height: 1440, scale: 200 });
+    expect(desktopFor(1280, 720, 1.25)).toEqual({ width: 1600, height: 900, scale: 125 });
+    expect(desktopFor(1120, 640, 1.15)).toEqual({ width: 1288, height: 736, scale: 115 });
   });
   it('keeps to the range accepted by the RDP process', () => {
-    expect(desktopSize(50, 10)).toEqual({ width: 200, height: 200 });
-    expect(desktopSize(20000, 9000)).toEqual({ width: 8192, height: 8192 });
+    expect(desktopFor(50, 10, 1)).toEqual({ width: 200, height: 200, scale: 100 });
+    expect(desktopFor(20000, 9000, 1)).toEqual({ width: 8192, height: 8192, scale: 100 });
+    expect(desktopFor(1000, 800, 0.8)).toEqual({ width: 800, height: 640, scale: 100 });
+    expect(desktopFor(400, 400, 6).scale).toBe(500);
+    expect(desktopFor(400, 400, NaN)).toEqual({ width: 400, height: 400, scale: 100 });
   });
   it('the result is never larger than the window, as long as the window has at least 200 px', () => {
-    for (const [w, h] of [[201, 203], [999, 777], [1366, 768], [3841, 2161]]) {
-      const d = desktopSize(w, h);
-      expect(d.width).toBeLessThanOrEqual(w);
-      expect(d.height).toBeLessThanOrEqual(h);
-      expect(d.width % 4).toBe(0);
-      expect(d.height % 4).toBe(0);
+    for (const ratio of [1, 1.1, 1.25, 1.5, 1.75, 2]) {
+      for (const [w, h] of [[201, 203], [999, 777], [1366, 768], [3841, 2161]]) {
+        const d = desktopFor(w, h, ratio);
+        expect(d.width / ratio).toBeLessThanOrEqual(w);
+        expect(d.height / ratio).toBeLessThanOrEqual(h);
+        expect(d.width % 4).toBe(0);
+        expect(d.height % 4).toBe(0);
+      }
     }
   });
 });
