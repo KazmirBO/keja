@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use model::lineage::{Lineage, Relation, relation};
 use model::link::{Link, parse_link};
 use model::{Document, Id};
 use serde::Serialize;
@@ -21,9 +22,12 @@ pub struct SyncView {
     folder: Option<String>,
     /// "no_file", "in_sync", "local_changes", "remote_changes" or "conflict".
     status: Option<&'static str>,
-    /// In a conflict: whether the copy of the version from the last sync is there, so the two
-    /// versions can be merged (without it only keeping one whole version remains).
+    /// In a conflict: whether the file in the folder can be read with the key from memory, so the
+    /// two versions can be merged (otherwise only keeping one whole version remains).
     mergeable: bool,
+    /// With "remote_changes": the program cannot tell that the version in the folder was made from
+    /// the local one, so a download may undo local changes and needs an explicit choice.
+    review: bool,
     error: Option<String>,
 }
 
@@ -42,6 +46,68 @@ fn status_name(s: sync::Status) -> &'static str {
         sync::Status::LocalChanged => "local_changes",
         sync::Status::RemoteChanged => "remote_changes",
         sync::Status::Conflict => "conflict",
+    }
+}
+
+/// The version from the folder against the local one: the hashes, and the lists of earlier files
+/// when both documents can be read.
+pub(crate) struct Compared {
+    pub(crate) status: sync::Status,
+    /// See `SyncView::review`.
+    review: bool,
+    /// Whether the remote file was read with the key from memory.
+    readable: bool,
+}
+
+/// Of the remote document only the list of earlier files is needed for its order.
+#[derive(serde::Deserialize)]
+struct LineageOnly {
+    #[serde(default)]
+    lineage: Lineage,
+}
+
+/// State of the two files. The hashes alone take any new file in the folder for a newer version,
+/// while with Syncthing or Nextcloud it may be a version made next to ours, without our last
+/// changes, or an old one put back from the history; `Lineage` tells these apart.
+pub(crate) fn compare(
+    unlocked: Option<&Unlocked>,
+    local: Option<&[u8]>,
+    remote: Option<&[u8]>,
+    base: Option<&str>,
+) -> Compared {
+    use sync::Status;
+    let local_hash = local.map(sync::hash_bytes);
+    let remote_hash = remote.map(sync::hash_bytes);
+    let by_hash = sync::classify(local_hash.as_deref(), remote_hash.as_deref(), base);
+    let plain = |status| Compared {
+        status,
+        review: false,
+        readable: false,
+    };
+    let (Some(lh), Some(rh), Some(data)) = (&local_hash, &remote_hash, remote) else {
+        return plain(by_hash);
+    };
+    if by_hash == Status::InSync {
+        return plain(by_hash);
+    }
+    let theirs = unlocked.and_then(|u| {
+        let remote = u.vault.read_bytes::<LineageOnly>(data).ok().flatten()?;
+        Some((&u.doc.lineage, remote.lineage))
+    });
+    let order = theirs.as_ref().map_or(Relation::Unknown, |(ours, theirs)| {
+        relation(ours, lh, theirs, rh)
+    });
+    let (status, review) = match (by_hash, order) {
+        (_, Relation::RemoteNewer) => (Status::RemoteChanged, false),
+        (_, Relation::RemoteOlder) => (Status::LocalChanged, false),
+        (Status::RemoteChanged, Relation::Diverged) => (Status::Conflict, false),
+        (Status::RemoteChanged, Relation::Unknown) => (Status::RemoteChanged, true),
+        (other, _) => (other, false),
+    };
+    Compared {
+        status,
+        review,
+        readable: theirs.is_some(),
     }
 }
 
@@ -68,6 +134,7 @@ pub(crate) async fn sync_view(state: &AppState) -> SyncView {
             folder: None,
             status: None,
             mergeable: false,
+            review: false,
             error: None,
         };
     };
@@ -79,30 +146,73 @@ pub(crate) async fn sync_view(state: &AppState) -> SyncView {
         .to_string())
     } else {
         let done = CheckDone(state.sync_checking.clone());
-        let (path, dir) = (state.path.clone(), folder.clone());
+        let dir = folder.clone();
         state
             .folder_io(FOLDER_TIMEOUT, move || {
                 let _done = done;
-                let status = sync::status(&path, &dir, base.as_deref())?;
-                // The base copy lies next to the local file, so this read does not touch the
-                // folder. A copy made with another key is found only by the merge itself.
-                let mergeable = status == sync::Status::Conflict
-                    && base.is_some_and(|b| matches!(sync::read_base(&path, &b), Ok(Some(_))));
-                Ok::<_, sync::Error>((status, mergeable))
+                sync::read_remote(&dir)
             })
             .await
             .and_then(|r| r.map_err(err))
     };
-    let (status, mergeable, error) = match res {
-        Ok((s, m)) => (Some(status_name(s)), m, None),
-        Err(e) => (None, false, Some(e)),
+    let compared = match res {
+        Ok(remote) => {
+            // The document lock, so that the local file and the document in memory are the same
+            // version.
+            let guard = state.inner.lock().await;
+            sync::read_capped(&state.path).map_err(err).map(|local| {
+                let out = compare(
+                    guard.as_ref(),
+                    local.as_deref(),
+                    remote.as_deref(),
+                    base.as_deref(),
+                );
+                if let (sync::Status::InSync, Some(data)) = (out.status, &local) {
+                    note_in_sync(state, &folder, base.as_deref(), data);
+                }
+                out
+            })
+        }
+        Err(e) => Err(e),
     };
-    SyncView {
-        folder: Some(folder.display().to_string()),
-        status,
-        mergeable,
-        error,
+    let folder = Some(folder.display().to_string());
+    match compared {
+        Ok(c) => SyncView {
+            folder,
+            status: Some(status_name(c.status)),
+            mergeable: c.status == sync::Status::Conflict && c.readable,
+            review: c.review,
+            error: None,
+        },
+        Err(e) => SyncView {
+            folder,
+            status: None,
+            mergeable: false,
+            review: false,
+            error: Some(e),
+        },
     }
+}
+
+/// Both sides have the same file, but the configuration remembers another base (or none): the
+/// folder was just set and already had this file, or the other computer uploaded the same version.
+/// Without this the next change on either side would look like a conflict. Nothing is written when
+/// the folder or the base changed since the check began.
+fn note_in_sync(state: &AppState, folder: &std::path::Path, seen_base: Option<&str>, data: &[u8]) {
+    let hash = sync::hash_bytes(data);
+    if seen_base == Some(hash.as_str()) {
+        return;
+    }
+    {
+        let mut c = state.config.lock().expect("config");
+        if c.sync_folder.as_deref() != Some(folder) || c.sync_base.as_deref() != seen_base {
+            return;
+        }
+        c.sync_base = Some(hash);
+    }
+    keep_base(state, data);
+    // The save error is already in the log; a lost base gives a cautious conflict at most.
+    let _ = state.save_config();
 }
 
 #[tauri::command]
@@ -176,6 +286,14 @@ pub(crate) fn keep_base(state: &AppState, data: &[u8]) {
     }
 }
 
+/// After the password or the key list changed: the older base copies open with what protected the
+/// file before and cannot be read with the new key, so they are removed.
+pub(crate) fn drop_old_bases(state: &AppState) {
+    if let Err(e) = sync::forget_base(&state.path) {
+        state.log(format!("sync: the old base copies were not removed: {e}"));
+    }
+}
+
 /// Result of `sync_pull_locked`.
 pub(crate) struct SyncOutcome {
     status: sync::Status,
@@ -184,11 +302,36 @@ pub(crate) struct SyncOutcome {
 }
 
 /// Whether the given state and decision end with downloading the remote version.
-fn pulls(st: sync::Status, keep: Option<sync::Keep>) -> bool {
-    matches!(
-        (st, keep),
-        (sync::Status::RemoteChanged, _) | (sync::Status::Conflict, Some(sync::Keep::Remote))
-    )
+fn pulls(st: &Compared, keep: Option<sync::Keep>) -> bool {
+    match st.status {
+        sync::Status::RemoteChanged => !st.review || keep == Some(sync::Keep::Remote),
+        sync::Status::Conflict => keep == Some(sync::Keep::Remote),
+        _ => false,
+    }
+}
+
+/// Before the local version is uploaded over a remote one with other changes, by the user's choice:
+/// saves the document with the remote version among its earlier ones, so that the other computer
+/// sees an ordinary newer version and does not ask about the same choice again. Returns the bytes
+/// of the saved file. A remote file that cannot be read has only its hash recorded.
+fn keep_local(
+    state: &AppState,
+    u: &mut Unlocked,
+    remote: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
+    let theirs = u
+        .vault
+        .read_bytes::<LineageOnly>(remote)
+        .ok()
+        .flatten()
+        .map(|r| r.lineage)
+        .unwrap_or_default();
+    let mut next = u.doc.clone();
+    next.lineage.absorb(&theirs, &sync::hash_bytes(remote));
+    state.extend_lineage(&mut next);
+    u.vault.save(&next).map_err(err)?;
+    u.doc = next;
+    sync::read_capped(&state.path).map_err(err)
 }
 
 /// Of the remote file's content only the additional factor is needed for the check; the other
@@ -287,6 +430,33 @@ fn foreign_key(
     theirs.credentials.iter().any(|c| !known.contains(c))
 }
 
+/// Refuses to download a remote file that is damaged or removes a factor protecting the local one.
+/// A structural check, and when the file has the same key as the unlocked vault (the same salt and
+/// KDF parameters), also full authentication: a file truncated in the ciphertext is rejected.
+fn check_remote(
+    state: &AppState,
+    local: Option<&[u8]>,
+    remote: &[u8],
+    unlocked: Option<&Unlocked>,
+) -> Result<(), String> {
+    let checked = vault::validate_bytes(remote).and_then(|()| match unlocked {
+        Some(u) => u.vault.verify_bytes(remote).map(|_| ()),
+        None => Ok(()),
+    });
+    if let Err(e) = checked {
+        state.log(format!("sync: download refused, remote file: {e}"));
+        return Err(lang::tr!(
+            "The remote file does not look like a valid hosts file ({e}). It was not downloaded, the local file stays unchanged.",
+            "Zdalny plik nie wygląda na poprawny plik z hostami ({e}). Nie pobrano go, lokalny plik zostaje bez zmian."
+        ));
+    }
+    if let Some(msg) = removed_factor(local, remote, unlocked) {
+        state.log("sync: download refused, the remote file removes an opening factor");
+        return Err(msg);
+    }
+    Ok(())
+}
+
 /// The actual sync on `AppState`, without `AppHandle` (which makes it testable). The remote file is
 /// read once, outside the document lock and with a time limit, and the state, the check and the
 /// download use the same bytes (a file changed in the meantime will not replace the checked
@@ -314,15 +484,26 @@ pub(crate) async fn sync_pull_locked(
     // the interface does not cut in. The local file lives in the data directory, not in the sync
     // folder.
     let mut guard = state.inner.lock().await;
-    let local = sync::read_capped(&state.path).map_err(err)?;
-    let local_hash = local.as_deref().map(sync::hash_bytes);
-    let status = sync::classify(local_hash.as_deref(), remote_hash.as_deref(), base);
+    let mut local = sync::read_capped(&state.path).map_err(err)?;
+    let compared = compare(guard.as_ref(), local.as_deref(), remote.as_deref(), base);
+    let status = compared.status;
     let (new_base, pulled) = match (status, keep) {
         (sync::Status::InSync, _) => {
             if let Some(data) = &local {
                 keep_base(state, data);
             }
-            (local_hash, false)
+            (remote_hash, false)
+        }
+        // The checks of the file come first: a damaged file is not something to choose.
+        (sync::Status::RemoteChanged, None) if compared.review => {
+            if let Some(data) = remote.as_deref() {
+                check_remote(state, local.as_deref(), data, guard.as_ref())?;
+            }
+            return Err(lang::pick(
+                "The version in the folder may not contain your last changes. Look at the differences and choose which version to keep.",
+                "Wersja w folderze może nie zawierać Twoich ostatnich zmian. Zobacz różnice i wybierz, którą wersję zachować.",
+            )
+            .to_string());
         }
         (sync::Status::Conflict, None) => {
             return Err(lang::pick(
@@ -331,28 +512,11 @@ pub(crate) async fn sync_pull_locked(
             )
             .to_string());
         }
-        (st, k) if pulls(st, k) => {
+        (_, k) if pulls(&compared, k) => {
             let data = remote
                 .as_deref()
                 .ok_or_else(|| sync::Error::RemoteMissing.to_string())?;
-            // A structural check, and when the file has the same key as the unlocked vault (the
-            // same salt and KDF parameters), also full authentication: a file truncated in the
-            // ciphertext is rejected.
-            let checked = vault::validate_bytes(data).and_then(|()| match guard.as_ref() {
-                Some(u) => u.vault.verify_bytes(data).map(|_| ()),
-                None => Ok(()),
-            });
-            if let Err(e) = checked {
-                state.log(format!("sync: download refused, remote file: {e}"));
-                return Err(lang::tr!(
-                    "The remote file does not look like a valid hosts file ({e}). It was not downloaded, the local file stays unchanged.",
-                    "Zdalny plik nie wygląda na poprawny plik z hostami ({e}). Nie pobrano go, lokalny plik zostaje bez zmian."
-                ));
-            }
-            if let Some(msg) = removed_factor(local.as_deref(), data, guard.as_ref()) {
-                state.log("sync: download refused, the remote file removes an opening factor");
-                return Err(msg);
-            }
+            check_remote(state, local.as_deref(), data, guard.as_ref())?;
             let hash = sync::pull_bytes(&state.path, local.as_deref(), data, base).map_err(err)?;
             keep_base(state, data);
             // As in `lock_document`: the lock counter changes under the document lock, so an
@@ -364,6 +528,11 @@ pub(crate) async fn sync_pull_locked(
             (Some(hash), true)
         }
         _ => {
+            if matches!(status, sync::Status::Conflict | sync::Status::RemoteChanged)
+                && let (Some(u), Some(data)) = (guard.as_mut(), remote.as_deref())
+            {
+                local = keep_local(state, u, data)?;
+            }
             let data = local.ok_or_else(|| sync::Error::LocalMissing.to_string())?;
             drop(guard);
             let dir = folder.to_owned();
@@ -390,7 +559,8 @@ pub(crate) async fn sync_pull_locked(
     })
 }
 
-/// Synchronizes according to the state. In a conflict it requires `keep` ("local" or "remote").
+/// Synchronizes according to the state. In a conflict, and when the version in the folder may lack
+/// local changes (`SyncView::review`), it requires `keep` ("local" or "remote").
 #[tauri::command]
 pub async fn sync_run(
     app: tauri::AppHandle,
@@ -542,6 +712,7 @@ pub async fn sync_diff(state: State<'_, AppState>) -> Result<SyncDiff, String> {
 
 #[derive(Serialize)]
 pub struct BackupInfo {
+    /// 1 and more: `.bakN`; 0: the version replaced by the last download from the sync folder.
     n: usize,
     modified: u64,
     size: u64,
@@ -549,9 +720,22 @@ pub struct BackupInfo {
 
 #[tauri::command]
 pub async fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>, String> {
+    Ok(backups_of(&state.path))
+}
+
+/// File of backup no. `n`. Number 0 is the local version from before the last download from the sync
+/// folder: a download does not rotate the `.bakN` files, so it is in none of them.
+fn backup_path(path: &std::path::Path, n: usize) -> PathBuf {
+    match n {
+        0 => sync::pre_pull_copy(path),
+        n => vault::backup_file(path, n),
+    }
+}
+
+fn backups_of(path: &std::path::Path) -> Vec<BackupInfo> {
     let mut out = Vec::new();
-    for n in 1..=MAX_BACKUPS {
-        let p = vault::backup_file(&state.path, n);
+    for n in 0..=MAX_BACKUPS {
+        let p = backup_path(path, n);
         let Ok(meta) = std::fs::metadata(&p) else {
             continue;
         };
@@ -567,7 +751,7 @@ pub async fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>,
             size: meta.len(),
         });
     }
-    Ok(out)
+    out
 }
 
 /// Decrypts a backup. A backup without hardware keys is opened by the password alone. A backup with
@@ -585,7 +769,7 @@ pub(crate) async fn read_backup(
         )
         .to_string()
     };
-    let file = vault::backup_file(&state.path, n);
+    let file = backup_path(&state.path, n);
     let password = zeroize::Zeroizing::new(password);
     let (probe_file, probe) = (file.clone(), password.clone());
     let plain =
@@ -748,7 +932,7 @@ pub async fn restore_backup(
 
 /// Restores backup no. `n`; common part of the command and the tests.
 pub(crate) async fn restore_in(state: &AppState, n: usize, password: String) -> Result<(), String> {
-    if !(1..=MAX_BACKUPS).contains(&n) {
+    if n > MAX_BACKUPS {
         return Err(lang::pick("Invalid backup number.", "Nieprawidłowy numer kopii.").into());
     }
     let doc = read_backup(state, n, password).await?;
@@ -1192,7 +1376,9 @@ mod tests {
             })
             .await
             .unwrap();
-        let e = restore_in(&state, 0, "main-pass".into()).await.unwrap_err();
+        let e = restore_in(&state, MAX_BACKUPS + 1, "main-pass".into())
+            .await
+            .unwrap_err();
         assert!(e.contains("number"), "{e}");
         restore_in(&state, 1, "main-pass".into()).await.unwrap();
         // The tree comes from the backup, and the code requirement stays.
@@ -1306,10 +1492,20 @@ mod tests {
         std::fs::copy(&other, sync::remote_path(&remote)).unwrap();
         let before = std::fs::read(&path).unwrap();
 
-        let out = sync_pull_locked(&state, &remote, base.as_deref(), None)
+        // The file cannot be read here, so its order is unknown and the user has to confirm.
+        let e = sync_pull_locked(&state, &remote, base.as_deref(), None)
+            .await
+            .err()
+            .unwrap();
+        assert!(e.contains("choose which version to keep"), "{e}");
+        assert!(state.inner.lock().await.is_some());
+        let keep = Some(sync::Keep::Remote);
+        let out = sync_pull_locked(&state, &remote, base.as_deref(), keep)
             .await
             .unwrap();
         assert!(out.pulled);
+        let listed = backups_of(&path);
+        assert_eq!(listed[0].n, 0, "the previous version is on the backup list");
         assert!(state.inner.lock().await.is_none(), "file locked");
         assert!(state.trust.lock().unwrap().is_empty());
         assert!(rx.await.is_err(), "the trust question is canceled");
@@ -1545,18 +1741,26 @@ mod tests {
         assert_eq!(stripped[4], vault::FORMAT_PROTECTED);
         let (_, base) = sync::sync(&path, &remote, None, None).unwrap();
         let local = std::fs::read(&path).unwrap();
-        for (name, data) in [("version 1", &before_codes), ("without codes", &stripped)] {
-            std::fs::write(sync::remote_path(&remote), data).unwrap();
-            let err = sync_pull_locked(&state, &remote, base.as_deref(), None)
-                .await
-                .err()
-                .unwrap_or_else(|| panic!("refusal: {name}"));
-            assert!(err.contains("one-time codes"), "{name}: {err}");
-            assert_eq!(std::fs::read(&path).unwrap(), local, "{name}");
-        }
-        // A remote change that keeps the codes is downloaded as before.
-        std::fs::write(sync::remote_path(&remote), &legit).unwrap();
+        // The version from before the codes is known to be older, so ours replaces it.
+        std::fs::write(sync::remote_path(&remote), &before_codes).unwrap();
         let out = sync_pull_locked(&state, &remote, base.as_deref(), None)
+            .await
+            .unwrap();
+        assert!(!out.pulled);
+        assert_eq!(std::fs::read(&path).unwrap(), local);
+        assert_eq!(std::fs::read(sync::remote_path(&remote)).unwrap(), local);
+        // A version without codes is refused also when the user asks for it.
+        let keep = Some(sync::Keep::Remote);
+        std::fs::write(sync::remote_path(&remote), &stripped).unwrap();
+        let err = sync_pull_locked(&state, &remote, base.as_deref(), keep)
+            .await
+            .err()
+            .expect("refusal");
+        assert!(err.contains("one-time codes"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), local);
+        // A remote change that keeps the codes is downloaded.
+        std::fs::write(sync::remote_path(&remote), &legit).unwrap();
+        let out = sync_pull_locked(&state, &remote, base.as_deref(), keep)
             .await
             .unwrap();
         assert!(out.pulled);

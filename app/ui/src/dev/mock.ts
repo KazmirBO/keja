@@ -767,22 +767,21 @@ const handlers: Record<string, Handler> = {
   sync_set_folder: ({ folder }) => { syncFolder = folder; syncStatus = 'no_file'; return syncView(); },
   sync_run: ({ keep }) => {
     if (syncStatus === 'conflict' && !keep) throw 'Conflict: choose which version to keep.';
-    const locked = syncStatus === 'remote_changes' || keep === 'remote';
+    if (syncView().review && !keep) throw 'The version in the folder may not contain your last changes. Look at the differences and choose which version to keep.';
+    const locked = (syncStatus === 'remote_changes' && keep !== 'local') || keep === 'remote';
     syncStatus = 'in_sync';
     if (locked) unlocked = false;
     diag.push(`${Math.floor(Date.now() / 1000)} sync (stand-in)`);
     return { view: syncView(), locked };
   },
   // Merge plan of a conflict: a fixed sample with two conflicts; `?sync_merge=nobase` pretends that
-  // there is no copy of the last synced version.
+  // there is no common earlier version, `?sync_merge=other` a file with another password.
   sync_merge_plan: () => {
     if (syncStatus !== 'conflict') throw 'There is no conflict to merge now; check the sync state again.';
-    if (params.get('sync_merge') === 'nobase') {
-      throw 'There is no copy of the version from the last sync, so the versions cannot be merged; keep one whole version. The copy is kept from the next sync on.';
-    }
     const item = (id: string, name: string, path: string, address: string | null, protocol: string | null, side: string, changes: unknown[] = []) =>
       ({ id, name, path, address, protocol, side, changes });
     return {
+      common: params.get('sync_merge') !== 'nobase',
       plan: {
         conflicts: [
           {
@@ -849,7 +848,7 @@ const handlers: Record<string, Handler> = {
       },
     };
   },
-  list_backups: () => [1, 2, 3].map((n) => ({ n, modified: Math.floor(Date.now() / 1000) - n * 3600, size: 2048 + n * 100 })),
+  list_backups: () => [0, 1, 2, 3].map((n) => ({ n, modified: Math.floor(Date.now() / 1000) - n * 3600, size: 2048 + n * 100 })),
   restore_backup: ({ password: pw }) => { if (pw !== password) throw 'Wrong password for this backup or a damaged backup.'; },
   // The stand-in has no backup next to a missing or damaged file.
   backup_rescue: () => null,
@@ -976,11 +975,12 @@ let backupCount = 5;
 let checkUpdates = params.has('update');
 let prereleaseUpdates = params.has('rc');
 const diag: string[] = [`${Math.floor(Date.now() / 1000)} hosts file unlocked (stand-in)`];
-// `?sync_merge=nobase` pretends that there is no copy of the last synced version.
+// `?sync_review=1` pretends that the order of the two versions cannot be told.
 const syncView = () => ({
   folder: syncFolder,
   status: syncFolder ? syncStatus : null,
-  mergeable: syncFolder !== null && syncStatus === 'conflict' && params.get('sync_merge') !== 'nobase',
+  mergeable: syncFolder !== null && syncStatus === 'conflict' && params.get('sync_merge') !== 'other',
+  review: syncStatus === 'remote_changes' && params.get('sync_review') === '1',
   error: null,
 });
 

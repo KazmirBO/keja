@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
   import { untrack } from 'svelte';
   import { api, type FolderView, type HostView, type Id, type TreeSort } from './api';
   import { slide } from 'svelte/transition';
@@ -40,6 +41,8 @@
   // Preview of a host note: a small box next to the row after hovering for a moment or right away
   // after moving to the row with the keyboard. It disappears on leaving, scrolling, dragging and
   // the menu.
+  /** The collapsed sidebar shows no names, so the tooltip gives the name also of a host with a note. */
+  const narrow = new MediaQuery('max-width: 899px');
   const PEEK_DELAY_MS = 450;
   let peek = $state<{ host: HostView; x: number; y: number } | null>(null);
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
@@ -357,7 +360,7 @@
   <div
     class="row" data-host={h.id} class:sel={selected?.kind === 'host' && selected.id === h.id}
     role="treeitem" aria-selected={selected?.kind === 'host' && selected.id === h.id} tabindex="0"
-    style="padding-left:{8 + depth * 16}px" title={h.notes.trim() ? undefined : `${h.name} (${h.address})`}
+    style="padding-left:{8 + depth * 16}px" title={h.notes.trim() && !narrow.current ? undefined : `${h.name} (${h.address})`}
     aria-describedby={peek?.host.id === h.id ? 'host-peek' : undefined}
     onmouseenter={(e) => showPeek(h, e.currentTarget, PEEK_DELAY_MS)} onmouseleave={hidePeek}
     onfocus={(e) => e.currentTarget.matches(':focus-visible') && showPeek(h, e.currentTarget, 0)} onblur={hidePeek}

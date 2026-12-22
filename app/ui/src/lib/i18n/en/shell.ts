@@ -161,6 +161,7 @@ export const shell = {
   'shell.prompt.from_server': 'Text from the server',
   'shell.prompt.answer': 'Answer',
   'shell.prompt.note': 'The question text comes from the server. Answers go only to it and are not saved.',
+  'shell.prompt.waiting': 'A connection has a question. It will appear when you close the open window.',
   'shell.prompt.send': 'Send answer',
 
   // Notifications
@@ -180,6 +181,8 @@ export const shell = {
   'shell.backups.loading': 'Loading...',
   'shell.backups.empty': 'No backups. They will appear after the first change.',
   'shell.backups.item': 'backup {n} · {size}',
+  'shell.backups.item_download': 'before the last download from the sync folder · {size}',
+  'shell.backups.restore_download': 'Restore the version from before the download',
   'shell.backups.restore': 'Restore',
   'shell.backups.password': 'Master password of this backup (it may differ from the current one)',
   'shell.backups.restore_n': 'Restore backup {n}',

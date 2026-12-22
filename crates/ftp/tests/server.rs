@@ -274,3 +274,105 @@ async fn explicit_ftps() {
     assert_eq!(fp.len(), 32 * 3 - 1);
     exercise(&client, &root.0).await;
 }
+
+/// Passes a connection on to the server at `port`. With `records` it lets only that many full TLS
+/// records of the server through and then closes the connection, as someone on the way could.
+#[cfg(target_os = "linux")]
+async fn relay(
+    client: tokio::net::TcpStream,
+    port: u16,
+    records: Option<Arc<AtomicUsize>>,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    let (mut from_client, mut to_client) = client.into_split();
+    let (mut from_server, mut to_server) = server.into_split();
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut from_client, &mut to_server).await;
+        let _ = to_server.shutdown().await;
+    });
+    let Some(records) = records else {
+        tokio::io::copy(&mut from_server, &mut to_client).await?;
+        return to_client.shutdown().await;
+    };
+    let mut left = records.load(Ordering::SeqCst);
+    let mut open = true;
+    loop {
+        let mut head = [0; 5];
+        from_server.read_exact(&mut head).await?;
+        let mut body = vec![0; usize::from(u16::from_be_bytes([head[3], head[4]]))];
+        from_server.read_exact(&mut body).await?;
+        // Shorter records are the handshake.
+        if open && body.len() > 3000 {
+            if left == 0 {
+                open = false;
+                to_client.shutdown().await?;
+            } else {
+                left -= 1;
+            }
+        }
+        if open {
+            to_client.write_all(&head).await?;
+            to_client.write_all(&body).await?;
+        }
+    }
+}
+
+/// A download cut on the way without the end mark of TLS is an error, not a shorter file. Linux
+/// only: the relay needs a second loopback address with the same passive ports.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cut_ftps_download_is_an_error() {
+    let keys = TempDir::new("cut-keys");
+    let Some((cert, key)) = certificate(&keys.0) else {
+        eprintln!("skipped: no openssl");
+        return;
+    };
+    let (root, dst) = (TempDir::new("cut"), TempDir::new("cut-to"));
+    std::fs::write(root.0.join("backup.tar"), vec![7; 500_000]).unwrap();
+    let files = root.0.clone();
+    let ports = 43100..=43109u16;
+    let server = libunftp::ServerBuilder::new(Box::new(move || {
+        unftp_sbe_fs::Filesystem::new(files.clone()).unwrap()
+    }))
+    .passive_ports(ports.clone())
+    .ftps(cert, key)
+    .build()
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = server.listen_with_listener(listener).await;
+    });
+    let records = Arc::new(AtomicUsize::new(usize::MAX));
+    let mut relayed = 0;
+    for port in ports.chain([0]) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.2", port))
+            .await
+            .unwrap();
+        let (to, records) = if port == 0 {
+            relayed = listener.local_addr().unwrap().port();
+            (control, None)
+        } else {
+            (port, Some(records.clone()))
+        };
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                tokio::spawn(relay(sock, to, records.clone()));
+            }
+        });
+    }
+    let params = Params {
+        host: "127.0.0.2".into(),
+        ..params(relayed, true)
+    };
+    let client = Client::connect(params, |_| async { true }).await.unwrap();
+    let tree = client.scan("/backup.tar").await.unwrap();
+    for (n, whole) in [(usize::MAX, true), (5, false), (0, false)] {
+        records.store(n, Ordering::SeqCst);
+        let to = dst.0.join(format!("got-{n}"));
+        let cancel = AtomicBool::new(false);
+        let res = ssh::fetch_to(&client, &tree, &to, &cancel, &|_, _| {}, false).await;
+        assert_eq!((res.is_ok(), to.exists()), (whole, whole), "{n}");
+    }
+}

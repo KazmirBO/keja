@@ -144,10 +144,12 @@ struct Inner {
     control: Mutex<Option<Stream>>,
     idle: std::sync::Mutex<Vec<(Stream, Instant)>>,
     closed: AtomicBool,
+    /// The server does not list hidden names on `LIST -a` (or refuses it), so `LIST` goes plain.
+    plain_list: AtomicBool,
 }
 
 /// Readable description of an error of the FTP library.
-fn describe(e: &FtpError) -> String {
+pub(crate) fn describe(e: &FtpError) -> String {
     match e {
         FtpError::UnexpectedResponse(r) => {
             let text = String::from_utf8_lossy(&r.body);
@@ -327,6 +329,7 @@ impl Client {
                 control: Mutex::new(Some(stream)),
                 idle: std::sync::Mutex::new(Vec::new()),
                 closed: AtomicBool::new(false),
+                plain_list: AtomicBool::new(false),
             }),
         })
     }
@@ -428,7 +431,6 @@ impl Client {
         Ok(Control {
             guard,
             target: &self.inner.target,
-            mlsd: self.inner.mlsd,
         })
     }
 
@@ -466,6 +468,14 @@ impl Client {
     pub(crate) fn mlsd(&self) -> bool {
         self.inner.mlsd
     }
+
+    pub(crate) fn plain_list(&self) -> bool {
+        self.inner.plain_list.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_plain_list(&self) {
+        self.inner.plain_list.store(true, Ordering::Relaxed);
+    }
 }
 
 /// The locked control connection. An error that breaks the connection drops it (`check`), so the
@@ -473,7 +483,6 @@ impl Client {
 pub(crate) struct Control<'a> {
     guard: MutexGuard<'a, Option<Stream>>,
     pub(crate) target: &'a str,
-    pub(crate) mlsd: bool,
 }
 
 impl Control<'_> {

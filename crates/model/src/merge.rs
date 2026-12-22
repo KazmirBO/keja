@@ -13,6 +13,11 @@
 //! version of the side that still has it. A merge that would give a folder cycle or a new error in a
 //! bastion chain, or that would turn off the one-time codes protecting the local file, is refused;
 //! the user can still keep one whole version.
+//!
+//! Removing a folder also removes what is in it, and removing a host clears it as a bastion. When
+//! the user resolves such a conflict by keeping the item, those effects of the removal are undone
+//! with it (`undo_removals`), so a kept folder does not come back empty and a host does not
+//! silently lose its bastion.
 
 use std::collections::{HashMap, HashSet};
 
@@ -451,6 +456,8 @@ fn run(
         settings,
         mfa,
         snippets,
+        // The caller knows the two files, so it fills this in (`Lineage::absorb`).
+        lineage: Default::default(),
     };
     m.plan.kept = keep_used(&mut doc.tree, lt, rt);
     m.plan.conflicts.sort_by_cached_key(|c| match &c.item {
@@ -553,6 +560,86 @@ pub fn plan(base: &Document, local: &Document, remote: &Document) -> Result<Plan
     Ok(plan)
 }
 
+/// For every folder or host that one side removed and the user keeps: brings back, on the side
+/// that removed it, what went away together with it (the content of the folder, the item as a
+/// bastion), in the version of the other side. An item with its own choice is left to that choice.
+fn undo_removals(base: &Tree, local: &mut Tree, remote: &mut Tree, picks: &HashMap<Key, Pick>) {
+    for (key, pick) in picks {
+        let (keeper, remover, other) = match pick {
+            Pick::Local => (&*local, &mut *remote, Pick::Remote),
+            Pick::Remote => (&*remote, &mut *local, Pick::Local),
+        };
+        let mut folders: HashSet<Id> = HashSet::new();
+        let mut hosts: HashSet<Id> = HashSet::new();
+        match key {
+            Key::Folder { id } if keeper.folder(*id).is_some() && remover.folder(*id).is_none() => {
+                folders.insert(*id);
+                // The whole subtree as it was before the removal.
+                loop {
+                    let more: Vec<Id> = base
+                        .folders
+                        .iter()
+                        .filter(|f| f.parent.is_some_and(|p| folders.contains(&p)))
+                        .map(|f| f.id)
+                        .filter(|id| !folders.contains(id))
+                        .collect();
+                    if more.is_empty() {
+                        break;
+                    }
+                    folders.extend(more);
+                }
+                hosts.extend(
+                    base.hosts
+                        .iter()
+                        .filter(|h| h.folder.is_some_and(|f| folders.contains(&f)))
+                        .map(|h| h.id),
+                );
+            }
+            Key::Host { id } if keeper.host(*id).is_some() && remover.host(*id).is_none() => {
+                hosts.insert(*id);
+            }
+            _ => continue,
+        }
+        folders.retain(|id| {
+            remover.folder(*id).is_none() && picks.get(&Key::Folder { id: *id }) != Some(&other)
+        });
+        hosts.retain(|id| {
+            remover.host(*id).is_none() && picks.get(&Key::Host { id: *id }) != Some(&other)
+        });
+        remover.folders.extend(
+            keeper
+                .folders
+                .iter()
+                .filter(|f| folders.contains(&f.id))
+                .cloned(),
+        );
+        remover.hosts.extend(
+            keeper
+                .hosts
+                .iter()
+                .filter(|h| hosts.contains(&h.id))
+                .cloned(),
+        );
+        let lost =
+            |now: Option<Id>, was: Option<Id>| was.filter(|id| now.is_none() && hosts.contains(id));
+        if let Some(id) = lost(remover.defaults.jump_host, base.defaults.jump_host) {
+            remover.defaults.jump_host = Some(id);
+        }
+        for f in &mut remover.folders {
+            let was = base.folder(f.id).and_then(|b| b.fields.jump_host);
+            if let Some(id) = lost(f.fields.jump_host, was) {
+                f.fields.jump_host = Some(id);
+            }
+        }
+        for h in &mut remover.hosts {
+            let was = base.host(h.id).and_then(|b| b.fields.jump_host);
+            if let Some(id) = lost(h.fields.jump_host, was) {
+                h.fields.jump_host = Some(id);
+            }
+        }
+    }
+}
+
 /// The merged document with the user's choices; every conflict needs a choice.
 pub fn apply(
     base: &Document,
@@ -560,6 +647,9 @@ pub fn apply(
     remote: &Document,
     picks: &HashMap<Key, Pick>,
 ) -> Result<Document, Error> {
+    let (mut local, mut remote) = (local.clone(), remote.clone());
+    undo_removals(&base.tree, &mut local.tree, &mut remote.tree, picks);
+    let (local, remote) = (&local, &remote);
     let (doc, _, unresolved) = run(base, local, remote, picks);
     if unresolved {
         return Err(Error::Unresolved);
@@ -767,6 +857,64 @@ mod tests {
                 .host(s.web)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn keeping_a_removed_folder_keeps_its_content() {
+        let mut s = sample();
+        let sub = s.doc.tree.add_folder("Sub", Some(s.office)).unwrap();
+        let deep = s
+            .doc
+            .tree
+            .add_host("deep", "10.0.0.8", Protocol::Ssh, Some(sub))
+            .unwrap();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        local
+            .tree
+            .folders
+            .iter_mut()
+            .find(|f| f.id == s.office)
+            .unwrap()
+            .name = "Head office".into();
+        host(&mut local, s.web).favorite = true;
+        remote.tree.remove_folder(s.office).unwrap();
+
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert_eq!(p.conflicts.len(), 2, "the folder and the changed host");
+        // The folder stays with everything in it, except the host the user gave up.
+        let picks = HashMap::from([
+            (Key::Folder { id: s.office }, Pick::Local),
+            (Key::Host { id: s.web }, Pick::Remote),
+        ]);
+        let doc = apply(&s.doc, &local, &remote, &picks).unwrap();
+        assert_eq!(doc.tree.folder(s.office).unwrap().name, "Head office");
+        assert!(doc.tree.folder(sub).is_some());
+        assert!(doc.tree.host(s.db).is_some() && doc.tree.host(deep).is_some());
+        assert!(doc.tree.host(s.web).is_none());
+        // The other choice removes all of it.
+        let picks = HashMap::from([
+            (Key::Folder { id: s.office }, Pick::Remote),
+            (Key::Host { id: s.web }, Pick::Remote),
+        ]);
+        let doc = apply(&s.doc, &local, &remote, &picks).unwrap();
+        assert!(doc.tree.folders.is_empty() && doc.tree.hosts.is_empty());
+    }
+
+    #[test]
+    fn keeping_a_removed_bastion_keeps_its_users() {
+        let mut s = sample();
+        let (db, web) = (s.db, s.web);
+        host(&mut s.doc, db).fields.jump_host = Some(web);
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        local.tree.remove_host(web).unwrap();
+        assert_eq!(local.tree.host(db).unwrap().fields.jump_host, None);
+        host(&mut remote, web).address = "10.0.0.66".into();
+        let picks = HashMap::from([(Key::Host { id: web }, Pick::Remote)]);
+        let doc = apply(&s.doc, &local, &remote, &picks).unwrap();
+        assert_eq!(doc.tree.host(web).unwrap().address, "10.0.0.66");
+        assert_eq!(doc.tree.jump_chain(db).unwrap(), vec![web]);
     }
 
     #[test]

@@ -20,6 +20,7 @@
   let pin = $state('');
   let code = $state('');
   let pinInput = $state<HTMLInputElement>();
+  let passwordInput = $state<HTMLInputElement>();
   let codeInput = $state<HTMLInputElement>();
   // Backup offered when the file is absent or damaged, and the result of restoring it.
   let rescue = $state<BackupRescue | null>(null);
@@ -116,6 +117,7 @@
   }
 
   $effect(() => {
+    if (step === 'password') passwordInput?.focus();
     if (step === 'code') codeInput?.focus();
     if (step === 'key') pinInput?.focus();
   });
@@ -275,7 +277,7 @@
     <div class="field">
       <label for="pw">{t('unlock.master_password')}</label>
       <div class="row">
-        <input id="pw" type={show ? 'text' : 'password'} bind:value={password} class:invalid={!!error} autocomplete="off" />
+        <input id="pw" type={show ? 'text' : 'password'} bind:this={passwordInput} bind:value={password} class:invalid={!!error} autocomplete="off" />
         <button type="button" class="icon-btn" aria-label={show ? t('common.hide_password') : t('common.show_password')} onclick={() => (show = !show)}>
           <Icon name={show ? 'eye-off' : 'eye'} />
         </button>
