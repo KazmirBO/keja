@@ -223,14 +223,17 @@ mod tests {
         let (mut sock, _server) = pair();
         sock.write_timeout = Duration::from_millis(100);
         sock.set_polling().unwrap();
-        while sock.pending() == 0 {
-            sock.write_all(&[1u8; 64 * 1024]).unwrap();
-        }
         let started = Instant::now();
         let err = loop {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            // The system may still take the rest a moment after its buffers looked full, and with
+            // nothing waiting there is no timeout.
+            if sock.pending() == 0 {
+                sock.write_all(&[1u8; 64 * 1024]).unwrap();
+                continue;
+            }
             match sock.read(&mut [0u8; 4]) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    assert!(started.elapsed() < Duration::from_secs(5));
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 other => break other.unwrap_err(),
