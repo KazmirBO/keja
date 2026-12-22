@@ -213,3 +213,50 @@ async fn closing_the_tunnel_ends_forwarded_connections() {
         "the local port is closed"
     );
 }
+
+#[tokio::test]
+async fn an_established_session_closes_the_port_and_keeps_its_connection() {
+    let target = echo_server().await;
+    let session = connect(server(target).await).await;
+    let tunnel = session
+        .tunnel("127.0.0.1".into(), target, Arc::new(|_| {}))
+        .await
+        .unwrap();
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", tunnel.port()))
+        .await
+        .unwrap();
+    let mut one = [0u8; 1];
+    s.write_all(b"a").await.unwrap();
+    s.read_exact(&mut one).await.unwrap();
+    tunnel.stop_listening();
+    let mut closed = false;
+    for _ in 0..50 {
+        if echo_through(tunnel.port(), b"x").await.is_err() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(closed, "the local port is closed");
+    s.write_all(b"b").await.unwrap();
+    s.read_exact(&mut one).await.unwrap();
+    assert_eq!(&one, b"b");
+    tunnel.close().await;
+}
+
+#[tokio::test]
+async fn a_direct_connection_needs_no_port() {
+    let target = echo_server().await;
+    let session = connect(server(target).await).await;
+    let mut direct = session.direct("127.0.0.1", target).await.unwrap();
+    direct.stream.write_all(b"ping").await.unwrap();
+    let mut got = [0u8; 4];
+    direct.stream.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"ping");
+    direct.session.disconnect().await;
+    let session = connect(server(target).await).await;
+    assert!(matches!(
+        session.direct("127.0.0.1", target.wrapping_add(1)).await,
+        Err(Error::Forward { .. })
+    ));
+}

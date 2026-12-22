@@ -426,6 +426,8 @@ pub struct ForwardStatus {
     pub listening: Option<u16>,
     /// Why the forward did not start.
     pub error: Option<String>,
+    /// Not started, because the user of this computer has not allowed it yet (`approvals.rs`).
+    pub waiting: bool,
 }
 
 #[derive(Debug, Serialize)]

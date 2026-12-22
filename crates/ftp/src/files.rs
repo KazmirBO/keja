@@ -599,6 +599,7 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
         Enter(String, usize),
         Leave(String),
     }
+    let mut path_bytes = 0usize;
     let mut stack = vec![Step::Enter(path.to_string(), 0)];
     while let Some(step) = stack.pop() {
         if cl.is_closed() {
@@ -639,6 +640,14 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
                 stack.push(Step::Leave(dir.clone()));
                 for item in read.items {
                     let child = join(&dir, &item.name);
+                    // Inside the loop: one listing may have a hundred thousand names, each with the
+                    // whole path of its directory.
+                    path_bytes += child.len();
+                    if path_bytes > MAX_SCAN_PATH_BYTES
+                        || plan.items.len() + stack.len() >= ssh::MAX_FETCH_ITEMS
+                    {
+                        return Err(too_many());
+                    }
                     if item.kind == Kind::Dir {
                         if depth + 1 > ssh::MAX_FETCH_DEPTH {
                             return Err(Error::Server(lang::tr!(
@@ -652,9 +661,6 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
                         plan.files += 1;
                         plan.items.push((child, false));
                     }
-                }
-                if plan.items.len() + stack.len() > ssh::MAX_FETCH_ITEMS {
-                    return Err(too_many());
                 }
             }
         }
@@ -827,8 +833,20 @@ impl Client {
         let mut conn = self.take_conn().await?;
         let target = self.target().to_string();
         let prepared = async {
-            let read = read_dir(&mut conn, self, &dir).await?;
-            let existing = find_in(&mut conn, self, &read, name).await?;
+            // A listing of a large directory for every file of a batch costs far more than the
+            // files, so once `MLST` has proved itself in this session it is asked alone.
+            let (dir, existing) = if self.mlst_proven() {
+                if !enter(&mut conn, &target, &dir).await? {
+                    return Err(Error::NotADirectory(dir.clone()));
+                }
+                let dir = pwd(&mut conn, &target).await?.unwrap_or(dir);
+                let existing = find_fast(&mut conn, self, &dir, name).await?;
+                (dir, existing)
+            } else {
+                let read = read_dir(&mut conn, self, &dir).await?;
+                let existing = find_in(&mut conn, self, &read, name).await?;
+                (read.path, existing)
+            };
             match &existing {
                 Some(i) if i.kind == Kind::Dir => return Err(dir_named(name)),
                 Some(_) if !overwrite => return Err(Error::FileExists(name.to_string())),
@@ -836,14 +854,32 @@ impl Client {
             }
             // The new file takes over the permissions of the one it replaces (a 0600 file must not
             // become readable by others). A link has none of its own.
+            let free = existing.is_none();
             let mode = existing
                 .filter(|i| i.kind == Kind::File)
                 .and_then(|i| i.mode);
-            let temp = join(&read.path, &ssh::temp_name());
-            let stream = timed(&target, conn.put_with_stream(&temp))
-                .await?
-                .map_err(|e| op_err(&target, lang::pick("upload", "wysyłka"), &e))?;
-            Ok((read.path, temp, stream, mode))
+            let refused = |e: FtpError| op_err(&target, lang::pick("upload", "wysyłka"), &e);
+            // Straight under its name goes only a file whose name was just found free.
+            let direct = join(&dir, name);
+            if free && self.no_rename() {
+                let stream = timed(&target, conn.put_with_stream(&direct))
+                    .await?
+                    .map_err(refused)?;
+                return Ok((dir, direct, stream, mode));
+            }
+            let temp = join(&dir, &ssh::temp_name());
+            match timed(&target, conn.put_with_stream(&temp)).await? {
+                Ok(stream) => Ok((dir, temp, stream, mode)),
+                // Some servers refuse names that start with a dot.
+                Err(e) if free && !is_broken(&e) => {
+                    let stream = timed(&target, conn.put_with_stream(&direct))
+                        .await?
+                        .map_err(refused)?;
+                    self.set_no_rename();
+                    Ok((dir, direct, stream, mode))
+                }
+                Err(e) => Err(refused(e)),
+            }
         }
         .await;
         let (dir, temp, stream, mode) = match prepared {
@@ -868,6 +904,18 @@ impl Client {
             written: 0,
         })
     }
+}
+
+/// Finds `name` in the directory `dir` without a listing when `MLST` has proved itself.
+async fn find_fast(s: &mut Stream, cl: &Client, dir: &str, name: &str) -> Result<Option<Item>> {
+    if cl.mlst_proven() {
+        match probe(s, cl, &join(dir, name), name).await? {
+            Probe::Taken(i) => return Ok(Some(i)),
+            Probe::Free => return Ok(None),
+            Probe::Unknown => {}
+        }
+    }
+    find(s, cl, dir, name).await
 }
 
 async fn list_in(s: &mut Stream, cl: &Client, dir: &str) -> Result<Listing> {
@@ -1061,6 +1109,7 @@ pub struct Upload {
     conn: Option<Stream>,
     stream: Option<Transfer>,
     dir: String,
+    /// Where the data goes; the same as `target` when the server does not allow a rename.
     temp: String,
     target: String,
     name: String,
@@ -1121,7 +1170,7 @@ impl Upload {
         };
         // The temporary file stays when it is the only copy of the data that is left.
         let mut keep_temp = false;
-        let res = async {
+        let mut res = async {
             match tokio::time::timeout(OP_TIMEOUT, stream.flush()).await {
                 Err(_) => return Err(Error::Timeout(target.clone())),
                 Ok(Err(e)) => return Err(Error::Lost(target.clone(), e.to_string())),
@@ -1142,14 +1191,33 @@ impl Upload {
                     _ => {}
                 }
             }
-            let existing = find(&mut conn, &self.client, &self.dir, &self.name).await?;
+            if self.temp == self.target {
+                return Ok(());
+            }
+            // The temporary file is surely there and has a hidden name: a server whose `MLST` finds
+            // it can also be believed about a name it does not find.
+            if self.client.mlsd()
+                && !self.client.mlst_proven()
+                && timed(&target, conn.mlst(Some(self.temp.as_str())))
+                    .await?
+                    .is_ok()
+            {
+                self.client.set_mlst_proven();
+            }
+            let existing = find_fast(&mut conn, &self.client, &self.dir, &self.name).await?;
             let Some(item) = existing else {
                 timed(
                     &target,
                     conn.rename(self.temp.as_str(), self.target.as_str()),
                 )
                 .await?
-                .map_err(|e| op_err(&target, lang::pick("rename", "zmiana nazwy"), &e))?;
+                .map_err(|e| {
+                    if is_broken(&e) {
+                        return op_err(&target, lang::pick("rename", "zmiana nazwy"), &e);
+                    }
+                    self.client.set_no_rename();
+                    Error::NoRename(describe(&e), self.temp.clone(), false)
+                })?;
                 return Ok(());
             };
             if item.kind == Kind::Dir {
@@ -1215,11 +1283,14 @@ impl Upload {
             }
         }
         .await;
-        match &res {
+        match &mut res {
             Ok(()) => self.client.put_conn(conn),
             Err(e) if !e.breaks_connection() => {
                 if !keep_temp {
-                    let _ = timed(&target, conn.rm(&self.temp)).await;
+                    let removed = matches!(timed(&target, conn.rm(&self.temp)).await, Ok(Ok(())));
+                    if let Error::NoRename(_, _, left) = e {
+                        *left = !removed;
+                    }
                 }
                 self.client.put_conn(conn);
             }
