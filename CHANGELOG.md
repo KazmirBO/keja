@@ -2,6 +2,30 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc10 - 2026-12-22
+
+A pre-release, the tenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc9 and the remaining repairs from the audit. The changes were checked by the tests; they were not yet checked in the running program. The new VNC client needs a try with a real server the most.
+
+### Changes
+
+- VNC: Keja has its own client instead of the `vnc-rs` library. The image is decoded faster and no longer falls behind, desktops may have up to 7680x4320 pixels, and memory use stays constant. Another program on the port and an account name too long for macOS have their own messages.
+- Port forwards (behavior change): a remote forward, and one that listens beyond this computer, starts only after a one-time question on every computer, also when it was saved earlier. A forward that did not start can be tried again from the session bar.
+- SSH and SFTP: a connection that takes no data ends instead of hanging, closing a tab that is still connecting ends the attempt at once, and a closed file channel is replaced. On Windows a host with a key on a network share has to be saved once more (behavior change).
+- FTP: accounts that may only add files can upload, sending many files needs fewer listings, and a server that used FTPS before and now refuses it gives a warning.
+- RDP: a security key answers the remote desktop only while its tab is active; this includes KeePassXC with a YubiKey (behavior change). The clipboard can be turned off for a host or folder, the image needs less memory and processor time, and a server known to have modern TLS never gets the older ciphers. A missing system library and a package updated under a running program are named in the message.
+- Hosts file: settings saved by a newer version are kept, the first version of each of the last 7 days with changes stays among the backups, and after a change of the password the program offers to delete older copies that still open with the previous one. The upload to the sync folder runs in the background.
+- Diagnostic log: "Copy for a report" replaces names, addresses, logins, paths and fingerprints with markers.
+- Interface: the host tree is one Tab stop and is walked with the arrows, a window with unsaved data asks before closing and is not closed by a click beside it, and a window narrower than 900 px keeps the names of the hosts. The filter shows at most 200 hosts. Less output is still printed after Ctrl+C, and field borders and the gray terminal colors have more contrast.
+- Start: without the appindicator library on Linux the program runs without a tray icon instead of closing, and any other error at the start is shown in a window. On KDE with Wayland another launch or an `ssh://` link may raise the window.
+- macOS: the disk image has an ad hoc signature. The program is still not notarized, so the first start needs a permission in System Settings.
+
+### Packages
+
+- `keja_0.2.2-rc10_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc10_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc10_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc9 - 2026-12-22
 
 A pre-release, the ninth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc8 and the repairs from an audit of that version. The changes were checked by the tests, now also with a real RDP server (FreeRDP) in every test run; they were not yet checked in the running program with a Windows server, a Kerberos domain, a real VNC server, Syncthing or Nextcloud.
