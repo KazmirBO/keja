@@ -355,20 +355,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_large_rectangle_of_raw_tiles_is_read_whole() {
-        let mut plain = Vec::new();
+        const TILE: usize = 1 + TILE_PIXELS * 3;
+        let mut plain = vec![0; 40 * TILE];
         let mut seed = 1u32;
-        for _ in 0..40 {
-            plain.push(0);
-            for _ in 0..TILE_PIXELS * 3 {
+        for tile in plain.as_chunks_mut::<TILE>().0 {
+            // The first byte stays 0: a raw tile.
+            for byte in &mut tile[1..] {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                plain.push((seed >> 24) as u8);
+                *byte = (seed >> 24) as u8;
             }
         }
         let mut zlib = Compress::new(Compression::fast(), true);
         let msg = packed(&mut zlib, &plain);
         let got = read(&mut Zrle::new(), &msg, rect(640, 256)).await.unwrap();
         assert_eq!(got.len(), 40);
-        for ((_, px), raw) in got.iter().zip(plain.chunks_exact(1 + TILE_PIXELS * 3)) {
+        for ((_, px), raw) in got.iter().zip(plain.as_chunks::<TILE>().0) {
             assert!(
                 px.iter()
                     .zip(raw[1..].as_chunks::<3>().0)
