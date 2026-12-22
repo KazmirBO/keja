@@ -41,6 +41,8 @@ pub enum Error {
     /// one means the default of mRemoteNG).
     #[error("{}", lang::tr!("the file is protected with an mRemoteNG master password; enter it", "plik jest chroniony hasłem głównym mRemoteNG; wpisz je"))]
     NeedsPassword,
+    #[error("{}", lang::tr!("the file asks for too much work to decrypt its passwords; lower the number of key derivation iterations in mRemoteNG and save it again", "odszyfrowanie haseł z pliku wymaga za dużo pracy; zmniejsz w mRemoteNG liczbę iteracji wyprowadzania klucza i zapisz plik ponownie"))]
+    TooMuchWork,
     #[error("{}", lang::tr!("the mRemoteNG master password is wrong", "hasło główne mRemoteNG jest nieprawidłowe"))]
     WrongPassword,
     /// Full file encryption with a cipher other than AES-GCM or the old AES-CBC.
@@ -174,11 +176,10 @@ pub(crate) fn finish(
         parts.usernames |= f.username.is_some() || f.domain.is_some();
         parts.passwords |= f.password.is_some();
         parts.key_paths |= f.ssh_key_path.is_some();
-        parts.options |= f.port.is_some()
-            || f.jump_host.is_some()
-            || f.ssh_legacy.is_some()
-            || f.rdp_multimon.is_some();
+        parts.route |= f.jump_host.is_some() || f.ssh_legacy.is_some();
     }
+    // Always: a missing port means the default one, also when no host in the file has another.
+    parts.options = true;
     parts.notes = hosts.iter().any(|h| !h.notes.is_empty());
     let mut tops = folders.iter().filter(|f| f.parent.is_none());
     let root = match (tops.next(), tops.next()) {
@@ -189,6 +190,7 @@ pub(crate) fn finish(
         format: transfer::FORMAT,
         parts,
         root,
+        overlay: true,
         folders,
         hosts,
         trusted_keys: Vec::new(),
