@@ -162,7 +162,7 @@ export type VaultState = 'missing' | 'locked' | 'unlocked';
 /** What the system picker (`pick_path`) selects. */
 export type PickKind = 'folder' | 'file';
 
-/** A trusted SSH host key or RDP certificate from the hosts file. */
+/** A trusted SSH host key, a certificate or an accepted VNC address from the hosts file. */
 export interface TrustedKey { protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string }
 
 export interface TrustRequest {
@@ -578,7 +578,9 @@ export type VncInput =
   | { t: 'key'; keysym: number; down: boolean }
   | { t: 'pointer'; x: number; y: number; buttons: number }
   /** The interface lost its image (a lost WebGL context): the whole desktop is sent again. */
-  | { t: 'refresh' };
+  | { t: 'refresh' }
+  /** Whether the session is shown; a hidden one does not fetch the changes of its image. */
+  | { t: 'visible'; visible: boolean };
 
 export function connectVnc(
   hostId: Id, password: string | null,

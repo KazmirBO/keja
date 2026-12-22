@@ -89,7 +89,7 @@
 <div class="field">
   <label for="f-user">{t('hosts.fields.username')}</label>
   <input id="f-user" type="text" bind:value={fields.username} autocomplete="off" />
-  {#if !fields.username && hint('username')}<span class="hint"><Icon name="route" size={12} /> {hint('username')}</span>{/if}
+  {#if !fields.username && protocol !== 'vnc' && hint('username')}<span class="hint"><Icon name="route" size={12} /> {hint('username')}</span>{/if}
   {#if protocol === 'vnc'}<span class="hint">{t('hosts.fields.vnc_username_note')}</span>{/if}
 </div>
 

@@ -7,8 +7,9 @@
   import { fittedSize } from './rdpSize';
   import { validPointer } from './rdpPointer';
   import { createRenderer, type RdpRenderer } from './rdpCanvas';
-  import { matchAction } from './shortcuts';
-  import { buttonMask, createKeyTracker, CTRL_ALT_DEL, wheelBit } from './vncKeys';
+  import { isWindows } from './platform';
+  import { matchAppAction } from './shortcuts';
+  import { buttonMask, createKeyTracker, CTRL_ALT_DEL, CTRL_HOLD, wheelBit, type KeyMessage } from './vncKeys';
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
   import { releaseFocusInside } from './focus';
 
@@ -34,7 +35,8 @@
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
   let sessionId = $state<string | null>(null);
-  const keys = createKeyTracker();
+  const keys = createKeyTracker(isWindows());
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
   /** Pressed mouse buttons as the RFB mask, and the last pointer position. */
   let mask = 0;
   let at = { x: 0, y: 0 };
@@ -43,6 +45,9 @@
 
   const send = (input: VncInput) => sessionId && void vncSend(sessionId, input);
   const pointer = (buttons: number) => send({ t: 'pointer', ...at, buttons });
+  const sendKeys = (messages: KeyMessage[]) => messages.forEach((m) => send({ t: 'key', ...m }));
+  /** A left Ctrl held back for AltGr (`vncKeys.ts`) goes out before the mouse is used with it. */
+  const flushKeys = () => sendKeys(keys.flush());
 
   function toRemote(e: MouseEvent) {
     const r = canvas.getBoundingClientRect();
@@ -68,6 +73,7 @@
     at = toRemote(e);
     const next = buttonMask(e.buttons);
     if (next === mask) return;
+    flushKeys();
     mask = next;
     pointer(mask);
   }
@@ -88,6 +94,7 @@
 
   function onWheel(e: WheelEvent) {
     e.preventDefault();
+    flushKeys();
     at = toRemote(e);
     // A notch in RFB is a press and a release of the wheel "button"; at most 5 per event.
     const y = Math.max(-5, Math.min(5, wheelSteps(e.deltaY, e.deltaMode, 'y')));
@@ -103,16 +110,18 @@
 
   function onKey(e: KeyboardEvent, down: boolean) {
     // Application shortcuts stay local, like in an RDP session without key capture.
-    if (matchAction(ui.doc?.settings, e)) return;
-    const keysym = keys.event(e.code, e.key, down);
-    if (keysym === null) return;
+    if (matchAppAction(ui.doc?.settings, e)) return;
+    const messages = keys.event(e.code, e.key, down, e.timeStamp);
+    if (messages === null) return;
     e.preventDefault();
     e.stopPropagation();
-    send({ t: 'key', keysym, down });
+    sendKeys(messages);
+    clearTimeout(holdTimer);
+    if (keys.holding()) holdTimer = setTimeout(flushKeys, CTRL_HOLD);
   }
 
   function releaseAll() {
-    for (const keysym of keys.releaseAll()) send({ t: 'key', keysym, down: false });
+    sendKeys(keys.releaseAll());
     if (mask) {
       mask = 0;
       pointer(0);
@@ -205,6 +214,12 @@
 
   $effect(() => setTabLive(tabId, status === 'connected'));
 
+  // Nobody sees a hidden session, so the server is not asked for its changes; after showing it
+  // sends what changed in the meantime.
+  $effect(() => {
+    if (sessionId) send({ t: 'visible', visible });
+  });
+
   $effect(() => {
     if (status !== 'connected') drag = null;
   });
@@ -296,6 +311,7 @@
     return () => {
       disposed = true;
       closed = true;
+      clearTimeout(holdTimer);
       renderer?.dispose();
       renderer = null;
       cancelPasswordPrompts(tabId);

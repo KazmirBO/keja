@@ -9,7 +9,9 @@
   const changed = $derived(request.previous !== null);
   // RDP and FTPS show a TLS certificate, SSH a host key.
   const rdp = $derived(request.protocol === 'rdp' || request.protocol === 'ftp');
-  const text = $derived(t(`shell.trust.text_${rdp ? 'rdp' : 'ssh'}_${changed ? 'changed' : 'new'}` as const));
+  // VNC servers have nothing to recognize them by: the question is about the address alone.
+  const vnc = $derived(request.protocol === 'vnc');
+  const text = $derived(vnc ? t('shell.trust.text_vnc') : t(`shell.trust.text_${rdp ? 'rdp' : 'ssh'}_${changed ? 'changed' : 'new'}` as const));
 
   // The next question appears in the same place, so for a moment after showing the buttons are
   // inactive: a double click in the previous window will not approve a key without reading the
@@ -35,18 +37,18 @@
   }
 </script>
 
-<Modal title={rdp ? (changed ? t('shell.trust.title_rdp_changed') : t('shell.trust.title_rdp_new')) : changed ? t('shell.trust.title_ssh_changed') : t('shell.trust.title_ssh_new')} onclose={() => answer(false, false)} width={560}>
+<Modal title={vnc ? t('shell.trust.title_vnc') : rdp ? (changed ? t('shell.trust.title_rdp_changed') : t('shell.trust.title_rdp_new')) : changed ? t('shell.trust.title_ssh_changed') : t('shell.trust.title_ssh_new')} onclose={() => answer(false, false)} width={560}>
   <div class="head">
     <Icon name={changed ? 'alert' : 'shield'} size={28} />
     <p>
       {#each pieces(text) as part}{#if part === '{addr}'}<b>{request.host}:{request.port}</b>{:else}{part}{/if}{/each}
     </p>
   </div>
-  <dl>
+  {#if !vnc}<dl>
     <dt>{t('shell.trust.algorithm')}</dt><dd class="mono">{request.algorithm}</dd>
     <dt>{t('shell.trust.fingerprint')}</dt><dd class="mono">{request.fingerprint}</dd>
     {#if changed}<dt>{t('shell.trust.previous')}</dt><dd class="mono">{request.previous}</dd>{/if}
-  </dl>
+  </dl>{/if}
   {#snippet footer()}
     <button class="btn" onclick={() => answer(false, false)}>{t('shell.trust.reject')}</button>
     <button class="btn" disabled={!ready} onclick={() => answer(true, false)}>{t('shell.trust.once')}</button>
@@ -61,6 +63,7 @@
   /* The buttons enable softly after the 500 ms guard period. */
   button.btn { transition: opacity var(--dur-slow) var(--ease-out), background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
   .head { display: flex; gap: 16px; align-items: flex-start; }
+  .head > :global(svg) { flex: none; }
   .head p { margin: 0 0 16px; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; }
   dt { color: var(--text-muted); font-size: 13px; }
