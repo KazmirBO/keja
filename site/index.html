@@ -348,7 +348,7 @@ $('feat').innerHTML=F.map(([i,h,p])=>`<div><h3>${I[i]}${h}</h3><p>${p}</p></div>
 const X=[["Argon2id","derives the key from your master password"],["XChaCha20-Poly1305","encrypts the whole hosts file"],["FIDO2 hmac-secret","optional hardware key as part of the encryption, up to 4 keys"],["TOTP","optional one-time code before the file opens, with backup codes"],["5 to 20 backups","rotated on every save, restorable from the program"],["Keys and certificates","SSH host keys and RDP and FTPS certificates remembered, with a warning when one changes"]];
 $('facts').innerHTML=X.map(([b,s])=>`<div><b>${b}</b><span>${s}</span></div>`).join('');
 
-$('stack').innerHTML=[["Rust","backend"],["Tauri 2","shell"],["Svelte 5","interface"],["xterm.js","terminal"],["russh","SSH and SFTP"],["IronRDP","RDP"],["vnc-rs","VNC"],["suppaftp","FTP"],["GStreamer","H.264 on Linux"]].map(([a,b])=>`<span>${a}<small>${b}</small></span>`).join('');
+$('stack').innerHTML=[["Rust","backend"],["Tauri 2","shell"],["Svelte 5","interface"],["xterm.js","terminal"],["russh","SSH and SFTP"],["IronRDP","RDP"],["suppaftp","FTP"],["GStreamer","H.264 on Linux"]].map(([a,b])=>`<span>${a}<small>${b}</small></span>`).join('');
 
 if(R.length)$('upd').textContent='Page updated for '+R[0][0]+', '+fmt(R[0][1]);
 

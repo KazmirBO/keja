@@ -673,6 +673,7 @@ pub async fn save_folder(state: State<'_, AppState>, input: FolderInput) -> Resu
     let (input, imported) = prepare_input(input, |i| &mut i.fields).await?;
     let name = input.name.trim().to_owned();
     let logged = import_summary(imported.as_ref());
+    let key_path = input.fields.ssh_key_path.clone();
     let id = state
         .mutate(|doc| {
             let before = doc.tree.clone();
@@ -705,6 +706,7 @@ pub async fn save_folder(state: State<'_, AppState>, input: FolderInput) -> Resu
             Ok(id)
         })
         .await?;
+    crate::approvals::approve_key_path(&state, key_path.as_deref());
     log_import(&state, logged, "folder", &name);
     Ok(id)
 }
@@ -751,7 +753,8 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
     let (input, imported) = prepare_input(input, |i| &mut i.fields).await?;
     let name = input.name.trim().to_owned();
     let logged = import_summary(imported.as_ref());
-    let id = state
+    let key_path = input.fields.ssh_key_path.clone();
+    let (id, entered) = state
         .mutate(|doc| {
             let before = doc.tree.clone();
             // A copy of an existing host starts from its fields, so the saved password and key
@@ -798,7 +801,11 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
             h.address = input.address.trim().to_owned();
             h.protocol = input.protocol;
             h.notes = input.notes;
+            // What is new or changed was entered here, on this computer. The rest may have come with
+            // a synchronization and the user may not even have looked at it.
+            let mut entered = Vec::new();
             if let Some(list) = input.forwards {
+                entered.extend(list.iter().filter(|f| !h.forwards.contains(f)).cloned());
                 h.forwards = list;
             }
             let base = copied.unwrap_or_else(|| h.fields.clone());
@@ -807,9 +814,11 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
             // the bastion's protocol to RDP).
             doc.tree.jump_chain(id).map_err(err)?;
             check_jumps(&before, &doc.tree)?;
-            Ok(id)
+            Ok((id, entered))
         })
         .await?;
+    crate::approvals::approve_forwards(state, id, &entered);
+    crate::approvals::approve_key_path(state, key_path.as_deref());
     log_import(state, logged, "host", &name);
     Ok(id)
 }

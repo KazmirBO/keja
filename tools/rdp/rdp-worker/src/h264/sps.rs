@@ -88,6 +88,9 @@ pub(crate) struct Sps {
     /// Coded size in pixels (macroblocks times 16, before cropping).
     pub coded_width: u32,
     pub coded_height: u32,
+    /// Pictures the decoder may have to keep, as references or for reordering (at most
+    /// [`MAX_DPB_FRAMES`]).
+    pub kept_pictures: u32,
 }
 
 /// Coded picture size from an SPS NAL unit (with its header byte); `None` for data that is not a
@@ -103,6 +106,16 @@ pub(crate) fn parse(nal: &[u8]) -> Option<Sps> {
         id: fields.id,
         coded_width: fields.width_mbs.checked_mul(16)?,
         coded_height: fields.height_mbs.checked_mul(16)?,
+        kept_pictures: fields
+            .max_num_ref_frames
+            .max(
+                declared_reordering(&mut r).unwrap_or(if fields.no_reordering {
+                    0
+                } else {
+                    MAX_DPB_FRAMES
+                }),
+            )
+            .min(MAX_DPB_FRAMES),
     })
 }
 
@@ -244,6 +257,30 @@ struct Restriction {
     max_dec_frame_buffering: u32,
 }
 
+/// `max_num_reorder_frames` of the SPS (the reader stands before `vui_parameters_present_flag`).
+fn declared_reordering(r: &mut Reader) -> Option<u32> {
+    if r.bits(1)? == 0 {
+        return None;
+    }
+    skip_vui_until_restriction(r)?;
+    if r.bits(1)? == 0 {
+        return None;
+    }
+    read_restriction(r).map(|restriction| restriction.max_num_reorder_frames)
+}
+
+fn read_restriction(r: &mut Reader) -> Option<Restriction> {
+    Some(Restriction {
+        motion_vectors_over_pic_boundaries: r.bits(1)?,
+        max_bytes_per_pic_denom: r.ue()?,
+        max_bits_per_mb_denom: r.ue()?,
+        log2_max_mv_length_horizontal: r.ue()?,
+        log2_max_mv_length_vertical: r.ue()?,
+        max_num_reorder_frames: r.ue()?,
+        max_dec_frame_buffering: r.ue()?,
+    })
+}
+
 /// A new SPS NAL unit with one more picture buffer slot and no reordering, or `None` when the SPS
 /// cannot be read, already has room, or cannot get more room.
 fn rewrite_sps(nal: &[u8]) -> Option<Vec<u8>> {
@@ -262,15 +299,7 @@ fn rewrite_sps(nal: &[u8]) -> Option<Vec<u8>> {
         w.bit(1);
         copy_bits(&rbsp, start, before_restriction, &mut w)?;
         if r.bits(1)? == 1 {
-            Some(Restriction {
-                motion_vectors_over_pic_boundaries: r.bits(1)?,
-                max_bytes_per_pic_denom: r.ue()?,
-                max_bits_per_mb_denom: r.ue()?,
-                log2_max_mv_length_horizontal: r.ue()?,
-                log2_max_mv_length_vertical: r.ue()?,
-                max_num_reorder_frames: r.ue()?,
-                max_dec_frame_buffering: r.ue()?,
-            })
+            Some(read_restriction(&mut r)?)
         } else {
             None
         }
@@ -565,6 +594,7 @@ mod tests {
     fn coded_size_comes_from_the_sps() {
         let sps = parse(&test_sps()).unwrap();
         assert_eq!((sps.coded_width, sps.coded_height), (80, 64));
+        assert_eq!(sps.kept_pictures, 3);
         assert_eq!(parse(&[0x68, 0xce]), None, "a PPS is not an SPS");
         assert_eq!(parse(&[0x67]), None, "a truncated SPS");
     }

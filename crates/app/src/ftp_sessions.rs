@@ -11,15 +11,16 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use model::{Id, Protocol};
+use model::{Document, Id, Protocol};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::attempt::Attempt;
 use crate::sessions::{
     CLOSED_IN_PROGRAM, Peer, ask_trust, closed_message, duration_text, interrupted_message,
-    reloaded, session_tag,
+    session_tag,
 };
 use crate::state::{AppState, FtpLive};
 
@@ -85,10 +86,11 @@ pub async fn connect_ftp(
     state: State<'_, AppState>,
     host_id: Id,
     password: Option<String>,
+    attempt: Option<Uuid>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
     // Read before the first `await`, as in `connect_ssh`.
-    let reloads = state.reloads.load(Ordering::SeqCst);
+    let (attempt, _running) = Attempt::begin(&state, attempt);
     let locks = state.locks.load(Ordering::SeqCst);
     let plan = state.read(|doc| plan_for(doc, host_id)).await?;
     let id = Uuid::new_v4();
@@ -120,6 +122,7 @@ pub async fn connect_ftp(
     } else {
         state.log(format!("FTP: connecting to {who} (explicit FTPS)"));
     }
+    let known = (plan.host.clone(), plan.port);
     let peer = Peer::new(plan.name.clone(), plan.host.clone(), plan.port, &[]);
     let params = ftp::Params {
         host: plan.host,
@@ -130,8 +133,8 @@ pub async fn connect_ftp(
     };
     let app2 = app.clone();
     let verify = move |fingerprint: String| async move {
-        let reloaded = reloaded(app2.clone(), reloads);
-        if app2.state::<AppState>().reloads.load(Ordering::SeqCst) != reloads {
+        let ended = attempt.ended(app2.clone());
+        if attempt.over(&app2.state::<AppState>()) {
             return false;
         }
         ask_trust(
@@ -140,14 +143,25 @@ pub async fn connect_ftp(
             peer,
             model::RDP_CERT_ALGORITHM.into(),
             fingerprint,
-            reloaded,
+            ended,
         )
         .await
     };
-    let client = match ftp::Client::connect(params, verify).await {
+    let connecting = ftp::Client::connect(params, verify);
+    let client = match attempt.run(&state, &who, connecting).await? {
         Ok(c) => c,
         Err(e) => {
-            state.log(format!("FTP: {who}: {e}"));
+            state.log(format!("FTP: {who}: {}", e.log()));
+            // Whoever stands on the way can refuse TLS in the name of the server. The advice to
+            // choose a connection without encryption would then hand the password over.
+            if matches!(e, ftp::Error::NoTls(_)) {
+                let (host, port) = known;
+                let had_tls =
+                    |doc: &Document| !doc.trusted(Protocol::Ftp, &host, port, None).is_empty();
+                if state.read(|doc| Ok(had_tls(doc))).await? {
+                    return Err(tls_gone_message(&host));
+                }
+            }
             return Err(crate::files::FileErr::from(e).message);
         }
     };
@@ -167,10 +181,7 @@ pub async fn connect_ftp(
     state.ftp.lock().expect("ftp").insert(id, live);
     // The same checks as in `connect_ssh`: a file lock or an interface reload during connecting.
     let locked = state.inner.lock().await.is_none();
-    if locked
-        || state.locks.load(Ordering::SeqCst) != locks
-        || state.reloads.load(Ordering::SeqCst) != reloads
-    {
+    if locked || state.locks.load(Ordering::SeqCst) != locks || attempt.over(&state) {
         state.ftp.lock().expect("ftp").remove(&id);
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, client.close()).await;
         return Err(interrupted_message(locked).into());
@@ -184,6 +195,14 @@ pub async fn connect_ftp(
         on_event,
     ));
     Ok(id)
+}
+
+/// The server refused FTPS although the hosts file has its certificate.
+fn tls_gone_message(host: &str) -> String {
+    lang::tr!(
+        "{host} refused an encrypted connection, although it used FTPS before. This may be an eavesdropping attempt, so the password was not sent. Ask the administrator of the server before you connect again",
+        "{host} odmówił szyfrowanego połączenia, choć wcześniej używał FTPS. To może być próba podsłuchu, więc hasło nie zostało wysłane. Zanim połączysz się ponownie, zapytaj administratora serwera"
+    )
 }
 
 /// Loop of an FTP files tab: keeps the control connection alive and, when it cannot be opened

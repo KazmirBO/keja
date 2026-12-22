@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 
 use std::io::Write as _;
 
+use crate::approvals;
+use crate::attempt::Attempt;
 use crate::dto::ForwardStatus;
 use crate::flow::{Flow, SSH_WINDOW};
 use crate::session_log;
@@ -76,44 +78,35 @@ impl Peer {
 }
 
 /// Checks the host keys of a connection through `hops` (see `ask_ssh_trust`).
-fn verifier(app: &AppHandle, hops: Vec<Peer>, reloads: u64) -> HostKeyVerifier {
+fn verifier(app: &AppHandle, hops: Vec<Peer>, attempt: Attempt) -> HostKeyVerifier {
     let app = app.clone();
     Arc::new(move |info| {
         let (app, peer) = (app.clone(), hops.get(info.hop).cloned());
         Box::pin(async move {
             match peer {
-                Some(peer) => ask_ssh_trust(app, peer, info, reloads).await,
+                Some(peer) => ask_ssh_trust(app, peer, info, attempt).await,
                 None => false,
             }
         })
     })
 }
 
-/// A host key question from a connection that started before an interface reload must not reach the
-/// new interface (it has no tab for this session): we check the reload counter before the question
-/// and every 200 ms while it lasts.
-async fn ask_ssh_trust(app: AppHandle, peer: Peer, info: HostKeyInfo, reloads: u64) -> bool {
-    let state = app.state::<AppState>();
-    if state.reloads.load(Ordering::SeqCst) != reloads {
+/// A host key question from an attempt that is over (an interface reload, a closed tab) must not
+/// reach the interface, which has no tab for it: we check before the question and while it lasts.
+async fn ask_ssh_trust(app: AppHandle, peer: Peer, info: HostKeyInfo, attempt: Attempt) -> bool {
+    if attempt.over(&app.state::<AppState>()) {
         return false;
     }
-    let reloaded = reloaded(app.clone(), reloads);
+    let ended = attempt.ended(app.clone());
     ask_trust(
         app,
         Protocol::Ssh,
         peer,
         info.algorithm,
         info.fingerprint,
-        reloaded,
+        ended,
     )
     .await
-}
-
-/// Ends when the interface was reloaded since `reloads` was read (checked every 200 ms).
-pub(crate) async fn reloaded(app: AppHandle, reloads: u64) {
-    while app.state::<AppState>().reloads.load(Ordering::SeqCst) == reloads {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
 }
 
 /// Checks the remembered trust and asks the user if needed (SSH: host key, RDP and FTPS:
@@ -373,9 +366,9 @@ impl Drop for PromptGuard {
 /// Only the number of fields and the result go to the log: the question text comes from the server,
 /// and the answers are passwords and codes. As with the host key, a question from a connection from
 /// before an interface reload does not reach the new interface.
-async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> PromptAnswer {
+async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, attempt: Attempt) -> PromptAnswer {
     let state = app.state::<AppState>();
-    if state.reloads.load(Ordering::SeqCst) != reloads {
+    if attempt.over(&state) {
         return None;
     }
     let subject = format!(
@@ -421,18 +414,10 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> 
         state.log(format!("{}: did not reach the interface", guard.subject));
         return None;
     }
-    let reloaded = async {
-        loop {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            if state.reloads.load(Ordering::SeqCst) != reloads {
-                return;
-            }
-        }
-    };
     let answer = tokio::select! {
         // Receive error: the question was cancelled by a file lock or by closing the session.
         a = rx => a.ok(),
-        () = reloaded => None,
+        () = attempt.ended(app.clone()) => None,
     };
     if answer.is_none() {
         // An interrupted question is no longer "unanswered in time": the entry disappears here, not
@@ -445,7 +430,7 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, reloads: u64) -> 
         match &answer {
             Some(Some(_)) => "answered",
             Some(None) => "cancelled in the question window",
-            None => "interrupted (file locked or interface reloaded)",
+            None => "interrupted (file locked, tab closed or interface reloaded)",
         }
     ));
     answer.flatten()
@@ -712,6 +697,26 @@ fn build_hop(
     Ok((hop(methods), skipped))
 }
 
+/// Takes out of the plans the key files on network shares that the user of this computer has not
+/// allowed (`approvals.rs`); returns a note for each one.
+fn refuse_key_paths(state: &AppState, plans: &mut [HopPlan]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for plan in plans {
+        let Some(p) = plan
+            .key_path
+            .take_if(|p| approvals::key_path_waits(state, p))
+        else {
+            continue;
+        };
+        let name = &plan.name;
+        notes.push(lang::tr!(
+            "skipped key file {p}: it is on a network share and its path was not entered on this computer; to allow it, open and save the host or folder it belongs to ({name})",
+            "pominięto plik klucza {p}: leży na udziale sieciowym, a jego ścieżki nie wpisano na tym komputerze; aby ją dopuścić, otwórz i zapisz host albo katalog, do którego należy ({name})"
+        ));
+    }
+    notes
+}
+
 /// Plans of the bastions of a host (`jump_chain`), without the host itself: the way of an RDP
 /// session through a jump host. Empty when the host has no bastion.
 pub(crate) fn bastion_plans(doc: &model::Document, id: Id) -> Result<Vec<HopPlan>, String> {
@@ -723,15 +728,36 @@ pub(crate) fn bastion_plans(doc: &model::Document, id: Id) -> Result<Vec<HopPlan
         .collect()
 }
 
-/// SSH tunnel to `host:port` through the bastions of a host of another protocol (RDP, VNC):
-/// `None` without bastions. The tunnel listens on a local port (`ssh::Tunnel::port`) and lives as
-/// long as the returned value; dropping it disconnects the bastions.
+/// Connects the bastions of a host of another protocol (RDP, VNC) for `open_tunnel` and
+/// `open_direct`.
+async fn tunnel_session(
+    app: &AppHandle,
+    bastions: Vec<HopPlan>,
+    keepalive_secs: u16,
+    who: &str,
+    attempt: Attempt,
+) -> Result<ssh::Session, String> {
+    // The session inside sees only the end of the tunnel, so with keepalive turned off nothing
+    // would notice a lost network and the image would freeze without a word.
+    let keepalive_secs = match keepalive_secs {
+        0 => TUNNEL_KEEPALIVE_SECS,
+        secs => secs,
+    };
+    let connecting = connect_bastions(app, bastions, keepalive_secs, who, attempt);
+    attempt
+        .run(&app.state::<AppState>(), who, connecting)
+        .await?
+}
+
+/// SSH tunnel to `host:port` through the bastions of an RDP host: `None` without bastions. The
+/// tunnel listens on a local port (`ssh::Tunnel::port`), which the caller closes once the session is
+/// established (`ssh::Tunnel::stop_listening`), and lives as long as the value.
 pub(crate) async fn open_tunnel(
     app: &AppHandle,
     bastions: Vec<HopPlan>,
     keepalive_secs: u16,
     who: &str,
-    reloads: u64,
+    attempt: Attempt,
     host: &str,
     port: u16,
 ) -> Result<Option<ssh::Tunnel>, String> {
@@ -739,13 +765,7 @@ pub(crate) async fn open_tunnel(
         return Ok(None);
     }
     let state = app.state::<AppState>();
-    // The session inside sees only the local end of the tunnel, so with keepalive turned off nothing
-    // would notice a lost network and the image would freeze without a word.
-    let keepalive_secs = match keepalive_secs {
-        0 => TUNNEL_KEEPALIVE_SECS,
-        secs => secs,
-    };
-    let session = connect_bastions(app, bastions, keepalive_secs, who, reloads).await?;
+    let session = tunnel_session(app, bastions, keepalive_secs, who, attempt).await?;
     let log_app = app.clone();
     let log_who = who.to_owned();
     let log: ssh::TunnelLog = Arc::new(move |entry| {
@@ -767,18 +787,43 @@ pub(crate) async fn open_tunnel(
     Ok(Some(tunnel))
 }
 
+/// Like `open_tunnel`, for a client in this process (VNC): the connection itself, without a local
+/// port that other programs of the computer could use.
+pub(crate) async fn open_direct(
+    app: &AppHandle,
+    bastions: Vec<HopPlan>,
+    keepalive_secs: u16,
+    who: &str,
+    attempt: Attempt,
+    host: &str,
+    port: u16,
+) -> Result<Option<ssh::Direct>, String> {
+    if bastions.is_empty() {
+        return Ok(None);
+    }
+    let state = app.state::<AppState>();
+    let session = tunnel_session(app, bastions, keepalive_secs, who, attempt).await?;
+    let direct = session.direct(host, port).await.map_err(|e| {
+        state.log(format!("SSH tunnel: {who}: {e}"));
+        e.to_string()
+    })?;
+    state.log(format!("SSH tunnel: {who}: connected to {host}:{port}"));
+    Ok(Some(direct))
+}
+
 /// Connects through the bastions alone (the last one is the end of the SSH connection) for a tunnel
 /// to a host of another protocol. Every bastion logs in with its own saved data, as on the way of
 /// an SSH session; the host key questions and the questions of the server at login go to the user
 /// like there. `who` names the session in the log.
 pub(crate) async fn connect_bastions(
     app: &AppHandle,
-    plans: Vec<HopPlan>,
+    mut plans: Vec<HopPlan>,
     keepalive_secs: u16,
     who: &str,
-    reloads: u64,
+    attempt: Attempt,
 ) -> Result<ssh::Session, String> {
     let state = app.state::<AppState>();
+    let refused = refuse_key_paths(&state, &mut plans);
     let keepalive = keepalive(keepalive_secs);
     let peers = Peer::hops(&plans);
     let built = tokio::task::spawn_blocking(move || {
@@ -791,7 +836,10 @@ pub(crate) async fn connect_bastions(
     .map_err(|e| e.to_string())?
     .inspect_err(|e| state.log(format!("SSH tunnel: {who}: {e}")))?;
     let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) = built.into_iter().unzip();
-    let skipped: Vec<String> = skipped.into_iter().flatten().collect();
+    let skipped: Vec<String> = refused
+        .into_iter()
+        .chain(skipped.into_iter().flatten())
+        .collect();
     for note in &skipped {
         state.log(format!("SSH tunnel: {who}: {note}"));
     }
@@ -801,11 +849,11 @@ pub(crate) async fn connect_bastions(
         .collect::<Vec<_>>()
         .join(" -> ");
     state.log(format!("SSH tunnel: {who}: connecting through {route}"));
-    let verifier = verifier(app, peers, reloads);
+    let verifier = verifier(app, peers, attempt);
     let app3 = app.clone();
     let responder: KbdResponder = Arc::new(move |question| {
         let app = app3.clone();
-        Box::pin(ask_ssh_prompt(app, question, reloads))
+        Box::pin(ask_ssh_prompt(app, question, attempt))
     });
     let started = Instant::now();
     match ssh::Session::connect_interactive(&hops, verifier, responder).await {
@@ -962,8 +1010,11 @@ pub async fn connect_ssh(
     key_passphrase: Option<String>,
     cli: Option<bool>,
     files: Option<bool>,
+    attempt: Option<Uuid>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
+    // Read before the first `await`, like the lock counter below.
+    let (attempt, _running) = Attempt::begin(&state, attempt);
     // CLI console of an RDP host: the same SSH connection, but to a Windows host (see
     // `cli_plan_for`).
     let cli = cli.unwrap_or(false);
@@ -976,13 +1027,10 @@ pub async fn connect_ssh(
         )
         .into());
     }
-    // The reload counter must be read before the first `await`, otherwise a reload while waiting
-    // for the document lock would escape the check done after the session is inserted.
-    let reloads = state.reloads.load(Ordering::SeqCst);
-    // Likewise the lock counter: a lock and a new unlock during connecting leave the file unlocked,
+    // A lock and a new unlock during connecting leave the file unlocked,
     // but the interface dropped the tabs of the sessions from before the lock.
     let locks = state.locks.load(Ordering::SeqCst);
-    let (plans, host_name, keepalive_secs, settings_term, forwards) = state
+    let (mut plans, host_name, keepalive_secs, settings_term, forwards) = state
         .read(|doc| {
             let host = doc
                 .tree
@@ -1032,6 +1080,7 @@ pub async fn connect_ssh(
     // be told apart.
     let id = Uuid::new_v4();
     let who = format!("{host_name} [{}]", session_tag(id));
+    let refused = refuse_key_paths(&state, &mut plans);
     // The password given when connecting and the key passphrase concern only the target and are not
     // saved anywhere.
     let asked_password = password.is_some();
@@ -1082,7 +1131,10 @@ pub async fn connect_ssh(
         }
     })?;
     let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) = built.into_iter().unzip();
-    let skipped: Vec<String> = skipped.into_iter().flatten().collect();
+    let skipped: Vec<String> = refused
+        .into_iter()
+        .chain(skipped.into_iter().flatten())
+        .collect();
     for note in &skipped {
         state.log(format!("SSH: {who}: {note}"));
     }
@@ -1104,15 +1156,16 @@ pub async fn connect_ssh(
         ));
     }
 
-    let verifier = verifier(&app, peers, reloads);
+    let verifier = verifier(&app, peers, attempt);
 
     let app3 = app.clone();
     let responder: KbdResponder = Arc::new(move |question| {
         let app = app3.clone();
-        Box::pin(ask_ssh_prompt(app, question, reloads))
+        Box::pin(ask_ssh_prompt(app, question, attempt))
     });
 
-    let session = match ssh::Session::connect_interactive(&hops, verifier, responder).await {
+    let connecting = ssh::Session::connect_interactive(&hops, verifier, responder);
+    let session = match attempt.run(&state, &who, connecting).await? {
         Ok(s) => s,
         Err(e) => {
             state.log(format!("SSH: {who}: {e}"));
@@ -1147,7 +1200,7 @@ pub async fn connect_ssh(
     // is reported when connecting, and an account limited to SFTP (`ForceCommand internal-sftp`),
     // which refuses a shell, works too.
     let (shell, rx, sftp) = if files {
-        match session.open_sftp().await {
+        match attempt.run(&state, &who, session.open_sftp()).await? {
             Ok(sftp) => (None, None, Some(Arc::new(sftp))),
             Err(e) => {
                 state.log(format!("SSH: {who}: {e}"));
@@ -1156,11 +1209,13 @@ pub async fn connect_ssh(
             }
         }
     } else {
-        let opened = match command {
-            Some(cmd) => session.open_command(&term, cols, rows, cmd).await,
-            None => session.open_shell(&term, cols, rows).await,
+        let opening = async {
+            match command {
+                Some(cmd) => session.open_command(&term, cols, rows, cmd).await,
+                None => session.open_shell(&term, cols, rows).await,
+            }
         };
-        match opened {
+        match attempt.run(&state, &who, opening).await? {
             Ok((shell, rx)) => (Some(shell), Some(rx), None),
             Err(e) => {
                 state.log(format!("SSH: {who}: {e}"));
@@ -1204,14 +1259,16 @@ pub async fn connect_ssh(
         };
         state.log(format!("SSH: {who}: {hop}: authenticated {how}"));
     }
-    let (running, forward_states) = start_forwards(&app, &session, &forwards, &who).await;
+    let starting = start_forwards(&app, &session, host_id, &forwards, &who);
+    let (running, forward_states) = attempt.run(&state, &who, starting).await?;
     let live = Arc::new(Live {
         session,
         shell,
         name: host_name.clone(),
-        sftp: tokio::sync::OnceCell::new_with(sftp),
-        forwards: std::sync::Mutex::new(running),
-        forward_states,
+        sftp: tokio::sync::Mutex::new(sftp),
+        forwards: std::sync::Mutex::new(Some(vec![running])),
+        forward_states: std::sync::Mutex::new(forward_states),
+        host: host_id,
     });
     state
         .sessions
@@ -1228,12 +1285,9 @@ pub async fn connect_ssh(
     // inserted before the lock will be closed by it, and one inserted after the lock sees `None`
     // and closes here, before it is returned to the interface. An interface reload during
     // connecting (`reset_after_reload`) works the same way: the new interface has no tab for this
-    // session.
+    // session. A tab closed at this moment ends here too, before the command after login.
     let locked = state.inner.lock().await.is_none();
-    if locked
-        || state.locks.load(Ordering::SeqCst) != locks
-        || state.reloads.load(Ordering::SeqCst) != reloads
-    {
+    if locked || state.locks.load(Ordering::SeqCst) != locks || attempt.over(&state) {
         state.ssh_flow.lock().expect("flow").remove(&id);
         let l = state.sessions.lock().expect("sessions").remove(&id);
         if let Some(l) = l
@@ -1538,18 +1592,57 @@ pub(crate) async fn close_live(
     })
 }
 
-/// Starts the port forwards of a terminal session and logs the state of each one. A forward that
-/// does not start leaves the session working.
+/// Starts the port forwards of a terminal session. A forward that does not start leaves the session
+/// working; one that opens this computer to others waits for its user (`approvals.rs`).
 async fn start_forwards(
+    app: &AppHandle,
+    session: &ssh::Session,
+    host: Id,
+    forwards: &[model::forward::Forward],
+    who: &str,
+) -> (ssh::Forwards, Vec<ForwardStatus>) {
+    let state = app.state::<AppState>();
+    let waits: Vec<bool> = forwards
+        .iter()
+        .map(|f| approvals::forward_waits(&state, host, f))
+        .collect();
+    let allowed: Vec<_> = forwards
+        .iter()
+        .zip(&waits)
+        .filter(|(_, waits)| !**waits)
+        .map(|(f, _)| f.clone())
+        .collect();
+    let (running, started) = run_forwards(app, session, &allowed, who).await;
+    let mut started = started.into_iter();
+    let states = forwards
+        .iter()
+        .zip(waits)
+        .filter_map(|(f, waits)| {
+            if !waits {
+                return started.next();
+            }
+            state.log(format!(
+                "SSH forward: {who}: {} waits for the user of this computer to allow it",
+                forward_spec(f).describe()
+            ));
+            Some(ForwardStatus {
+                forward: f.clone(),
+                listening: None,
+                error: None,
+                waiting: true,
+            })
+        })
+        .collect();
+    (running, states)
+}
+
+/// Starts the given forwards and logs the state of each one.
+async fn run_forwards(
     app: &AppHandle,
     session: &ssh::Session,
     forwards: &[model::forward::Forward],
     who: &str,
-) -> (Option<ssh::Forwards>, Vec<ForwardStatus>) {
-    if forwards.is_empty() {
-        return (None, Vec::new());
-    }
-    let state = app.state::<AppState>();
+) -> (ssh::Forwards, Vec<ForwardStatus>) {
     let specs: Vec<ssh::ForwardSpec> = forwards.iter().map(forward_spec).collect();
     let log_app = app.clone();
     let log_who = who.to_owned();
@@ -1559,31 +1652,68 @@ async fn start_forwards(
             .log(format!("SSH forward: {log_who}: {entry}"));
     });
     let (running, states) = session.forward(&specs, log).await;
-    let mut out = Vec::with_capacity(forwards.len());
-    for ((f, spec), st) in forwards.iter().zip(&specs).zip(states) {
-        let (listening, error) = match st {
-            ssh::ForwardState::Listening { port } => {
-                state.log(format!(
-                    "SSH forward: {who}: {} listening on port {port}",
-                    spec.describe()
-                ));
-                (Some(port), None)
+    let states = forwards
+        .iter()
+        .zip(states)
+        .map(|(f, st)| {
+            let (listening, error) = match st {
+                ssh::ForwardState::Listening { port } => (Some(port), None),
+                ssh::ForwardState::Failed(e) => (None, Some(e)),
+            };
+            ForwardStatus {
+                forward: f.clone(),
+                listening,
+                error,
+                waiting: false,
             }
-            ssh::ForwardState::Failed(e) => {
-                state.log(format!(
-                    "SSH forward: {who}: {} not started: {e}",
-                    spec.describe()
-                ));
-                (None, Some(e))
-            }
-        };
-        out.push(ForwardStatus {
-            forward: f.clone(),
-            listening,
-            error,
-        });
+        })
+        .collect();
+    (running, states)
+}
+
+/// Starts one forward of a running session again (`index` in the list of `ssh_forwards`): one that
+/// failed (the port was still taken by the previous session) or, with `allow`, one that waited for
+/// the user of this computer, whose agreement is remembered. Returns the new states.
+#[tauri::command]
+pub async fn ssh_forward_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: Uuid,
+    index: usize,
+    allow: bool,
+) -> Result<Vec<ForwardStatus>, String> {
+    let live = live(&state, id)?;
+    let states = || live.forward_states.lock().expect("forward states").clone();
+    let Some(status) = states().get(index).cloned() else {
+        return Ok(states());
+    };
+    if status.listening.is_some() || (status.waiting && !allow) {
+        return Ok(states());
     }
-    (Some(running), out)
+    if status.waiting {
+        approvals::approve_forwards(&state, live.host, [&status.forward]);
+    }
+    let who = format!("{} [{}]", live.name, session_tag(id));
+    let (running, started) = run_forwards(
+        &app,
+        &live.session,
+        std::slice::from_ref(&status.forward),
+        &who,
+    )
+    .await;
+    // A session closed in the meantime has given its forwards up; this one ends here.
+    match live.forwards.lock().expect("forwards").as_mut() {
+        Some(groups) => groups.push(running),
+        None => return Ok(states()),
+    }
+    if let Some(new) = started.into_iter().next() {
+        let mut all = live.forward_states.lock().expect("forward states");
+        // Two quick clicks: the second attempt finds the port taken by the first one.
+        if let Some(old) = all.get_mut(index).filter(|s| s.listening.is_none()) {
+            *old = new;
+        }
+    }
+    Ok(states())
 }
 
 fn forward_spec(f: &model::forward::Forward) -> ssh::ForwardSpec {
@@ -1616,7 +1746,7 @@ pub fn ssh_forwards(state: State<'_, AppState>, id: Uuid) -> Vec<ForwardStatus> 
         .lock()
         .expect("sessions")
         .get(&id)
-        .map(|l| l.forward_states.clone())
+        .map(|l| l.forward_states.lock().expect("forward states").clone())
         .unwrap_or_default()
 }
 

@@ -42,6 +42,27 @@ impl Tls {
     }
 }
 
+impl Tls {
+    /// The TLS version and the cipher suite of a finished rustls handshake (the system library
+    /// describes its own in `SystemTls::summary`).
+    pub(crate) fn summary(&self) -> String {
+        match self {
+            Tls::Rustls(s) => {
+                let version = s.conn.protocol_version().and_then(|v| v.as_str());
+                let suite = s.conn.negotiated_cipher_suite();
+                format!(
+                    "{}, {}",
+                    version.unwrap_or("unknown version"),
+                    suite
+                        .and_then(|c| c.suite().as_str())
+                        .unwrap_or("unknown cipher")
+                )
+            }
+            _ => String::new(),
+        }
+    }
+}
+
 impl Read for Tls {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {

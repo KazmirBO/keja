@@ -118,7 +118,7 @@ export function matches(h: HostView, query: string): boolean {
 }
 
 export type InheritableKey =
-  | 'port' | 'username' | 'domain' | 'jump_host' | 'terminal_scheme' | 'rdp_multimon' | 'rdp_kerberos' | 'rdp_kdc' | 'rdp_profile' | 'rdp_webauthn' | 'rdp_smartcard' | 'rdp_audio' | 'rdp_scale' | 'ssh_key_path' | 'ssh_term' | 'ssh_legacy' | 'terminal_font_size' | 'ssh_login_command' | 'cli_port' | 'cli_shell' | 'ftp_plain';
+  | 'port' | 'username' | 'domain' | 'jump_host' | 'terminal_scheme' | 'rdp_multimon' | 'rdp_kerberos' | 'rdp_kdc' | 'rdp_profile' | 'rdp_webauthn' | 'rdp_smartcard' | 'rdp_audio' | 'rdp_clipboard' | 'rdp_scale' | 'ssh_key_path' | 'ssh_term' | 'ssh_legacy' | 'terminal_font_size' | 'ssh_login_command' | 'cli_port' | 'cli_shell' | 'ftp_plain';
 
 /**
  * Inherited value for a field, counting from the folder `start` upward. The password is skipped:

@@ -1,6 +1,8 @@
 // The console window on Windows is unnecessary in the release build.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod approvals;
+mod attempt;
 mod clipboard;
 mod commands;
 mod config;
@@ -219,6 +221,8 @@ fn main() {
             sessions::ssh_ack,
             sessions::ssh_close,
             sessions::ssh_forwards,
+            sessions::ssh_forward_start,
+            attempt::cancel_connect,
             upload::sftp_home,
             upload::upload_start,
             upload::upload_chunk,
