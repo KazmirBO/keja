@@ -1,7 +1,7 @@
 {
   "name": "keja-ui",
   "private": true,
-  "version": "0.2.2-rc10",
+  "version": "0.2.2-rc11",
   "packageManager": "pnpm@12.30.1",
   "type": "module",
   "license": "MIT OR Apache-2.0",

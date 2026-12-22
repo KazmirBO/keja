@@ -2,6 +2,22 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc11 - 2026-12-23
+
+A pre-release, the eleventh candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc10 and updated libraries; the program itself has no other changes. The changes were checked by the tests; they were not yet checked in the running program.
+
+### Changes
+
+- macOS: the RDP process has OpenSSL 4.0.4 built in instead of 3.6.3, whose series no longer gets security fixes. It is used only with older servers that have no modern TLS ciphers, so such a server is worth a try on macOS.
+- Libraries: the window library (Tauri), SSH, TLS, the import of hosts and the interface use the newest versions that work together.
+
+### Packages
+
+- `keja_0.2.2-rc11_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc11_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc11_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc10 - 2026-12-22
 
 A pre-release, the tenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc9 and the remaining repairs from the audit. The changes were checked by the tests; they were not yet checked in the running program. The new VNC client needs a try with a real server the most.
