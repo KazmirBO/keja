@@ -207,7 +207,12 @@ export type SyncStatus = 'no_file' | 'in_sync' | 'local_changes' | 'remote_chang
  */
 export interface SyncView { folder: string | null; status: SyncStatus | null; mergeable: boolean; review: boolean; error: string | null }
 /** `n` 0 is the version replaced by the last download from the sync folder. */
-export interface BackupInfo { n: number; modified: number; size: number }
+/** `save`: from before one of the last saves; `download`: replaced by the last download from the sync
+ *  folder; `day`: from before the first save of a day. */
+export interface BackupInfo { n: number; kind: 'save' | 'download' | 'day'; modified: number; size: number }
+/** Copy of the hosts file that opens with an earlier password or key list (`remote`: in the sync
+ *  folder). */
+export interface OldCopy { name: string; remote: boolean }
 /** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }
 export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; hardware_acceleration: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean;
@@ -289,6 +294,8 @@ export const api = {
     call<{ view: SyncView; locked: boolean }>('sync_merge', { choices, local, remote }),
   listBackups: () => call<BackupInfo[]>('list_backups'),
   restoreBackup: (n: number, password: string) => call<void>('restore_backup', { n, password }),
+  oldCopies: () => call<OldCopy[]>('old_copies'),
+  deleteOldCopies: () => call<number>('delete_old_copies'),
   backupRescue: () => call<BackupRescue | null>('backup_rescue'),
   /** Returns the path under which the damaged file was kept (or `null` when there was no file). */
   rescueBackup: (n: number) => call<string | null>('rescue_backup', { n }),

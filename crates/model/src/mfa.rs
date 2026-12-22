@@ -10,6 +10,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 /// Length of the time window of a code in seconds.
 pub const PERIOD: u64 = 30;
@@ -138,6 +139,12 @@ pub struct Totp {
     /// Hashes of the unused backup codes.
     #[serde(default)]
     pub recovery: Vec<String>,
+}
+
+impl Drop for Totp {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
 }
 
 impl std::fmt::Debug for Totp {

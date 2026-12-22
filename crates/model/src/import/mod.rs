@@ -140,6 +140,7 @@ pub(crate) fn host(id: Id, name: String, address: String, protocol: Protocol) ->
         fields: Fields::default(),
         position: None,
         forwards: Vec::new(),
+        unknown: Default::default(),
     }
 }
 
@@ -151,6 +152,7 @@ pub(crate) fn folder(id: Id, name: String, parent: Option<Id>) -> Folder {
         parent,
         fields: Fields::default(),
         position: None,
+        unknown: Default::default(),
     }
 }
 

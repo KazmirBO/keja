@@ -70,7 +70,7 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<Plan, String> {
         host: host.address.clone(),
         port: r.port,
         username: username.unwrap_or_default(),
-        password: password.map(Zeroizing::new),
+        password: password.map(Into::into),
         plain: ftp_plain.unwrap_or(false),
         skipped_bastion: jump_host.is_some(),
     })

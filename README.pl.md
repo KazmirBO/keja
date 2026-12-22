@@ -62,13 +62,13 @@ Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/de
 
 ## Bezpieczeństwo
 
-- Plik hostów jest szyfrowany w całości algorytmem XChaCha20-Poly1305 kluczem wyprowadzonym z hasła głównego przez Argon2id. Odszyfrowuje go tylko backend w Rust, a hasła nigdy nie trafiają do warstwy interfejsu. Zapis jest atomowy, z rotowanymi kopiami zapasowymi (domyślnie pięć, do 20), które można przywrócić z programu.
-- Opcjonalnie **klucz sprzętowy FIDO2** staje się częścią szyfrowania (rozszerzenie hmac-secret): plik otwiera wtedy tylko hasło razem z jednym z maksymalnie czterech zarejestrowanych kluczy. Klucz musi mieć PIN. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu, bo kodu odzyskiwania nie ma. Kopie zapasowe sprzed dodania klucza nadal otwiera samo hasło.
+- Plik hostów jest szyfrowany w całości algorytmem XChaCha20-Poly1305 kluczem wyprowadzonym z hasła głównego przez Argon2id. Odszyfrowuje go tylko backend w Rust, a hasła nigdy nie trafiają do warstwy interfejsu. Zapis jest atomowy, z rotowanymi kopiami zapasowymi (domyślnie pięć, do 20) i pierwszą wersją z każdego z ostatnich 7 dni ze zmianami; można je przywrócić z programu.
+- Opcjonalnie **klucz sprzętowy FIDO2** staje się częścią szyfrowania (rozszerzenie hmac-secret): plik otwiera wtedy tylko hasło razem z jednym z maksymalnie czterech zarejestrowanych kluczy. Klucz musi mieć PIN. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu, bo kodu odzyskiwania nie ma. Kopie zapasowe sprzed dodania klucza nadal otwiera samo hasło, dlatego po dodaniu klucza albo zmianie hasła program wypisuje starsze kopie i proponuje ich usunięcie.
 - Opcjonalnie przed otwarciem pliku wymagany jest **kod jednorazowy (TOTP)**, z kodami zapasowymi. To bramka w programie, a nie część szyfrowania. Plik z kluczem sprzętowym albo kodami ma nowszą wersję formatu, której starsze wersje programu nie otworzą.
 - Klucz prywatny SSH można zapisać w pliku hostów, pod ochroną hasła głównego, albo wskazać ścieżką.
 - Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie. Ten sam adres prywatny za dwoma bastionami to dwa różne serwery.
 - Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć w Ustawieniach.
-- Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs`. Dziennik diagnostyczny pomija sekrety.
+- Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs`. Dziennik diagnostyczny pomija sekrety, ale zawiera nazwy, adresy i loginy; "Kopiuj do zgłoszenia" zamienia je na znaczniki.
 - Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia.
 
 ## Stan

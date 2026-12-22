@@ -1,4 +1,4 @@
-use model::{Document, Id, Protocol, Settings, StoredKey, TrustedKey};
+use model::{Document, Id, Protocol, Secret, Settings, StoredKey, TrustedKey};
 use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
 use vault::{KdfParams, Opened, Vault};
@@ -103,7 +103,7 @@ pub(crate) async fn unlock_guard(
 }
 
 #[tauri::command]
-pub async fn create_vault(state: State<'_, AppState>, password: String) -> Result<(), String> {
+pub async fn create_vault(state: State<'_, AppState>, password: Secret) -> Result<(), String> {
     if password.chars().count() < 8 {
         return Err(lang::pick(
             "The master password must be at least 8 characters long.",
@@ -260,7 +260,7 @@ pub(crate) async fn discard_in(state: &AppState) -> Result<String, String> {
 /// for the key (`NEEDS_KEY:`), a file with codes waits decrypted for the code (`NEEDS_TOTP:`).
 pub(crate) async fn unlock_with(
     state: &AppState,
-    password: String,
+    password: Secret,
     key: Option<crate::hwkey::Key>,
 ) -> Result<(), String> {
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
@@ -270,7 +270,7 @@ pub(crate) async fn unlock_with(
 /// `unlock_with` from the remembered lock counter `locks` (separate for the tests).
 async fn unlock_from(
     state: &AppState,
-    password: String,
+    password: Secret,
     key: Option<crate::hwkey::Key>,
     locks: u64,
 ) -> Result<(), String> {
@@ -318,7 +318,7 @@ async fn unlock_from(
 pub async fn unlock(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    password: String,
+    password: Secret,
 ) -> Result<(), String> {
     let key = crate::hwkey::authenticator(&app, &state);
     unlock_with(&state, password, key).await
@@ -447,10 +447,7 @@ pub async fn request_quit(app: tauri::AppHandle) {
             .as_ref()
             .is_some_and(|u| u.doc.settings.confirm_quit);
     if !confirm || state.quit_pending.swap(true, Ordering::SeqCst) {
-        close_all_sessions(&state).await;
-        // `app.exit` does not wait for download tasks: we remove their temporary files ourselves.
-        ssh::remove_partial_downloads();
-        app.exit(0);
+        quit_now(&app, &state).await;
         return;
     }
     if let Some(w) = app.get_webview_window("main") {
@@ -464,6 +461,20 @@ pub async fn request_quit(app: tauri::AppHandle) {
     );
 }
 
+/// Closes the sessions, finishes the uploads to the sync folder and ends the program. The window
+/// disappears at once, because a slow folder may hold the end back for a few seconds.
+async fn quit_now(app: &tauri::AppHandle, state: &AppState) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    close_all_sessions(state).await;
+    state.finish_uploads().await;
+    // `app.exit` does not wait for download tasks: we remove their temporary files ourselves.
+    ssh::remove_partial_downloads();
+    app.exit(0);
+}
+
 /// The interface's answer to the question about quitting the program.
 #[tauri::command]
 pub async fn answer_quit(
@@ -472,10 +483,7 @@ pub async fn answer_quit(
     quit: bool,
 ) -> Result<(), String> {
     if quit {
-        close_all_sessions(&state).await;
-        // `app.exit` does not wait for download tasks: we remove their temporary files ourselves.
-        ssh::remove_partial_downloads();
-        app.exit(0);
+        quit_now(&app, &state).await;
     } else {
         state
             .quit_pending
@@ -506,8 +514,8 @@ pub async fn reset_after_reload(state: &AppState) {
 #[tauri::command]
 pub async fn change_password(
     state: State<'_, AppState>,
-    old: String,
-    new: String,
+    old: Secret,
+    new: Secret,
 ) -> Result<(), String> {
     if new.chars().count() < 8 {
         return Err(lang::pick(
@@ -520,7 +528,6 @@ pub async fn change_password(
     // state alone. The password alone does not open a file with a hardware key: then we compare the
     // old password below with the key from memory, without asking for the hardware key.
     let path = state.path.clone();
-    let old = zeroize::Zeroizing::new(old);
     let probe = old.clone();
     let keyed = match tokio::task::spawn_blocking(move || {
         Vault::open::<Document>(path, &probe).map(|_| ())
@@ -547,7 +554,7 @@ pub async fn change_password(
     tokio::task::block_in_place(|| u.vault.change_password(&new, &u.doc)).map_err(vault_err)?;
     crate::maintenance::drop_old_bases(&state);
     drop(guard);
-    state.sync_post(pre).await;
+    state.upload_saved(pre).await;
     state.log("master password changed");
     Ok(())
 }
@@ -578,7 +585,10 @@ fn view(doc: &Document) -> DocView {
     DocView {
         folders: doc.tree.folders.iter().map(FolderView::from).collect(),
         hosts: doc.tree.hosts.iter().map(HostView::from).collect(),
-        settings: doc.settings.clone(),
+        settings: Settings {
+            unknown: Default::default(),
+            ..doc.settings.clone()
+        },
         trusted_count: doc.trusted_keys.len(),
         mfa: (&doc.mfa).into(),
         snippets: doc.snippets.clone(),
@@ -928,7 +938,10 @@ pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Re
     validate_settings(&settings)?;
     state
         .mutate(|doc| {
+            // The interface does not know the fields of a newer version.
+            let unknown = std::mem::take(&mut doc.settings.unknown);
             doc.settings = settings;
+            doc.settings.unknown = unknown;
             Ok(())
         })
         .await
@@ -1171,7 +1184,7 @@ mod tests {
         );
         adopt_in(&state, data.clone()).await.unwrap();
         // After an unlock and a lock the file is an ordinary hosts file: it stays in place.
-        unlock_with(&state, secret, None).await.unwrap();
+        unlock_with(&state, secret.into(), None).await.unwrap();
         assert!(state.inner.lock().await.is_some());
         let e = adopt_in(&state, data).await.unwrap_err();
         assert!(e.contains("is unlocked"), "{e}");
@@ -1215,7 +1228,7 @@ mod tests {
             copy_from,
             forwards: None,
         };
-        async fn password(state: &AppState, id: Id) -> Option<String> {
+        async fn password(state: &AppState, id: Id) -> Option<Secret> {
             state
                 .read(|d| Ok(d.tree.host(id).unwrap().fields.password.clone()))
                 .await

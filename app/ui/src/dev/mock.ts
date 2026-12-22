@@ -859,7 +859,9 @@ const handlers: Record<string, Handler> = {
       },
     };
   },
-  list_backups: () => [0, 1, 2, 3].map((n) => ({ n, modified: Math.floor(Date.now() / 1000) - n * 3600, size: 2048 + n * 100 })),
+  list_backups: () => [0, 1, 2, 3, 20_440, 20_439].map((n) => ({ n, kind: n === 0 ? 'download' : n > 20 ? 'day' : 'save', modified: Math.floor(Date.now() / 1000) - (n > 20 ? 20_441 - n : n) * 3600, size: 2048 + (n % 100) * 100 })),
+  old_copies: () => oldCopies,
+  delete_old_copies: () => { const n = oldCopies.length; oldCopies = []; return n; },
   restore_backup: ({ password: pw }) => { if (pw !== password) throw 'Wrong password for this backup or a damaged backup.'; },
   // The stand-in has no backup next to a missing or damaged file.
   backup_rescue: () => null,
@@ -984,6 +986,10 @@ const handlers: Record<string, Handler> = {
 
 // `?sync=conflict` (or remote_changes, local_changes) starts with sync configured in that state.
 let syncFolder: string | null = params.get('sync') ? '/home/user/Sync' : null;
+let oldCopies = [
+  { name: 'hosts.mrm.bak1', remote: false }, { name: 'hosts.mrm.day-2026-12-20', remote: false },
+  { name: 'hosts.mrm.conflict-1766000000', remote: true },
+];
 let syncStatus = params.get('sync') ?? 'in_sync';
 let logSessions = false;
 let backupCount = 5;

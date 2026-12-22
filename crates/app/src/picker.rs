@@ -7,8 +7,8 @@
 //! user pointed at. Paths do not go to the diagnostic log.
 //!
 //! The commands that create files at a path from the interface (download, export, sync folder) call
-//! `confirm_write_dir` before they touch that path: a directory chosen in the folder dialog during
-//! this run, or the default one, passes at once, any other one only after the user confirms it in a
+//! `confirm_new_file` or `confirm_folder` before they touch that path: a directory chosen in the folder dialog during
+//! this run, or the downloads one, passes at once, any other one only after the user confirms it in a
 //! system question that the window cannot answer by itself. Without this, code injected into the
 //! window could write a file from a server to e.g. the autostart directory, or send the hosts to a
 //! network share (on Windows merely checking such a path also sends the user's NTLM credentials).
@@ -101,27 +101,116 @@ fn shown_path(path: &Path) -> String {
     out
 }
 
-/// The program's own default directory for new files (downloads, export): the downloads directory
-/// of the system or, without one, the home directory.
+/// The directory suggested for new files (downloads, export): the downloads directory of the system
+/// or, without one, the home directory.
 pub fn default_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     use tauri::Manager;
-    app.path()
-        .download_dir()
-        .or_else(|_| app.path().home_dir())
-        .ok()
+    downloads_dir(app).or_else(|| app.path().home_dir().ok())
 }
 
-/// Checks the directory in which a command is about to create a file (or which it is about to use
-/// as the sync folder). See the module description. Call it before any other check of the path.
-pub async fn confirm_write_dir(
+/// The downloads directory of the system: the only place where a new file needs no question. The
+/// home directory is only a suggestion, because a file placed there (`.profile`) can run at the
+/// next login.
+fn downloads_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    use tauri::Manager;
+    let dir = app.path().download_dir().ok()?;
+    (app.path().home_dir().ok().as_ref() != Some(&dir)).then_some(dir)
+}
+
+/// Whether the program may create `target` without asking. A name that starts with a dot is a
+/// settings file of some program or shell, so it is asked about in every directory.
+fn quiet_target(target: &Path, approved: &HashSet<PathBuf>, defaults: &[PathBuf]) -> bool {
+    let hidden = target
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+    !hidden
+        && target
+            .parent()
+            .is_some_and(|d| allowed(d, approved, defaults))
+}
+
+/// Checks a file or folder that a command is about to create (download, export). Call it before any
+/// other check of the path.
+pub async fn confirm_new_file(
+    window: &tauri::WebviewWindow,
+    state: &AppState,
+    target: &Path,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let defaults: Vec<PathBuf> = downloads_dir(window.app_handle()).into_iter().collect();
+    if quiet_target(
+        target,
+        &state.write_dirs.lock().expect("write_dirs"),
+        &defaults,
+    ) {
+        return Ok(());
+    }
+    let Some(dir) = target.parent() else {
+        return Ok(());
+    };
+    if allowed(
+        dir,
+        &state.write_dirs.lock().expect("write_dirs"),
+        &defaults,
+    ) {
+        // Only the name is unusual: the question names the file and gives no lasting permission.
+        return ask_save(
+            window,
+            lang::tr!(
+                "This is a hidden file, which may hold the settings of a program or a shell:\n\n{}\n\nSave it?",
+                "To plik ukryty, który może być konfiguracją programu albo powłoki:\n\n{}\n\nZapisać go?",
+                shown_path(target)
+            ),
+        )
+        .await;
+    }
+    confirm_write_dir(window, state, target, dir).await
+}
+
+/// Checks the directory that a command is about to use as the sync folder. See the module
+/// description. Call it before any other check of the path.
+pub async fn confirm_folder(
     window: &tauri::WebviewWindow,
     state: &AppState,
     dir: &Path,
-    defaults: &[PathBuf],
+    current: &[PathBuf],
 ) -> Result<(), String> {
-    if allowed(dir, &state.write_dirs.lock().expect("write_dirs"), defaults) {
+    if allowed(dir, &state.write_dirs.lock().expect("write_dirs"), current) {
         return Ok(());
     }
+    confirm_write_dir(window, state, dir, dir).await
+}
+
+/// Asks about saving in `dir` and remembers the consent. `shown` is what the question names: the
+/// directory or the file in it.
+async fn confirm_write_dir(
+    window: &tauri::WebviewWindow,
+    state: &AppState,
+    shown: &Path,
+    dir: &Path,
+) -> Result<(), String> {
+    let mut text = lang::tr!(
+        "This folder was not chosen in the folder selection dialog:\n\n{}\n\nSave there?",
+        "Tego folderu nie wybrano w oknie wyboru folderu:\n\n{}\n\nZapisać tam?",
+        shown_path(shown)
+    );
+    if is_network_path(&dir.to_string_lossy()) {
+        text.push_str(lang::pick(
+            "\n\nIt is a network location: connecting to it sends the sign-in data of your account to that server.",
+            "\n\nTo lokalizacja sieciowa: połączenie z nią wysyła temu serwerowi dane logowania Twojego konta.",
+        ));
+    }
+    ask_save(window, text).await?;
+    state
+        .write_dirs
+        .lock()
+        .expect("write_dirs")
+        .insert(dir.to_owned());
+    Ok(())
+}
+
+/// The system question about saving; an error when the user refuses.
+async fn ask_save(window: &tauri::WebviewWindow, text: String) -> Result<(), String> {
     if OPEN.swap(true, Ordering::SeqCst) {
         return Err(lang::pick(
             "The selection dialog is already open.",
@@ -130,18 +219,6 @@ pub async fn confirm_write_dir(
         .into());
     }
     let _open = OpenGuard;
-    let shown = shown_path(dir);
-    let mut text = lang::tr!(
-        "This folder was not chosen in the folder selection dialog:\n\n{}\n\nSave there?",
-        "Tego folderu nie wybrano w oknie wyboru folderu:\n\n{}\n\nZapisać tam?",
-        shown
-    );
-    if is_network_path(&dir.to_string_lossy()) {
-        text.push_str(lang::pick(
-            "\n\nIt is a network location: connecting to it sends the sign-in data of your account to that server.",
-            "\n\nTo lokalizacja sieciowa: połączenie z nią wysyła temu serwerowi dane logowania Twojego konta.",
-        ));
-    }
     let dialog = window
         .dialog()
         .message(text)
@@ -160,11 +237,6 @@ pub async fn confirm_write_dir(
     if !rx.await.unwrap_or(false) {
         return Err(lang::pick("Saving was cancelled.", "Zapis anulowano.").into());
     }
-    state
-        .write_dirs
-        .lock()
-        .expect("write_dirs")
-        .insert(dir.to_owned());
     Ok(())
 }
 
@@ -294,6 +366,18 @@ mod tests {
         );
         assert_eq!(start_dir(&"x".repeat(MAX_START + 1), |_| true), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_files_and_other_directories_are_asked_about() {
+        let downloads = [PathBuf::from("/home/u/Downloads")];
+        let approved = HashSet::from([PathBuf::from("/data")]);
+        let quiet = |p: &str| quiet_target(Path::new(p), &approved, &downloads);
+        assert!(quiet("/home/u/Downloads/list.mrmx"));
+        assert!(quiet("/data/list.mrmx"));
+        assert!(!quiet("/home/u/list.mrmx"));
+        assert!(!quiet("/home/u/Downloads/.profile"));
+        assert!(!quiet("/data/.zshenv"));
     }
 
     #[test]
