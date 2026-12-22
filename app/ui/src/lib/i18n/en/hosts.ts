@@ -98,7 +98,7 @@ export const hosts = {
   'hosts.fields.login_order': 'Login order: key from the hosts file, key file, SSH agent, saved password.',
   'hosts.fields.kerberos': 'Kerberos authentication (RDP)',
   'hosts.fields.kerberos_no': 'No (NTLM)',
-  'hosts.fields.kerberos_note': 'Requires the full host name (e.g. dc01.example.local) and a password. No single sign-on from ccache.',
+  'hosts.fields.kerberos_note': 'Requires the full host name (e.g. dc01.example.local), not an IP address, and a password. NTLM is then never used, also when the server asks for it. No single sign-on from ccache.',
   'hosts.fields.kdc': 'KDC address or KKDCP proxy (optional)',
   'hosts.fields.kdc_placeholder': 'tcp://kdc.example.local:88',
   'hosts.fields.port': 'Port',

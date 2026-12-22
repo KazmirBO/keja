@@ -8,30 +8,30 @@ description = "Helper process with an RDP client (IronRDP) that talks to the app
 
 [dependencies]
 anyhow = "1.0.105"
-ironrdp-blocking = "0.12"
-ironrdp-cliprdr = "0.9"
-ironrdp-connector = "0.12"
+ironrdp-blocking = "0.14"
+ironrdp-cliprdr = "0.10"
+ironrdp-connector = "0.14"
 ironrdp-core = "0.3"
-ironrdp-displaycontrol = "0.11"
-ironrdp-dvc = "0.10.1"
-ironrdp-egfx = "0.5.1"
-ironrdp-graphics = "0.11"
-ironrdp-input = "0.9"
-ironrdp-pdu = "0.11"
-ironrdp-rdpdr = "0.9"
-ironrdp-rdpsnd = "0.11.1"
+ironrdp-displaycontrol = "0.12"
+ironrdp-dvc = "0.11"
+ironrdp-egfx = "0.6"
+ironrdp-graphics = "0.12"
+ironrdp-input = "0.10"
+ironrdp-pdu = "0.12"
+ironrdp-rdpdr = "0.10"
+ironrdp-rdpsnd = "0.12"
 # Playback of the session sound (CPAL). Without the default features: Opus would build libopus from
 # C, and AAC imports Media Foundation at load time, which Windows N editions lack (see `h264::mf`).
-ironrdp-rdpsnd-native = { version = "0.9.0", default-features = false }
-ironrdp-session = "0.14"
-ironrdp-svc = "0.10"
+ironrdp-rdpsnd-native = { version = "0.10", default-features = false }
+ironrdp-session = "0.15"
+ironrdp-svc = "0.11"
 # WebAuthn channel ([MS-RDPEWA], security key redirection), the `webauthn` module.
-ironrdp-rdpewa = "0.2"
+ironrdp-rdpewa = "0.4"
 lang = { path = "../../../crates/lang" }
 rdp-proto = { path = "../../../crates/rdp-proto" }
 sha2 = "0.11.3"
 socket2 = "0.6"
-sspi = { version = "0.23", features = ["network_client"] }
+sspi = { version = "0.24", features = ["network_client"] }
 tokio-rustls = "0.26"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 
@@ -42,7 +42,7 @@ x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 # The OTP interface of a YubiKey (HID feature reports) for the OTP bridge (`otp_hid`); the native
 # Windows backend, without the C library.
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
-ironrdp-rdpewa-native = "0.2"
+ironrdp-rdpewa-native = "0.4"
 pcsc = "2.9"
 schannel = "0.1"
 # H.264 decoding with Media Foundation and Direct3D 11 (the `h264::mf` module).

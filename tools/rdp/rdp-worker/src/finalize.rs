@@ -1,36 +1,27 @@
 //! Finishing an RDP connection after TLS: CredSSP and the rest of the `ClientConnector` sequence.
 //!
-//! It replaces `ironrdp_blocking::connect_finalize` (ironrdp-blocking 0.12, MIT OR Apache-2.0; the
-//! CredSSP part is carried over unchanged) with one difference: from licensing to the end of the
-//! sequence a PDU from the MCS message channel that is not a UDP transport request does not go to
-//! the decoder of the current phase. The client announces the message channel and
-//! `SUPPORT_NET_CHAR_AUTODETECT`, so the server may send auto-detect requests also after the phase
-//! meant for them before licensing. `ironrdp-connector` (0.10 to 0.12) separates the channels only
-//! before the first license PDU, and then decodes every PDU the way the current phase requires, and
-//! ends the connection with an error: in licensing "decode during ... LicenseExchangeState::...",
-//! and after it "MultitransportRequestPdu ... not enough bytes ... received 10 bytes, expected 28
-//! bytes" (an RTT measurement request has 10 bytes with the security header; reported 2026-12-10
-//! with an older Windows server). The main branch of IronRDP already separates the channels in all
-//! these phases (`step_message_channel_pdu`), but this change did not make it into 0.12.0.
+//! It replaces `ironrdp_blocking::connect_finalize` (ironrdp-blocking 0.14, MIT OR Apache-2.0; the
+//! CredSSP part is carried over unchanged) with two differences. The caller chooses the way of
+//! signing in, because the original always allows NTLM next to Kerberos. And a frame that could not
+//! be processed is described in the log, with the number of auto-detect requests handled before it:
+//! servers with licensing send them on the MCS message channel in every phase. Up to 0.12 the
+//! library ended the connection on such a request ("decode during ... LicenseExchangeState::...",
+//! "MultitransportRequestPdu ... received 10 bytes, expected 28 bytes"); since 0.13 it answers it by
+//! itself, which the tests below check.
 
 use std::io::{Read, Write};
 
 use ironrdp_blocking::{Framed, Upgraded};
-use ironrdp_connector::credssp::{CredsspProcessGenerator, CredsspSequence, KerberosConfig};
+use ironrdp_connector::credssp::{CredsspAuth, CredsspProcessGenerator, CredsspSequence};
 use ironrdp_connector::sspi::credssp::ClientState;
 use ironrdp_connector::sspi::generator::GeneratorState;
 use ironrdp_connector::sspi::network_client::NetworkClient;
 use ironrdp_connector::{
     ClientConnector, ClientConnectorState, ConnectionResult, ConnectorError, ConnectorErrorKind,
-    ConnectorResult, Sequence as _, ServerName, Written, custom_err, encode_send_data_request,
-    general_err,
+    ConnectorResult, Sequence as _, ServerName, custom_err, general_err,
 };
 use ironrdp_core::{WriteBuf, decode};
 use ironrdp_pdu::mcs::McsMessage;
-use ironrdp_pdu::rdp::autodetect::{
-    AutoDetectReqPdu, AutoDetectRequest, AutoDetectResponse, AutoDetectRspPdu,
-};
-use ironrdp_pdu::rdp::headers::{BasicSecurityHeader, BasicSecurityHeaderFlags};
 use ironrdp_pdu::x224::X224;
 
 /// Most message channel PDUs (auto-detection) answered while connecting. A real server sends a few
@@ -44,7 +35,7 @@ pub(crate) fn connect_finalize<S>(
     network_client: &mut impl NetworkClient,
     server_name: ServerName,
     server_public_key: Vec<u8>,
-    kerberos_config: Option<KerberosConfig>,
+    auth: CredsspAuth,
 ) -> ConnectorResult<ConnectionResult>
 where
     S: Read + Write,
@@ -58,7 +49,7 @@ where
             &mut buf,
             server_name,
             server_public_key,
-            kerberos_config,
+            auth,
         )?;
     }
     let mut side_pdus = 0u32;
@@ -79,31 +70,25 @@ where
             let pdu = framed
                 .read_by_hint(hint)
                 .map_err(|e| custom_err!("read frame by hint", e))?;
-            match message_channel_side_pdu(&connector, &pdu, &mut buf)? {
-                Some(written) => {
-                    side_pdus += 1;
-                    // Every frame renews the read time limit, so a server that sends only these
-                    // would keep the connecting going without end.
-                    if side_pdus > MAX_SIDE_PDUS {
-                        return Err(general_err!(
-                            "too many message channel PDUs while connecting"
-                        ));
-                    }
-                    written
-                }
-                None => {
-                    // `step` takes the state on an error, so the frame description is made before
-                    // it.
-                    let header = side_phase(&connector).map(|_| describe_frame(&connector, &pdu));
-                    connector.step(&pdu, framed.last_read_at(), &mut buf).inspect_err(|_| {
-                        if let Some(header) = &header {
-                            crate::log(format!(
-                                "connecting: could not process a frame ({header}); message channel PDUs handled earlier: {side_pdus}"
-                            ));
-                        }
-                    })?
+            if on_message_channel(&connector, &pdu) {
+                side_pdus += 1;
+                // Every frame renews the read time limit, so a server that sends only these would
+                // keep the connecting going without end.
+                if side_pdus > MAX_SIDE_PDUS {
+                    return Err(general_err!(
+                        "too many message channel PDUs while connecting"
+                    ));
                 }
             }
+            // `step` takes the state on an error, so the frame description is made before it.
+            let header = side_phase(&connector).map(|_| describe_frame(&connector, &pdu));
+            connector.step(&pdu, framed.last_read_at(), &mut buf).inspect_err(|_| {
+                if let Some(header) = &header {
+                    crate::log(format!(
+                        "connecting: could not process a frame ({header}); message channel PDUs up to now: {side_pdus}"
+                    ));
+                }
+            })?
         } else {
             connector.step_no_input(&mut buf)?
         };
@@ -125,7 +110,7 @@ where
     }
 }
 
-/// Phases in which `ironrdp-connector` waits for a PDU and does not separate the MCS channels.
+/// Phases after the one meant for auto-detection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SidePhase {
     /// Licensing: every PDU goes to the license decoder.
@@ -166,53 +151,14 @@ fn side_phase(connector: &ClientConnector) -> Option<(SidePhase, u16, u16)> {
     }
 }
 
-/// Whether the security header of a message channel PDU has the flag `flag`. A PDU shorter than the
-/// header has none.
-fn security_flag(user_data: &[u8], flag: BasicSecurityHeaderFlags) -> bool {
-    decode::<BasicSecurityHeader>(user_data).is_ok_and(|header| header.flags.contains(flag))
-}
-
-/// A PDU from the message channel received between licensing and the end of the connection
-/// sequence. It answers an RTT request like `ironrdp-connector` in the auto-detect phase before
-/// licensing, and skips other PDUs of this channel; the connection phase stays unchanged and keeps
-/// waiting for its PDU. The exception is a UDP transport request (`SEC_TRANSPORT_REQ`) in the phase
-/// after licensing: this is the PDU the library waits for there, and the refusal is sent by the
-/// loop in `connect_finalize`. `None` means that the frame belongs to the sequence of the current
-/// phase (or the phase is a different one).
-fn message_channel_side_pdu(
-    connector: &ClientConnector,
-    pdu: &[u8],
-    buf: &mut WriteBuf,
-) -> ConnectorResult<Option<Written>> {
-    let Some((phase, _, user_channel_id)) = side_phase(connector) else {
-        return Ok(None);
-    };
-    let Some(message_channel_id) = connector.message_channel_id else {
-        return Ok(None);
-    };
-    let Ok(X224(McsMessage::SendDataIndication(data))) = decode::<X224<McsMessage<'_>>>(pdu) else {
-        return Ok(None);
-    };
-    if data.channel_id != message_channel_id {
-        return Ok(None);
-    }
-    if phase == SidePhase::Multitransport
-        && security_flag(&data.user_data, BasicSecurityHeaderFlags::TRANSPORT_REQ)
-    {
-        return Ok(None);
-    }
-    if let Ok(AutoDetectReqPdu {
-        request: AutoDetectRequest::RttRequest {
-            sequence_number, ..
-        },
-        ..
-    }) = decode::<AutoDetectReqPdu>(&data.user_data)
-    {
-        let response = AutoDetectRspPdu::new(AutoDetectResponse::RttResponse { sequence_number });
-        let n = encode_send_data_request(user_channel_id, message_channel_id, &response, buf)?;
-        return Ok(Some(Written::from_size(n)?));
-    }
-    Ok(Some(Written::Nothing))
+/// Whether the frame came on the message channel in one of the phases of [`SidePhase`].
+fn on_message_channel(connector: &ClientConnector, pdu: &[u8]) -> bool {
+    side_phase(connector).is_some()
+        && matches!(
+            decode::<X224<McsMessage<'_>>>(pdu),
+            Ok(X224(McsMessage::SendDataIndication(data)))
+                if Some(data.channel_id) == connector.message_channel_id
+        )
 }
 
 /// Description of the frame headers for the log: the phase, the MCS channel, the flags of the
@@ -293,7 +239,7 @@ fn perform_credssp_step<S>(
     buf: &mut WriteBuf,
     server_name: ServerName,
     server_public_key: Vec<u8>,
-    kerberos_config: Option<KerberosConfig>,
+    auth: CredsspAuth,
 ) -> ConnectorResult<()>
 where
     S: Read + Write,
@@ -310,7 +256,7 @@ where
         selected_protocol,
         server_name,
         server_public_key,
-        kerberos_config,
+        auth,
     )?;
     loop {
         let client_state = {
@@ -343,8 +289,10 @@ where
 mod tests {
     use super::*;
     use ironrdp_connector::connection_activation::ConnectionActivationSequence;
-    use ironrdp_connector::{Config, LicenseCache, State as _};
+    use ironrdp_connector::credssp::KerberosConfig;
+    use ironrdp_connector::{Config, LicenseCache, State as _, Written};
     use ironrdp_pdu::mcs::SendDataIndication;
+    use ironrdp_pdu::rdp::autodetect::{AutoDetectReqPdu, AutoDetectRequest, AutoDetectRspPdu};
     use ironrdp_pdu::rdp::server_license::LicenseInformation;
     use std::borrow::Cow;
 
@@ -446,90 +394,133 @@ mod tests {
         ironrdp_core::encode_vec(&X224(pdu)).unwrap()
     }
 
-    #[test]
-    fn rtt_request_on_message_channel_is_answered_during_licensing() {
-        let c = licensing_connector();
-        let req = ironrdp_core::encode_vec(&AutoDetectReqPdu::new(
-            AutoDetectRequest::rtt_connect_time(7),
-        ))
+    /// First answer of the client in CredSSP and, when the server chooses NTLM, its reaction.
+    fn sign_in(auth: CredsspAuth) -> (Vec<u8>, ConnectorResult<ClientState>) {
+        use sspi::credssp::TsRequest;
+        struct NoNetwork;
+        impl NetworkClient for NoNetwork {
+            fn send(&self, _: &sspi::generator::NetworkRequest) -> sspi::Result<Vec<u8>> {
+                Err(sspi::Error::new(
+                    sspi::ErrorKind::NoAuthenticatingAuthority,
+                    "no network",
+                ))
+            }
+        }
+        let config = crate::build_config(&crate::tests::connect_params());
+        let (mut sequence, request) = CredsspSequence::init(
+            config.credentials,
+            Some("example.com"),
+            ironrdp_pdu::nego::SecurityProtocol::HYBRID,
+            "srv.example.com".to_owned().into(),
+            vec![1; 270],
+            auth,
+        )
         .unwrap();
-        let mut buf = WriteBuf::new();
-        let written = message_channel_side_pdu(&c, &indication(MSG, req), &mut buf)
-            .unwrap()
-            .expect("message channel PDU");
-        assert_rtt_response(&buf, written, 7);
-        // The licensing phase was not touched.
-        assert_eq!(c.state.name(), "LicensingExchange");
+        let ClientState::ReplyNeeded(first) =
+            resolve_generator(&mut sequence.process_ts_request(request), &mut NoNetwork).unwrap()
+        else {
+            panic!("no first message");
+        };
+        // NegTokenResp of SPNEGO: accept-incomplete, supportedMech NTLMSSP.
+        let ntlm = [
+            0xa1, 0x15, 0x30, 0x13, 0xa0, 0x03, 0x0a, 0x01, 0x01, 0xa1, 0x0c, 0x06, 0x0a, 0x2b,
+            0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a,
+        ];
+        let answer = TsRequest {
+            nego_tokens: Some(ntlm.to_vec()),
+            ..first.clone()
+        };
+        let reaction = resolve_generator(&mut sequence.process_ts_request(answer), &mut NoNetwork);
+        (first.nego_tokens.unwrap(), reaction)
+    }
+
+    /// With Kerberos chosen the client neither offers NTLM nor follows a server that asks for it.
+    #[test]
+    fn kerberos_never_falls_back_to_ntlm() {
+        let contains = |token: &[u8], part: &[u8]| token.windows(part.len()).any(|w| w == part);
+        let ntlm_oid = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a];
+        let kerberos = || {
+            let kdc = Some("tcp://127.0.0.1:1".to_owned());
+            Some(KerberosConfig::new_with_kdc_url(kdc, "me".to_owned()).unwrap())
+        };
+        let (first, reaction) = sign_in(CredsspAuth::Kerberos(kerberos()));
+        assert!(!contains(&first, &ntlm_oid) && !contains(&first, b"NTLMSSP"));
+        let Err(error) = reaction else {
+            panic!("NTLM must be refused");
+        };
+        assert!(matches!(error.kind(), ConnectorErrorKind::Credssp(_)));
+        // The check would notice NTLM: the mode that allows it offers it.
+        let (first, _) = sign_in(CredsspAuth::Negotiate(kerberos()));
+        assert!(contains(&first, &ntlm_oid));
+    }
+
+    fn step(c: &mut ClientConnector, frame: &[u8], buf: &mut WriteBuf) -> Written {
+        buf.clear();
+        c.step(frame, None, buf).unwrap()
+    }
+
+    /// The case from the reports of 2026-12-07 and 2026-12-10: servers with licensing measure the
+    /// connection also after the phase meant for it. The library answers and stays in its phase.
+    #[test]
+    fn rtt_request_is_answered_in_every_later_phase() {
+        let activation = || ConnectionActivationSequence::new(config(), IO, USER);
+        let connectors = [
+            licensing_connector(),
+            multitransport_connector(),
+            connector(ClientConnectorState::CapabilitiesExchange {
+                connection_activation: activation(),
+            }),
+            connector(ClientConnectorState::ConnectionFinalization {
+                connection_activation: activation(),
+            }),
+        ];
+        for mut c in connectors {
+            let phase = c.state.name();
+            let mut buf = WriteBuf::new();
+            let request = rtt_request(9);
+            assert_eq!(request.len(), 10);
+            let frame = indication(MSG, request);
+            assert!(on_message_channel(&c, &frame));
+            let written = step(&mut c, &frame, &mut buf);
+            assert_rtt_response(&buf, written, 9);
+            // A heartbeat (SEC_HEARTBEAT) and a frame shorter than the security header.
+            for data in [vec![0x00, 0x40, 0, 0, 0, 1, 1, 1], vec![0x00]] {
+                let written = step(&mut c, &indication(MSG, data), &mut buf);
+                assert!(written.size().is_none(), "{phase}");
+            }
+            assert_eq!(c.state.name(), phase);
+            // PDUs of the phase itself are not counted.
+            assert!(!on_message_channel(
+                &c,
+                &indication(IO, vec![0x80, 0, 0, 0])
+            ));
+        }
     }
 
     #[test]
-    fn other_message_channel_pdu_is_skipped_and_io_channel_goes_to_licensing() {
+    fn frames_are_described_without_their_content() {
         let c = licensing_connector();
-        let mut buf = WriteBuf::new();
-        let skipped =
-            message_channel_side_pdu(&c, &indication(MSG, vec![0x00, 0x40, 0, 0]), &mut buf)
-                .unwrap()
-                .expect("message channel PDU");
-        assert!(skipped.size().is_none());
-        assert!(
-            message_channel_side_pdu(&c, &indication(IO, vec![0x80, 0, 0, 0]), &mut buf)
-                .unwrap()
-                .is_none()
-        );
         assert!(
             describe_frame(&c, &indication(IO, vec![0x80, 0, 0, 0, 3, 0x83, 8, 0])).contains(
                 "channel 1003 (I/O 1003, messages 1008), data 8 B, security flags 0x0080, type 0x03"
             )
         );
-    }
-
-    #[test]
-    fn outside_licensing_nothing_is_intercepted() {
-        let mut c = licensing_connector();
-        c.state = ClientConnectorState::ConnectionInitiationSendRequest;
-        let mut buf = WriteBuf::new();
+        let c = multitransport_connector();
         assert!(
-            message_channel_side_pdu(&c, &indication(MSG, vec![0; 8]), &mut buf)
-                .unwrap()
-                .is_none()
+            describe_frame(&c, &indication(MSG, rtt_request(1))).contains(
+                "after licensing: channel 1008 (I/O 1003, messages 1008), data 10 B, security flags 0x1000"
+            )
         );
     }
 
-    /// The case from the report of 2026-12-10: an RTT request (10 bytes with the security header)
-    /// after licensing, where the library decodes the message channel only as a UDP transport
-    /// request.
     #[test]
-    fn rtt_request_after_licensing_is_answered_instead_of_multitransport_decode() {
-        let mut c = multitransport_connector();
-        let req = rtt_request(9);
-        assert_eq!(req.len(), 10);
-        let frame = indication(MSG, req);
-        let mut buf = WriteBuf::new();
-        let written = message_channel_side_pdu(&c, &frame, &mut buf)
-            .unwrap()
-            .expect("message channel PDU");
-        assert_rtt_response(&buf, written, 9);
-        assert_eq!(c.state.name(), "MultitransportBootstrapping");
-        // Without the interception the same frame ends the connection with a decoding error. When
-        // this assertion stops passing after an IronRDP update, the library already separates the
-        // channels itself and the interception in this module can be removed.
-        assert!(c.step(&frame, None, &mut WriteBuf::new()).is_err());
-    }
-
-    #[test]
-    fn multitransport_request_after_licensing_goes_to_connector_and_is_declined() {
+    fn multitransport_request_after_licensing_is_declined() {
         let mut c = multitransport_connector();
         // A security header with SEC_TRANSPORT_REQ, requestId 5, UDP-FEC-R, 16 bytes of cookie.
         let mut req = vec![0x02, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0];
         req.extend([0xAB; 16]);
-        let frame = indication(MSG, req);
         let mut buf = WriteBuf::new();
-        assert!(
-            message_channel_side_pdu(&c, &frame, &mut buf)
-                .unwrap()
-                .is_none()
-        );
-        c.step(&frame, None, &mut buf).unwrap();
+        step(&mut c, &indication(MSG, req), &mut buf);
         assert!(c.should_perform_multitransport());
         buf.clear();
         // The refusal (E_ABORT) goes back through the message channel, and the phase waits for the
@@ -546,61 +537,5 @@ mod tests {
         };
         assert_eq!((rsp.initiator_id, rsp.channel_id), (USER, MSG));
         assert_eq!(c.state.name(), "MultitransportBootstrapping");
-    }
-
-    #[test]
-    fn other_message_channel_pdu_after_licensing_is_skipped() {
-        let c = multitransport_connector();
-        let mut buf = WriteBuf::new();
-        // A heartbeat (SEC_HEARTBEAT) and a frame shorter than the security header.
-        for data in [vec![0x00, 0x40, 0, 0, 0, 1, 1, 1], vec![0x00]] {
-            let skipped = message_channel_side_pdu(&c, &indication(MSG, data), &mut buf)
-                .unwrap()
-                .expect("message channel PDU");
-            assert!(skipped.size().is_none());
-        }
-        // Demand Active on the I/O channel stays for the library.
-        assert!(
-            message_channel_side_pdu(&c, &indication(IO, vec![0; 8]), &mut buf)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            describe_frame(&c, &indication(MSG, rtt_request(1))).contains(
-                "after licensing: channel 1008 (I/O 1003, messages 1008), data 10 B, security flags 0x1000"
-            )
-        );
-    }
-
-    #[test]
-    fn rtt_request_during_activation_is_answered() {
-        let activation = || ConnectionActivationSequence::new(config(), IO, USER);
-        for state in [
-            ClientConnectorState::CapabilitiesExchange {
-                connection_activation: activation(),
-            },
-            ClientConnectorState::ConnectionFinalization {
-                connection_activation: activation(),
-            },
-        ] {
-            let c = connector(state);
-            let mut buf = WriteBuf::new();
-            let written = message_channel_side_pdu(&c, &indication(MSG, rtt_request(3)), &mut buf)
-                .unwrap()
-                .expect("message channel PDU");
-            assert_rtt_response(&buf, written, 3);
-            // A UDP transport request outside its phase is skipped, as in the main branch of
-            // IronRDP.
-            let skipped =
-                message_channel_side_pdu(&c, &indication(MSG, vec![0x02, 0, 0, 0]), &mut buf)
-                    .unwrap()
-                    .expect("message channel PDU");
-            assert!(skipped.size().is_none());
-            assert!(
-                message_channel_side_pdu(&c, &indication(IO, vec![0; 8]), &mut buf)
-                    .unwrap()
-                    .is_none()
-            );
-        }
     }
 }

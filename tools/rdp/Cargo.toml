@@ -1,6 +1,6 @@
 # A separate workspace with its own Cargo.lock: it was created because the IronRDP stack with sspi
 # 0.21 pinned curve25519-dalek =5.0.0-rc.1, which collided with russh in the main workspace. The
-# stack with sspi 0.23 does not have this pin, but the RDP process stays separate (memory limit,
+# stack since sspi 0.23 does not have this pin, but the RDP process stays separate (memory limit,
 # isolation).
 [workspace]
 resolver = "3"

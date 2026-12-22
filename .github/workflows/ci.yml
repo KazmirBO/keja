@@ -91,10 +91,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
   # Security advisories (RustSec) for both Cargo.lock files. "unmaintained" and "unsound" reports
-  # are only warnings; a vulnerability is an error. The ignored identifier concerns `rsa`, whose
-  # version is set by `sspi` and `picky` in `tools/rdp`. A newer `sspi` cannot come in on its own:
-  # ironrdp-connector 0.12 requires sspi 0.23 and pins picky =7.0.0-rc.26, so the exception stays
-  # until an IronRDP update.
+  # are only warnings; a vulnerability is an error.
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -112,4 +109,4 @@ jobs:
           tool: cargo-audit@0.23.0
           fallback: none
       - run: cargo audit --file Cargo.lock
-      - run: cargo audit --file tools/rdp/Cargo.lock --ignore RUSTSEC-2023-0071
+      - run: cargo audit --file tools/rdp/Cargo.lock
