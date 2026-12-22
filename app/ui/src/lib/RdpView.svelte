@@ -5,11 +5,13 @@
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
-  import { desktopSize, fittedSize } from './rdpSize';
+  import { desktopFor, fittedSize } from './rdpSize';
+  import { LockTracker, type Locks } from './rdpLocks';
+  import { isChromium } from './platform';
   import { inherited } from './tree';
   import { scancodeFor } from './scancodes';
   import { createSerialQueue, grabActive, grabWanted, keyRoute, parseRelease } from './rdpKeys';
-  import { validPointer } from './rdpPointer';
+  import { pointerCss, validPointer, type PointerShape } from './rdpPointer';
   import { createRenderer, type RdpRenderer, type RendererKind } from './rdpCanvas';
   import { binding, matchAction } from './shortcuts';
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
@@ -39,7 +41,14 @@
    *  proportions. The start comes from the host setting (inherited, off when no level sets it),
    *  the session bar switches it for this session. */
   let scaled = $state(hostScale());
-  const fit = $derived(scaled ? fittedSize(desk, box) : null);
+  /** Physical pixels in one CSS pixel; changes when the window moves to a screen with another
+   *  scale. */
+  let ratio = $state(window.devicePixelRatio);
+  /** Size of the canvas on the screen: fitted in the scaling mode, otherwise one pixel of the
+   *  desktop on one physical pixel. `null` leaves the size of the canvas itself. */
+  const shown = $derived(
+    scaled ? fittedSize(desk, box) : ratio === 1 || !desk.width ? null : { width: desk.width / ratio, height: desk.height / ratio },
+  );
 
   function hostScale(): boolean {
     const h = hostById(hostId);
@@ -47,8 +56,10 @@
     if (h.fields.rdp_scale !== null && h.fields.rdp_scale !== undefined) return h.fields.rdp_scale;
     return inherited(ui.doc?.folders ?? [], h.folder, 'rdp_scale')?.value === true;
   }
-  /** CSS cursor of the canvas (the remote pointer), kept across a new canvas element. */
-  let cursor = $state('');
+  /** Remote pointer, kept across a new canvas element; `null` means the default one. */
+  let pointer = $state.raw<PointerShape | 'hidden' | null>(null);
+  const imageSet = CSS.supports('cursor', 'image-set(url("a.png") 2x) 1 1, default');
+  const cursor = $derived(pointer === null ? '' : pointer === 'hidden' ? 'none' : shapeCss(pointer, ratio));
   /** H.264 decoder of the image, from the process; `null` until the first H.264 picture (the
    *  image then comes in codecs decoded by the processor). */
   let video = $state<{ decoder: string; hardware: boolean } | null>(null);
@@ -71,7 +82,11 @@
     return { x: Math.max(0, Math.min(canvas.width - 1, x)), y: Math.max(0, Math.min(canvas.height - 1, y)) };
   }
 
+  const locks = new LockTracker(isChromium());
+  const sendLocks = (l: Locks | null) => l && send({ t: 'locks', ...l });
+
   function onMove(e: MouseEvent) {
+    if (focused) sendLocks(locks.beforeMouse(e));
     const first = pendingMove === null;
     pendingMove = toRemote(e);
     // Mouse moves are collected into one message per frame.
@@ -91,6 +106,7 @@
     if (button === undefined) return;
     if (down) buttons.add(button);
     else if (!buttons.delete(button)) return;
+    sendLocks(locks.beforeMouse(e));
     send({ t: 'mouse_move', ...toRemote(e) });
     send({ t: 'mouse_button', button, down });
   }
@@ -121,6 +137,16 @@
   }
 
   function onKey(e: KeyboardEvent, down: boolean) {
+    // The release of a key whose press went to the session goes there too, also when the keys held
+    // in the meantime make an application shortcut of it: otherwise it would stay pressed there.
+    const held = down || !pressed.has(e.code) ? null : scancodeFor(e.code);
+    if (held) {
+      e.preventDefault();
+      e.stopPropagation();
+      pressed.delete(e.code);
+      send({ t: 'key', ...held, down: false });
+      return;
+    }
     // Application shortcuts (e.g. closing a tab) stay local, unless the session captures keys: then
     // everything except the release shortcut goes to the remote desktop.
     const route = keyRoute(matchAction(ui.doc?.settings, e), grabbing);
@@ -146,8 +172,10 @@
     }
     e.preventDefault();
     e.stopPropagation();
-    if (down) pressed.add(e.code);
-    else pressed.delete(e.code);
+    if (down) {
+      sendLocks(locks.beforeKey(e));
+      pressed.add(e.code);
+    }
     send({ t: 'key', ...sc, down });
   }
 
@@ -161,8 +189,8 @@
     buttons.clear();
   }
 
-  // The image is always drawn 1:1, without scaling. The resolution of the remote desktop follows
-  // the window size (a request to the server after a quiet moment). Until the server changes it, or
+  // Without the scaling mode one pixel of the desktop is one physical pixel. The resolution of the
+  // remote desktop follows the window size (a request to the server after a quiet moment). Until the server changes it, or
   // when it does not support the change, a smaller desktop stays in the top left corner and a
   // larger one can be scrolled.
   function resizeCanvas(w: number, h: number) {
@@ -317,27 +345,30 @@
     untrack(() => setGrab(on));
   });
 
-  /** Mouse pointer of the remote desktop as the CSS cursor of the canvas; invalid data gives the
-   *  default cursor. */
+  /** Mouse pointer of the remote desktop; invalid data gives the default cursor. */
   function applyPointer(c: RdpControl) {
-    if (c.t === 'pointer_hidden') {
-      cursor = 'none';
-      return;
-    }
-    cursor = '';
-    if (c.t !== 'pointer') return;
-    const p = validPointer(c);
-    if (!p) return;
+    pointer = c.t === 'pointer_hidden' ? 'hidden' : c.t === 'pointer' ? validPointer(c) : null;
+  }
+
+  function shapeCss(p: PointerShape, density: number): string {
     try {
-      const tmp = document.createElement('canvas');
-      tmp.width = p.width;
-      tmp.height = p.height;
-      tmp.getContext('2d')!.putImageData(new ImageData(Uint8ClampedArray.from(p.rgba), p.width, p.height), 0, 0);
-      cursor = `url(${tmp.toDataURL()}) ${p.hot_x} ${p.hot_y}, default`;
+      const full = document.createElement('canvas');
+      full.width = p.width;
+      full.height = p.height;
+      full.getContext('2d')!.putImageData(new ImageData(Uint8ClampedArray.from(p.rgba), p.width, p.height), 0, 0);
+      return pointerCss(p, density, imageSet, (reduce) => {
+        if (reduce === 1) return full.toDataURL();
+        const small = document.createElement('canvas');
+        small.width = Math.max(1, Math.round(p.width / reduce));
+        small.height = Math.max(1, Math.round(p.height / reduce));
+        small.getContext('2d')!.drawImage(full, 0, 0, small.width, small.height);
+        return small.toDataURL();
+      });
     } catch {
-      cursor = '';
+      return '';
     }
   }
+
   // In a screen split the pane first takes the whole session area (zoom), and leaving full screen
   // restores the layout if it was the full screen that zoomed it.
   async function toggleFullscreen() {
@@ -376,21 +407,42 @@
     if (!active) untrack(() => !modalOpen() && releaseFocusInside(wrap, document.activeElement as HTMLElement | null));
   });
 
+  /** Quiet time after which a hidden view stops the image, so that switching between tabs does not
+   *  make the server draw the whole desktop every time. */
+  const HIDE_DELAY = 2000;
+  let paused = false;
+  $effect(() => {
+    if (status !== 'connected' || sessionId === null) return;
+    if (visible) {
+      if (paused) send({ t: 'visible', visible: true });
+      paused = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      paused = true;
+      send({ t: 'visible', visible: false });
+    }, HIDE_DELAY);
+    return () => clearTimeout(timer);
+  });
+
   onMount(() => {
     let disposed = false;
     // Desktop size fitted to the available room.
     const first = room();
-    const { width, height } = desktopSize(first.width, first.height);
-    resizeCanvas(width, height);
+    const desktop = desktopFor(first.width, first.height, window.devicePixelRatio);
+    resizeCanvas(desktop.width, desktop.height);
     void startRenderer(ui.gpu);
 
     // Request to the server for a desktop fitting the room, after a quiet moment. The same size is
     // not sent twice: a server that did not accept it or clamped it to its own limit would keep
     // answering with the same session reactivation.
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-    let requested = `${width}x${height}`;
+    const keyOf = (d: typeof desktop) => `${d.width}x${d.height}@${d.scale}`;
+    let requested = keyOf(desktop);
+    let scale = desktop.scale;
     const scheduleResize = () => {
       box = room();
+      ratio = window.devicePixelRatio;
       clearTimeout(resizeTimer);
       // In the scaling mode the desktop keeps its size, only the image follows the room.
       if (scaled) return;
@@ -398,21 +450,23 @@
         const now = room();
         // A hidden tab or a window being minimized has no dimensions.
         if (status !== 'connected' || !now.width || !now.height || scaled) return;
-        const want = desktopSize(now.width, now.height);
-        const key = `${want.width}x${want.height}`;
-        if (key === requested || (want.width === canvas.width && want.height === canvas.height)) return;
+        const want = desktopFor(now.width, now.height, window.devicePixelRatio);
+        const key = keyOf(want);
+        if (key === requested || (want.width === canvas.width && want.height === canvas.height && want.scale === scale)) return;
         requested = key;
+        scale = want.scale;
         send({ t: 'resize', ...want });
       }, 400);
     };
 
     const attempt = (password: string | null): Promise<string> =>
       connectRdp(
-        hostId, width, height, password,
+        hostId, desktop, password,
         (x, y, w, h, rgba) => renderer?.draw(x, y, w, h, rgba),
         (c) => {
           if (c.t === 'connected' || c.t === 'resized') {
             resizeCanvas(c.width, c.height);
+            if (status !== 'connected') locks.refresh();
             status = 'connected';
             // The window may have changed size while connecting or during a session reactivation.
             scheduleResize();
@@ -461,6 +515,18 @@
     observer.observe(stage);
     followRoom = scheduleResize;
 
+    // Another scale of the screen (the window moved to another one, a changed setting) asks for a new
+    // size and scale of the desktop. The size of the stage may stay the same, so the observer alone
+    // would miss it. A query matches one ratio, so each change needs a new one.
+    let density: MediaQueryList | undefined;
+    const followDensity = () => {
+      density?.removeEventListener('change', followDensity);
+      density = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      density.addEventListener('change', followDensity);
+      scheduleResize();
+    };
+    followDensity();
+
     // A modal window takes focus from the canvas, but we also check the state explicitly, on every
     // focus change. Deferred: focusout is also triggered by removing an element from the DOM during
     // a template update.
@@ -490,6 +556,7 @@
       cancelPasswordPrompts(tabId);
       clearTimeout(resizeTimer);
       observer.disconnect();
+      density?.removeEventListener('change', followDensity);
       document.removeEventListener('focusin', checkModal);
       document.removeEventListener('focusout', checkModal);
       void unlisten.then((f) => f()).catch(() => {});
@@ -521,8 +588,8 @@
     <canvas
       bind:this={canvas}
       style:cursor={cursor || null}
-      style:width={fit ? `${fit.width}px` : null}
-      style:height={fit ? `${fit.height}px` : null}
+      style:width={shown ? `${shown.width}px` : null}
+      style:height={shown ? `${shown.height}px` : null}
       tabindex="0"
       aria-label={t('shell.rdp.desktop')}
       onmousemove={onMove}
@@ -540,6 +607,7 @@
       }}
       onfocus={() => {
         focused = true;
+        locks.refresh();
         modal = modalOpen();
         if (sessionId) void rdpClipboardFocus(sessionId, true);
       }}
@@ -631,8 +699,8 @@
   /* A desktop larger than the window (server without resolution change) can be scrolled instead of
      being shrunk. */
   .stage { position: absolute; inset: 0; overflow: auto; }
-  /* No `max-width`: without the scaling mode the image is 1:1. In the scaling mode the element
-     style gives the canvas its fitted size, and the stage centers it without scroll bars. */
+  /* No `max-width`: without the scaling mode one pixel of the desktop is one physical pixel. In the
+     scaling mode the element style gives the canvas its fitted size, and the stage centers it without scroll bars. */
   .stage.scaled { overflow: hidden; display: grid; place-items: center; }
   canvas { display: block; outline-offset: -2px; background: #000; cursor: default; }
   /* The position of the panel (edges and distances) is set by the element style, see `barStyle`. */

@@ -23,7 +23,7 @@ pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// or gave a different one. Increase it with every change of `ToWorker`, `FromWorker` or the
 /// frames: an old process next to a new application silently ran without the newer features (e.g.
 /// without the clipboard), which looked like a bug in the application.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 const KIND_JSON: u8 = 1;
 const KIND_IMAGE: u8 = 2;
 const KIND_CLIP: u8 = 3;
@@ -91,6 +91,14 @@ pub struct ConnectParams {
     /// Playback of the session sound on this computer; a missing field means off.
     #[serde(default)]
     pub audio: bool,
+    /// Scale of the screen in percent (100-500), so that the server draws at the size the user is
+    /// used to: `width` and `height` are in physical pixels. A missing field means 100.
+    #[serde(default = "default_scale")]
+    pub scale: u16,
+}
+
+fn default_scale() -> u16 {
+    100
 }
 
 fn default_true() -> bool {
@@ -110,6 +118,7 @@ impl fmt::Debug for ConnectParams {
             .field("height", &self.height)
             .field("tunnel_port", &self.tunnel_port)
             .field("audio", &self.audio)
+            .field("scale", &self.scale)
             .field("profile", &self.profile)
             .field("webauthn", &self.webauthn)
             .field("smartcard", &self.smartcard)
@@ -152,6 +161,21 @@ pub enum ToWorker {
     Resize {
         width: u16,
         height: u16,
+        /// Scale of the screen in percent, as in [`ConnectParams::scale`].
+        #[serde(default = "default_scale")]
+        scale: u16,
+    },
+    /// Whether the user sees the session. The process asks the server to stop sending the image of
+    /// a hidden one and to draw it again when it is shown.
+    Visible {
+        visible: bool,
+    },
+    /// State of the lock keys on this computer, sent before the first input after the session gets
+    /// focus: the keys could have been switched in another window.
+    Locks {
+        caps: bool,
+        num: bool,
+        scroll: bool,
     },
     /// The interface lost its image (a lost WebGL context): ask the server to draw the whole
     /// desktop again.
@@ -545,6 +569,7 @@ mod tests {
             hardware_decoding: true,
             tunnel_port: Some(50001),
             audio: true,
+            scale: 150,
         }
     }
 
@@ -632,9 +657,13 @@ mod tests {
         let json = serde_json::to_string(&ToWorker::Resize {
             width: 800,
             height: 600,
+            scale: 100,
         })
         .unwrap();
-        assert_eq!(json, r#"{"t":"resize","width":800,"height":600}"#);
+        assert_eq!(
+            json,
+            r#"{"t":"resize","width":800,"height":600,"scale":100}"#
+        );
     }
 
     #[test]
@@ -865,8 +894,15 @@ mod tests {
                 ToWorker::CtrlAltDel => Some(ToWorker::Resize {
                     width: 800,
                     height: 600,
+                    scale: 125,
                 }),
-                ToWorker::Resize { .. } => Some(ToWorker::Refresh),
+                ToWorker::Resize { .. } => Some(ToWorker::Visible { visible: false }),
+                ToWorker::Visible { .. } => Some(ToWorker::Locks {
+                    caps: true,
+                    num: false,
+                    scroll: true,
+                }),
+                ToWorker::Locks { .. } => Some(ToWorker::Refresh),
                 ToWorker::Refresh => Some(ToWorker::ClipAnnounce {
                     kinds: vec![ClipKind::Text, ClipKind::Html, ClipKind::Image],
                 }),
@@ -978,7 +1014,7 @@ mod tests {
         );
         // The snapshot is recorded for the current value of PROTOCOL; on a bump update both
         // constants and the number in the assertion below.
-        assert_eq!(PROTOCOL, 7, "after bumping PROTOCOL update the snapshot");
+        assert_eq!(PROTOCOL, 8, "after bumping PROTOCOL update the snapshot");
     }
 
     /// Snapshot of the binary layout: a change of the frame kind numbers, of the `ClipKind` bytes,
@@ -1060,14 +1096,16 @@ mod tests {
     /// Placeholder in the snapshot replaced with the password from `params()`.
     const FIXTURE_PASSWORD: &str = "<FIXTURE>";
     const EXPECTED_TO: &[&str] = &[
-        r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off","hardware_decoding":true,"tunnel_port":50001,"audio":true}"#,
+        r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off","hardware_decoding":true,"tunnel_port":50001,"audio":true,"scale":150}"#,
         r#"{"t":"trust","accept":true}"#,
         r#"{"t":"mouse_move","x":1,"y":2}"#,
         r#"{"t":"mouse_button","button":2,"down":true}"#,
         r#"{"t":"wheel","vertical":true,"delta":-120}"#,
         r#"{"t":"key","scancode":30,"extended":false,"down":true}"#,
         r#"{"t":"ctrl_alt_del"}"#,
-        r#"{"t":"resize","width":800,"height":600}"#,
+        r#"{"t":"resize","width":800,"height":600,"scale":125}"#,
+        r#"{"t":"visible","visible":false}"#,
+        r#"{"t":"locks","caps":true,"num":false,"scroll":true}"#,
         r#"{"t":"refresh"}"#,
         r#"{"t":"clip_announce","kinds":["text","html","image"]}"#,
         r#"{"t":"clip_announce_files","paths":["/a"]}"#,

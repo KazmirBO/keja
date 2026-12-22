@@ -25,6 +25,9 @@ pub(crate) type RustlsStream = rustls::StreamOwned<rustls::ClientConnection, Soc
 pub(crate) enum Tls {
     Rustls(Box<RustlsStream>),
     System(Box<system::Stream>),
+    /// Without TLS, for tests with a stand-in server.
+    #[cfg(test)]
+    Plain(Sock),
 }
 
 impl Tls {
@@ -33,6 +36,8 @@ impl Tls {
         match self {
             Tls::Rustls(s) => &mut s.sock,
             Tls::System(s) => s.sock_mut(),
+            #[cfg(test)]
+            Tls::Plain(s) => s,
         }
     }
 }
@@ -42,6 +47,8 @@ impl Read for Tls {
         match self {
             Tls::Rustls(s) => s.read(buf),
             Tls::System(s) => s.read(buf),
+            #[cfg(test)]
+            Tls::Plain(s) => s.read(buf),
         }
     }
 }
@@ -51,6 +58,8 @@ impl Write for Tls {
         match self {
             Tls::Rustls(s) => s.write(buf),
             Tls::System(s) => s.write(buf),
+            #[cfg(test)]
+            Tls::Plain(s) => s.write(buf),
         }
     }
 
@@ -58,6 +67,8 @@ impl Write for Tls {
         match self {
             Tls::Rustls(s) => s.flush(),
             Tls::System(s) => s.flush(),
+            #[cfg(test)]
+            Tls::Plain(s) => s.flush(),
         }
     }
 }

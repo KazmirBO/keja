@@ -813,6 +813,7 @@ mod tests {
             hardware_decoding: true,
             tunnel_port: None,
             audio: false,
+            scale: 100,
         };
         let mut attempts = 0;
         let client = loop {

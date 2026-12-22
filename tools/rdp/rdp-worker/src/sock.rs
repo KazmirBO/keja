@@ -5,8 +5,10 @@
 //! "in an indeterminate state and should be closed". With about 200 such events per second a
 //! session ended after some tens of minutes with the rustls error "cannot decrypt peer's message"
 //! (a corrupted TLS record); earlier code 997 on read was seen too. In polling mode the socket is
-//! non-blocking: a read without data returns `WouldBlock` right away and takes nothing. A write
-//! then waits by itself, up to `write_timeout`, because rustls and IronRDP assume a blocking write.
+//! non-blocking: a read without data returns `WouldBlock` right away and takes nothing. rustls and
+//! IronRDP assume a write that takes everything, so what the system does not accept waits in a
+//! buffer here and goes out with the next writes and reads. Only a full buffer makes a write wait,
+//! up to `write_timeout` without any progress.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -14,12 +16,19 @@ use std::time::{Duration, Instant};
 
 /// Pause between write attempts when the send buffer is full.
 const WRITE_RETRY: Duration = Duration::from_millis(1);
+/// The most data waiting for the system in polling mode.
+const MAX_PENDING: usize = 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct Sock {
     tcp: TcpStream,
     nonblocking: bool,
     write_timeout: Duration,
+    /// Written data the system has not accepted yet, from `sent` on.
+    pending: Vec<u8>,
+    sent: usize,
+    /// Moment of the last progress of `pending`.
+    progress: Instant,
 }
 
 impl Sock {
@@ -28,7 +37,44 @@ impl Sock {
             tcp,
             nonblocking: false,
             write_timeout,
+            pending: Vec::new(),
+            sent: 0,
+            progress: Instant::now(),
         }
+    }
+
+    /// Bytes waiting for the system.
+    pub(crate) fn pending(&self) -> usize {
+        self.pending.len() - self.sent
+    }
+
+    /// Hands waiting data to the system, as much as it accepts now. An error of a connection that
+    /// takes nothing for `write_timeout` is not of the kind `TimedOut`, which on a read means only
+    /// that there is no data.
+    pub(crate) fn push(&mut self) -> io::Result<()> {
+        while self.sent < self.pending.len() {
+            match self.tcp.write(&self.pending[self.sent..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    self.sent += n;
+                    self.progress = Instant::now();
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if self.progress.elapsed() >= self.write_timeout {
+                        return Err(io::Error::other(lang::pick(
+                            "writing to the server timed out",
+                            "zapis do serwera przekroczył limit czasu",
+                        )));
+                    }
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.pending.clear();
+        self.sent = 0;
+        Ok(())
     }
 
     /// Polling mode: a read without data returns `WouldBlock` right away.
@@ -43,12 +89,19 @@ impl Sock {
     pub(crate) fn set_blocking(&mut self, read_timeout: Duration) -> io::Result<()> {
         self.tcp.set_nonblocking(false)?;
         self.nonblocking = false;
+        // The write time limit of the socket applies here (`tune_socket`).
+        self.tcp.write_all(&self.pending[self.sent..])?;
+        self.pending.clear();
+        self.sent = 0;
         self.tcp.set_read_timeout(Some(read_timeout))
     }
 }
 
 impl Read for Sock {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.nonblocking {
+            self.push()?;
+        }
         self.tcp.read(buf)
     }
 }
@@ -58,23 +111,21 @@ impl Write for Sock {
         if !self.nonblocking {
             return self.tcp.write(buf);
         }
-        let deadline = Instant::now() + self.write_timeout;
         loop {
-            match self.tcp.write(buf) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            lang::pick(
-                                "writing to the server timed out",
-                                "zapis do serwera przekroczył limit czasu",
-                            ),
-                        ));
-                    }
-                    std::thread::sleep(WRITE_RETRY);
+            self.push()?;
+            let room = MAX_PENDING - self.pending();
+            if room > 0 {
+                if self.pending.is_empty() {
+                    self.progress = Instant::now();
                 }
-                other => return other,
+                let n = buf.len().min(room);
+                self.pending.drain(..self.sent);
+                self.sent = 0;
+                self.pending.extend_from_slice(&buf[..n]);
+                self.push()?;
+                return Ok(n);
             }
+            std::thread::sleep(WRITE_RETRY);
         }
     }
 
@@ -134,7 +185,58 @@ mod tests {
             n
         });
         sock.write_all(&vec![7u8; total]).unwrap();
+        // The end of the data still waits in the buffer.
+        while sock.pending() > 0 {
+            sock.push().unwrap();
+        }
         assert_eq!(reader.join().unwrap(), total);
+    }
+
+    #[test]
+    fn a_write_does_not_wait_for_a_slow_receiver_and_order_is_kept() {
+        let (mut sock, mut server) = pair();
+        sock.set_polling().unwrap();
+        // Fill the system buffers first.
+        let mut total = 0usize;
+        while sock.pending() == 0 {
+            sock.write_all(&[1u8; 64 * 1024]).unwrap();
+            total += 64 * 1024;
+        }
+        let started = Instant::now();
+        sock.write_all(b"key").unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        let reader = std::thread::spawn(move || {
+            let mut got = vec![0u8; total + 3];
+            server.read_exact(&mut got).unwrap();
+            got
+        });
+        // Back to blocking mode: the rest goes out before anything else.
+        sock.set_blocking(Duration::from_millis(50)).unwrap();
+        assert_eq!(sock.pending(), 0);
+        let got = reader.join().unwrap();
+        assert!(got[..total].iter().all(|&b| b == 1));
+        assert_eq!(&got[total..], b"key");
+    }
+
+    #[test]
+    fn a_receiver_that_takes_nothing_ends_the_connection() {
+        let (mut sock, _server) = pair();
+        sock.write_timeout = Duration::from_millis(100);
+        sock.set_polling().unwrap();
+        while sock.pending() == 0 {
+            sock.write_all(&[1u8; 64 * 1024]).unwrap();
+        }
+        let started = Instant::now();
+        let err = loop {
+            match sock.read(&mut [0u8; 4]) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(started.elapsed() < Duration::from_secs(5));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                other => break other.unwrap_err(),
+            }
+        };
+        assert_eq!(err.kind(), io::ErrorKind::Other);
     }
 
     #[test]

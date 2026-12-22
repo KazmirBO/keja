@@ -37,13 +37,21 @@ fn clip_poll_delay(cost: Duration) -> Duration {
     cost.saturating_mul(20).clamp(CLIP_POLL, CLIP_POLL_MAX)
 }
 
+/// Desktop the interface asks for: the size in physical pixels and the scale of the screen in
+/// percent.
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct Desktop {
+    width: u16,
+    height: u16,
+    scale: u16,
+}
+
 #[tauri::command]
 pub async fn connect_rdp(
     app: AppHandle,
     state: State<'_, AppState>,
     host_id: Id,
-    width: u16,
-    height: u16,
+    desktop: Desktop,
     password: Option<String>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
@@ -90,14 +98,15 @@ pub async fn connect_rdp(
                 password,
                 kerberos: r.fields.rdp_kerberos.unwrap_or(false),
                 kdc: r.fields.rdp_kdc.clone(),
-                width: width.clamp(200, 8192),
-                height: height.clamp(200, 8192),
+                width: desktop.width.clamp(200, 8192),
+                height: desktop.height.clamp(200, 8192),
                 profile: link_profile(r.fields.rdp_profile, doc.settings.rdp_profile),
                 webauthn: r.fields.rdp_webauthn.unwrap_or(false),
                 smartcard: card_redirect(r.fields.rdp_smartcard),
                 hardware_decoding,
                 tunnel_port: None,
                 audio: r.fields.rdp_audio.unwrap_or(true),
+                scale: desktop.scale.clamp(100, 500),
             };
             Ok((params, bastions, doc.settings.ssh_keepalive_secs))
         })
@@ -663,6 +672,8 @@ fn frontend_allowed(cmd: &ToWorker) -> bool {
             | ToWorker::Key { .. }
             | ToWorker::CtrlAltDel
             | ToWorker::Resize { .. }
+            | ToWorker::Visible { .. }
+            | ToWorker::Locks { .. }
             | ToWorker::Refresh
     )
 }
@@ -764,8 +775,10 @@ mod tests {
         assert!(frontend_allowed(&ToWorker::CtrlAltDel));
         assert!(frontend_allowed(&ToWorker::Resize {
             width: 800,
-            height: 600
+            height: 600,
+            scale: 100,
         }));
+        assert!(frontend_allowed(&ToWorker::Visible { visible: false }));
         assert!(frontend_allowed(&ToWorker::Refresh));
         for cmd in [
             ToWorker::ClipAnnounceFiles {

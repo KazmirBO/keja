@@ -492,24 +492,32 @@ export type RdpControl =
   | { t: 'video'; decoder: string; hardware: boolean }
   | { t: 'closed'; reason: string };
 
+/** Desktop asked for: the size in physical pixels and the scale of the screen in percent. */
+export interface RdpDesktop { width: number; height: number; scale: number }
+
 export type RdpCommand =
   | { t: 'mouse_move'; x: number; y: number }
   | { t: 'mouse_button'; button: number; down: boolean }
   | { t: 'wheel'; vertical: boolean; delta: number }
   | { t: 'key'; scancode: number; extended: boolean; down: boolean }
   | { t: 'ctrl_alt_del' }
-  | { t: 'resize'; width: number; height: number }
+  /** Size in physical pixels, the scale of the screen in percent. */
+  | ({ t: 'resize' } & RdpDesktop)
+  /** The view was hidden or shown: the server does not send the image of a hidden one. */
+  | { t: 'visible'; visible: boolean }
+  /** State of the lock keys on this computer. */
+  | { t: 'locks'; caps: boolean; num: boolean; scroll: boolean }
   /** The interface lost its image (a lost WebGL context): the server is to send the whole desktop. */
   | { t: 'refresh' };
 
 /** RDP image: 8 header bytes (x, y, width, height as u16 LE), then RGBA. */
 export async function connectRdp(
-  hostId: Id, width: number, height: number, password: string | null,
+  hostId: Id, desktop: RdpDesktop, password: string | null,
   onImage: (x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray) => void,
   onControl: (c: RdpControl) => void,
 ): Promise<string> {
   return connectImage<RdpControl>('rdp_ack', onImage, onControl, (onEvent) =>
-    call<string>('connect_rdp', { hostId, width, height, password, onEvent }));
+    call<string>('connect_rdp', { hostId, desktop, password, onEvent }));
 }
 
 /**

@@ -171,6 +171,8 @@ function nextIndexSender(callbackId: number) {
 }
 
 const sessions = new Map<string, (m: unknown) => void>();
+/** RDP sessions: drawing of a desktop of the given size and scale. */
+const rdpDesktops = new Map<string, (t: 'resized', desktop: { width: number; height: number; scale: number }) => void>();
 /** Port forwards started with a terminal session (`ssh_forwards`). */
 const sessionForwards = new Map<string, ForwardStatus[]>();
 const remoteDirs = new Set(['/', '/home', '/home/mock', '/tmp', '/etc', '/etc/ssh', '/var', '/var/log', '/root', '/home/mock/projects', '/home/mock/projects/keja', '/home/mock/.config']);
@@ -524,23 +526,32 @@ const handlers: Record<string, Handler> = {
     setTimeout(() => send(text(`Connected to ${host.address} (stand-in)\r\ncolors: ${sample}\r\n\x1b[1;32mgit:\x1b[0m \x1b[31m- removed\x1b[0m \x1b[32m+ added\x1b[0m \x1b[34mdirectory/\x1b[0m \x1b[36msymlink\x1b[0m\r\naddress: https://example.com/documentation and \x1b]8;;https://example.org/target\x1b\\OSC 8 link\x1b]8;;\x1b\\\r\n$ `)), 50);
     return id;
   },
-  connect_rdp: async ({ onEvent, hostId, password }) => {
+  connect_rdp: async ({ onEvent, hostId, password, desktop }) => {
     if (!secrets.has(hostId) && !password) throw 'NEEDS_PASSWORD:The host has no saved password, and RDP with NLA requires one.';
     const send = nextIndexSender(onEvent.id);
     const id = crypto.randomUUID();
-    setTimeout(() => {
-      const w = 640, h = 400;
-      send({ t: 'connected', width: w, height: h });
-      send({ t: 'video', decoder: 'vah264dec', hardware: true });
+    // The desktop has the size asked for, also after a resize; text is drawn at the asked scale.
+    const draw = (t: 'connected' | 'resized', { width: w, height: h, scale }: { width: number; height: number; scale: number }) => {
+      send({ t, width: w, height: h });
+      const page = new OffscreenCanvas(w, h).getContext('2d')!;
+      const fill = page.createLinearGradient(0, 0, w, h);
+      fill.addColorStop(0, '#1c3a5e');
+      fill.addColorStop(1, '#5e1c4a');
+      page.fillStyle = fill;
+      page.fillRect(0, 0, w, h);
+      page.fillStyle = '#fff';
+      page.font = `${(16 * scale) / 100}px sans-serif`;
+      page.fillText(`${w}x${h}, ${scale}%`, (24 * scale) / 100, (40 * scale) / 100);
       const buf = new ArrayBuffer(8 + w * h * 4);
       const view = new DataView(buf);
       [0, 0, w, h].forEach((v, i) => view.setUint16(i * 2, v, true));
-      const px = new Uint8Array(buf, 8);
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const o = (y * w + x) * 4;
-        px[o] = (x * 255) / w; px[o + 1] = (y * 255) / h; px[o + 2] = 120; px[o + 3] = 255;
-      }
+      new Uint8Array(buf, 8).set(page.getImageData(0, 0, w, h).data);
       send(buf);
+    };
+    rdpDesktops.set(id, draw);
+    setTimeout(() => {
+      draw('connected', desktop);
+      send({ t: 'video', decoder: 'vah264dec', hardware: true });
     }, 300);
     return id;
   },
@@ -954,9 +965,13 @@ const handlers: Record<string, Handler> = {
   ssh_forwards: ({ id }) => sessionForwards.get(id) ?? [],
   ssh_ack: () => {},
   rdp_grab_keys: () => ({ system: false }),
-  rdp_send: () => {},
+  rdp_send: ({ id, cmd }) => {
+    if (cmd.t === 'resize') rdpDesktops.get(id)?.('resized', cmd);
+  },
   rdp_ack: () => {},
-  rdp_close: () => {},
+  rdp_close: ({ id }) => {
+    rdpDesktops.delete(id);
+  },
   rdp_clipboard_focus: () => {},
 };
 
