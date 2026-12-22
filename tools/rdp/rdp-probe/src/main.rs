@@ -16,7 +16,7 @@ use clap::Parser;
 use ironrdp_connector::credssp::KerberosConfig;
 use ironrdp_connector::{BitmapConfig, ConnectionResult, Credentials};
 use ironrdp_graphics::image_processing::PixelFormat;
-use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp_pdu::rdp::capability_sets::{
     BitmapCodecs, MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
 };
@@ -56,6 +56,10 @@ struct Cli {
 
 type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
+#[expect(
+    deprecated,
+    reason = "`enable_audio_playback` has to be given anyway, and says all we need"
+)]
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let password = match std::env::var("RDP_PASSWORD") {
@@ -104,6 +108,7 @@ fn main() -> anyhow::Result<()> {
         bitmap: Some(BitmapConfig {
             lossy_compression: false,
             color_depth: 32,
+            drawing_orders: false,
             codecs: client_codecs_capabilities(&[]).unwrap_or_else(|_| BitmapCodecs(Vec::new())),
         }),
         client_build: 0,
@@ -114,6 +119,10 @@ fn main() -> anyhow::Result<()> {
         request_data: None,
         autologon: false,
         enable_audio_playback: false,
+        audio_playback_mode: None,
+        rdp_version: RdpVersion::V5_PLUS,
+        dynamic_time_zone: None,
+        redirect_multiple_audio_devices: false,
         compression_type: None,
         pointer_software_rendering: true,
         multitransport_flags: None,
@@ -128,7 +137,10 @@ fn main() -> anyhow::Result<()> {
 
     let kerberos = if cli.kerberos {
         let client_name = hostname();
-        Some(KerberosConfig::new(cli.kdc.clone(), client_name).context("Kerberos configuration")?)
+        Some(
+            KerberosConfig::new_with_kdc_url(cli.kdc.clone(), client_name)
+                .context("Kerberos configuration")?,
+        )
     } else {
         None
     };
@@ -138,9 +150,9 @@ fn main() -> anyhow::Result<()> {
     println!(
         "NLA OK ({}) after {} ms; desktop {}x{}",
         if cli.kerberos {
-            "Kerberos"
+            "Kerberos, or NTLM if the server chose it"
         } else {
-            "NTLM/negotiation"
+            "NTLM"
         },
         started.elapsed().as_millis(),
         result.desktop_size.width,

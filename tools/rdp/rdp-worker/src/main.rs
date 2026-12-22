@@ -15,8 +15,10 @@ use anyhow::{Context as _, anyhow, bail};
 use ironrdp_connector::connection_activation::{
     ConnectionActivationFactory, ConnectionActivationState,
 };
-use ironrdp_connector::credssp::KerberosConfig;
-use ironrdp_connector::{BitmapConfig, ConnectionResult, Credentials, Sequence as _};
+use ironrdp_connector::credssp::{CredsspAuth, KerberosConfig};
+use ironrdp_connector::{
+    BitmapConfig, ConnectionResult, ConnectorErrorKind, Credentials, Sequence as _,
+};
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_displaycontrol::pdu::DeviceScaleFactor;
@@ -29,7 +31,7 @@ use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_graphics::pointer::{DecodedPointer, PointerError};
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp_pdu::Action;
-use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp_pdu::rdp::capability_sets::{
     BitmapCodecs, MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
 };
@@ -317,16 +319,7 @@ fn run(
 ) -> anyhow::Result<Ended> {
     let config = build_config(&params);
     let params_scale = u32::from(params.scale);
-    let kerberos = if params.kerberos {
-        Some(
-            KerberosConfig::new(params.kdc.clone(), hostname()).context(lang::pick(
-                "Kerberos configuration",
-                "konfiguracja Kerberos",
-            ))?,
-        )
-    } else {
-        None
-    };
+    let auth = credssp_auth(&params)?;
     let (clip_tx, clip_rx) = mpsc::channel::<clip::ClipEvent>();
     let mut clip = clip::ClipState::with_events(clip_tx.clone());
     // Security key redirection: the channel is created only for hosts with the setting enabled and
@@ -393,7 +386,7 @@ fn run(
         cards: smartcard,
         sound,
     };
-    let (result, mut framed) = connect(&config, &params, kerberos, rx, clip_tx, dynamic, devices)
+    let (result, mut framed) = connect(&config, &params, auth, rx, clip_tx, dynamic, devices)
         .context(lang::pick("connecting", "połączenie"))?;
     set_polling(&mut framed)?;
 
@@ -1639,6 +1632,30 @@ fn device_scale(desktop: u16) -> u32 {
     DeviceScaleFactor::from_desktop_scale_factor(u32::from(desktop)).value()
 }
 
+/// Way of signing in (NLA). With Kerberos chosen NTLM is never used, neither when the server asks for
+/// it nor when no KDC is found: someone in the middle of the connection could otherwise ask for NTLM
+/// and get a response that can be cracked offline.
+fn credssp_auth(p: &ConnectParams) -> anyhow::Result<CredsspAuth> {
+    if !p.kerberos {
+        return Ok(CredsspAuth::Ntlm);
+    }
+    // Kerberos asks the KDC for a ticket for the name of the server, and an address has none.
+    if p.host.parse::<std::net::IpAddr>().is_ok() {
+        bail!(lang::pick(
+            "Kerberos needs the full name of the server, and this host has an IP address. Enter the name in the host editor, or turn Kerberos off there to sign in with NTLM",
+            "Kerberos wymaga pełnej nazwy serwera, a ten host ma adres IP. Wpisz nazwę w edycji hosta albo wyłącz tam Kerberos, żeby zalogować się przez NTLM"
+        ));
+    }
+    let config = KerberosConfig::new_with_kdc_url(p.kdc.clone(), hostname()).context(
+        lang::pick("Kerberos configuration", "konfiguracja Kerberos"),
+    )?;
+    Ok(CredsspAuth::Kerberos(Some(config)))
+}
+
+#[expect(
+    deprecated,
+    reason = "`enable_audio_playback` has to be given anyway, and says all we need"
+)]
 fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
     ironrdp_connector::Config {
         credentials: Credentials::UsernamePassword {
@@ -1659,6 +1676,11 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         desktop_physical_size: None,
         desktop_orientation: None,
         device_scale_factor: Some(device_scale(p.scale)),
+        // Fields added in 0.13 and 0.14, with what 0.12 sent: the version of the protocol, no name
+        // of the time zone and one audio device.
+        rdp_version: RdpVersion::V5_PLUS,
+        dynamic_time_zone: None,
+        redirect_multiple_audio_devices: false,
         relative_mouse_input: false,
         enable_standard_rdp_security: false,
         connection_type: ConnectionType::Lan,
@@ -1682,6 +1704,7 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         bitmap: Some(BitmapConfig {
             lossy_compression: false,
             color_depth: 32,
+            drawing_orders: false,
             codecs: client_codecs_capabilities(&[]).unwrap_or_else(|_| BitmapCodecs(Vec::new())),
         }),
         client_build: 0,
@@ -1696,6 +1719,7 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
         request_data: None,
         autologon: false,
         enable_audio_playback: p.audio,
+        audio_playback_mode: None,
         compression_type: None,
         pointer_software_rendering: false,
         multitransport_flags: None,
@@ -1769,7 +1793,7 @@ struct Devices {
 fn connect(
     config: &ironrdp_connector::Config,
     p: &ConnectParams,
-    kerberos: Option<KerberosConfig>,
+    auth: CredsspAuth,
     rx: &Receiver<ToWorker>,
     clip_tx: mpsc::Sender<clip::ClipEvent>,
     dynamic: DrdynvcClient,
@@ -1883,9 +1907,15 @@ fn connect(
         &mut network,
         p.host.clone().into(),
         server_public_key,
-        kerberos,
+        auth,
     )
     .map_err(|e| {
+        if p.kerberos && matches!(e.kind(), ConnectorErrorKind::Credssp(_)) {
+            return anyhow::Error::new(e).context(lang::pick(
+                "signing in with Kerberos failed (NTLM is not used when Kerberos is on). Check the name of the server, the user with the domain and the KDC, or turn Kerberos off in the host editor",
+                "logowanie przez Kerberos nie powiodło się (przy włączonym Kerberosie NTLM nie jest używany). Sprawdź nazwę serwera, użytkownika z domeną i KDC albo wyłącz Kerberos w edycji hosta",
+            ));
+        }
         anyhow::Error::new(e).context(lang::pick(
             "authentication (NLA) and licensing",
             "uwierzytelnianie (NLA) i licencjonowanie",
@@ -2127,7 +2157,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCert {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// PDU of the server on the MCS channel `channel_id`.
@@ -2613,7 +2643,7 @@ mod tests {
         assert!(!is_pointer_decode_error(&io));
     }
 
-    fn connect_params() -> ConnectParams {
+    pub(crate) fn connect_params() -> ConnectParams {
         ConnectParams {
             host: "h".into(),
             port: 3389,
@@ -2645,6 +2675,26 @@ mod tests {
         assert!(c.support_dyn_vc_gfx_protocol);
         assert!(c.compression_type.is_none());
         assert_eq!(c.performance_flags, performance_flags(LinkProfile::Slow));
+    }
+
+    #[test]
+    fn kerberos_needs_a_name_and_excludes_ntlm() {
+        let auth = |host: &str, kerberos| {
+            credssp_auth(&ConnectParams {
+                host: host.into(),
+                kerberos,
+                ..connect_params()
+            })
+        };
+        assert!(matches!(
+            auth("srv.example.com", true),
+            Ok(CredsspAuth::Kerberos(Some(_)))
+        ));
+        assert!(matches!(auth("10.0.0.5", false), Ok(CredsspAuth::Ntlm)));
+        for address in ["10.0.0.5", "fd00::5"] {
+            let error = auth(address, true).unwrap_err().to_string();
+            assert!(error.contains("full name of the server"), "{error}");
+        }
     }
 
     #[test]

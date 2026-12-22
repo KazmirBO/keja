@@ -98,7 +98,7 @@ export const hosts = {
   'hosts.fields.login_order': 'Kolejność logowania: klucz z pliku z hostami, plik klucza, agent SSH, zapisane hasło.',
   'hosts.fields.kerberos': 'Uwierzytelnianie Kerberos (RDP)',
   'hosts.fields.kerberos_no': 'Nie (NTLM)',
-  'hosts.fields.kerberos_note': 'Wymaga pełnej nazwy hosta (np. dc01.firma.local) i hasła. Brak logowania jednokrotnego z ccache.',
+  'hosts.fields.kerberos_note': 'Wymaga pełnej nazwy hosta (np. dc01.firma.local), a nie adresu IP, i hasła. NTLM nie jest wtedy używany, nawet gdy serwer go zażąda. Brak logowania jednokrotnego z ccache.',
   'hosts.fields.kdc': 'Adres KDC albo proxy KKDCP (opcjonalnie)',
   'hosts.fields.kdc_placeholder': 'tcp://kdc.firma.local:88',
   'hosts.fields.port': 'Port',

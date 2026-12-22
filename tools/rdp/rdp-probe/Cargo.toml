@@ -9,13 +9,13 @@ description = "Console prototype that checks NLA through IronRDP"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
-ironrdp-blocking = "0.12"
-ironrdp-connector = "0.12"
-ironrdp-graphics = "0.11"
-ironrdp-pdu = "0.11"
-ironrdp-session = "0.14"
+ironrdp-blocking = "0.14"
+ironrdp-connector = "0.14"
+ironrdp-graphics = "0.12"
+ironrdp-pdu = "0.12"
+ironrdp-session = "0.15"
 png = "0.18"
 rpassword = "7.5.5"
-sspi = { version = "0.23", features = ["network_client"] }
+sspi = { version = "0.24", features = ["network_client"] }
 tokio-rustls = "0.26"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
