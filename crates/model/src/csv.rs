@@ -296,6 +296,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         format: transfer::FORMAT,
         parts: Parts::default(),
         root,
+        overlay: true,
         folders: folders
             .iter()
             .map(|(key, (path, id))| Folder {

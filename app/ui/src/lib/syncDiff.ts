@@ -5,7 +5,7 @@ import { t, tn } from './i18n/index.svelte';
 
 export type DiffSide = 'local_only' | 'remote_only' | 'changed';
 /** Category of fields in which a host or folder differs; the backend does not reveal the values. */
-export type FieldPart = 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'rdp_auth' | 'login_command';
+export type FieldPart = 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'route' | 'rdp_auth' | 'login_command';
 export type DiffChange =
   | { kind: 'name'; local: string; remote: string }
   | { kind: 'address'; local: string; remote: string }
@@ -45,6 +45,7 @@ const PART_LABELS: Record<FieldPart, string> = {
   get ssh_keys() { return t('data.diff.part_ssh_keys'); },
   get key_paths() { return t('data.diff.part_key_paths'); },
   get options() { return t('data.diff.part_options'); },
+  get route() { return t('data.diff.part_route'); },
   get rdp_auth() { return t('data.diff.part_rdp_auth'); },
   get login_command() { return t('data.diff.part_login_command'); },
 };

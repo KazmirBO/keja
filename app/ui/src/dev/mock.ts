@@ -193,7 +193,7 @@ function emitEvent(event: string, payload: unknown) {
 }
 
 const IMPORT_PARTS = {
-  usernames: true, passwords: false, ssh_keys: false, key_paths: false, options: true, rdp_auth: false, login_command: false, notes: true, trusted_keys: true,
+  usernames: true, passwords: false, ssh_keys: false, key_paths: false, options: true, route: true, rdp_auth: false, login_command: false, notes: true, trusted_keys: true,
 };
 /**
  * Like `open_package` in the backend: size limit, then the file marker and password or the CSV header.
@@ -876,17 +876,19 @@ const handlers: Record<string, Handler> = {
     const existing = doc.hosts.some((h) => h.id === 'h2') ? 1 : 0;
     const added = doc.hosts.some((h) => h.id === 'imp-h1');
     return {
-      parts: format === 'csv' ? NO_PARTS : format === 'mrmx' ? IMPORT_PARTS : { ...NO_PARTS, usernames: true, options: true, passwords: format === 'mremoteng' },
+      parts: format === 'csv' ? NO_PARTS : format === 'mrmx' ? IMPORT_PARTS : { ...NO_PARTS, usernames: true, options: true, route: format === 'ssh_config', passwords: format === 'mremoteng' },
       folders_new: added ? 0 : 1, folders_existing: added ? 1 : 0,
       hosts_new: added ? 0 : 2 + (1 - existing), hosts_existing: added ? 3 : existing,
       trusted_new: format !== 'mrmx' || trusted.has('import') ? 0 : 1,
       skipped: format === 'ssh_config' || format === 'mremoteng' ? 2 : 0,
+      inherit_password: added ? [] : [{ name: 'web-01', address: '10.0.7.11' }, { name: 'web-02', address: '10.0.7.12' }],
+      inherit_password_total: added ? 0 : 2,
     };
   },
   import_hosts: ({ data, password: pw, format, parts: chosen, existing }) => {
     openImport(data, pw, format);
     const parts = format === 'csv' ? NO_PARTS : format === 'mrmx' ? chosen : { ...chosen, trusted_keys: false, notes: false };
-    const report = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0 };
+    const report = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0, forwards_disabled: 0, inherit_password: [] as { name: string; address: string }[], inherit_password_total: 0 };
     if (doc.folders.some((f) => f.id === 'imp-f1')) report.unchanged += 1;
     else { doc.folders.push({ id: 'imp-f1', name: 'Imported', parent: null, fields: emptyFields() }); report.folders_added += 1; }
     for (const [id, name, address] of [['imp-h1', 'web-01', '10.0.7.11'], ['imp-h2', 'web-02', '10.0.7.12']]) {

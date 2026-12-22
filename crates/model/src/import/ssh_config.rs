@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use super::{Converted, Error, clean_key_path, clean_name, clean_text, finish, folder, host, port};
 use crate::Protocol;
 use crate::csv::stable_id;
+use crate::transfer::{MAX_ITEMS, MAX_NAME};
 
 /// Name of the folder for the imported hosts.
 pub const FOLDER: &str = "ssh_config";
@@ -86,10 +87,8 @@ fn split_line(line: &str) -> Option<(String, Vec<String>)> {
     Some((keyword, args))
 }
 
-/// Pattern of `ssh_config`: `*` any text, `?` one character, compared without the case.
-fn glob(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.to_lowercase().chars().collect();
-    let t: Vec<char> = text.to_lowercase().chars().collect();
+/// Pattern of `ssh_config` in lower case: `*` any text, `?` one character.
+fn glob(p: &[char], t: &[char]) -> bool {
     // Iterative matching with a return point for the last `*`.
     let (mut pi, mut ti) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
@@ -111,30 +110,98 @@ fn glob(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|c| *c == '*')
 }
 
-/// The block applies to the alias: a positive pattern matches and no negated one does.
-fn applies(patterns: &[String], alias: &str) -> bool {
-    let mut hit = false;
-    for p in patterns {
-        if let Some(neg) = p.strip_prefix('!') {
-            if glob(neg, alias) {
-                return false;
-            }
-        } else if glob(p, alias) {
-            hit = true;
-        }
-    }
-    hit
-}
-
 fn is_pattern(s: &str) -> bool {
     s.contains(['*', '?', '!'])
 }
 
-/// `HostName` with the tokens `%h` (the alias) and `%%`; another token makes the value unusable.
+/// A pattern in lower case; a negated one with `true`.
+type Pattern = (bool, Vec<char>);
+
+/// Which blocks apply to an alias. Blocks with only plain names are found by the name; the others
+/// are matched one by one.
+struct Matcher {
+    /// Name (lower case) -> blocks without patterns that hold it, in order.
+    plain: HashMap<String, Vec<usize>>,
+    /// Blocks with at least one pattern.
+    patterns: Vec<(usize, Vec<Pattern>)>,
+}
+
+/// Most character comparisons for matching all the aliases of a file with its patterns. A real file
+/// stays far below; one made to keep the program busy is refused.
+const MAX_MATCHING: u64 = 2_000_000_000;
+
+impl Matcher {
+    fn new(blocks: &[Block]) -> Self {
+        let mut m = Self {
+            plain: HashMap::new(),
+            patterns: Vec::new(),
+        };
+        for (i, b) in blocks.iter().enumerate() {
+            let Some(names) = &b.patterns else {
+                continue;
+            };
+            if names.iter().any(|p| is_pattern(p)) {
+                let patterns = names
+                    .iter()
+                    .map(|p| {
+                        let (neg, p) = p.strip_prefix('!').map_or((false, &p[..]), |p| (true, p));
+                        (neg, p.to_lowercase().chars().collect())
+                    })
+                    .collect();
+                m.patterns.push((i, patterns));
+            } else {
+                for name in names {
+                    let at = m.plain.entry(name.to_lowercase()).or_default();
+                    if at.last() != Some(&i) {
+                        at.push(i);
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    /// Upper bound of the comparisons for aliases with `chars` characters in total.
+    fn cost(&self, chars: usize) -> u64 {
+        let patterns: usize = self
+            .patterns
+            .iter()
+            .flat_map(|(_, p)| p)
+            .map(|(_, p)| p.len() + 1)
+            .sum();
+        (patterns as u64).saturating_mul(chars as u64)
+    }
+
+    /// Blocks that apply to the alias (lower case), in the order of the file: a positive pattern
+    /// matches and no negated one does.
+    fn blocks(&self, alias: &str) -> Vec<usize> {
+        let text: Vec<char> = alias.chars().collect();
+        let mut out = self.plain.get(alias).cloned().unwrap_or_default();
+        out.extend(
+            self.patterns
+                .iter()
+                .filter(|(_, patterns)| {
+                    let hit = |neg: bool| patterns.iter().any(|(n, p)| *n == neg && glob(p, &text));
+                    hit(false) && !hit(true)
+                })
+                .map(|(i, _)| *i),
+        );
+        out.sort_unstable();
+        out
+    }
+}
+
+/// `HostName` with the tokens `%h` (the alias) and `%%`; another token makes the value unusable, and
+/// so does a result longer than an address may be (a long alias repeated many times would otherwise
+/// take gigabytes of memory).
 fn expand_hostname(value: &str, alias: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = value.chars();
     while let Some(c) = chars.next() {
+        // `MAX_NAME` counts characters, of at most 4 bytes each.
+        if out.len() > 4 * MAX_NAME {
+            return None;
+        }
         if c != '%' {
             out.push(c);
             continue;
@@ -181,11 +248,14 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
                 options: Vec::new(),
             }),
             k if KEYWORDS.contains(&k) && !args.is_empty() => {
-                blocks
+                let options = &mut blocks
                     .last_mut()
                     .expect("the first block is always there")
-                    .options
-                    .push((keyword, args));
+                    .options;
+                // The first value wins, so the later ones of the same block are not kept.
+                if !options.iter().any(|(k, _)| *k == keyword) {
+                    options.push((keyword, args));
+                }
             }
             _ => {}
         }
@@ -206,6 +276,12 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
             }
         }
     }
+    let matcher = Matcher::new(&blocks);
+    if aliases.len() > MAX_ITEMS
+        || matcher.cost(aliases.iter().map(String::len).sum()) > MAX_MATCHING
+    {
+        return Err(Error::TooMany);
+    }
     // Patterns that are not only `*` count as skipped entries, so the user sees that something in
     // the file was not imported.
     skipped += blocks[1..]
@@ -224,14 +300,8 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
     let mut jumps = Vec::new();
     for alias in &aliases {
         let mut values: HashMap<&str, &Vec<String>> = HashMap::new();
-        for b in &blocks {
-            let Some(patterns) = &b.patterns else {
-                continue;
-            };
-            if !applies(patterns, alias) {
-                continue;
-            }
-            for (k, v) in &b.options {
+        for i in matcher.blocks(&alias.to_lowercase()) {
+            for (k, v) in &blocks[i].options {
                 values.entry(k.as_str()).or_insert(v);
             }
         }
@@ -268,7 +338,9 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
         h.fields.ssh_legacy = legacy.then_some(true);
         if let Some(j) = first("proxyjump").filter(|j| !j.eq_ignore_ascii_case("none")) {
             let last = j.rsplit(',').next().unwrap_or(j);
-            jumps.push((hosts.len(), jump_target(last).to_lowercase()));
+            if last.len() <= 4 * MAX_NAME {
+                jumps.push((hosts.len(), jump_target(last).to_lowercase()));
+            }
         }
         by_name.entry(alias.to_lowercase()).or_insert(id);
         by_name.entry(address.to_lowercase()).or_insert(id);
@@ -408,6 +480,10 @@ Host *
 
     #[test]
     fn helpers() {
+        let glob = |p: &str, t: &str| {
+            let lower = |s: &str| s.to_lowercase().chars().collect::<Vec<_>>();
+            super::glob(&lower(p), &lower(t))
+        };
         assert!(glob("*.internal", "web.INTERNAL"));
         assert!(glob("db-??", "db-01"));
         assert!(!glob("db-??", "db-1"));
@@ -445,6 +521,54 @@ Host *
         assert_eq!(package(b"").err(), Some(Error::NoHosts));
         assert_eq!(package(b"Host *\n User a\n").err(), Some(Error::NoHosts));
         let c = package(b"Host a\n").unwrap();
-        assert_eq!(c.package.parts, Parts::default());
+        // The options are always there: the missing port means the default one.
+        assert_eq!(
+            c.package.parts,
+            Parts {
+                options: true,
+                ..Parts::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_long_host_name_from_tokens_is_refused_without_building_it() {
+        let alias = "a".repeat(1000);
+        // 200 000 tokens would give 200 MB.
+        let text = format!("Host {alias}\nHostName {}\n", "%h".repeat(200_000));
+        assert_eq!(package(text.as_bytes()).err(), Some(Error::NoHosts));
+        assert_eq!(expand_hostname("%h.%%x", "web").as_deref(), Some("web.%x"));
+        assert_eq!(expand_hostname(&"%h".repeat(6), &alias), None);
+    }
+
+    #[test]
+    fn files_made_to_keep_the_program_busy_are_refused() {
+        let hosts = |n: usize| (0..n).map(|i| format!("Host h{i}\n")).collect::<String>();
+        assert_eq!(
+            package(hosts(MAX_ITEMS + 1).as_bytes()).err(),
+            Some(Error::TooMany)
+        );
+        // Ordinary blocks are found by name, so a list at the limit is quick.
+        let c = package(hosts(MAX_ITEMS - 1).as_bytes()).unwrap();
+        assert_eq!(c.package.hosts.len(), MAX_ITEMS - 1);
+        let mut text = hosts(MAX_ITEMS - 1);
+        for i in 0..MAX_ITEMS {
+            text.push_str(&format!("Host *a*b*c{i}\n"));
+        }
+        assert_eq!(package(text.as_bytes()).err(), Some(Error::TooMany));
+    }
+
+    #[test]
+    fn plain_and_pattern_blocks_apply_in_the_order_of_the_file() {
+        let c = package(
+            b"Host WEB web\nUser first\nUser again\nHost w* !web2\nUser second\nPort 2222\nHost web2 web\nPort 1\n",
+        )
+        .unwrap();
+        let of = |name: &str| {
+            let h = c.package.hosts.iter().find(|h| h.name == name).unwrap();
+            (h.fields.username.clone(), h.fields.port)
+        };
+        assert_eq!(of("WEB"), (Some("first".into()), Some(2222)));
+        assert_eq!(of("web2"), (None, Some(1)));
     }
 }

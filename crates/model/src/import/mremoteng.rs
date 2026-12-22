@@ -18,7 +18,8 @@
 //! Other ciphers of mRemoteNG (Serpent, Twofish, other modes) are not supported: their passwords
 //! are skipped, and a fully encrypted file is refused.
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use base64::Engine;
@@ -43,6 +44,9 @@ fn default_master() -> String {
 /// Most PBKDF2 rounds accepted from the file: every password has its own salt, so the key is
 /// derived for each one, and a file could otherwise ask for hours of work.
 const MAX_ITERATIONS: u32 = 100_000;
+/// Most PBKDF2 rounds for the whole file: 1000 passwords with the most rounds of one password, or
+/// 100 000 with the default of mRemoteNG. That is about a minute of work.
+const MAX_TOTAL_ITERATIONS: u64 = 100_000_000;
 
 type Aes256Gcm16 = aes_gcm::AesGcm<aes::Aes256, aes_gcm::aead::consts::U16>;
 
@@ -57,6 +61,8 @@ enum Cipher {
 struct Crypto {
     cipher: Cipher,
     password: String,
+    /// Rounds left from `MAX_TOTAL_ITERATIONS`; `None` when a value needed more than was left.
+    budget: Cell<Option<u64>>,
 }
 
 impl Crypto {
@@ -73,6 +79,12 @@ impl Crypto {
                 }
                 let (salt, rest) = data.split_at(16);
                 let (nonce, sealed) = rest.split_at(16);
+                let left = self
+                    .budget
+                    .get()
+                    .and_then(|b| b.checked_sub(iterations.into()));
+                self.budget.set(left);
+                left?;
                 let mut key = [0u8; 32];
                 pbkdf2::pbkdf2_hmac::<sha1::Sha1>(
                     self.password.as_bytes(),
@@ -151,19 +163,38 @@ fn cut(s: &str, max: usize) -> String {
     s[..end].to_owned()
 }
 
+/// An open container.
+struct Container {
+    id: Id,
+    /// Names of the containers from the top one to this one.
+    path: String,
+}
+
 #[derive(Default)]
 struct Builder {
     folders: Vec<Folder>,
     hosts: Vec<Host>,
     skipped: usize,
     ids: HashSet<Id>,
-    /// Open nodes: the identifier of a container, `None` for a connection with child elements.
-    stack: Vec<Option<Id>>,
+    /// Containers read so far under the same key, for telling apart those with a repeated one.
+    repeated: HashMap<Id, usize>,
+    /// Open nodes: a container, `None` for a connection with child elements.
+    stack: Vec<Option<Container>>,
 }
 
 impl Builder {
     fn parent(&self) -> Option<Id> {
-        self.stack.iter().rev().find_map(|x| *x)
+        self.stack.iter().rev().flatten().next().map(|c| c.id)
+    }
+
+    /// Names of the open containers and `name`: the key of a node without `Id` (files of the old
+    /// versions). The name alone would join containers of the same name from different branches,
+    /// and their hosts would inherit someone else's credentials.
+    fn path(&self, name: &str) -> String {
+        match self.stack.iter().rev().flatten().next() {
+            Some(c) => format!("{}\u{1e}{name}", c.path),
+            None => name.to_owned(),
+        }
     }
 
     /// Credentials of a node that are its own (`Inherit...` not set).
@@ -183,7 +214,11 @@ impl Builder {
     }
 
     /// A `Node` element; returns whether it is a container (its end closes a folder).
-    fn node(&mut self, attrs: &[(String, String)], crypto: &Crypto) -> Result<Option<Id>, Error> {
+    fn node(
+        &mut self,
+        attrs: &[(String, String)],
+        crypto: &Crypto,
+    ) -> Result<Option<Container>, Error> {
         if self.folders.len() + self.hosts.len() >= MAX_ITEMS {
             return Err(Error::TooMany);
         }
@@ -193,8 +228,16 @@ impl Builder {
             if self.stack.iter().flatten().count() >= MAX_DEPTH {
                 return Err(Error::TooDeep);
             }
-            let key = if node_id.is_empty() { name } else { node_id };
-            let id = stable_id("mremoteng-folder", key);
+            let path = self.path(name);
+            let key = if node_id.is_empty() { &path } else { node_id };
+            let mut id = stable_id("mremoteng-folder", key);
+            // A repeated container stays a folder of its own: skipped, it would leave its hosts to
+            // inherit from the folder above it.
+            let n = self.repeated.entry(id).or_default();
+            *n += 1;
+            if *n > 1 {
+                id = stable_id("mremoteng-folder", &format!("{key}\u{1f}{n}"));
+            }
             if !self.ids.insert(id) {
                 self.skipped += 1;
                 return Ok(None);
@@ -205,7 +248,7 @@ impl Builder {
             // be wrong for the other one below it.
             f.fields = self.credentials(attrs, crypto, true);
             self.folders.push(f);
-            return Ok(Some(id));
+            return Ok(Some(Container { id, path }));
         }
         let protocol = match get(attrs, "Protocol").to_ascii_uppercase().as_str() {
             "SSH2" => Protocol::Ssh,
@@ -221,7 +264,7 @@ impl Builder {
             return Ok(None);
         };
         let key = if node_id.is_empty() {
-            format!("{name}\u{1f}{address}")
+            self.path(&format!("{name}\u{1f}{address}"))
         } else {
             node_id.to_owned()
         };
@@ -288,6 +331,7 @@ fn root(attrs: &[(String, String)], password: &str) -> Result<(Crypto, bool), Er
         } else {
             password.into()
         },
+        budget: Cell::new(Some(MAX_TOTAL_ITERATIONS)),
     };
     let full = get(attrs, "FullFileEncryption").eq_ignore_ascii_case("true");
     if full && cipher == Cipher::Unsupported {
@@ -378,6 +422,10 @@ pub fn package(data: &[u8], password: &str) -> Result<Converted, Error> {
         // settings of the outer root.
         let mut reader_crypto = crypto;
         read(&inner, password, &mut reader_crypto, &mut b)?;
+        crypto = reader_crypto;
+    }
+    if crypto.is_some_and(|c| c.budget.get().is_none()) {
+        return Err(Error::TooMuchWork);
     }
     if !b.stack.is_empty() {
         return Err(Error::BadXml);
@@ -487,6 +535,7 @@ mod tests {
         let crypto = Crypto {
             cipher: Cipher::Gcm { iterations: 1000 },
             password: default_master(),
+            budget: Cell::new(Some(MAX_TOTAL_ITERATIONS)),
         };
         let value = "sPp6b6Tr2iyXIdD/KFNGEWzzUyU84ytR95psoHZAFOcvc8LGklo+XlJ+n+KrpZXUTs2rgkml0V9u8NEBMcQ6UnuOdkerig==";
         let expected = ["ASDki230", "kasd09fk", "233aDA"].concat();
@@ -494,6 +543,7 @@ mod tests {
         let wrong = Crypto {
             cipher: Cipher::Gcm { iterations: 1000 },
             password: "other".into(),
+            budget: Cell::new(Some(MAX_TOTAL_ITERATIONS)),
         };
         assert_eq!(wrong.decrypt(value), None);
     }
@@ -657,5 +707,54 @@ mod tests {
         let c = package(file("", nodes).as_bytes(), "").unwrap();
         assert_eq!(c.package.hosts.len(), 1);
         assert_eq!(c.skipped, 1);
+    }
+
+    #[test]
+    fn containers_of_the_same_name_without_an_id_stay_apart() {
+        let node = |client: &str, n: u8| {
+            format!(
+                r#"<Node Name="{client}" Type="Container"><Node Name="Servers" Type="Container" {PW}="{}"><Node Name="web" Type="Connection" Hostname="10.0.0.{n}" Protocol="SSH2" /></Node></Node>"#,
+                seal_gcm(&secret(n), &default_master(), 1000)
+            )
+        };
+        let xml = file(
+            &gcm_root(&default_master(), false),
+            &format!("{}{}", node("Client A", 1), node("Client B", 2)),
+        );
+        let c = package(xml.as_bytes(), "").unwrap();
+        assert_eq!((c.skipped, c.package.folders.len()), (0, 4));
+        for n in [1, 2] {
+            let h = c
+                .package
+                .hosts
+                .iter()
+                .find(|h| h.address == format!("10.0.0.{n}"))
+                .unwrap();
+            let f = c.package.folders.iter().find(|f| Some(f.id) == h.folder);
+            assert_eq!(f.unwrap().fields.password, Some(secret(n)));
+        }
+        // Two containers of one name side by side stay two folders as well.
+        let xml = file(
+            &gcm_root(&default_master(), false),
+            &format!("{}{}", node("Client", 1), node("Client", 2)),
+        );
+        let c = package(xml.as_bytes(), "").unwrap();
+        assert_eq!((c.skipped, c.package.folders.len()), (0, 4));
+        // A refreshed file gives the same identifiers.
+        let again = package(xml.as_bytes(), "").unwrap();
+        assert!(again.package == c.package);
+    }
+
+    #[test]
+    fn decrypting_has_a_limit_for_the_whole_file() {
+        let crypto = Crypto {
+            cipher: Cipher::Gcm { iterations: 1000 },
+            password: default_master(),
+            budget: Cell::new(Some(1500)),
+        };
+        let value = seal_gcm(&secret(1), &default_master(), 1000);
+        assert_eq!(crypto.decrypt(&value), Some(secret(1)));
+        assert_eq!(crypto.decrypt(&value), None);
+        assert_eq!(crypto.budget.get(), None);
     }
 }

@@ -94,6 +94,8 @@ The separator can be a comma, a semicolon or a tab, fields can be in quotes, and
 
 The identifier of a host follows from its address, and that of a folder from its path, so importing a refreshed list with the "Update" option changes the same hosts instead of duplicating them and keeps the data set in the program. The import does not remove hosts that disappeared from the list.
 
+A new host in a folder with a saved password signs in with that password, so the preview and the report of every import list such hosts with their addresses.
+
 <details>
 <summary>Example: computers from an Active Directory organizational unit</summary>
 
@@ -115,7 +117,7 @@ To skip chosen subunits, add a filter right after `Get-ADComputer`, e.g. `| Wher
 
 ## Importing from other programs
 
-The same window (Settings, "Import and export") reads files of other programs; the kind of file is recognized from its content. Importing a refreshed file again with the "Update" option changes the same hosts instead of duplicating them. Entries that cannot be kept are skipped, and the preview says how many.
+The same window (Settings, "Import and export") reads files of other programs; the kind of file is recognized from its content. Importing a refreshed file again with the "Update" option changes the same hosts instead of duplicating them: the port, the address and the values the file has come from the file, and what you set in Keja and the file does not hold stays. Entries that cannot be kept are skipped, and the preview says how many.
 
 - **OpenSSH client configuration** (`~/.ssh/config`): every `Host` alias without a pattern becomes an SSH host in the `ssh_config` folder, with the values resolved the way `ssh` does it (the first value wins, `Host *` gives defaults): `HostName`, `Port`, `User`, the first `IdentityFile` (absolute or from `~`), `ProxyJump` as the bastion when the jump host is in the same file, and legacy algorithms when an algorithm list adds one with `+`. `Match` and `Include` are skipped.
 - **mRemoteNG** (`confCons.xml`): containers become folders and SSH2, RDP and VNC connections become hosts with the port, the user, the domain, the password and the description as the note; values that mRemoteNG inherits stay inherited from the folder. Passwords are decrypted with the default master password of mRemoteNG or, when the file has its own, with the one you enter (AES-GCM files from mRemoteNG 1.76 and the older AES-CBC ones; other ciphers come without passwords). Passwords are imported only when the "Passwords" box is checked.
