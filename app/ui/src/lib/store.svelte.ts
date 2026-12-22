@@ -164,6 +164,17 @@ export function modalOpen(): boolean {
 }
 
 /**
+ * The user may be typing right now: focus is in a field or in a connected session. A tab that is
+ * still connecting does not count, because its view holds focus but keys go nowhere.
+ */
+export function mayBeTyping(): boolean {
+  const a = document.activeElement;
+  if (!a?.matches('input, textarea, select, canvas, [contenteditable]')) return false;
+  if (a.matches('canvas, .xterm-helper-textarea')) return ui.tabs.find((t) => t.id === ui.activeTab)?.live ?? false;
+  return true;
+}
+
+/**
  * Interface state after the file is locked (from the button, the shortcut, the tray or after pulling the
  * remote version).
  */

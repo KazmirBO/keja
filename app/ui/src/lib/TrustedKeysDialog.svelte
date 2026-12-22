@@ -87,8 +87,8 @@
             <tr class:on={selected.has(keyId(k))}>
               <td class="pick"><input type="checkbox" checked={selected.has(keyId(k))} onchange={() => toggle(k)} aria-label={t('shell.trusted.select', { addr: `${k.host}:${k.port}` })} /></td>
               <td class="host">{k.host}:{k.port}</td>
-              <td class="kind"><span class="badge {k.protocol}">{k.protocol.toUpperCase()}</span> <span class="mono">{k.algorithm}</span></td>
-              <td class="mono fp">{k.fingerprint}</td>
+              <td class="kind"><span class="badge {k.protocol}">{k.protocol.toUpperCase()}</span> {#if k.protocol !== 'vnc'}<span class="mono">{k.algorithm}</span>{/if}</td>
+              {#if k.protocol === 'vnc'}<td class="muted">{t('shell.trusted.vnc_address')}</td>{:else}<td class="mono fp">{k.fingerprint}</td>{/if}
             </tr>
           {/each}
         </tbody>

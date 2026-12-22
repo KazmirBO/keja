@@ -66,7 +66,7 @@ const PRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(test)]
 const PRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The folder and the common hash of both sides from before the save (the result of `sync_pre`).
+/// The folder and the hash of the remote file from before the save (the result of `sync_pre`).
 pub type SyncPre = Option<(PathBuf, String)>;
 
 /// Current time in seconds of the UNIX epoch (0 when the clock is before the epoch).
@@ -343,14 +343,19 @@ impl AppState {
         }
     }
 
-    /// Before a save: whether the file is in sync, so that after the save it can be uploaded
-    /// automatically. Returns the folder and the common hash of both sides. That hash is the base
-    /// for the upload after the save, not `sync_base` from the configuration, which is sometimes
-    /// empty or stale (setting the folder zeroes it), so an ordinary save would look like a
-    /// conflict and the upload would silently stop. The caller holds the document lock, so a folder
-    /// that does not answer within `PRE_TIMEOUT` means no upload.
+    /// Before a save: whether the file can be uploaded automatically after it. It can when the file
+    /// in the folder holds nothing new: it equals the local one, or it is the version from the last
+    /// synchronization (an earlier save was not uploaded, because the folder did not answer then).
+    /// Returns the folder and the hash of the remote file. That hash is the base for the upload
+    /// after the save, not `sync_base` from the configuration, which is sometimes empty or stale
+    /// (setting the folder zeroes it), so an ordinary save would look like a conflict and the
+    /// upload would silently stop. The caller holds the document lock, so a folder that does not
+    /// answer within `PRE_TIMEOUT` means no upload.
     pub async fn sync_pre(&self) -> SyncPre {
-        let folder = self.config.lock().expect("config").sync_folder.clone()?;
+        let (folder, known) = {
+            let c = self.config.lock().expect("config");
+            (c.sync_folder.clone()?, c.sync_base.clone())
+        };
         let path = self.path.clone();
         let dir = folder.clone();
         let res = self
@@ -360,11 +365,19 @@ impl AppState {
                 }
                 let local = sync::file_hash(&path).ok()??;
                 let remote = sync::file_hash(&sync::remote_path(&dir)).ok()??;
-                (local == remote).then_some(local)
+                Some((local == remote || known.as_ref() == Some(&remote)).then_some(remote))
             })
             .await;
         match res {
-            Ok(hash) => hash.map(|h| (folder, h)),
+            Ok(Some(Some(remote))) => Some((folder, remote)),
+            Ok(Some(None)) => {
+                self.log("sync: automatic upload skipped, the folder has another version");
+                None
+            }
+            Ok(None) => {
+                self.log("sync: automatic upload skipped, no file or no folder to compare with");
+                None
+            }
             Err(e) => {
                 self.log(format!("sync: automatic upload skipped: {e}"));
                 None
@@ -419,6 +432,14 @@ impl AppState {
         }
     }
 
+    /// Records in `doc` that the file on the disk is its earlier version (`model::lineage`). Called
+    /// before every save of the document, whatever changes in the file.
+    pub fn extend_lineage(&self, doc: &mut Document) {
+        if let Ok(Some(hash)) = sync::file_hash(&self.path) {
+            doc.lineage.push(&hash);
+        }
+    }
+
     /// Runs the mutation on a copy of the document, saves the file and only then swaps the state.
     pub async fn mutate<R>(
         &self,
@@ -431,6 +452,9 @@ impl AppState {
         ))?;
         let mut next = u.doc.clone();
         let out = f(&mut next)?;
+        // The list of earlier files belongs to this file, also when the content comes from
+        // elsewhere (a restored backup).
+        next.lineage = u.doc.lineage.clone();
         // A mutation without changes does not save the file: every save rotates the `.bak` copies
         // and uploads the file for sync, so an empty save would push older versions out of the
         // backups.
@@ -440,6 +464,7 @@ impl AppState {
         let pre = self.sync_pre().await;
         // A document with an additional factor is saved in version 2 of the format, which an older
         // program will not open (otherwise it would skip this requirement and lose it on save).
+        self.extend_lineage(&mut next);
         let was_protected = u.vault.protected();
         u.vault.set_protected(!next.mfa.is_empty());
         if let Err(e) = u.vault.save(&next) {
@@ -583,6 +608,39 @@ mod tests {
                 .iter()
                 .all(|l| !l.contains("change from another machine"))
         );
+    }
+
+    #[tokio::test]
+    async fn autosync_catches_up_after_a_save_without_the_folder() {
+        let state = unlocked("autosync-later").await;
+        let remote = state.data_dir.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        let (_, base) = sync::sync(&state.path, &remote, None, None).unwrap();
+        {
+            let mut c = state.config.lock().unwrap();
+            c.sync_folder = Some(remote.clone());
+            c.sync_base = base;
+        }
+        let add = |name: &'static str| {
+            state.mutate(move |d| {
+                d.tree
+                    .add_folder(name, None)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+        };
+        let same = || {
+            std::fs::read(&state.path).unwrap()
+                == std::fs::read(sync::remote_path(&remote)).unwrap()
+        };
+        // The network drive is away during one save.
+        let away = state.data_dir.join("away");
+        std::fs::rename(&remote, &away).unwrap();
+        add("A").await.unwrap();
+        std::fs::rename(&away, &remote).unwrap();
+        assert!(!same());
+        add("B").await.unwrap();
+        assert!(same(), "the next save uploads both changes");
     }
 
     #[tokio::test]

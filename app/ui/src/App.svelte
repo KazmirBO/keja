@@ -30,7 +30,7 @@
   import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
   import { displayName } from './lib/remoteTree';
-  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
+  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -44,6 +44,50 @@
   let trustQueue = $state<TrustRequest[]>([]);
   /** Questions from SSH servers at login (e.g. for a one-time code), one at a time. */
   let promptQueue = $state<ServerPromptRequest[]>([]);
+
+  /**
+   * The question on the screen: about a host key, from an SSH server, or for a password. They come
+   * from connections at any moment, so only one is shown at a time and it is never replaced or
+   * covered by the next one. A question that needs typing also waits until another window is closed.
+   */
+  type Question = { kind: 'trust'; id: string } | { kind: 'prompt'; id: string } | { kind: 'password'; id: number };
+  let question = $state<(Question & { focus: 'field' | 'window' }) | null>(null);
+  let questionRetry = $state(0);
+  /** The next question had to wait: whatever the user is doing now, they did not expect it. */
+  let questionWaited = false;
+
+  $effect(() => {
+    void questionRetry;
+    const queued: Question[] = [
+      ...trustQueue.map((r) => ({ kind: 'trust' as const, id: r.id })),
+      ...promptQueue.map((r) => ({ kind: 'prompt' as const, id: r.id })),
+      ...ui.passwordQueue.map((r) => ({ kind: 'password' as const, id: r.id })),
+    ];
+    const now = question;
+    if (now) {
+      const others = queued.some((q) => q.kind !== now.kind || q.id !== now.id);
+      if (queued.some((q) => q.kind === now.kind && q.id === now.id)) {
+        if (others) questionWaited = true;
+        return;
+      }
+      // Answered, cancelled or expired: the window goes away first, then the effect runs again.
+      question = null;
+      return;
+    }
+    const next = queued[0];
+    if (!next) {
+      questionWaited = false;
+      return;
+    }
+    if (next.kind !== 'trust' && modalOpen()) {
+      if (!questionWaited) untrack(() => notify(t('shell.prompt.waiting')));
+      questionWaited = true;
+      const timer = setTimeout(() => questionRetry++, 300);
+      return () => clearTimeout(timer);
+    }
+    question = { ...next, focus: questionWaited || mayBeTyping() ? 'window' : 'field' };
+    questionWaited = false;
+  });
 
   onMount(() => {
     init().catch((e) => notify(String(e), true));
@@ -535,21 +579,23 @@
       {/snippet}
     </Modal>
   {/if}
-  {#if trustQueue.length}
-    {@const first = trustQueue[0]}
-    {#key first.id}
-      <TrustDialog request={first} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== first.id))} />
-    {/key}
-  {:else if promptQueue.length}
-    <!-- The host key question has priority: the server's question waits until it disappears. -->
-    {@const first = promptQueue[0]}
-    {#key first.id}
-      <ServerPrompt request={first} ondone={() => (promptQueue = promptQueue.filter((r) => r.id !== first.id))} />
-    {/key}
-  {/if}
 {/if}
 
-<PasswordPrompt />
+{#if question}
+  {@const q = question}
+  {#key q.id}
+    {#if q.kind === 'trust'}
+      {@const request = trustQueue.find((r) => r.id === q.id)}
+      {#if request}<TrustDialog {request} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== q.id))} />{/if}
+    {:else if q.kind === 'prompt'}
+      {@const request = promptQueue.find((r) => r.id === q.id)}
+      {#if request}<ServerPrompt {request} focus={q.focus} ondone={() => (promptQueue = promptQueue.filter((r) => r.id !== q.id))} />{/if}
+    {:else}
+      {@const prompt = ui.passwordQueue.find((r) => r.id === q.id)}
+      {#if prompt}<PasswordPrompt {prompt} focus={q.focus} />{/if}
+    {/if}
+  {/key}
+{/if}
 
 {#if tabMenu && menuTab}
   {@const tab = menuTab}

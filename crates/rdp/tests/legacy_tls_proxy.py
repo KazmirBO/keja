@@ -10,6 +10,7 @@ goes through unchanged.
 Usage: legacy_tls_proxy.py SERVER_PORT CERT KEY
 It prints to stdout the number of the port it listens on.
 """
+import select
 import socket
 import ssl
 import sys
@@ -34,21 +35,42 @@ def read_tpkt(sock):
     return header + read_exact(sock, length - 4)
 
 
-def pump(src, dst):
+def send_all(sock, data):
+    view = memoryview(data)
+    while view:
+        try:
+            view = view[sock.send(view):]
+        except ssl.SSLWantWriteError:
+            select.select([], [sock], [])
+        except ssl.SSLWantReadError:
+            select.select([sock], [], [])
+
+
+def relay(left, right):
+    """Passes data both ways in one thread: a TLS socket must not be read and written by two threads
+    at the same time, and some Python versions block on it."""
+    peers = {left: right, right: left}
+    for sock in peers:
+        sock.setblocking(False)
     try:
         while True:
-            data = src.recv(65536)
-            if not data:
-                break
-            dst.sendall(data)
+            select.select(list(peers), [], [])
+            for src, dst in peers.items():
+                # Until the source has nothing more: decrypted data can wait inside the TLS object,
+                # where select does not see it.
+                while True:
+                    try:
+                        data = src.recv(65536)
+                    except ssl.SSLWantReadError:
+                        break
+                    if not data:
+                        return
+                    send_all(dst, data)
     except (OSError, ssl.SSLError):
         pass
     finally:
-        for sock in (src, dst):
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        for sock in peers:
+            sock.close()
 
 
 def handle(client, upstream_port, server_ctx, client_ctx):
@@ -67,8 +89,7 @@ def handle(client, upstream_port, server_ctx, client_ctx):
                 except OSError:
                     pass
         return
-    threading.Thread(target=pump, args=(tls_client, tls_upstream), daemon=True).start()
-    pump(tls_upstream, tls_client)
+    relay(tls_client, tls_upstream)
 
 
 def main():
