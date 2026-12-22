@@ -215,7 +215,9 @@ impl Sftp {
             if read.truncated || read.extra > 0 {
                 return Err(too_many());
             }
-            if read.bad > 0 {
+            // A name outside UTF-8 comes with U+FFFD in place of its bytes: the server would not find
+            // the file under it, and the directory would be left half emptied.
+            if read.bad > 0 || read.items.iter().any(|i| i.name.contains('\u{FFFD}')) {
                 return Err(Error::Sftp(
                     lang::pick(
                         "the directory has names that cannot be removed one by one",

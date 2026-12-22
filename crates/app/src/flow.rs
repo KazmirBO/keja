@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
-/// RDP image window: two full 4K screens.
-pub const RDP_WINDOW: u64 = 64 * 1024 * 1024;
+/// Limits of the image window (RDP, VNC); within them it is two full screens. The interface
+/// acknowledges the image in steps of 1 MiB, so the window has to be well above that.
+const IMAGE_WINDOW_MIN: u64 = 4 * 1024 * 1024;
+const IMAGE_WINDOW_MAX: u64 = 64 * 1024 * 1024;
 /// SSH terminal output window. The terminal processes data slower than the network delivers it
 /// (e.g. `cat` of a big file), and many sessions at once should not take memory beyond measure. All of
 /// it is still written out after Ctrl+C, so the window is a few acknowledgements (256 KiB) wide.
@@ -19,7 +21,7 @@ pub const SSH_WINDOW: u64 = 1024 * 1024;
 /// events from the source, which through the queue, the pipe and the network slows down the server
 /// itself.
 pub struct Flow {
-    window: u64,
+    window: AtomicU64,
     outstanding: AtomicU64,
     acked: Notify,
 }
@@ -27,10 +29,27 @@ pub struct Flow {
 impl Flow {
     pub fn new(window: u64) -> Self {
         Self {
-            window,
+            window: AtomicU64::new(window),
             outstanding: AtomicU64::new(0),
             acked: Notify::new(),
         }
+    }
+
+    /// Flow of the image of a desktop of this size.
+    pub fn for_desktop(width: u16, height: u16) -> Self {
+        let flow = Self::new(IMAGE_WINDOW_MIN);
+        flow.fit_desktop(width, height);
+        flow
+    }
+
+    /// The window of two screens: with a slow interface or a slow link to the graphics card the
+    /// image on the screen is then at most two screens behind, whatever the size of the desktop.
+    pub fn fit_desktop(&self, width: u16, height: u16) {
+        let screen = u64::from(width) * u64::from(height) * 4;
+        let window = (2 * screen).clamp(IMAGE_WINDOW_MIN, IMAGE_WINDOW_MAX);
+        self.window.store(window, Ordering::Relaxed);
+        // A larger window may already have room.
+        self.acked.notify_one();
     }
 
     pub fn sent(&self, bytes: u64) {
@@ -58,7 +77,7 @@ impl Flow {
     }
 
     pub(crate) fn congested(&self) -> bool {
-        self.outstanding.load(Ordering::Relaxed) > self.window
+        self.outstanding.load(Ordering::Relaxed) > self.window.load(Ordering::Relaxed)
     }
 
     /// Waits until there is room in the window. Returns `false` when the session ceased to exist in
@@ -81,9 +100,10 @@ mod tests {
 
     #[tokio::test]
     async fn image_flow_waits_for_acks_and_stops_when_session_is_gone() {
-        let flow = Flow::new(RDP_WINDOW);
+        const WINDOW: u64 = 16 * 1024 * 1024;
+        let flow = Flow::new(WINDOW);
         // Within the window: no waiting, also exactly at the boundary.
-        flow.sent(RDP_WINDOW);
+        flow.sent(WINDOW);
         assert!(!flow.congested());
         assert!(flow.wait(|| true).await);
         // Over the window: waiting lasts until an acknowledgment.
@@ -94,7 +114,7 @@ mod tests {
         flow.ack(1024);
         assert!(flow.wait(|| true).await);
         // The session disappeared during the stall: waiting ends with `false`.
-        flow.sent(RDP_WINDOW);
+        flow.sent(WINDOW);
         assert!(!flow.wait(|| false).await);
         // An excess acknowledgment does not wrap the counter.
         flow.ack(u64::MAX);
@@ -102,10 +122,20 @@ mod tests {
         assert!(flow.wait(|| true).await);
     }
 
+    #[test]
+    fn image_window_follows_the_desktop() {
+        let window = |f: &Flow| f.window.load(Ordering::Relaxed);
+        let flow = Flow::for_desktop(1920, 1080);
+        assert_eq!(window(&flow), 2 * 1920 * 1080 * 4);
+        flow.fit_desktop(640, 480);
+        assert_eq!(window(&flow), IMAGE_WINDOW_MIN);
+        flow.fit_desktop(8192, 8192);
+        assert_eq!(window(&flow), IMAGE_WINDOW_MAX);
+    }
+
     #[tokio::test]
     async fn ssh_window_is_smaller_and_released_by_acks() {
         assert_eq!(SSH_WINDOW, 1024 * 1024);
-        const { assert!(SSH_WINDOW < RDP_WINDOW) };
         let flow = Flow::new(SSH_WINDOW);
         flow.sent(SSH_WINDOW);
         assert!(flow.wait(|| true).await, "exactly the window still fits");

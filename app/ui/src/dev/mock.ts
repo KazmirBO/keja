@@ -509,8 +509,10 @@ const handlers: Record<string, Handler> = {
     if (!cli) {
       sessionForwards.set(id, (host.forwards ?? []).filter((f) => f.enabled).map((f) => (
         f.port === 1080
-          ? { forward: f, listening: null, error: `cannot listen on ${f.bind}:${f.port}: Address already in use (os error 98)` }
-          : { forward: f, listening: f.port, error: null }
+          ? { forward: f, listening: null, error: `cannot listen on ${f.bind}:${f.port}: Address already in use (os error 98)`, waiting: false }
+          : f.kind === 'remote'
+            ? { forward: f, listening: null, error: null, waiting: true }
+            : { forward: f, listening: f.port, error: null, waiting: false }
       )));
     }
     if (cli) {
@@ -859,7 +861,9 @@ const handlers: Record<string, Handler> = {
       },
     };
   },
-  list_backups: () => [0, 1, 2, 3].map((n) => ({ n, modified: Math.floor(Date.now() / 1000) - n * 3600, size: 2048 + n * 100 })),
+  list_backups: () => [0, 1, 2, 3, 20_440, 20_439].map((n) => ({ n, kind: n === 0 ? 'download' : n > 20 ? 'day' : 'save', modified: Math.floor(Date.now() / 1000) - (n > 20 ? 20_441 - n : n) * 3600, size: 2048 + (n % 100) * 100 })),
+  old_copies: () => oldCopies,
+  delete_old_copies: () => { const n = oldCopies.length; oldCopies = []; return n; },
   restore_backup: ({ password: pw }) => { if (pw !== password) throw 'Wrong password for this backup or a damaged backup.'; },
   // The stand-in has no backup next to a missing or damaged file.
   backup_rescue: () => null,
@@ -970,6 +974,13 @@ const handlers: Record<string, Handler> = {
   ssh_resize: () => {},
   ssh_close: ({ id }) => { sessions.delete(id); typed.delete(id); sessionForwards.delete(id); },
   ssh_forwards: ({ id }) => sessionForwards.get(id) ?? [],
+  ssh_forward_start: ({ id, index }) => {
+    const list = sessionForwards.get(id) ?? [];
+    const states = list.map((s, i) => (i === index ? { ...s, listening: s.forward.port, error: null, waiting: false } : s));
+    sessionForwards.set(id, states);
+    return states;
+  },
+  cancel_connect: () => {},
   ssh_ack: () => {},
   rdp_grab_keys: () => ({ system: false }),
   rdp_send: ({ id, cmd }) => {
@@ -984,6 +995,10 @@ const handlers: Record<string, Handler> = {
 
 // `?sync=conflict` (or remote_changes, local_changes) starts with sync configured in that state.
 let syncFolder: string | null = params.get('sync') ? '/home/user/Sync' : null;
+let oldCopies = [
+  { name: 'hosts.mrm.bak1', remote: false }, { name: 'hosts.mrm.day-2026-12-20', remote: false },
+  { name: 'hosts.mrm.conflict-1766000000', remote: true },
+];
 let syncStatus = params.get('sync') ?? 'in_sync';
 let logSessions = false;
 let backupCount = 5;

@@ -209,7 +209,8 @@ impl Builder {
         f.password = own(attrs, "Password")
             .filter(|p| !p.trim().is_empty())
             .and_then(|p| crypto.decrypt(p))
-            .filter(|p| !p.is_empty());
+            .filter(|p| !p.is_empty())
+            .map(Into::into);
         f
     }
 
@@ -562,7 +563,7 @@ mod tests {
         assert_eq!(c.package.folders[1].parent, Some(company.id));
         assert_eq!(company.fields.username.as_deref(), Some("admin"));
         assert_eq!(company.fields.domain.as_deref(), Some("CORP"));
-        assert_eq!(company.fields.password, Some(secret(0)));
+        assert_eq!(company.fields.password.as_deref(), Some(&*secret(0)));
         assert_eq!(company.fields.port, None);
 
         let dc = by_name(&c, "dc01");
@@ -580,7 +581,7 @@ mod tests {
         assert_eq!(web.fields.port, Some(2222));
         assert_eq!(web.fields.username.as_deref(), Some("root"));
         assert_eq!(web.fields.domain, None);
-        assert_eq!(web.fields.password, Some(secret(1)));
+        assert_eq!(web.fields.password.as_deref(), Some(&*secret(1)));
 
         // A VNC connection keeps no user name: it would turn on Apple Remote Desktop login.
         let vnc = by_name(&c, "vnc");
@@ -611,7 +612,10 @@ mod tests {
             Some(Error::WrongPassword)
         );
         let c = package(xml.as_bytes(), &own).unwrap();
-        assert_eq!(by_name(&c, "web").fields.password, Some(secret(1)));
+        assert_eq!(
+            by_name(&c, "web").fields.password.as_deref(),
+            Some(&*secret(1))
+        );
     }
 
     #[test]
@@ -647,7 +651,7 @@ mod tests {
         );
         let c = package(legacy.as_bytes(), "").unwrap();
         let h = &c.package.hosts[0];
-        assert_eq!(h.fields.password, Some(secret(2)));
+        assert_eq!(h.fields.password.as_deref(), Some(&*secret(2)));
         assert_eq!(h.fields.port, Some(3390));
         // Serpent: the hosts come without passwords.
         let serpent = file(
@@ -731,7 +735,7 @@ mod tests {
                 .find(|h| h.address == format!("10.0.0.{n}"))
                 .unwrap();
             let f = c.package.folders.iter().find(|f| Some(f.id) == h.folder);
-            assert_eq!(f.unwrap().fields.password, Some(secret(n)));
+            assert_eq!(f.unwrap().fields.password.as_deref(), Some(&*secret(n)));
         }
         // Two containers of one name side by side stay two folders as well.
         let xml = file(

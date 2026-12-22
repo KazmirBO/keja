@@ -4,7 +4,7 @@
   import Icon from '../Icon.svelte';
   import { pinMode, pinReady, touchLabel } from '../mfa';
   import { t } from '../i18n/index.svelte';
-  import { notify } from '../store.svelte';
+  import { notify, offerOldCopies } from '../store.svelte';
 
   let status = $state<KeyStatus | null>(null);
   let pin = $state('');
@@ -54,11 +54,15 @@
     status = await api.keyAdd(usedPin(), name);
     name = '';
     notify(t('settings.keys.added'));
+    void offerOldCopies();
   });
 
   const remove = (id: string) => run(async () => {
     status = await api.keyRemove(id, usedPin());
-    if (!status.removal) notify(t('settings.keys.removed'));
+    if (!status.removal) {
+      notify(t('settings.keys.removed'));
+      void offerOldCopies();
+    }
   });
 
   const cancelRemoval = () => run(async () => {

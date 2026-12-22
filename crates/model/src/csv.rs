@@ -280,6 +280,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
             fields: Fields::default(),
             position: None,
             forwards: Vec::new(),
+            unknown: Default::default(),
         });
     }
     if hosts.is_empty() {
@@ -305,6 +306,7 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
                 parent: (key.len() > 1).then(|| folders[&key[..key.len() - 1]].1),
                 fields: Fields::default(),
                 position: None,
+                unknown: Default::default(),
             })
             .collect(),
         hosts,

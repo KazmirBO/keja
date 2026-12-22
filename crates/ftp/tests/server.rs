@@ -195,7 +195,7 @@ async fn exercise(client: &Client, root: &Path) {
     let local = TempDir::new("download");
     let target = local.0.join("copy");
     let cancel = AtomicBool::new(false);
-    let done = ssh::fetch_to(client, &tree, &target, &cancel, &|_, _| {}, false)
+    let done = ssh::fetch_to(client, &tree, &target, &cancel, &|_, _| {}, cfg!(windows))
         .await
         .unwrap();
     assert_eq!((done.files, done.bytes), (2, 7));
@@ -207,7 +207,7 @@ async fn exercise(client: &Client, root: &Path) {
     let file = client.scan("/a b/renamed.bin").await.unwrap();
     assert_eq!((file.kind, file.size), (TreeKind::File, 3));
     let one = local.0.join("one.bin");
-    ssh::fetch_to(client, &file, &one, &cancel, &|_, _| {}, false)
+    ssh::fetch_to(client, &file, &one, &cancel, &|_, _| {}, cfg!(windows))
         .await
         .unwrap();
     assert_eq!(std::fs::read(&one).unwrap(), b"new");
@@ -372,7 +372,7 @@ async fn cut_ftps_download_is_an_error() {
         records.store(n, Ordering::SeqCst);
         let to = dst.0.join(format!("got-{n}"));
         let cancel = AtomicBool::new(false);
-        let res = ssh::fetch_to(&client, &tree, &to, &cancel, &|_, _| {}, false).await;
+        let res = ssh::fetch_to(&client, &tree, &to, &cancel, &|_, _| {}, cfg!(windows)).await;
         assert_eq!((res.is_ok(), to.exists()), (whole, whole), "{n}");
     }
 }

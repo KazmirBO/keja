@@ -6,7 +6,7 @@
   import { SearchAddon } from '@xterm/addon-search';
   import { WebLinksAddon } from '@xterm/addon-web-links';
   import { api, connectSsh, sshWrite, type ForwardStatus, type Id } from './api';
-  import { describeForward, failedCount, statusText } from './forwards';
+  import { describeForward, failedCount, opensToOthers, statusText } from './forwards';
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { loadTerminalFont, terminalOptions } from './terminalOptions';
@@ -46,7 +46,20 @@
   let forwardsPop = $state<HTMLDivElement>();
   let forwardsBtn = $state<HTMLButtonElement>();
   // The failed ones first: a long list scrolls.
-  const forwardsSorted = $derived([...forwardStates].sort((a, b) => Number(a.listening !== null) - Number(b.listening !== null)));
+  const forwardsSorted = $derived(forwardStates.map((state, index) => ({ state, index }))
+    .sort((a, b) => Number(a.state.listening !== null) - Number(b.state.listening !== null)));
+  /** Index of the forward being started again. */
+  let forwardBusy = $state<number | null>(null);
+  async function startForward(index: number, allow: boolean) {
+    const id = sessionId;
+    if (id === null || forwardBusy !== null) return;
+    forwardBusy = index;
+    try {
+      const states = await api.sshForwardStart(id, index, allow);
+      if (sessionId === id) forwardStates = states;
+    } catch { /* the session has just ended */ }
+    forwardBusy = null;
+  }
   const forwardsFailed = $derived(failedCount(forwardStates));
   $effect(() => {
     if (!forwardsOpen) return;
@@ -349,6 +362,8 @@
 
   onMount(() => {
     let disposed = false;
+    // Closing the tab while it connects ends the attempt in the backend as well.
+    const connecting = crypto.randomUUID();
     const unregisterActions = registerTerminalActions(tabId, {
       pickUpload: () => uploader?.pick(),
       toggleFiles,
@@ -510,6 +525,7 @@
         term!.rows,
         password,
         keyPassphrase,
+        connecting,
         // The callback acknowledges the processed bytes to the backend (flow control).
         (bytes, done) => {
           term?.write(bytes, done);
@@ -584,6 +600,7 @@
       observer.disconnect();
       stopOpts();
       if (sessionId) void api.sshClose(sessionId);
+      else void api.cancelConnect(connecting).catch(() => {});
       untrackAtlas();
       resultsSub.dispose();
       term?.dispose();
@@ -651,11 +668,16 @@
         style:right={filesOpen ? 'calc(var(--files-w) + 18px)' : '18px'}
       >
         <ul>
-          {#each forwardsSorted as s, i (i)}
+          {#each forwardsSorted as { state: s, index } (index)}
             <li class:failed={s.listening === null}>
-              <Icon name={s.listening === null ? 'x-circle' : 'check-circle'} size={14} />
+              <Icon name={s.listening === null ? 'x-circle' : opensToOthers(s.forward) ? 'alert' : 'check-circle'} size={14} />
               <span class="what mono">{describeForward(s.forward)}</span>
               <span class="state">{statusText(s)}</span>
+              {#if s.listening === null}
+                <button class="btn compact" type="button" disabled={forwardBusy !== null} onclick={() => startForward(index, s.waiting)}>
+                  {s.waiting ? t('shell.forwards.allow') : t('shell.forwards.retry')}
+                </button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -727,6 +749,7 @@
   .fwd-pop li + li { border-top: 1px solid var(--border); }
   .fwd-pop .what { overflow-wrap: anywhere; }
   .fwd-pop .state { grid-column: 2; color: var(--text-muted); overflow-wrap: anywhere; }
+  .fwd-pop li .btn { grid-column: 2; justify-self: start; margin-top: 4px; }
   .fwd-pop li.failed .state { color: var(--text); font-weight: 600; }
   /* Search bar in place of the buttons; in a narrow split pane the text field shrinks. */
   .findbar {

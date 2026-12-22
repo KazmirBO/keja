@@ -101,7 +101,7 @@ export const settings = {
   'settings.mfa.confirm': 'Potwierdź i włącz',
   'settings.mfa.enable': 'Włącz kody jednorazowe',
   'settings.keys.title': 'Klucz sprzętowy przy otwieraniu pliku (FIDO2)',
-  'settings.keys.intro': 'Plik otwiera wtedy hasło główne razem z kluczem: sekret klucza jest częścią szyfrowania, więc sam plik i hasło nie wystarczą. Każdy zarejestrowany klucz otwiera plik samodzielnie. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu: po utracie jedynego klucza pliku nie da się odzyskać. Klucz musi mieć ustawiony PIN. Wersje programu starsze niż ta nie otworzą pliku z kluczem. Działania w tej sekcji wykonują się od razu.',
+  'settings.keys.intro': 'Plik otwiera wtedy hasło główne razem z kluczem: sekret klucza jest częścią szyfrowania, więc sam plik i hasło nie wystarczą. Każdy zarejestrowany klucz otwiera plik samodzielnie. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu: po utracie jedynego klucza pliku nie da się odzyskać. Klucz musi mieć ustawiony PIN. Wcześniejsze kopie nadal otwiera samo hasło; po dodaniu klucza program je wypisze i zaproponuje usunięcie. Wersje programu starsze niż ta nie otworzą pliku z kluczem. Działania w tej sekcji wykonują się od razu.',
   'settings.keys.added': 'Klucz sprzętowy jest dodany.',
   'settings.keys.removed': 'Klucz sprzętowy jest usunięty.',
   'settings.keys.check_ok': 'Klucz "{name}" pasuje do pliku.',

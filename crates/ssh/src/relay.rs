@@ -5,13 +5,19 @@
 //! stop the whole session: the terminal, the files and the other forwards. That is why the data from
 //! the server waits here, in a buffer with a limit, and a connection whose program takes nothing
 //! while the buffer is full is closed; the session itself keeps working.
+//!
+//! The channel is read message by message and not through its stream: the stream stops at the end of
+//! the data and does not show that the server closed the whole channel. A program that only sends
+//! would then keep writing into nothing.
 
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use russh::client::Msg;
+use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 /// Most bytes from the server waiting for one local program.
 const MAX_WAITING: usize = 16 * 1024 * 1024;
@@ -83,44 +89,119 @@ impl Drop for Backlog<'_> {
     }
 }
 
-/// Copies both directions until both ends have finished, like `tokio::io::copy_bidirectional`, but
-/// without letting a slow `local` hold back the reading of `channel`.
-pub(crate) async fn relay<L, C>(local: L, channel: C) -> io::Result<()>
-where
-    L: AsyncRead + AsyncWrite,
-    C: AsyncRead + AsyncWrite,
-{
-    let (mut local_read, mut local_write) = tokio::io::split(local);
-    let (mut channel_read, mut channel_write) = tokio::io::split(channel);
-    // To the server: the writing waits for the window of this channel alone, so a plain copy does.
-    let up = async {
-        tokio::io::copy(&mut local_read, &mut channel_write).await?;
-        channel_write.shutdown().await
-    };
-    let down = async {
-        buffered(&mut channel_read, &mut local_write, &WAITING, STALL).await?;
-        local_write.shutdown().await
-    };
-    tokio::try_join!(up, down).map(|_| ())
+/// What comes from the server.
+enum Piece {
+    Data(Vec<u8>),
+    /// No more data; the other direction goes on.
+    End,
+    /// The channel is gone in both directions.
+    Closed,
 }
 
+/// The side of the server. `next` must lose nothing when its future is dropped.
+trait Source {
+    async fn next(&mut self) -> io::Result<Piece>;
+}
+
+impl Source for ChannelReadHalf {
+    async fn next(&mut self) -> io::Result<Piece> {
+        loop {
+            return Ok(match self.wait().await {
+                Some(ChannelMsg::Data { data }) => Piece::Data(data.to_vec()),
+                Some(ChannelMsg::Eof) => Piece::End,
+                Some(ChannelMsg::Close) | None => Piece::Closed,
+                Some(_) => continue,
+            });
+        }
+    }
+}
+
+/// Closes the channel in every case, also when the relaying is aborted.
+struct CloseOnDrop(Option<ChannelWriteHalf<Msg>>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if let Some(half) = self.0.take() {
+            tokio::spawn(async move {
+                let _ = half.close().await;
+            });
+        }
+    }
+}
+
+/// Copies both directions until both have ended or the server closes the channel, without letting a
+/// slow `local` hold back the reading of `channel`.
+pub(crate) async fn relay<L>(local: L, channel: Channel<Msg>) -> io::Result<()>
+where
+    L: AsyncRead + AsyncWrite,
+{
+    let (mut from, half) = channel.split();
+    let to = half.make_writer();
+    let _close = CloseOnDrop(Some(half));
+    both(local, &mut from, to).await
+}
+
+async fn both<L, R, W>(local: L, from: &mut R, mut to: W) -> io::Result<()>
+where
+    L: AsyncRead + AsyncWrite,
+    R: Source,
+    W: AsyncWrite + Unpin,
+{
+    let (mut local_read, mut local_write) = tokio::io::split(local);
+    // To the server: the writing waits for the window of this channel alone, so a plain copy does.
+    let up = async {
+        tokio::io::copy(&mut local_read, &mut to).await?;
+        to.shutdown().await
+    };
+    let down = async {
+        if !buffered(from, &mut local_write, &WAITING, STALL).await? {
+            local_write.shutdown().await?;
+            return Ok::<_, io::Error>(Some(from));
+        }
+        Ok(None)
+    };
+    tokio::pin!(up, down);
+    let mut sent = false;
+    let from = loop {
+        tokio::select! {
+            r = &mut up, if !sent => {
+                r?;
+                sent = true;
+            }
+            r = &mut down => match r? {
+                Some(from) => break from,
+                None => return Ok(()),
+            },
+        }
+    };
+    if sent {
+        return Ok(());
+    }
+    // The server has nothing more to say, but it may still take data, until it closes the channel.
+    let closed = async { while !matches!(from.next().await, Ok(Piece::Closed) | Err(_)) {} };
+    tokio::select! {
+        r = &mut up => r,
+        () = closed => Ok(()),
+    }
+}
+
+/// Copies the data of the server to `to` until its end; `true` when the whole channel is closed.
 async fn buffered<R, W>(
     from: &mut R,
     to: &mut W,
     all: &AtomicUsize,
     stall: Duration,
-) -> io::Result<()>
+) -> io::Result<bool>
 where
-    R: AsyncRead + Unpin,
+    R: Source,
     W: AsyncWrite + Unpin,
 {
     let mut backlog = Backlog::new(all);
-    let mut buf = vec![0u8; CHUNK];
-    let mut ended = false;
+    let (mut ended, mut closed) = (false, false);
     let mut full_since: Option<Instant> = None;
     loop {
         if ended && backlog.len == 0 {
-            return Ok(());
+            return Ok(closed);
         }
         let room = backlog.room();
         let wait = if room || ended {
@@ -138,9 +219,10 @@ where
             (stall - full).min(Duration::from_millis(50))
         };
         tokio::select! {
-            got = from.read(&mut buf), if room && !ended => match got? {
-                0 => ended = true,
-                n => backlog.push(&buf[..n]),
+            got = from.next(), if room && !ended => match got? {
+                Piece::Data(data) => backlog.push(&data),
+                Piece::End => ended = true,
+                Piece::Closed => (ended, closed) = (true, true),
             },
             put = to.write(backlog.front()), if backlog.len > 0 => match put? {
                 0 => return Err(io::ErrorKind::WriteZero.into()),
@@ -154,6 +236,51 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, DuplexStream};
+
+    /// The end of the stream is the end of the data.
+    impl Source for DuplexStream {
+        async fn next(&mut self) -> io::Result<Piece> {
+            let mut buf = vec![0u8; CHUNK];
+            let n = self.read(&mut buf).await?;
+            buf.truncate(n);
+            Ok(if n == 0 { Piece::End } else { Piece::Data(buf) })
+        }
+    }
+
+    /// A server that sends prepared messages.
+    struct Script(tokio::sync::mpsc::Receiver<Piece>);
+
+    impl Source for Script {
+        async fn next(&mut self) -> io::Result<Piece> {
+            Ok(self.0.recv().await.unwrap_or(Piece::Closed))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_channel_ends_a_program_that_only_sends() {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (mut program, local) = tokio::io::duplex(1000);
+        let (to, mut server) = tokio::io::duplex(1000);
+        let relaying = tokio::spawn(async move { both(local, &mut Script(rx), to).await });
+        tx.send(Piece::Data(b"bye".to_vec())).await.unwrap();
+        tx.send(Piece::End).await.unwrap();
+        // The end of the data alone leaves the other direction open.
+        let mut got = [0u8; 3];
+        program.read_exact(&mut got).await.unwrap();
+        assert_eq!(program.read(&mut [0u8; 1]).await.unwrap(), 0);
+        program.write_all(b"more").await.unwrap();
+        let mut got = [0u8; 4];
+        server.read_exact(&mut got).await.unwrap();
+        assert!(!relaying.is_finished());
+        tx.send(Piece::Closed).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), relaying)
+            .await
+            .expect("the relaying ends")
+            .unwrap()
+            .unwrap();
+        assert!(program.write_all(b"lost").await.is_err());
+    }
 
     #[tokio::test]
     async fn data_passes_whole_and_the_end_too() {

@@ -55,6 +55,8 @@
 
   onMount(() => {
     let disposed = false;
+    // Closing the tab while it connects ends the attempt in the backend as well.
+    const connecting = crypto.randomUUID();
     const unregisterActions = registerTerminalActions(tabId, {
       pickUpload: () => uploader?.pick(),
       toggleFiles: () => {},
@@ -69,7 +71,7 @@
       message = t('shell.session.closed');
     };
     const attemptFtp = (password: string | null): Promise<string> =>
-      connectFtp(hostId, password, onClosed).catch(async (e) => {
+      connectFtp(hostId, password, connecting, onClosed).catch(async (e) => {
         const reason = needsPassword(e);
         // A view closed in the meantime must not ask about anything.
         if (disposed || reason === null || password !== null) throw e;
@@ -79,7 +81,7 @@
       });
     const attempt = (password: string | null, keyPassphrase: string | null): Promise<string> =>
       ftp ? attemptFtp(password) : connectSsh(
-        hostId, 80, 24, password, keyPassphrase,
+        hostId, 80, 24, password, keyPassphrase, connecting,
         // A files session sends no data; the call only keeps the flow counter happy.
         (_bytes, done) => done(),
         onClosed,
@@ -122,6 +124,7 @@
       unregisterActions();
       cancelPasswordPrompts(tabId);
       if (sessionId) void api.sshClose(sessionId);
+      else void api.cancelConnect(connecting).catch(() => {});
     };
   });
 </script>

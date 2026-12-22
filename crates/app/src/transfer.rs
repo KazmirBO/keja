@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use model::transfer::{self, Existing, Package, Parts, Report, Summary};
 use model::{Fields, Id, StoredKey};
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, State};
+use tauri::State;
 use vault::KdfParams;
 use zeroize::Zeroizing;
 
@@ -31,24 +31,9 @@ fn blocking_err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Calendar day (UTC) from the number of seconds since the start of the epoch, without extra
-/// libraries.
-fn civil_date(secs: u64) -> (i64, u32, u32) {
-    let z = (secs / 86_400) as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
 fn default_name() -> String {
     let secs = crate::state::unix_secs();
-    let (y, m, d) = civil_date(secs);
+    let (y, m, d) = vault::civil_date(secs / 86_400);
     format!("hosts-{y:04}-{m:02}-{d:02}.{EXTENSION}")
 }
 
@@ -222,13 +207,7 @@ pub async fn export_hosts(
     parts: Parts,
     folder: Option<Id>,
 ) -> Result<ExportDone, String> {
-    let target = export_text(&path)?;
-    if let Some(dir) = target.parent() {
-        let defaults: Vec<PathBuf> = crate::picker::default_dir(window.app_handle())
-            .into_iter()
-            .collect();
-        crate::picker::confirm_write_dir(&window, &state, dir, &defaults).await?;
-    }
+    crate::picker::confirm_new_file(&window, &state, &export_text(&path)?).await?;
     export_to(
         &state,
         &path,
@@ -261,7 +240,7 @@ fn clean_fields(f: &mut Fields) -> Result<bool, String> {
     non_empty(&mut f.ssh_key_path);
     non_empty(&mut f.ssh_term);
     non_empty(&mut f.ssh_login_command);
-    if f.password.as_ref().is_some_and(String::is_empty) {
+    if f.password.as_ref().is_some_and(|p| p.is_empty()) {
         f.password = None;
     }
     if let Some(p) = &mut f.ssh_key_path {
@@ -305,7 +284,7 @@ fn clean_fields(f: &mut Fields) -> Result<bool, String> {
             .to_string()
         })?;
         f.ssh_key = Some(StoredKey {
-            openssh: openssh.to_string(),
+            openssh: openssh.as_str().into(),
             algorithm: info.algorithm,
             fingerprint: info.fingerprint,
         });
@@ -690,12 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn civil_date_matches_known_days() {
-        assert_eq!(civil_date(0), (1970, 1, 1));
-        assert_eq!(civil_date(951_782_400), (2000, 2, 29));
-        assert_eq!(civil_date(1_795_132_800), (2026, 11, 20));
-        assert_eq!(civil_date(1_795_219_199), (2026, 11, 20));
-        assert_eq!(civil_date(1_798_761_600), (2027, 1, 1));
+    fn the_default_name_carries_the_date() {
         assert!(default_name().starts_with("hosts-") && default_name().ends_with(".mrmx"));
     }
 
@@ -1013,7 +987,7 @@ mod tests {
         let mut pkg = transfer::export(&doc, None, Parts::ALL).unwrap();
         let f = &mut pkg.hosts.iter_mut().find(|h| h.id == db).unwrap().fields;
         f.username = Some("  ".into());
-        f.password = Some(String::new());
+        f.password = Some("".into());
         f.ssh_term = Some(" vt100 ".into());
         f.ssh_login_command = Some("  sudo -i ".into());
         import_from(
@@ -1251,7 +1225,7 @@ mod tests {
             .unwrap()
             .fields
             .ssh_key = Some(StoredKey {
-            openssh: text,
+            openssh: text.into(),
             algorithm: "ssh-rsa".into(),
             fingerprint: "SHA256:planted".into(),
         });

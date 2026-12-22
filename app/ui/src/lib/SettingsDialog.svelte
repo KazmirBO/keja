@@ -19,7 +19,7 @@
   import { CATEGORIES, type SettingsCategory } from './settings/categories';
   import { SCHEMES } from './terminalThemes';
   import { binding } from './shortcuts';
-  import { applyTheme, notify, refresh, ui } from './store.svelte';
+  import { applyTheme, notify, offerOldCopies, refresh, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
   import { fetchUpdate, parseVersion } from './updateCheck';
   import { rebaseSettings } from './settings/rebase';
@@ -161,6 +161,7 @@
         await api.changePassword(oldPw, newPw);
         oldPw = newPw = newPw2 = '';
         notify(t('settings.dialog.password_changed'));
+        void offerOldCopies();
       }
       await api.saveSettings($state.snapshot(settings));
       if (local && localLoaded) {

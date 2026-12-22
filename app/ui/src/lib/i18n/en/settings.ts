@@ -100,7 +100,7 @@ export const settings = {
   'settings.mfa.confirm': 'Confirm and turn on',
   'settings.mfa.enable': 'Turn on one-time codes',
   'settings.keys.title': 'Security key when opening the file (FIDO2)',
-  'settings.keys.intro': 'The file is then opened by the master password together with the key: the key secret is part of the encryption, so the file and password alone are not enough. Each registered key opens the file on its own. Register two and keep the second in a safe place: if you lose the only key, the file cannot be recovered. The key must have a PIN set. Program versions older than this one cannot open a file with a key. Actions in this section take effect immediately.',
+  'settings.keys.intro': 'The file is then opened by the master password together with the key: the key secret is part of the encryption, so the file and password alone are not enough. Each registered key opens the file on its own. Register two and keep the second in a safe place: if you lose the only key, the file cannot be recovered. The key must have a PIN set. Copies made earlier still open with the password alone; after adding a key the program lists them and offers to delete them. Program versions older than this one cannot open a file with a key. Actions in this section take effect immediately.',
   'settings.keys.added': 'The security key has been added.',
   'settings.keys.removed': 'The security key has been removed.',
   'settings.keys.check_ok': 'The key "{name}" matches the file.',

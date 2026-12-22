@@ -178,13 +178,25 @@ export const shell = {
   'shell.about.summary': 'An SSH and RDP client with a host tree, an encrypted file and sync through a folder.',
   'shell.about.license': 'Licensed under MIT or Apache-2.0. Passwords and private keys are stored only in the file encrypted with the master password; they leave this machine only to the sync folder, if you set one.',
 
+  // Copies with an earlier password
+  'shell.old_copies.title': 'Older copies of the hosts file',
+  'shell.old_copies.intro': 'These copies still open with the earlier master password or without the current security keys. Whoever knows the old password and can read them can see the passwords saved in them.',
+  'shell.old_copies.local': 'On this computer',
+  'shell.old_copies.remote': 'In the sync folder',
+  'shell.old_copies.warning': 'Deleting cannot be undone: afterwards only the current file and newer copies stay. The program cannot delete the version history of your cloud or backup service. If the old password leaked, change the passwords of the hosts too.',
+  'shell.old_copies.keep': 'Keep',
+  'shell.old_copies.delete': 'Delete the copies',
+  'shell.old_copies.deleted': { one: 'Deleted {n} copy.', other: 'Deleted {n} copies.' },
+
   // Backups
   'shell.backups.title': 'Backups',
-  'shell.backups.note': 'On every save the previous version of the file is kept as a backup (you set the number of backups in the Security category). Restoring replaces the current contents, and the current version becomes a backup itself.',
+  'shell.backups.note': 'On every save the previous version of the file is kept as a backup (you set the number of backups in the Security category). The first version of each of the last 7 days with changes is kept too. Restoring replaces the current contents, and the current version becomes a backup itself.',
   'shell.backups.loading': 'Loading...',
   'shell.backups.empty': 'No backups. They will appear after the first change.',
   'shell.backups.item': 'backup {n} · {size}',
   'shell.backups.item_download': 'before the last download from the sync folder · {size}',
+  'shell.backups.item_day': 'from before the first change of that day · {size}',
+  'shell.backups.restore_day': 'Restore the version from {date}',
   'shell.backups.restore_download': 'Restore the version from before the download',
   'shell.backups.restore': 'Restore',
   'shell.backups.password': 'Master password of this backup (it may differ from the current one)',
@@ -193,11 +205,13 @@ export const shell = {
 
   // Diagnostic log
   'shell.diag.title': 'Diagnostic log',
-  'shell.diag.note': 'The log contains no passwords or keys: only events (connections, errors, sync). It lives in memory until the app is closed.',
+  'shell.diag.note': 'The log contains no passwords or keys, but it does contain names and addresses of hosts, bastions and tunnels, logins, file paths and key fingerprints. "Copy for a report" replaces them with markers; read the text before you publish it. The log lives in memory until the app is closed.',
   'shell.diag.entries': 'Log entries',
   'shell.diag.empty': 'No entries.',
   'shell.diag.refresh': 'Refresh',
   'shell.diag.copied': 'Log copied.',
+  'shell.diag.copy_report': 'Copy for a report',
+  'shell.diag.copied_report': 'Log copied with names and addresses replaced. Read it before you publish it.',
   'shell.diag.copy_failed': 'Could not copy.',
 
   // Sessions (terminal and desktop)
@@ -245,6 +259,11 @@ export const shell = {
   'shell.forwards.open': 'Port forwards',
   'shell.forwards.open_failed': 'Port forwards ({n} not started)',
   'shell.forwards.listening': 'listening on port {port}',
+  'shell.forwards.listening_open': 'listening on port {port}, reachable from other computers',
+  'shell.forwards.waiting_open': 'not started: it would let other computers in through this one, and nobody allowed it on this computer yet',
+  'shell.forwards.waiting_remote': 'not started: it lets the server into the network of this computer, and nobody allowed it on this computer yet',
+  'shell.forwards.allow': 'Allow on this computer',
+  'shell.forwards.retry': 'Try again',
   'shell.forwards.failed': 'not started',
   'shell.forwards.not_started': { one: '{host}: {n} port forward did not start. The reason is on the list in the corner of the terminal.', other: '{host}: {n} port forwards did not start. The reasons are on the list in the corner of the terminal.' },
   'shell.files.close': 'Close the file panel',
@@ -340,6 +359,7 @@ export const shell = {
   'shell.rdp.send_cad': 'Send Ctrl+Alt+Del',
   'shell.vnc.scale_on': 'Image scaled to the window (click: actual size)',
   'shell.vnc.scale_off': 'Actual size (click: scale the image to the window)',
+  'shell.rdp.tls_old': 'Connection: the server offers only older TLS ciphers ({summary}).',
   'shell.rdp.decode_gpu': 'Image: H.264 decoded by the graphics card ({decoder}).',
   'shell.rdp.decode_cpu': 'Image: H.264 decoded by the processor ({decoder}).',
   'shell.rdp.decode_other': 'Image: decoded by the processor (the server sends no H.264).',

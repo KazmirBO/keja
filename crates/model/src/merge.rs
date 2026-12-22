@@ -6,7 +6,9 @@
 //! tree, the program settings and the additional factor as single items. An item changed on one
 //! side only takes that side; an item changed on both sides in different ways is a conflict that
 //! the user resolves by choosing one of the two versions of that item. Removal is a change too: an
-//! item removed on one side and changed on the other is a conflict.
+//! item removed on one side and changed on the other is a conflict. The place of a folder or host in
+//! the custom order is joined apart from the rest of the item, because dragging one item numbers all
+//! its siblings: a place changed on both sides takes the local one without a question.
 //!
 //! A merged tree must hold together. A folder or a host that one side removed and that the other
 //! side still uses (a host or a subfolder inside the folder, a host as a bastion) is kept, in the
@@ -26,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::diff::{self, Item, Side};
 use crate::snippet::Snippet;
 use crate::transfer::{FieldPart, differing};
-use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey};
+use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey, Unknown};
 
 /// Which version of a conflicting item wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +114,8 @@ pub enum Error {
     Broken,
     #[error("{}", lang::tr!("the combined version would turn off the one-time codes that protect the file on this computer; if they were turned off on purpose on another computer, turn them off here too and sync again", "połączona wersja wyłączyłaby kody jednorazowe, które chronią plik na tym komputerze; jeśli wyłączono je celowo na innym komputerze, wyłącz je także tutaj i zsynchronizuj ponownie"))]
     RemovesCodes,
+    #[error("{}", lang::tr!("both versions change data that only a newer version of the program understands; keep one whole version or update the program", "obie wersje zmieniają dane, które rozumie dopiero nowsza wersja programu; zachowaj jedną całą wersję albo zaktualizuj program"))]
+    Newer,
 }
 
 /// Result of one item: the chosen version and how it came about.
@@ -139,6 +143,71 @@ fn three<T: PartialEq + Clone>(b: Option<&T>, l: Option<&T>, r: Option<&T>) -> O
             remote: r.cloned(),
         }
     }
+}
+
+/// A folder or a host as an item with a place among its siblings.
+trait Placed: PartialEq + Clone {
+    fn parent(&self) -> Option<Id>;
+    fn position(&mut self) -> &mut Option<u32>;
+
+    /// The item at another place.
+    fn at(&self, position: Option<u32>) -> Self {
+        let mut item = self.clone();
+        *item.position() = position;
+        item
+    }
+}
+
+impl Placed for Folder {
+    fn parent(&self) -> Option<Id> {
+        self.parent
+    }
+
+    fn position(&mut self) -> &mut Option<u32> {
+        &mut self.position
+    }
+}
+
+impl Placed for Host {
+    fn parent(&self) -> Option<Id> {
+        self.folder
+    }
+
+    fn position(&mut self) -> &mut Option<u32> {
+        &mut self.position
+    }
+}
+
+/// `three` for an item that all versions have, with the place decided separately: the outcome has
+/// the final place in every version it gives.
+fn three_placed<T: Placed>(b: Option<&T>, l: Option<&T>, r: Option<&T>) -> Outcome<T> {
+    let (Some(b), Some(l), Some(r)) = (b, l, r) else {
+        return three(b, l, r);
+    };
+    let place = |item: &T| *item.clone().position();
+    let (pb, pl, pr) = (place(b), place(l), place(r));
+    if pl == pr {
+        return three(Some(&b.at(pl)), Some(l), Some(r));
+    }
+    let remote_place = if l.parent() == r.parent() {
+        pl == pb
+    } else {
+        // Moved to another folder on one side: the place belongs to that folder.
+        l.parent() == b.parent()
+    };
+    let p = if remote_place { pr } else { pl };
+    match three(Some(&b.at(p)), Some(&l.at(p)), Some(&r.at(p))) {
+        // The place is the only difference.
+        Outcome::Same(item) if remote_place => Outcome::Remote(item),
+        Outcome::Same(item) => Outcome::Local(item),
+        out => out,
+    }
+}
+
+/// The differences that a choice between the versions of an item decides about.
+fn chosen(mut changes: Vec<diff::Change>) -> Vec<diff::Change> {
+    changes.retain(|c| *c != diff::Change::Order);
+    changes
 }
 
 fn edit<T>(b: Option<&T>, side: Option<&T>) -> Edit {
@@ -277,7 +346,7 @@ fn run(
             lf.get(&id).copied(),
             rf.get(&id).copied(),
         );
-        let out = three(b, l, r);
+        let out = three_placed(b, l, r);
         let got = m.take(out, Key::Folder { id }, |_, _| Conflict {
             key: Key::Folder { id },
             local: edit(b, l),
@@ -289,7 +358,14 @@ fn run(
                 },
                 local,
                 remote,
-                || diff::folder_changes(lt, l.expect("local"), rt, r.expect("remote")),
+                || {
+                    chosen(diff::folder_changes(
+                        lt,
+                        l.expect("local"),
+                        rt,
+                        r.expect("remote"),
+                    ))
+                },
                 l.is_some(),
                 r.is_some(),
             ),
@@ -317,7 +393,7 @@ fn run(
             lh.get(&id).copied(),
             rh.get(&id).copied(),
         );
-        let out = three(b, l, r);
+        let out = three_placed(b, l, r);
         let got = m.take(out, Key::Host { id }, |_, _| Conflict {
             key: Key::Host { id },
             local: edit(b, l),
@@ -329,7 +405,14 @@ fn run(
                 },
                 local,
                 remote,
-                || diff::host_changes(lt, l.expect("local"), rt, r.expect("remote")),
+                || {
+                    chosen(diff::host_changes(
+                        lt,
+                        l.expect("local"),
+                        rt,
+                        r.expect("remote"),
+                    ))
+                },
                 l.is_some(),
                 r.is_some(),
             ),
@@ -458,6 +541,8 @@ fn run(
         snippets,
         // The caller knows the two files, so it fills this in (`Lineage::absorb`).
         lineage: Default::default(),
+        // `check` refuses the ones that cannot be joined.
+        unknown: Unknown::merge(&base.unknown, &local.unknown, &remote.unknown).unwrap_or_default(),
     };
     m.plan.kept = keep_used(&mut doc.tree, lt, rt);
     m.plan.conflicts.sort_by_cached_key(|c| match &c.item {
@@ -539,7 +624,15 @@ fn new_jump_error(merged: &Tree, local: &Tree, remote: &Tree) -> bool {
         .any(|(id, res)| res.is_err() && fine(&l, id) && fine(&r, id))
 }
 
-fn check(merged: &Document, local: &Document, remote: &Document) -> Result<(), Error> {
+fn check(
+    merged: &Document,
+    base: &Document,
+    local: &Document,
+    remote: &Document,
+) -> Result<(), Error> {
+    if Unknown::merge(&base.unknown, &local.unknown, &remote.unknown).is_none() {
+        return Err(Error::Newer);
+    }
     if has_folder_cycle(&merged.tree) || new_jump_error(&merged.tree, &local.tree, &remote.tree) {
         return Err(Error::Broken);
     }
@@ -555,7 +648,7 @@ fn check(merged: &Document, local: &Document, remote: &Document) -> Result<(), E
 pub fn plan(base: &Document, local: &Document, remote: &Document) -> Result<Plan, Error> {
     let (doc, plan, _) = run(base, local, remote, &HashMap::new());
     if plan.conflicts.is_empty() {
-        check(&doc, local, remote)?;
+        check(&doc, base, local, remote)?;
     }
     Ok(plan)
 }
@@ -654,7 +747,7 @@ pub fn apply(
     if unresolved {
         return Err(Error::Unresolved);
     }
-    check(&doc, local, remote)?;
+    check(&doc, base, local, remote)?;
     Ok(doc)
 }
 
@@ -702,6 +795,78 @@ mod tests {
 
     fn none() -> HashMap<Key, Pick> {
         HashMap::new()
+    }
+
+    #[test]
+    fn the_custom_order_does_not_conflict_with_other_changes() {
+        let mut s = sample();
+        let mail = s
+            .doc
+            .tree
+            .add_host("mail", "10.0.0.7", Protocol::Ssh, Some(s.office))
+            .unwrap();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        // Dragging one host here numbers all three; there two of them change.
+        local
+            .tree
+            .order_hosts(Some(s.office), &[s.web, s.db, mail])
+            .unwrap();
+        host(&mut remote, s.db).fields.password = Some("new-word".into());
+        host(&mut remote, mail).name = "post".into();
+        for (l, r) in [(&local, &remote), (&remote, &local)] {
+            let p = plan(&s.doc, l, r).unwrap();
+            assert!(p.conflicts.is_empty(), "{p:?}");
+            assert_eq!(p.from_local + p.from_remote, 3);
+            let mut got = apply(&s.doc, l, r, &none()).unwrap();
+            assert_eq!(host(&mut got, s.web).position, Some(0));
+            assert_eq!(host(&mut got, s.db).position, Some(1));
+            assert_eq!(
+                host(&mut got, s.db).fields.password.as_deref(),
+                Some("new-word")
+            );
+            let post = host(&mut got, mail).clone();
+            assert_eq!((post.name.as_str(), post.position), ("post", Some(2)));
+        }
+        // Ordered on both sides: the local order, no question.
+        remote
+            .tree
+            .order_hosts(Some(s.office), &[mail, s.db, s.web])
+            .unwrap();
+        assert!(plan(&s.doc, &local, &remote).unwrap().conflicts.is_empty());
+        let mut got = apply(&s.doc, &local, &remote, &none()).unwrap();
+        assert_eq!(host(&mut got, s.web).position, Some(0));
+        // A host moved to another folder takes its place there.
+        remote.tree.move_host(s.web, None).unwrap();
+        let mut got = apply(&s.doc, &local, &remote, &none()).unwrap();
+        let web = host(&mut got, s.web);
+        assert_eq!((web.folder, web.position), (None, None));
+        // A real conflict does not name the order as something to choose.
+        host(&mut local, s.db).fields.password = Some("another".into());
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert_eq!(p.conflicts.len(), 1);
+        let item = p.conflicts[0].item.as_ref().unwrap();
+        assert!(!item.changes.contains(&diff::Change::Order));
+    }
+
+    #[test]
+    fn fields_of_a_newer_version_are_joined_or_refused() {
+        let unknown = |text: &str| serde_json::from_str::<Unknown>(text).unwrap();
+        let s = sample();
+        let mut local = s.doc.clone();
+        let mut remote = s.doc.clone();
+        remote.unknown = unknown(r#"{"later":1}"#);
+        host(&mut local, s.db).name = "database".into();
+        let got = apply(&s.doc, &local, &remote, &none()).unwrap();
+        assert_eq!(got.unknown, remote.unknown);
+        local.unknown = unknown(r#"{"later":2}"#);
+        assert_eq!(plan(&s.doc, &local, &remote), Err(Error::Newer));
+        // In an item they are a difference like any other.
+        local.unknown = remote.unknown.clone();
+        host(&mut local, s.db).fields.unknown = unknown(r#"{"later":1}"#);
+        host(&mut remote, s.db).fields.unknown = unknown(r#"{"later":2}"#);
+        let p = plan(&s.doc, &local, &remote).unwrap();
+        assert_eq!(p.conflicts.len(), 1);
     }
 
     #[test]

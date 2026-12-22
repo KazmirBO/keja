@@ -38,6 +38,7 @@ export interface FieldsIo {
    *  folder. */
   rdp_webauthn: boolean | null;
   rdp_audio: boolean | null;
+  rdp_clipboard: boolean | null;
   rdp_scale: boolean | null;
   /** Redirection of smart card readers into the RDP session; `null` inherits from the folder. */
   rdp_smartcard: RdpSmartcard | null;
@@ -89,7 +90,11 @@ export interface Forward {
   enabled: boolean;
 }
 /** State of a forward in a running session. */
-export interface ForwardStatus { forward: Forward; listening: number | null; error: string | null }
+export interface ForwardStatus {
+  forward: Forward; listening: number | null; error: string | null;
+  /** Not started, because it opens this computer to others and its user has not allowed it here. */
+  waiting: boolean;
+}
 export interface HostView {
   id: Id; name: string; address: string; protocol: Protocol; folder: Id | null;
   favorite: boolean; notes: string; fields: FieldsIo; position?: number | null;
@@ -185,7 +190,7 @@ export type ShellControl = { t: 'exit'; code: number } | { t: 'closed' };
 
 export const emptyFields = (): FieldsIo => ({
   port: null, username: null, domain: null, jump_host: null,
-  terminal_scheme: null, rdp_multimon: null, rdp_kerberos: null, rdp_kdc: null, rdp_profile: null, rdp_webauthn: null, rdp_smartcard: null, rdp_audio: null, rdp_scale: null, has_password: false,
+  terminal_scheme: null, rdp_multimon: null, rdp_kerberos: null, rdp_kdc: null, rdp_profile: null, rdp_webauthn: null, rdp_smartcard: null, rdp_audio: null, rdp_clipboard: null, rdp_scale: null, has_password: false,
   ssh_key_path: null, ssh_term: null, ssh_legacy: null, has_ssh_key: false, ssh_key_algorithm: null, ssh_key_fingerprint: null,
   terminal_font_size: null, ssh_login_command: null, cli_port: null, cli_shell: null, ftp_plain: null,
 });
@@ -207,7 +212,12 @@ export type SyncStatus = 'no_file' | 'in_sync' | 'local_changes' | 'remote_chang
  */
 export interface SyncView { folder: string | null; status: SyncStatus | null; mergeable: boolean; review: boolean; error: string | null }
 /** `n` 0 is the version replaced by the last download from the sync folder. */
-export interface BackupInfo { n: number; modified: number; size: number }
+/** `save`: from before one of the last saves; `download`: replaced by the last download from the sync
+ *  folder; `day`: from before the first save of a day. */
+export interface BackupInfo { n: number; kind: 'save' | 'download' | 'day'; modified: number; size: number }
+/** Copy of the hosts file that opens with an earlier password or key list (`remote`: in the sync
+ *  folder). */
+export interface OldCopy { name: string; remote: boolean }
 /** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }
 export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; hardware_acceleration: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean;
@@ -289,6 +299,8 @@ export const api = {
     call<{ view: SyncView; locked: boolean }>('sync_merge', { choices, local, remote }),
   listBackups: () => call<BackupInfo[]>('list_backups'),
   restoreBackup: (n: number, password: string) => call<void>('restore_backup', { n, password }),
+  oldCopies: () => call<OldCopy[]>('old_copies'),
+  deleteOldCopies: () => call<number>('delete_old_copies'),
   backupRescue: () => call<BackupRescue | null>('backup_rescue'),
   /** Returns the path under which the damaged file was kept (or `null` when there was no file). */
   rescueBackup: (n: number) => call<string | null>('rescue_backup', { n }),
@@ -334,6 +346,11 @@ export const api = {
   sshResize: (id: string, cols: number, rows: number) => call<void>('ssh_resize', { id, cols, rows }),
   /** States of the port forwards of an SSH session (empty without forwards). */
   sshForwards: (id: string) => call<ForwardStatus[]>('ssh_forwards', { id }),
+  /** Starts the forward at `index` of `sshForwards` again; `allow` also remembers the user's agreement. */
+  sshForwardStart: (id: string, index: number, allow: boolean) =>
+    call<ForwardStatus[]>('ssh_forward_start', { id, index, allow }),
+  /** Gives up a connection attempt that has not returned a session yet. */
+  cancelConnect: (attempt: string) => call<void>('cancel_connect', { attempt }),
   sshClose: (id: string) => {
     // Closing a tab does not always end with a control message, so the document visibility listener
     // of this session is removed here as well.
@@ -431,14 +448,16 @@ export function sshWrite(id: string, data: Uint8Array): Promise<void> {
  */
 /** Connects a files tab of an FTP host. The backend sends no data, only `closed` when the
  *  connection ends; `sshClose` closes it like an SSH session. */
-export async function connectFtp(hostId: Id, password: string | null, onControl: (c: ShellControl) => void): Promise<string> {
+export async function connectFtp(
+  hostId: Id, password: string | null, attempt: string, onControl: (c: ShellControl) => void,
+): Promise<string> {
   const channel = new Channel<ShellControl>();
   channel.onmessage = (msg) => onControl(msg);
-  return call<string>('connect_ftp', { hostId, password, onEvent: channel });
+  return call<string>('connect_ftp', { hostId, password, attempt, onEvent: channel });
 }
 
 export async function connectSsh(
-  hostId: Id, cols: number, rows: number, password: string | null, keyPassphrase: string | null,
+  hostId: Id, cols: number, rows: number, password: string | null, keyPassphrase: string | null, attempt: string,
   onData: (bytes: Uint8Array, done: () => void) => void, onControl: (c: ShellControl) => void,
   cli = false,
   files = false,
@@ -474,7 +493,7 @@ export async function connectSsh(
     }
   };
   try {
-    id = await call<string>('connect_ssh', { hostId, cols, rows, password, keyPassphrase, cli, files, onEvent: channel });
+    id = await call<string>('connect_ssh', { hostId, cols, rows, password, keyPassphrase, cli, files, attempt, onEvent: channel });
   } catch (e) {
     stop();
     throw e;
@@ -499,6 +518,8 @@ export type RdpControl =
   | { t: 'pointer_hidden' }
   /** The H.264 decoder of the image changed (`hardware`: on the graphics card). */
   | { t: 'video'; decoder: string; hardware: boolean }
+  /** TLS of the connection; without `modern` the server has only older ciphers. */
+  | { t: 'tls'; modern: boolean; summary: string }
   | { t: 'closed'; reason: string };
 
 /** Desktop asked for: the size in physical pixels and the scale of the screen in percent. */
@@ -521,12 +542,12 @@ export type RdpCommand =
 
 /** RDP image: 8 header bytes (x, y, width, height as u16 LE), then RGBA. */
 export async function connectRdp(
-  hostId: Id, desktop: RdpDesktop, password: string | null,
+  hostId: Id, desktop: RdpDesktop, password: string | null, attempt: string,
   onImage: (x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray) => void,
   onControl: (c: RdpControl) => void,
 ): Promise<string> {
   return connectImage<RdpControl>('rdp_ack', onImage, onControl, (onEvent) =>
-    call<string>('connect_rdp', { hostId, desktop, password, onEvent }));
+    call<string>('connect_rdp', { hostId, desktop, password, attempt, onEvent }));
 }
 
 /**
@@ -595,12 +616,12 @@ export type VncInput =
   | { t: 'visible'; visible: boolean };
 
 export function connectVnc(
-  hostId: Id, password: string | null,
+  hostId: Id, password: string | null, attempt: string,
   onImage: (x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray) => void,
   onControl: (c: VncControl) => void,
 ): Promise<string> {
   return connectImage<VncControl>('vnc_ack', onImage, onControl, (onEvent) =>
-    call<string>('connect_vnc', { hostId, password, onEvent }));
+    call<string>('connect_vnc', { hostId, password, attempt, onEvent }));
 }
 export const vncSend = (id: string, input: VncInput) => call<void>('vnc_send', { id, input }).catch(() => {});
 export const vncClose = (id: string) => call<void>('vnc_close', { id });

@@ -104,14 +104,14 @@ pub fn authenticator(app: &tauri::AppHandle, state: &AppState) -> Option<Key> {
 }
 
 #[cfg(windows)]
-fn window_handle(app: &tauri::AppHandle) -> Option<isize> {
+pub fn window_handle(app: &tauri::AppHandle) -> Option<isize> {
     use tauri::Manager;
     let window = app.get_webview_window("main")?;
     window.hwnd().ok().map(|h| h.0 as isize)
 }
 
 #[cfg(not(windows))]
-fn window_handle(_app: &tauri::AppHandle) -> Option<isize> {
+pub fn window_handle(_app: &tauri::AppHandle) -> Option<isize> {
     None
 }
 
@@ -444,7 +444,7 @@ pub(crate) async fn add(
         pre
     };
     // Upload after the document lock is released, as in `AppState::mutate`.
-    state.sync_post(pre).await;
+    state.upload_saved(pre).await;
     // An abandoned removal counted the secrets for the key list from before this change.
     *state.key_removal.lock().expect("key_removal") = None;
     state.log("security key added to the hosts file");
@@ -527,7 +527,7 @@ pub(crate) async fn remove(
         let pre = state.sync_pre().await;
         write_removal(state, u, &target, &unused, &[])?;
         drop(guard);
-        state.sync_post(pre).await;
+        state.upload_saved(pre).await;
         *state.key_removal.lock().expect("key_removal") = None;
         state.log("last security key removed: the master password opens the file");
         return status(state, Some(&key)).await;
@@ -603,7 +603,7 @@ pub(crate) async fn remove(
         for (_, s) in &mut secrets {
             s.zeroize();
         }
-        state.sync_post(written?).await;
+        state.upload_saved(written?).await;
         state.log("security key removed from the hosts file");
     }
     status(state, Some(&key)).await

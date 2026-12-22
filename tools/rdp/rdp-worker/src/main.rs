@@ -41,7 +41,7 @@ use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, SessionError};
 use ironrdp_svc::SvcProcessorMessages;
 use rdp_proto::{
-    CardRedirect, ClipKind, ConnectParams, FromWorker, Image, LinkProfile, Message, Pointer,
+    Area, CardRedirect, ClipKind, ConnectParams, FromWorker, LinkProfile, Message, Pointer,
     ToWorker,
 };
 use sha2::{Digest as _, Sha256};
@@ -50,6 +50,8 @@ use tokio_rustls::rustls;
 
 mod clip;
 mod finalize;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod focus;
 mod h264;
 mod link;
 #[allow(unsafe_code)]
@@ -68,6 +70,7 @@ mod sound;
 mod tls;
 mod webauthn;
 
+use focus::Focus;
 use link::Link;
 use tls::Tls;
 
@@ -84,9 +87,13 @@ const ORPHAN_EXIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(5);
 /// Pause of the main loop when the socket (non-blocking, see `sock`) has no data: this is the
 /// longest that data from the network and commands from the application (mouse, keys, clipboard)
-/// wait. Earlier the loop waited in a read with a 5 ms time limit (`SO_RCVTIMEO`), which broke the
+/// wait in a session in use. Earlier the loop waited in a read with a 5 ms time limit (`SO_RCVTIMEO`), which broke the
 /// connection on Windows.
 const IDLE_WAIT: Duration = Duration::from_millis(1);
+/// The same pause in a session where nothing has happened for `CALM_AFTER`: waking up a thousand
+/// times a second in every idle session costs battery.
+const CALM_WAIT: Duration = Duration::from_millis(5);
+const CALM_AFTER: Duration = Duration::from_millis(100);
 const FLUSH_EVERY: Duration = Duration::from_millis(16);
 /// The Windows system code `WSA_IO_PENDING` ("overlapped I/O operation is in progress").
 const WSA_IO_PENDING: i32 = 997;
@@ -139,8 +146,8 @@ pub(crate) fn log(message: impl Into<String>) {
     });
 }
 
-/// Sends the place of a panic to the application's log: stderr of the process is not kept, and the
-/// application sees only the exit code. Without the text of the panic, which may quote session
+/// Sends the place of a panic to the application's log: stderr of the process does not go there, and
+/// the application sees only the exit code. Without the text of the panic, which may quote session
 /// data.
 fn log_panics() {
     let default = std::panic::take_hook();
@@ -183,9 +190,13 @@ pub(crate) fn emit_clip(kind: ClipKind, data: &[u8]) {
     let _ = rdp_proto::write_clip(&mut out, kind, data);
 }
 
-fn emit_image(img: &Image) {
-    let mut out = io::stdout().lock();
-    let _ = rdp_proto::write_image(&mut out, img);
+/// Sends pieces of the RGBA image with rows of `stride` bytes. The buffer gathers the rows into
+/// writes of a sensible size.
+fn emit_image(data: &[u8], stride: usize, areas: &[Area]) {
+    let mut out = io::BufWriter::with_capacity(PIPE_WRITE, io::stdout().lock());
+    for area in areas {
+        let _ = rdp_proto::write_image(&mut out, data, stride, *area);
+    }
 }
 
 fn emit_pointer(p: &Pointer) {
@@ -212,11 +223,15 @@ fn main() {
         protocol: rdp_proto::PROTOCOL,
     });
     let (tx, rx) = mpsc::channel::<ToWorker>();
+    let focus = Arc::new(Focus::default());
+    let reported_focus = Arc::clone(&focus);
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         loop {
             match rdp_proto::read_message(&mut stdin) {
                 Ok(Some(Message::Json(bytes))) => match rdp_proto::parse_json::<ToWorker>(&bytes) {
+                    // Also valid before the session loop runs and reads the commands.
+                    Ok(ToWorker::Focus { focused }) => reported_focus.set(focused),
                     Ok(cmd) => {
                         if tx.send(cmd).is_err() {
                             break;
@@ -257,7 +272,7 @@ fn main() {
     // session) still reaches the log.
     let video = h264::Shared::default();
     let started = Instant::now();
-    let result = run(params, &rx, &video);
+    let result = run(params, &rx, &video, &focus);
     report_video(&video);
     if let Some(summary) = video.codec_summary() {
         log(summary);
@@ -316,7 +331,9 @@ fn run(
     params: ConnectParams,
     rx: &Receiver<ToWorker>,
     video: &h264::Shared,
+    focus: &Arc<Focus>,
 ) -> anyhow::Result<Ended> {
+    focus.set_host(&params.host);
     let config = build_config(&params);
     let params_scale = u32::from(params.scale);
     let auth = credssp_auth(&params)?;
@@ -327,7 +344,7 @@ fn run(
     // before.
     let (webauthn_tx, webauthn_rx) = mpsc::channel::<webauthn::Reply>();
     let webauthn_listener = if params.webauthn {
-        let handlers = webauthn_handlers();
+        let handlers = webauthn_handlers(params.window);
         if handlers.is_none() {
             emit(&FromWorker::Notice {
                 message: lang::pick(
@@ -337,7 +354,7 @@ fn run(
                 .into(),
             });
         }
-        handlers.map(|handlers| webauthn::Listener::new(webauthn_tx, handlers))
+        handlers.map(|handlers| webauthn::Listener::new(webauthn_tx, handlers, Arc::clone(focus)))
     } else {
         None
     };
@@ -351,7 +368,7 @@ fn run(
         CardRedirect::Off => None,
         mode => {
             let neutral = mode == CardRedirect::Neutral;
-            let channels = smartcard_channels(neutral, scard_tx);
+            let channels = smartcard_channels(neutral, scard_tx, Arc::clone(focus));
             if channels.is_some() {
                 log(format!(
                     "cards: reader redirection enabled for this session ({})",
@@ -436,6 +453,8 @@ fn run(
     // Moment of the last received PDU: the image goes right away only after a silence longer than
     // `POLL`.
     let mut last_data = Instant::now();
+    // Moment of the last event of any kind, for the pause of the loop (`CALM_AFTER`).
+    let mut last_event = Instant::now();
     // Consecutive reads ended with `WSA_IO_PENDING` (see `is_pending_read`).
     let mut pending_reads = 0u32;
     // A resolution change request waiting for the channel to be ready (the size and the moment it
@@ -450,7 +469,11 @@ fn run(
     loop {
         memlimit::check_soft()?;
         loop {
-            match rx.try_recv() {
+            let command = rx.try_recv();
+            if command.is_ok() {
+                last_event = Instant::now();
+            }
+            match command {
                 Ok(ToWorker::Close) | Err(TryRecvError::Disconnected) => {
                     if let Ok(outs) = stage.graceful_shutdown() {
                         for o in outs {
@@ -592,6 +615,7 @@ fn run(
             Ok((action, payload, received_at)) => {
                 pending_reads = 0;
                 last_data = Instant::now();
+                last_event = last_data;
                 let size_before = (image.width(), image.height());
                 let outs = match stage.process(&mut image, action, &payload, received_at) {
                     Ok(outs) => outs,
@@ -697,8 +721,12 @@ fn run(
                 } else {
                     pending_reads = 0;
                 }
-                // The socket is non-blocking, so without a pause the loop would busy-wait.
-                std::thread::sleep(IDLE_WAIT);
+                // The socket is non-blocking, so without a pause the loop would busy-wait. The
+                // limit of `MAX_PENDING_READS` counts on the short one.
+                let calm = pending_reads == 0
+                    && last_event.elapsed() >= CALM_AFTER
+                    && !link.waiting_to_send();
+                std::thread::sleep(if calm { CALM_WAIT } else { IDLE_WAIT });
                 if last_data.elapsed() >= POLL {
                     flush_all(&image, &mut dirty, &mut pointer);
                     last_flush = Instant::now();
@@ -1491,23 +1519,20 @@ impl Dirty {
 const STRIP_BYTES: usize = 16 * 1024 * 1024;
 const _: () = assert!(STRIP_BYTES < rdp_proto::MAX_FRAME);
 
+/// Size of the writes of the image to the pipe (the capacity of a pipe on Linux).
+const PIPE_WRITE: usize = 64 * 1024;
+
 fn flush(image: &DecodedImage, dirty: &mut Dirty) {
+    let stride = usize::from(image.width()) * 4;
     for rect in dirty.take() {
-        for img in strips(
-            image.data(),
-            image.width(),
-            image.height(),
-            rect,
-            STRIP_BYTES,
-        ) {
-            emit_image(&img);
-        }
+        let areas = strips(image.width(), image.height(), rect, STRIP_BYTES);
+        emit_image(image.data(), stride, &areas);
     }
 }
 
-/// Cuts the rectangle `(l, t, r, b)` (inclusive) out of the RGBA image, splitting it into
-/// horizontal strips of at most `max_bytes` bytes (always at least one row).
-fn strips(data: &[u8], iw: u16, ih: u16, (l, t, r, b): Rect, max_bytes: usize) -> Vec<Image> {
+/// Splits the rectangle `(l, t, r, b)` (inclusive) of an RGBA image into horizontal strips of at
+/// most `max_bytes` bytes (always at least one row).
+fn strips(iw: u16, ih: u16, (l, t, r, b): Rect, max_bytes: usize) -> Vec<Area> {
     if iw == 0 || ih == 0 {
         return Vec::new();
     }
@@ -1518,22 +1543,15 @@ fn strips(data: &[u8], iw: u16, ih: u16, (l, t, r, b): Rect, max_bytes: usize) -
     let w = r - l + 1;
     let row_bytes = usize::from(w) * 4;
     let rows_per_strip = u16::try_from((max_bytes / row_bytes).max(1)).unwrap_or(u16::MAX);
-    let stride = usize::from(iw) * 4;
     let mut out = Vec::new();
     let mut top = t;
     loop {
         let bottom = top.saturating_add(rows_per_strip - 1).min(b);
-        let mut rgba = Vec::with_capacity(row_bytes * usize::from(bottom - top + 1));
-        for row in top..=bottom {
-            let start = usize::from(row) * stride + usize::from(l) * 4;
-            rgba.extend_from_slice(&data[start..start + row_bytes]);
-        }
-        out.push(Image {
+        out.push(Area {
             x: l,
             y: top,
             width: w,
             height: bottom - top + 1,
-            rgba,
         });
         if bottom == b {
             break;
@@ -1736,17 +1754,18 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
 /// Executors of WebAuthn operations for the successive openings of the channel: the Windows system
 /// API (the "Windows Security" window). The state of operations in progress is shared, because the
 /// server opens the channel anew for every operation, and a cancellation may arrive through another
-/// opening already. Parent window 0 means the foreground window, that is the application window
-/// with this session.
+/// opening already. `window` is the window of the application: without it (0) the library takes the
+/// foreground window, which may belong to another program.
 #[cfg(windows)]
-fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
+fn webauthn_handlers(window: Option<i64>) -> Option<webauthn::HandlerFactory> {
     use ironrdp_rdpewa::RdpewaClientHandler;
     use ironrdp_rdpewa_native::{WindowsRdpewaBackend, WindowsRdpewaSessionState};
 
     let state = Arc::new(WindowsRdpewaSessionState::default());
+    let window = window.and_then(|w| isize::try_from(w).ok()).unwrap_or(0);
     Some(Box::new(move || {
         Box::new(WindowsRdpewaBackend::new_with_session_state(
-            0,
+            window,
             Arc::clone(&state),
         )) as Box<dyn RdpewaClientHandler>
     }))
@@ -1754,7 +1773,7 @@ fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
 
 /// Outside Windows there is no executor of the operations, so the channel is not registered.
 #[cfg(not(windows))]
-fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
+fn webauthn_handlers(_window: Option<i64>) -> Option<webauthn::HandlerFactory> {
     None
 }
 
@@ -1765,12 +1784,14 @@ fn webauthn_handlers() -> Option<webauthn::HandlerFactory> {
 fn smartcard_channels(
     neutral: bool,
     replies: mpsc::Sender<scard::Reply>,
+    focus: Arc<Focus>,
 ) -> Option<scard::Channel> {
     let mut engine = scard::Engine::new(scard_pcsc::System, replies, neutral);
     if neutral {
-        engine = engine.with_otp_bridge(Arc::new(otp_bridge::Bridge::new(Box::new(
-            otp_hid::HidKeys::new(),
-        ))));
+        engine = engine.with_otp_bridge(Arc::new(otp_bridge::Bridge::new(
+            Box::new(otp_hid::HidKeys::new()),
+            focus,
+        )));
     }
     Some(scard::Channel::new(scard::Backend::new(engine), hostname()))
 }
@@ -1780,6 +1801,7 @@ fn smartcard_channels(
 fn smartcard_channels(
     _neutral: bool,
     _replies: mpsc::Sender<scard::Reply>,
+    _focus: Arc<Focus>,
 ) -> Option<scard::Channel> {
     None
 }
@@ -1829,7 +1851,8 @@ fn connect(
     match cards {
         Some(cards) => connector = connector.with_static_channel(cards),
         None if with_sound => {
-            connector = connector.with_static_channel(sound::NoDevices::new(hostname()));
+            // The name goes to the server, and without devices it needs none of this computer.
+            connector = connector.with_static_channel(sound::NoDevices::new("keja".into()));
         }
         None => {}
     }
@@ -1854,7 +1877,21 @@ fn connect(
             match tls_handshake(stream, &p.host) {
                 Ok((tls, cert)) => {
                     log(format!("TLS: handshake done in {}", elapsed(tls_started)));
+                    emit(&FromWorker::Tls {
+                        modern: true,
+                        summary: tls.summary(),
+                    });
                     break (should_upgrade, tls, cert);
+                }
+                // Someone on the way can break a handshake on purpose, to get the older ciphers of
+                // the system library: a server known to do without them does not get them.
+                Err(e) if tls::wants_system_tls(&e) && p.modern_tls => {
+                    return Err(handshake_error(e)
+                        .context(lang::pick(
+                            "the TLS handshake was broken off, although this server completed one with modern ciphers before. Keja does not fall back to older ciphers for it; try again, and if the server was replaced or reconfigured, restart Keja",
+                            "uzgadnianie TLS zostało przerwane, choć ten serwer wcześniej przeszedł je z nowoczesnymi szyframi. Keja nie przechodzi dla niego na starsze szyfry; spróbuj ponownie, a jeśli serwer wymieniono lub przestawiono, uruchom Keja ponownie",
+                        ))
+                        .context("TLS"));
                 }
                 Err(e) if tls::wants_system_tls(&e) => {
                     log(format!(
@@ -1876,6 +1913,10 @@ fn connect(
                     "TLS: connected with the system library ({})",
                     system.summary
                 ));
+                emit(&FromWorker::Tls {
+                    modern: false,
+                    summary: system.summary,
+                });
                 break (
                     should_upgrade,
                     Tls::System(Box::new(system.stream)),
@@ -2661,6 +2702,8 @@ pub(crate) mod tests {
             tunnel_port: None,
             audio: false,
             scale: 150,
+            window: None,
+            modern_tls: false,
         }
     }
 
@@ -2776,26 +2819,27 @@ pub(crate) mod tests {
     #[test]
     fn large_dirty_area_is_split_into_strips_under_the_limit() {
         let (iw, ih) = (10u16, 7u16);
-        let data: Vec<u8> = (0..usize::from(iw) * usize::from(ih) * 4)
-            .map(|i| (i % 251) as u8)
-            .collect();
         // A 4x7 rectangle from column 2; the limit allows 2 rows (32 B) per strip.
-        let parts = strips(&data, iw, ih, (2, 0, 5, 6), 40);
+        let parts = strips(iw, ih, (2, 0, 5, 6), 40);
         assert_eq!(parts.len(), 4);
-        assert!(
-            parts
-                .iter()
-                .all(|p| p.rgba.len() <= 40 && p.x == 2 && p.width == 4)
-        );
+        assert!(parts.iter().all(|p| p.x == 2 && p.width == 4));
         assert_eq!(
             parts.iter().map(|p| (p.y, p.height)).collect::<Vec<_>>(),
             [(0, 2), (2, 2), (4, 2), (6, 1)]
         );
-        // The assembled strips give the same image as one big rectangle.
-        let whole = strips(&data, iw, ih, (2, 0, 5, 6), usize::MAX);
-        assert_eq!(whole.len(), 1);
-        let joined: Vec<u8> = parts.iter().flat_map(|p| p.rgba.clone()).collect();
-        assert_eq!(joined, whole[0].rgba);
+        let whole = strips(iw, ih, (2, 0, 5, 6), usize::MAX);
+        assert_eq!(
+            whole,
+            [Area {
+                x: 2,
+                y: 0,
+                width: 4,
+                height: 7
+            }]
+        );
+        // Beyond the image: clipped to it, or nothing.
+        assert_eq!(strips(iw, ih, (8, 5, 20, 20), usize::MAX)[0].height, 2);
+        assert!(strips(iw, ih, (10, 0, 12, 3), usize::MAX).is_empty());
     }
 
     /// A certificate and RSA key pair generated on the fly by `openssl` (DER).

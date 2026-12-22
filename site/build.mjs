@@ -1,6 +1,9 @@
 // Builds the project website (GitHub Pages) into a directory, `_site` by default:
-//   node site/build.mjs [output directory]
-// The release list comes from the version headings of CHANGELOG.md ("## 0.2.1 - 2026-12-14"),
+//   node site/build.mjs [output directory] [list of published releases]
+// The release list comes from the version headings of CHANGELOG.md ("## 0.2.1 - 2026-12-14"). With the
+// second file (one line per release: the tag and its files, see .github/workflows/pages.yml) only the
+// releases in it stay, and a file missing from a release is not linked. Without it all count as
+// published. A release is [version, date, missing files],
 // the screenshots from design/screenshots. No dependencies beyond Node.js.
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -11,11 +14,26 @@ const out = resolve(process.argv[2] ?? join(root, '_site'));
 const PLACEHOLDER = '/*@RELEASES@*/[]';
 
 const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
+const published =
+  process.argv[3] === undefined
+    ? null
+    : new Map(
+        readFileSync(resolve(process.argv[3]), 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => {
+            const [tag, ...files] = line.trim().split(/\s+/);
+            return [tag, new Set(files)];
+          }),
+      );
+const packages = (v) => [`keja_${v}_amd64.deb`, `keja_${v}_x64-setup.exe`, `keja_${v}_aarch64.dmg`];
 const releases = [...changelog.matchAll(/^## (\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?) - (\d{4}-\d{2}-\d{2})\s*$/gm)].map(
   (m) => [m[1], m[2]],
-);
+)
+  .filter(([v]) => !published || published.has(`v${v}`))
+  .map(([v, date]) => [v, date, published ? packages(v).filter((f) => !published.get(`v${v}`).has(f)) : []]);
 if (!releases.some(([v]) => !v.includes('-'))) {
-  throw new Error('CHANGELOG.md: no stable release heading found');
+  throw new Error('No published stable release with a heading in CHANGELOG.md');
 }
 
 const template = readFileSync(join(root, 'site', 'index.html'), 'utf8');

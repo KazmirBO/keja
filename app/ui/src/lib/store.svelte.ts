@@ -1,4 +1,4 @@
-import { api, type DocView, type QuitRequest, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
+import { api, type DocView, type QuitRequest, type OldCopy, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
 import { language, resolveLanguage, setLanguage, systemLanguage, t, tn } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { loadRecent, pushRecent, saveRecent } from './recent';
@@ -77,6 +77,8 @@ export const ui = $state({
   closeConfirm: null as { ids: string[]; live: number } | null,
   /** Question about quitting the program (from the backend). */
   quitConfirm: null as QuitRequest | null,
+  /** Copies that open with an earlier password or key list, offered for removal. */
+  oldCopies: null as OldCopy[] | null,
   /** Question about locking the file with connected sessions (the value is their number). */
   lockConfirm: null as number | null,
   /** Recently used hosts (identifiers, newest first), remembered on this machine. */
@@ -184,6 +186,7 @@ export function onLocked() {
   ui.closeConfirm = null;
   ui.quitConfirm = null;
   ui.lockConfirm = null;
+  ui.oldCopies = null;
   ui.tabs = [];
   ui.activeTab = null;
   ui.layout = null;
@@ -557,6 +560,17 @@ export function keyImportError(error: unknown): { message: string; needsPassphra
     if (m.startsWith(prefix)) return { message: m.slice(prefix.length), needsPassphrase };
   }
   return null;
+}
+
+/** After the password or the security keys changed: offers to remove the copies of the file that
+ *  still open without them. */
+export async function offerOldCopies() {
+  try {
+    const found = await api.oldCopies();
+    if (found.length) ui.oldCopies = found;
+  } catch (e) {
+    notify(String(e), true);
+  }
 }
 
 export async function refreshSync() {

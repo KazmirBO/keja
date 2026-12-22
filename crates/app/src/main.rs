@@ -1,6 +1,8 @@
 // The console window on Windows is unnecessary in the release build.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod approvals;
+mod attempt;
 mod clipboard;
 mod commands;
 mod config;
@@ -14,6 +16,7 @@ mod idle;
 mod keys;
 mod maintenance;
 mod mfa;
+mod old_copies;
 mod picker;
 mod present;
 mod rdp_sessions;
@@ -55,6 +58,91 @@ fn app_page(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
         "about" => url.path() == "blank",
         _ => dev_url.is_some_and(|d| d.origin() == url.origin()),
     }
+}
+
+/// Shows why the program does not start. Started from a menu it has no console, so without this window
+/// it would just disappear.
+fn startup_error(e: &dyn std::fmt::Display) {
+    let text = lang::tr!(
+        "Keja could not start: {e}",
+        "Nie udało się uruchomić Kei: {e}"
+    );
+    eprintln!("{text}");
+    // GTK directly: the main thread already runs its loop here, and `rfd` would wait for another one.
+    #[cfg(target_os = "linux")]
+    if gtk::init().is_ok() {
+        use gtk::prelude::{DialogExt, GtkWindowExt};
+        let dialog = gtk::MessageDialog::new(
+            None::<&gtk::Window>,
+            gtk::DialogFlags::MODAL,
+            gtk::MessageType::Error,
+            gtk::ButtonsType::Close,
+            &text,
+        );
+        dialog.set_title("Keja");
+        dialog.run();
+    }
+    #[cfg(not(target_os = "linux"))]
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Keja")
+        .set_description(text)
+        .show();
+}
+
+/// The tray icon is optional: the Linux library behind it is loaded at run time, and its absence is a
+/// panic, not an error.
+fn setup_tray(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tray::setup(app)));
+    let reason = match result {
+        Ok(Ok(())) => return,
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "its library did not load (libayatana-appindicator3)".to_owned(),
+    };
+    app.state::<state::AppState>()
+        .log(format!("no tray icon: {reason}"));
+}
+
+/// Data directory, state, main window and tray.
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    let dir = app.path().app_data_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    // Files downloaded through the RDP clipboard in earlier runs are no longer needed.
+    let _ = std::fs::remove_dir_all(dir.join("clip"));
+    let state = state::AppState::new(dir.join("hosts.mrm"));
+    // The saved language choice applies from the start to backend messages too. Without a
+    // choice it stays English until the interface reports the system language
+    // (`ui_language`).
+    if let Some(saved) = state
+        .config
+        .lock()
+        .expect("config")
+        .language
+        .as_deref()
+        .and_then(lang::Lang::from_code)
+    {
+        lang::set(saved);
+    }
+    // An ssh:// or rdp:// link from the command line waits for the file to be unlocked.
+    // `args_os`: an argument with invalid UTF-8 must not stop the start (std::env::args
+    // panics).
+    *state.pending_link.lock().expect("pending") = link_in(
+        std::env::args_os()
+            .skip(1)
+            .filter_map(|a| a.into_string().ok()),
+    );
+    let hardware = state.config.lock().expect("config").hardware_acceleration;
+    app.manage(state);
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(state::uploads(handle));
+    // The main window is created here, not from the configuration, because WebView2 gets
+    // its arguments (hardware acceleration off) only when it is created.
+    window::create_main(app, hardware)?;
+    setup_tray(app.handle());
+    idle::spawn(app.handle().clone());
+    Ok(())
 }
 
 fn main() {
@@ -110,43 +198,7 @@ fn main() {
                 })
                 .build(),
         )
-        .setup(|app| {
-            use tauri::Manager;
-            let dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&dir)?;
-            // Files downloaded through the RDP clipboard in earlier runs are no longer needed.
-            let _ = std::fs::remove_dir_all(dir.join("clip"));
-            let state = state::AppState::new(dir.join("hosts.mrm"));
-            // The saved language choice applies from the start to backend messages too. Without a
-            // choice it stays English until the interface reports the system language
-            // (`ui_language`).
-            if let Some(saved) = state
-                .config
-                .lock()
-                .expect("config")
-                .language
-                .as_deref()
-                .and_then(lang::Lang::from_code)
-            {
-                lang::set(saved);
-            }
-            // An ssh:// or rdp:// link from the command line waits for the file to be unlocked.
-            // `args_os`: an argument with invalid UTF-8 must not stop the start (std::env::args
-            // panics).
-            *state.pending_link.lock().expect("pending") = link_in(
-                std::env::args_os()
-                    .skip(1)
-                    .filter_map(|a| a.into_string().ok()),
-            );
-            let hardware = state.config.lock().expect("config").hardware_acceleration;
-            app.manage(state);
-            // The main window is created here, not from the configuration, because WebView2 gets
-            // its arguments (hardware acceleration off) only when it is created.
-            window::create_main(app, hardware)?;
-            tray::setup(app.handle())?;
-            idle::spawn(app.handle().clone());
-            Ok(())
-        })
+        .setup(|app| setup(app).inspect_err(|e| startup_error(e)))
         .on_window_event(|window, event| {
             use tauri::Manager;
             if window.label() != "main" {
@@ -216,6 +268,8 @@ fn main() {
             sessions::ssh_ack,
             sessions::ssh_close,
             sessions::ssh_forwards,
+            sessions::ssh_forward_start,
+            attempt::cancel_connect,
             upload::sftp_home,
             upload::upload_start,
             upload::upload_chunk,
@@ -238,6 +292,8 @@ fn main() {
             sync_merge::sync_merge,
             maintenance::list_backups,
             maintenance::restore_backup,
+            old_copies::old_copies,
+            old_copies::delete_old_copies,
             maintenance::backup_rescue,
             maintenance::rescue_backup,
             maintenance::get_diagnostics,
@@ -272,7 +328,10 @@ fn main() {
             keys::rdp_grab_keys,
         ])
         .build(tauri::generate_context!())
-        .expect("error while running the application")
+        .unwrap_or_else(|e| {
+            startup_error(&e);
+            std::process::exit(1)
+        })
         .run(|app, event| {
             use tauri::{Manager, RunEvent};
             match event {

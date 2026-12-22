@@ -17,8 +17,8 @@
 
 use std::collections::HashMap;
 
-use model::Document;
 use model::merge::{Key, Pick, Plan};
+use model::{Document, wipe};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -66,8 +66,9 @@ fn other_key() -> String {
 }
 
 /// Whether every key of `raw` (the file as written) is in `known` (the same file read into
-/// `Document` and written again), at every level. A key that the program does not know comes from
-/// a newer version, and a merge would drop it without a word; a `null` counts as absent.
+/// `Document` and written again), at every level. Folders, hosts and the document keep the keys of a
+/// newer version (`model::Unknown`); one inside something that does not (a port forward, a snippet)
+/// would be dropped by a merge without a word. A `null` counts as absent.
 fn covers(known: &serde_json::Value, raw: &serde_json::Value) -> bool {
     use serde_json::Value;
     match (known, raw) {
@@ -105,7 +106,7 @@ fn read_remote_doc(u: &Unlocked, data: &[u8]) -> Result<Document, String> {
     if !same_keys(u, data) {
         return Err(other_key());
     }
-    let raw = match u.vault.read_bytes::<serde_json::Value>(data) {
+    let mut raw = match u.vault.read_bytes::<serde_json::Value>(data) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Err(other_key()),
         Err(vault::Error::Decrypt) => {
@@ -129,12 +130,21 @@ fn read_remote_doc(u: &Unlocked, data: &[u8]) -> Result<Document, String> {
         )
         .into()
     };
-    let doc: Document = serde_json::from_value(raw.clone()).map_err(|_| newer())?;
-    let known = serde_json::to_value(&doc).map_err(err)?;
-    if !covers(&known, &raw) {
+    let doc = Document::deserialize(&raw).map_err(|_| newer());
+    let covered = match &doc {
+        Ok(doc) => serde_json::to_value(doc).map(|mut known| {
+            let covered = covers(&known, &raw);
+            wipe(&mut known);
+            covered
+        }),
+        Err(_) => Ok(true),
+    };
+    // Both hold every password and key of the file as plain text.
+    wipe(&mut raw);
+    if !covered.map_err(err)? {
         return Err(newer());
     }
-    Ok(doc)
+    doc
 }
 
 /// Reads and checks the three versions. `local` and `remote` are the bytes of the two files read
@@ -558,6 +568,50 @@ mod tests {
         );
     }
 
+    /// Contents of the `*.conflict-<time>` copies next to the local file.
+    fn conflict_copies(state: &AppState) -> Vec<Vec<u8>> {
+        std::fs::read_dir(state.path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.file_name().to_string_lossy().contains(".conflict-"))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_failed_upload_after_the_merge_keeps_the_merged_file() {
+        let (state, remote, base) = in_sync("upload-fails").await;
+        let mut added = None;
+        change_elsewhere(&remote, |d| added = Some(new_host(d, "theirs")));
+        let ours = add_host(&state, "ours").await;
+        let before = std::fs::read(&state.path).unwrap();
+        let p = plan_in(&state, &remote, Some(&base)).await.unwrap();
+        // The merge reads the remote file first and then waits for the document lock; the folder
+        // disappears in the meantime.
+        let guard = state.inner.lock().await;
+        let hashes = (p.local.as_str(), p.remote.as_str());
+        let merge = merge_in(&state, &remote, Some(&base), Vec::new(), hashes);
+        tokio::pin!(merge);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut merge)
+                .await
+                .is_err(),
+            "the merge waits for the document"
+        );
+        std::fs::remove_dir_all(&remote).unwrap();
+        drop(guard);
+        merge.await.unwrap_err();
+
+        let guard = state.inner.lock().await;
+        let u = guard.as_ref().expect("still unlocked");
+        assert!(u.doc.tree.host(ours).is_some());
+        assert!(u.doc.tree.host(added.unwrap()).is_some());
+        let local = std::fs::read(&state.path).unwrap();
+        let from_file: Document = u.vault.read_bytes(&local).unwrap().unwrap();
+        assert_eq!(from_file, u.doc);
+        assert_eq!(conflict_copies(&state), [before]);
+    }
+
     #[tokio::test]
     async fn changes_on_both_sides_merge_and_upload() {
         let (state, remote, base) = in_sync("both").await;
@@ -565,6 +619,7 @@ mod tests {
         change_elsewhere(&remote, |d| added = Some(new_host(d, "theirs")));
         let theirs = added.unwrap();
         let ours = add_host(&state, "ours").await;
+        let before = std::fs::read(&state.path).unwrap();
 
         let p = plan_in(&state, &remote, Some(&base)).await.unwrap();
         assert!(p.plan.conflicts.is_empty());
@@ -589,6 +644,8 @@ mod tests {
         assert_eq!(sync::read_bases(&state.path)[0], local);
         let from_file: Document = u.vault.read_bytes(&local).unwrap().unwrap();
         assert_eq!(from_file, u.doc);
+        // The version from before the merge stays next to the file.
+        assert_eq!(conflict_copies(&state), [before]);
     }
 
     #[tokio::test]

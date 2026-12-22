@@ -4,6 +4,8 @@
 //! by one, each costs the view a separate message. The changes are marked on a grid instead and
 //! handed over as a few larger rectangles cut from the framebuffer.
 
+use crate::Rect;
+
 /// Side of a grid cell (the tile of ZRLE).
 const CELL: u16 = 64;
 /// More rectangles than this are replaced by one strip per row of cells.
@@ -40,7 +42,7 @@ impl Damage {
     }
 
     /// Marks a rectangle that lies inside the desktop and is not empty.
-    pub(crate) fn add(&mut self, r: &vnc::Rect) {
+    pub(crate) fn add(&mut self, r: &Rect) {
         let cells =
             |at: u16, len: u16| usize::from(at / CELL)..usize::from((at + (len - 1)) / CELL) + 1;
         for row in cells(r.y, r.height) {
@@ -56,7 +58,7 @@ impl Damage {
     }
 
     /// The changed parts as rectangles without overlaps; the grid is clean afterwards.
-    pub(crate) fn take(&mut self) -> Vec<vnc::Rect> {
+    pub(crate) fn take(&mut self) -> Vec<Rect> {
         if !self.any {
             return Vec::new();
         }
@@ -110,12 +112,12 @@ impl Damage {
     }
 
     /// The block in pixels, cut to the desktop.
-    fn rect(&self, b: Block) -> vnc::Rect {
+    fn rect(&self, b: Block) -> Rect {
         let edge = |cell: usize, end: u16| {
             u16::try_from(cell * usize::from(CELL)).map_or(end, |at| at.min(end))
         };
         let (x, y) = (edge(b.from, self.width), edge(b.top, self.height));
-        vnc::Rect {
+        Rect {
             x,
             y,
             width: edge(b.to, self.width) - x,
@@ -128,8 +130,8 @@ impl Damage {
 mod tests {
     use super::*;
 
-    fn rect(x: u16, y: u16, width: u16, height: u16) -> vnc::Rect {
-        vnc::Rect {
+    fn rect(x: u16, y: u16, width: u16, height: u16) -> Rect {
+        Rect {
             x,
             y,
             width,
@@ -137,7 +139,7 @@ mod tests {
         }
     }
 
-    fn sides(rects: &[vnc::Rect]) -> Vec<(u16, u16, u16, u16)> {
+    fn sides(rects: &[Rect]) -> Vec<(u16, u16, u16, u16)> {
         let mut all: Vec<_> = rects
             .iter()
             .map(|r| (r.x, r.y, r.width, r.height))

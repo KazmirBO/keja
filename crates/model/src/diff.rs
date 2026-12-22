@@ -4,12 +4,13 @@
 //! Items are matched by their identifiers. The result names the differences, but it does not carry
 //! the values of the inherited fields: a change of a password, key or command is only the name of a
 //! category. The interface knows the names, addresses, protocol and position anyway, so for them
-//! the result gives both values.
+//! the result gives both values, and so it does for the port forwards.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
+use crate::forward::Forward;
 use crate::transfer::{FieldPart, differing};
 use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey};
 
@@ -48,8 +49,12 @@ pub enum Change {
     },
     Favorite,
     Notes,
-    /// Port forwards of a host; without values, like the notes.
-    Forwards,
+    /// Port forwards of a host with their values: one of them can open this computer to others, so
+    /// it has to be visible before it is taken over.
+    Forwards {
+        local: Vec<Forward>,
+        remote: Vec<Forward>,
+    },
     /// Place in the custom order of the tree; without values, because a number says little alone.
     Order,
     /// Category of inherited fields; without a value, because it may be a password or a key.
@@ -70,7 +75,7 @@ pub struct Item {
     /// Hosts only.
     pub protocol: Option<Protocol>,
     pub side: Side,
-    /// Empty for items that exist on one side only.
+    /// For items that exist on one side only at most the port forwards of a host.
     pub changes: Vec<Change>,
 }
 
@@ -179,7 +184,10 @@ pub(crate) fn host_changes(local: &Tree, l: &Host, remote: &Tree, r: &Host) -> V
         out.push(Change::Notes);
     }
     if l.forwards != r.forwards {
-        out.push(Change::Forwards);
+        out.push(Change::Forwards {
+            local: l.forwards.clone(),
+            remote: r.forwards.clone(),
+        });
     }
     if l.position != r.position {
         out.push(Change::Order);
@@ -200,7 +208,15 @@ pub(crate) fn folder_item(tree: &Tree, f: &Folder, side: Side, changes: Vec<Chan
     }
 }
 
-pub(crate) fn host_item(tree: &Tree, h: &Host, side: Side, changes: Vec<Change>) -> Item {
+pub(crate) fn host_item(tree: &Tree, h: &Host, side: Side, mut changes: Vec<Change>) -> Item {
+    if side != Side::Changed && !h.forwards.is_empty() {
+        let (own, none) = (h.forwards.clone(), Vec::new());
+        let (local, remote) = match side {
+            Side::LocalOnly => (own, none),
+            _ => (none, own),
+        };
+        changes.push(Change::Forwards { local, remote });
+    }
     Item {
         id: h.id,
         name: h.name.clone(),
@@ -442,7 +458,10 @@ mod tests {
                 },
                 Change::Favorite,
                 Change::Notes,
-                Change::Forwards,
+                Change::Forwards {
+                    local: Vec::new(),
+                    remote: remote.tree.hosts[0].forwards.clone()
+                },
                 Change::Order,
                 Change::Part {
                     part: FieldPart::Passwords

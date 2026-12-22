@@ -17,8 +17,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use crate::attempt::Attempt;
 use crate::clipboard::{Arrived, ClipSync, Outcome, Ready, Resume};
-use crate::flow::{Flow, RDP_WINDOW};
+use crate::flow::Flow;
 use crate::sessions::{CLOSED_IN_PROGRAM, Peer, ask_trust, duration_text, session_tag};
 use crate::state::AppState;
 
@@ -53,17 +54,17 @@ pub async fn connect_rdp(
     host_id: Id,
     desktop: Desktop,
     password: Option<String>,
+    attempt: Option<Uuid>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
-    // The reload counter must be read before the first `await`, otherwise a reload while waiting
-    // for the document lock would escape the check done after the session is inserted.
-    let reloads = state.reloads.load(Ordering::SeqCst);
-    // Likewise the lock counter: a lock and a new unlock during connecting leave the file unlocked,
+    // Before the first `await`, like the lock counter below.
+    let (attempt, _running) = Attempt::begin(&state, attempt);
+    // A lock and a new unlock during connecting leave the file unlocked,
     // but the interface dropped the tabs of the sessions from before the lock.
     let locks = state.locks.load(Ordering::SeqCst);
     // Read before the document lock, so that the two locks are never held together.
     let hardware_decoding = state.config.lock().expect("config").hardware_acceleration;
-    let (mut params, peer, bastions, keepalive_secs) = state
+    let (mut params, clipboard, peer, bastions, keepalive_secs) = state
         .read(|doc| {
             let host = doc.tree.host(host_id).ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
             if host.protocol != Protocol::Rdp {
@@ -80,7 +81,7 @@ pub async fn connect_rdp(
             let password = password
                 .clone()
                 .filter(|p| !p.is_empty())
-                .or_else(|| r.fields.password.clone())
+                .or_else(|| r.fields.password.as_deref().map(str::to_owned))
                 .ok_or_else(|| {
                     lang::tr!(
                         "NEEDS_PASSWORD:Host {} has no saved password, and RDP with NLA requires one.", "NEEDS_PASSWORD:Host {} nie ma zapisanego hasła, a RDP z NLA go wymaga.",
@@ -107,12 +108,18 @@ pub async fn connect_rdp(
                 tunnel_port: None,
                 audio: r.fields.rdp_audio.unwrap_or(true),
                 scale: desktop.scale.clamp(100, 500),
+                window: None,
+                modern_tls: false,
             };
+            let clipboard = r.fields.rdp_clipboard.unwrap_or(true);
             let peer = Peer::new(host.name.clone(), params.host.clone(), params.port, &bastions);
-            Ok((params, peer, bastions, doc.settings.ssh_keepalive_secs))
+            Ok((params, clipboard, peer, bastions, doc.settings.ssh_keepalive_secs))
         })
         .await?;
     let (host, port) = (params.host.clone(), params.port);
+    params.window = crate::hwkey::window_handle(&app).and_then(|w| i64::try_from(w).ok());
+    let tls_key = (host.to_lowercase(), port);
+    params.modern_tls = state.rdp_modern_tls.lock().expect("tls").contains(&tls_key);
     // The identifier from the start: every entry of the session carries its tag, so that entries of
     // two sessions to one host (e.g. a reconnection while the old one is still closing) can be told
     // apart.
@@ -124,7 +131,7 @@ pub async fn connect_rdp(
     // tunnel lives as long as the session (see the end of the event loop), and dropping it on an
     // early return disconnects the bastions.
     let tunnel =
-        crate::sessions::open_tunnel(&app, bastions, keepalive_secs, &who, reloads, &host, port)
+        crate::sessions::open_tunnel(&app, bastions, keepalive_secs, &who, attempt, &host, port)
             .await?;
     params.tunnel_port = tunnel.as_ref().map(|t| t.port());
 
@@ -139,6 +146,7 @@ pub async fn connect_rdp(
     })?;
     // The process path in the log shows right away which binary serves the session.
     state.log(format!("RDP {who}: process {}", worker.display()));
+    let flow = Arc::new(Flow::for_desktop(params.width, params.height));
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params, tx).map_err(|e| {
         state.log(format!("RDP {who}: cannot start the process: {e}"));
@@ -153,6 +161,7 @@ pub async fn connect_rdp(
     ));
     let clip = SessionClip {
         sync: sync.clone(),
+        allowed: clipboard,
         app: app.clone(),
         host: who.clone(),
         on_event: on_event.clone(),
@@ -162,7 +171,6 @@ pub async fn connect_rdp(
         .lock()
         .expect("clip")
         .insert(id, clip.clone());
-    let flow = Arc::new(Flow::new(RDP_WINDOW));
     state
         .rdp_flow
         .lock()
@@ -172,10 +180,7 @@ pub async fn connect_rdp(
     // client inserted after the lock has to be closed here, before it is returned to the interface.
     // The same after an interface reload during connecting (`reset_after_reload`).
     let locked = state.inner.lock().await.is_none();
-    if locked
-        || state.locks.load(Ordering::SeqCst) != locks
-        || state.reloads.load(Ordering::SeqCst) != reloads
-    {
+    if locked || state.locks.load(Ordering::SeqCst) != locks || attempt.over(&state) {
         state.rdp_clip.lock().expect("clip").remove(&id);
         state.rdp_flow.lock().expect("flow").remove(&id);
         let c = state.rdp.lock().expect("rdp").remove(&id);
@@ -188,7 +193,7 @@ pub async fn connect_rdp(
     // Checking the local clipboard while the session window has focus: changes are announced to the
     // server.
     {
-        let (app, sync, client) = (app.clone(), sync.clone(), client.clone());
+        let (app, sync, client, clip) = (app.clone(), sync.clone(), client.clone(), clip.clone());
         tokio::spawn(async move {
             let mut delay = CLIP_POLL;
             loop {
@@ -202,7 +207,7 @@ pub async fn connect_rdp(
                 {
                     break;
                 }
-                if !sync.watching.load(Ordering::Relaxed) || !clipboard_enabled(&app) {
+                if !sync.watching.load(Ordering::Relaxed) || !clip.enabled() {
                     delay = CLIP_POLL;
                     continue;
                 }
@@ -228,11 +233,7 @@ pub async fn connect_rdp(
         while let Some(ev) = rx.recv().await {
             match ev {
                 Event::Image(img) => {
-                    let mut body = Vec::with_capacity(8 + img.rgba.len());
-                    for v in [img.x, img.y, img.width, img.height] {
-                        body.extend_from_slice(&v.to_le_bytes());
-                    }
-                    body.extend_from_slice(&img.rgba);
+                    let body = img.into_body();
                     // We count before sending: an acknowledgment from the interface may arrive
                     // before this loop gets back to work, and subtracted from the counter without
                     // this frame it would be clipped to zero and the frame's bytes would stay in
@@ -312,6 +313,29 @@ pub async fn connect_rdp(
                         break;
                     }
                 }
+                Event::Worker(FromWorker::Tls { modern, summary }) => {
+                    let st = app.state::<AppState>();
+                    st.log(format!(
+                        "RDP {who}: TLS {}: {summary}",
+                        if modern {
+                            "with the built-in library"
+                        } else {
+                            "with the system library, because the server has no modern ciphers"
+                        }
+                    ));
+                    if modern {
+                        st.rdp_modern_tls
+                            .lock()
+                            .expect("tls")
+                            .insert(tls_key.clone());
+                    }
+                    let json = serde_json::to_string(&FromWorker::Tls { modern, summary })
+                        .unwrap_or_default();
+                    if on_event.send(InvokeResponseBody::Json(json)).is_err() {
+                        end_reason = Some(NO_INTERFACE);
+                        break;
+                    }
+                }
                 // We handle the clipboard on the backend side, the frontend sees only
                 // notifications.
                 Event::Worker(
@@ -320,9 +344,9 @@ pub async fn connect_rdp(
                     | FromWorker::ClipFilesDone { .. },
                 )
                 | Event::Clip { .. }
-                    if !clipboard_enabled(&app) => {}
+                    if !clip.enabled() => {}
                 // The server asks for data and the clipboard is turned off: we answer with no data.
-                Event::Worker(FromWorker::ClipRequest { kind }) if !clipboard_enabled(&app) => {
+                Event::Worker(FromWorker::ClipRequest { kind }) if !clip.enabled() => {
                     let _ = client.send(&ToWorker::ClipData {
                         kind,
                         data: Vec::new(),
@@ -375,6 +399,15 @@ pub async fn connect_rdp(
                     });
                 }
                 Event::Worker(other) => {
+                    // The process has the connection it needs.
+                    if let (FromWorker::Connected { .. }, Some(t)) = (&other, &tunnel) {
+                        t.stop_listening();
+                    }
+                    if let FromWorker::Connected { width, height }
+                    | FromWorker::Resized { width, height } = other
+                    {
+                        flow.fit_desktop(width, height);
+                    }
                     let done =
                         matches!(other, FromWorker::Closed { .. } | FromWorker::Error { .. });
                     // The process writes the reason in English to the log itself; the message of an
@@ -431,12 +464,19 @@ pub async fn connect_rdp(
 #[derive(Clone)]
 pub struct SessionClip {
     pub sync: Arc<ClipSync>,
+    /// The clipboard setting of the host (with inheritance) from the moment of connecting; the
+    /// switch in the settings of the application stands above it.
+    allowed: bool,
     app: AppHandle,
     host: String,
     on_event: Channel<InvokeResponseBody>,
 }
 
 impl SessionClip {
+    fn enabled(&self) -> bool {
+        self.allowed && clipboard_enabled(&self.app)
+    }
+
     fn log(&self, e: &str) {
         self.app
             .state::<AppState>()
@@ -612,7 +652,8 @@ pub async fn rdp_close(state: State<'_, AppState>, id: Uuid) -> Result<(), Strin
     Ok(())
 }
 
-/// Focus of the session window turns on (or off) announcing local clipboard changes to the server.
+/// Focus of the session window turns on (or off) announcing local clipboard changes to the server
+/// and, in the process, the access of the server to a security key.
 ///
 /// The command is synchronous on purpose (like `rdp_send`): Tauri runs such commands one after
 /// another, and `async` commands as separate tasks, so a quick focus and blur could swap places and
@@ -625,6 +666,7 @@ pub fn rdp_clipboard_focus(
     focused: bool,
 ) -> Result<(), String> {
     let client = client(&state, id)?;
+    let _ = client.send(&ToWorker::Focus { focused });
     let clip = state
         .rdp_clip
         .lock()
@@ -636,7 +678,7 @@ pub fn rdp_clipboard_focus(
             "Sesja już nie istnieje.",
         ))?;
     clip.sync.watching.store(focused, Ordering::Relaxed);
-    if focused && state.config.lock().expect("config").rdp_clipboard {
+    if focused && clip.enabled() {
         // A local change from the time without focus is announced and wins over the deferred remote
         // one; if there is none, we set the data fetched without focus or fetch the deferred remote
         // change. The announcement is not forced, so as not to overwrite the remote clipboard with

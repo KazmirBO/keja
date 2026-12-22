@@ -3,7 +3,7 @@
   import type { Forward, ForwardKind } from './api';
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
-  import { MAX_FORWARDS, newForward } from './forwards';
+  import { forwardWarning, MAX_FORWARDS, newForward } from './forwards';
 
   let { forwards = $bindable() }: { forwards: Forward[] } = $props();
 
@@ -76,6 +76,7 @@
         </div>
       </div>
     {/if}
+    {#if forwardWarning(f)}<p class="open"><Icon name="alert" size={12} /> {forwardWarning(f)}</p>{/if}
     <div class="foot">
       <label class="check"><input type="checkbox" bind:checked={f.enabled} /> {t('hosts.forwards.enabled')}</label>
       <button id="fwd-remove-{i}" class="icon-btn" type="button" aria-label={t('hosts.forwards.remove', { n: i + 1 })} title={t('hosts.forwards.remove', { n: i + 1 })} onclick={() => remove(i)}>
@@ -91,6 +92,7 @@
 
 <style>
   .intro { font-size: 12px; margin: 0 0 14px; }
+  .open { font-size: 12px; margin: 0 0 8px; }
   .fwd { border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px 0; margin: 0 0 12px; }
   .fwd.off { border-style: dashed; }
   .fwd.off .row { opacity: 0.6; }
