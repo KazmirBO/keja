@@ -103,7 +103,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "arboard",
  "fido",
@@ -1710,7 +1710,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "fido"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "ctap-hid-fido2",
  "getrandom 0.4.4",
@@ -1828,7 +1828,7 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "ftp"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "lang",
  "libunftp",
@@ -2983,7 +2983,7 @@ dependencies = [
 
 [[package]]
 name = "keygrab"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "lang",
  "windows-sys 0.101.0",
@@ -2991,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "lang"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 
 [[package]]
 name = "lazy-regex"
@@ -3276,7 +3276,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -4388,7 +4388,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "rdp"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "lang",
  "rdp-proto",
@@ -4397,7 +4397,7 @@ dependencies = [
 
 [[package]]
 name = "rdp-proto"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "serde",
  "serde_json",
@@ -4507,7 +4507,7 @@ dependencies = [
 
 [[package]]
 name = "rfb"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "lang",
  "thiserror 2.0.21",
@@ -5331,7 +5331,7 @@ dependencies = [
 
 [[package]]
 name = "ssh"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "lang",
  "pkcs5",
@@ -5532,7 +5532,7 @@ dependencies = [
 
 [[package]]
 name = "sync"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "lang",
  "sha2",
@@ -6447,7 +6447,7 @@ dependencies = [
 
 [[package]]
 name = "vault"
-version = "0.2.2-rc8"
+version = "0.2.2-rc9"
 dependencies = [
  "argon2",
  "chacha20poly1305",
