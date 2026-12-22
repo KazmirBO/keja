@@ -153,6 +153,11 @@ impl Link {
         self.bulk.bytes >= BACKLOG
     }
 
+    /// Whether the system has not taken everything yet, so the loop has to come back soon.
+    pub(crate) fn waiting_to_send(&mut self) -> bool {
+        !self.bulk.packets.is_empty() || self.sock_pending() > 0
+    }
+
     fn sock_pending(&mut self) -> usize {
         self.framed.get_inner_mut().0.sock_mut().pending()
     }

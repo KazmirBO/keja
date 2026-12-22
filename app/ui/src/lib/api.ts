@@ -38,6 +38,7 @@ export interface FieldsIo {
    *  folder. */
   rdp_webauthn: boolean | null;
   rdp_audio: boolean | null;
+  rdp_clipboard: boolean | null;
   rdp_scale: boolean | null;
   /** Redirection of smart card readers into the RDP session; `null` inherits from the folder. */
   rdp_smartcard: RdpSmartcard | null;
@@ -185,7 +186,7 @@ export type ShellControl = { t: 'exit'; code: number } | { t: 'closed' };
 
 export const emptyFields = (): FieldsIo => ({
   port: null, username: null, domain: null, jump_host: null,
-  terminal_scheme: null, rdp_multimon: null, rdp_kerberos: null, rdp_kdc: null, rdp_profile: null, rdp_webauthn: null, rdp_smartcard: null, rdp_audio: null, rdp_scale: null, has_password: false,
+  terminal_scheme: null, rdp_multimon: null, rdp_kerberos: null, rdp_kdc: null, rdp_profile: null, rdp_webauthn: null, rdp_smartcard: null, rdp_audio: null, rdp_clipboard: null, rdp_scale: null, has_password: false,
   ssh_key_path: null, ssh_term: null, ssh_legacy: null, has_ssh_key: false, ssh_key_algorithm: null, ssh_key_fingerprint: null,
   terminal_font_size: null, ssh_login_command: null, cli_port: null, cli_shell: null, ftp_plain: null,
 });
@@ -499,6 +500,8 @@ export type RdpControl =
   | { t: 'pointer_hidden' }
   /** The H.264 decoder of the image changed (`hardware`: on the graphics card). */
   | { t: 'video'; decoder: string; hardware: boolean }
+  /** TLS of the connection; without `modern` the server has only older ciphers. */
+  | { t: 'tls'; modern: boolean; summary: string }
   | { t: 'closed'; reason: string };
 
 /** Desktop asked for: the size in physical pixels and the scale of the screen in percent. */

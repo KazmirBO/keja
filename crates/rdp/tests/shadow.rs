@@ -240,6 +240,8 @@ fn params_with(s: &Server, password: &str, profile: LinkProfile) -> ConnectParam
         tunnel_port: None,
         audio: false,
         scale: 100,
+        window: None,
+        modern_tls: false,
     }
 }
 
@@ -295,7 +297,7 @@ async fn nla_login_delivers_frames_and_accepts_input() {
                 eprintln!("log: {message}");
                 graphics_pipeline |= message.starts_with("graphics pipeline: the server confirmed");
             }
-            Event::Image(img) => pixels += img.rgba.len(),
+            Event::Image(img) => pixels += img.rgba().len(),
             Event::Worker(_) | Event::Clip { .. } | Event::Pointer(_) => {}
         }
     }
@@ -461,7 +463,7 @@ async fn slow_profile_connects_and_delivers_frames() {
                 assert!(p.is_valid(), "{p:?}");
                 shapes += 1;
             }
-            Event::Image(img) => pixels += img.rgba.len(),
+            Event::Image(img) => pixels += img.rgba().len(),
             Event::Worker(_) | Event::Clip { .. } => {}
         }
     }
@@ -551,7 +553,7 @@ async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
             Event::Worker(FromWorker::Connected { .. }) => connected = true,
             Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
             Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
-            Event::Image(img) => pixels += img.rgba.len(),
+            Event::Image(img) => pixels += img.rgba().len(),
             Event::Worker(_) | Event::Clip { .. } | Event::Pointer(_) => {}
         }
     }

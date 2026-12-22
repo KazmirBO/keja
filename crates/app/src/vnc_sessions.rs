@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::flow::{Flow, RDP_WINDOW};
+use crate::flow::Flow;
 use crate::sessions::Peer;
 use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, reloaded, session_tag};
 use crate::state::AppState;
@@ -214,7 +214,7 @@ pub async fn connect_vnc(
         .lock()
         .expect("vnc")
         .insert(id, VncLive { commands });
-    let flow = Arc::new(Flow::new(RDP_WINDOW));
+    let flow = Arc::new(Flow::for_desktop(width, height));
     state
         .vnc_flow
         .lock()

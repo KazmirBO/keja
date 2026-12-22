@@ -47,6 +47,8 @@ fn exits_after_stdin_closes_while_connecting() {
         tunnel_port: None,
         audio: false,
         scale: 100,
+        window: None,
+        modern_tls: false,
     };
     rdp_proto::write_json(&mut stdin, &ToWorker::Connect(params)).unwrap();
     let (_conn, _) = listener.accept().unwrap();

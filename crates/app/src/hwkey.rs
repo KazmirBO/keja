@@ -104,14 +104,14 @@ pub fn authenticator(app: &tauri::AppHandle, state: &AppState) -> Option<Key> {
 }
 
 #[cfg(windows)]
-fn window_handle(app: &tauri::AppHandle) -> Option<isize> {
+pub fn window_handle(app: &tauri::AppHandle) -> Option<isize> {
     use tauri::Manager;
     let window = app.get_webview_window("main")?;
     window.hwnd().ok().map(|h| h.0 as isize)
 }
 
 #[cfg(not(windows))]
-fn window_handle(_app: &tauri::AppHandle) -> Option<isize> {
+pub fn window_handle(_app: &tauri::AppHandle) -> Option<isize> {
     None
 }
 

@@ -65,7 +65,7 @@ The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/
 - Optionally a **one-time code (TOTP)** is required before the file opens, with backup codes. It is a gate in the program, not part of the encryption. A file with a hardware key or codes has a newer format that older versions of the program cannot open.
 - An SSH private key can be stored in the hosts file, protected by the master password, or given by a path.
 - Host keys and RDP and FTPS certificates are remembered, with a warning when one changes. The same private address behind two bastions counts as two servers.
-- The RDP clipboard works only while the session view has focus and can be turned off in Settings.
+- The RDP clipboard works only while the session view has focus and can be turned off for a host or folder, or for all of them in Settings. A server that redirects a security key can use it only then too.
 - The session log, if you turn it on, writes the terminal output in plain text to the `logs` directory. The diagnostic log leaves secrets out.
 - The only connection Keja makes on its own is a check for new releases on `api.github.com` after start. It sends no data from the program, downloads nothing and can be turned off in Settings, Tools.
 
