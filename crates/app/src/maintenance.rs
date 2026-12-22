@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use model::lineage::{Lineage, Relation, relation};
 use model::link::{Link, parse_link};
-use model::{Document, Id};
+use model::{Document, Id, Secret};
 use serde::Serialize;
 use tauri::State;
 
@@ -249,7 +249,7 @@ pub async fn sync_set_folder(
         // The folder already in use needs no question; any other one is confirmed before it is
         // touched (the files go there on every save).
         let current = state.config.lock().expect("config").sync_folder.clone();
-        crate::picker::confirm_write_dir(&window, &state, f, current.as_slice()).await?;
+        crate::picker::confirm_folder(&window, &state, f, current.as_slice()).await?;
         let dir = f.clone();
         if !state
             .folder_io(FOLDER_TIMEOUT, move || dir.is_dir())
@@ -517,6 +517,10 @@ pub(crate) async fn sync_pull_locked(
                 .as_deref()
                 .ok_or_else(|| sync::Error::RemoteMissing.to_string())?;
             check_remote(state, local.as_deref(), data, guard.as_ref())?;
+            // A download does not go through `Vault::save`, which keeps the daily copy.
+            if let Err(e) = vault::keep_day(&state.path) {
+                state.log(format!("sync: the daily copy was not saved: {e}"));
+            }
             let hash = sync::pull_bytes(&state.path, local.as_deref(), data, base).map_err(err)?;
             keep_base(state, data);
             // As in `lock_document`: the lock counter changes under the document lock, so an
@@ -712,10 +716,22 @@ pub async fn sync_diff(state: State<'_, AppState>) -> Result<SyncDiff, String> {
 
 #[derive(Serialize)]
 pub struct BackupInfo {
-    /// 1 and more: `.bakN`; 0: the version replaced by the last download from the sync folder.
+    /// See `backup_path`.
     n: usize,
+    kind: BackupKind,
     modified: u64,
     size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BackupKind {
+    /// The version from before one of the last saves.
+    Save,
+    /// The version replaced by the last download from the sync folder.
+    Download,
+    /// The version from before the first save of a day.
+    Day,
 }
 
 #[tauri::command]
@@ -723,19 +739,30 @@ pub async fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>,
     Ok(backups_of(&state.path))
 }
 
-/// File of backup no. `n`. Number 0 is the local version from before the last download from the sync
-/// folder: a download does not rotate the `.bakN` files, so it is in none of them.
-fn backup_path(path: &std::path::Path, n: usize) -> PathBuf {
+/// File and kind of backup no. `n`. Number 0 is the local version from before the last download from
+/// the sync folder: a download does not rotate the `.bakN` files, so it is in none of them. The
+/// numbers up to `MAX_BACKUPS` are the `.bakN` files, and a higher one is the day (since the start of
+/// the epoch) of a daily copy, so the same number means the same day also after another save.
+fn backup_path(path: &std::path::Path, n: usize) -> (PathBuf, BackupKind) {
     match n {
-        0 => sync::pre_pull_copy(path),
-        n => vault::backup_file(path, n),
+        0 => (sync::pre_pull_copy(path), BackupKind::Download),
+        1..=MAX_BACKUPS => (vault::backup_file(path, n), BackupKind::Save),
+        day => (vault::day_file(path, day as u64), BackupKind::Day),
     }
+}
+
+/// Numbers of the daily copies, from the newest (`backup_path`).
+fn day_numbers(path: &std::path::Path) -> impl Iterator<Item = usize> {
+    vault::day_files(path)
+        .into_iter()
+        .filter_map(|day| usize::try_from(day).ok())
+        .filter(|&n| n > MAX_BACKUPS)
 }
 
 fn backups_of(path: &std::path::Path) -> Vec<BackupInfo> {
     let mut out = Vec::new();
-    for n in 0..=MAX_BACKUPS {
-        let p = backup_path(path, n);
+    for n in (0..=MAX_BACKUPS).chain(day_numbers(path)) {
+        let (p, kind) = backup_path(path, n);
         let Ok(meta) = std::fs::metadata(&p) else {
             continue;
         };
@@ -747,6 +774,7 @@ fn backups_of(path: &std::path::Path) -> Vec<BackupInfo> {
             .unwrap_or(0);
         out.push(BackupInfo {
             n,
+            kind,
             modified,
             size: meta.len(),
         });
@@ -760,7 +788,7 @@ fn backups_of(path: &std::path::Path) -> Vec<BackupInfo> {
 pub(crate) async fn read_backup(
     state: &AppState,
     n: usize,
-    password: String,
+    password: Secret,
 ) -> Result<Document, String> {
     let bad_password = || {
         lang::pick(
@@ -769,8 +797,7 @@ pub(crate) async fn read_backup(
         )
         .to_string()
     };
-    let file = backup_path(&state.path, n);
-    let password = zeroize::Zeroizing::new(password);
+    let (file, _) = backup_path(&state.path, n);
     let (probe_file, probe) = (file.clone(), password.clone());
     let plain =
         tokio::task::spawn_blocking(move || vault::open_backup::<Document>(&probe_file, &probe))
@@ -835,8 +862,8 @@ fn rescue_candidate(path: &std::path::Path) -> Option<BackupRescue> {
             Err(_) => {}
         }
     }
-    (1..=MAX_BACKUPS).find_map(|n| {
-        let file = vault::backup_file(path, n);
+    (1..=MAX_BACKUPS).chain(day_numbers(path)).find_map(|n| {
+        let (file, _) = backup_path(path, n);
         vault::validate_file(&file).ok()?;
         let modified = std::fs::metadata(&file)
             .ok()
@@ -879,7 +906,7 @@ pub async fn rescue_backup(state: State<'_, AppState>, n: usize) -> Result<Optio
 }
 
 async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, String> {
-    if !(1..=MAX_BACKUPS).contains(&n) {
+    if n == 0 || (n > MAX_BACKUPS && !day_numbers(&state.path).any(|day| day == n)) {
         return Err(lang::pick("Invalid backup number.", "Nieprawidłowy numer kopii.").into());
     }
     // The document lock rules out a concurrent unlock and file creation.
@@ -900,7 +927,7 @@ async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, 
                     .to_string(),
             );
         }
-        vault::promote_backup(&path, n).map_err(err)
+        vault::promote_backup(&path, &backup_path(&path, n).0).map_err(err)
     })
     .await
     .map_err(err)??;
@@ -925,14 +952,14 @@ async fn rescue_backup_in(state: &AppState, n: usize) -> Result<Option<String>, 
 pub async fn restore_backup(
     state: State<'_, AppState>,
     n: usize,
-    password: String,
+    password: Secret,
 ) -> Result<(), String> {
     restore_in(&state, n, password).await
 }
 
 /// Restores backup no. `n`; common part of the command and the tests.
-pub(crate) async fn restore_in(state: &AppState, n: usize, password: String) -> Result<(), String> {
-    if n > MAX_BACKUPS {
+pub(crate) async fn restore_in(state: &AppState, n: usize, password: Secret) -> Result<(), String> {
+    if n > MAX_BACKUPS && !day_numbers(&state.path).any(|day| day == n) {
         return Err(lang::pick("Invalid backup number.", "Nieprawidłowy numer kopii.").into());
     }
     let doc = read_backup(state, n, password).await?;
@@ -1149,7 +1176,12 @@ pub async fn open_releases_page(state: State<'_, AppState>) -> Result<(), String
 pub async fn open_link(state: State<'_, AppState>, address: String) -> Result<(), String> {
     let address = model::link::web_address(&address).map_err(|e| e.to_string())?;
     open_in_browser(address).await.map_err(|e| {
-        state.log(format!("could not open a link from the terminal: {e}"));
+        // Without the text of the error: it quotes the whole command, so the address too.
+        state.log(format!(
+            "could not open a link from the terminal: {:?}, system code {:?}",
+            e.kind(),
+            e.raw_os_error()
+        ));
         lang::pick(
             "Could not open the browser.",
             "Nie udało się otworzyć przeglądarki.",
@@ -1818,12 +1850,21 @@ mod tests {
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
         assert!(rescue_backup_in(&state, 1).await.is_err());
-        // No backups: nothing to propose.
+        // Without the numbered backups the copy from before the first save of the day is left.
         *state.inner.lock().await = None;
         std::fs::remove_file(&path).unwrap();
         for n in 1..=MAX_BACKUPS {
             let _ = std::fs::remove_file(vault::backup_file(&path, n));
         }
+        let day = backup_rescue_in(&state).await.unwrap().expect("proposal").n;
+        assert!(day > MAX_BACKUPS);
+        assert!(rescue_backup_in(&state, day - 1).await.is_err());
+        assert_eq!(rescue_backup_in(&state, day).await.unwrap(), None);
+        let listed = backups_of(&path);
+        assert_eq!((listed[0].n, listed[0].kind), (day, BackupKind::Day));
+        // No backups: nothing to propose.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(backup_path(&path, day).0).unwrap();
         assert_eq!(backup_rescue_in(&state).await.unwrap(), None);
     }
 

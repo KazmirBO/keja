@@ -51,17 +51,26 @@ pub(crate) fn live(state: &AppState, id: Uuid) -> Result<Arc<Live>, String> {
         })
 }
 
-/// SFTP channel of the session: opened on first use and remembered in `Live`.
+/// SFTP channel of the session: opened on first use and remembered in `Live`. A channel the server
+/// closed while the connection works is replaced with a new one.
 pub(crate) async fn sftp(state: &AppState, id: Uuid) -> Result<Arc<ssh::Sftp>, String> {
     let live = live(state, id)?;
-    live.sftp
-        .get_or_try_init(|| async { live.session.open_sftp().await.map(Arc::new) })
-        .await
-        .cloned()
-        .map_err(|e| {
-            state.log(format!("SFTP: {}: channel not opened: {e}", live.name));
-            message(&e)
-        })
+    let mut kept = live.sftp.lock().await;
+    if let Some(sftp) = kept.as_ref() {
+        if !sftp.is_closed() || live.session.is_closed() {
+            return Ok(sftp.clone());
+        }
+        state.log(format!(
+            "SFTP: {}: the server closed the channel, opening a new one",
+            live.name
+        ));
+        *kept = None;
+    }
+    let sftp = live.session.open_sftp().await.map(Arc::new).map_err(|e| {
+        state.log(format!("SFTP: {}: channel not opened: {e}", live.name));
+        message(&e)
+    })?;
+    Ok(kept.insert(sftp).clone())
 }
 
 /// Error message for the interface (the sentence starts with a capital letter).

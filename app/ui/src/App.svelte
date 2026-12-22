@@ -9,6 +9,7 @@
   import FolderDialog from './lib/FolderDialog.svelte';
   import HostDialog, { type Prefill } from './lib/HostDialog.svelte';
   import NotificationsDialog from './lib/NotificationsDialog.svelte';
+  import OldCopiesDialog from './lib/OldCopiesDialog.svelte';
   import PasswordPrompt from './lib/PasswordPrompt.svelte';
   import Icon from './lib/Icon.svelte';
   import Modal from './lib/Modal.svelte';
@@ -114,6 +115,8 @@
     });
     // The backend asks about quitting the program when sessions are open and `confirm_quit` is on.
     const unlistenQuit = listen<QuitRequest>('quit-requested', (e) => (ui.quitConfirm = e.payload));
+    // An upload after a save ended in the background.
+    const unlistenSync = listen('sync-changed', () => { if (ui.phase === 'unlocked') void refreshSync(); });
     const media = matchMedia('(prefers-color-scheme: light)');
     const onScheme = () => applyTheme(ui.doc?.settings);
     media.addEventListener('change', onScheme);
@@ -125,6 +128,7 @@
       void unlistenPromptExpired.then((f) => f());
       void unlistenLink.then((f) => f());
       void unlistenQuit.then((f) => f());
+      void unlistenSync.then((f) => f());
       media.removeEventListener('change', onScheme);
     };
   });
@@ -546,6 +550,9 @@
         <button class="btn primary" type="button" onclick={() => { openHost(d.host); dialog = null; }}>{t('shell.connect')}</button>
       {/snippet}
     </Modal>
+  {/if}
+  {#if ui.oldCopies}
+    <OldCopiesDialog />
   {/if}
   {#if ui.closeConfirm}
     {@const c = ui.closeConfirm}

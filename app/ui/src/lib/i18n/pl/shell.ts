@@ -177,13 +177,25 @@ export const shell = {
   'shell.about.summary': 'Klient SSH i RDP z drzewem hostów, zaszyfrowanym plikiem i synchronizacją przez folder.',
   'shell.about.license': 'Licencja MIT lub Apache-2.0. Hasła i klucze prywatne są zapisane tylko w pliku zaszyfrowanym hasłem głównym; poza tę maszynę trafiają wyłącznie do folderu synchronizacji, jeśli go ustawisz.',
 
+  // Copies with an earlier password
+  'shell.old_copies.title': 'Starsze kopie pliku z hostami',
+  'shell.old_copies.intro': 'Te kopie nadal otwiera poprzednie hasło główne albo samo hasło bez obecnych kluczy sprzętowych. Kto zna stare hasło i może je odczytać, zobaczy zapisane w nich hasła.',
+  'shell.old_copies.local': 'Na tym komputerze',
+  'shell.old_copies.remote': 'W folderze synchronizacji',
+  'shell.old_copies.warning': 'Usunięcia nie da się cofnąć: zostanie obecny plik i nowsze kopie. Program nie usunie historii wersji w chmurze ani w usłudze kopii zapasowych. Jeśli stare hasło wyciekło, zmień też hasła hostów.',
+  'shell.old_copies.keep': 'Zostaw',
+  'shell.old_copies.delete': 'Usuń kopie',
+  'shell.old_copies.deleted': { one: 'Usunięto {n} kopię.', few: 'Usunięto {n} kopie.', many: 'Usunięto {n} kopii.', other: 'Usunięto {n} kopii.' },
+
   // Backups
   'shell.backups.title': 'Kopie zapasowe',
-  'shell.backups.note': 'Przy każdym zapisie poprzednia wersja pliku trafia do kopii (liczbę kopii ustawisz w kategorii Bezpieczeństwo). Przywrócenie zastępuje obecną zawartość, a obecna wersja sama staje się kopią.',
+  'shell.backups.note': 'Przy każdym zapisie poprzednia wersja pliku trafia do kopii (liczbę kopii ustawisz w kategorii Bezpieczeństwo). Zostaje też pierwsza wersja z każdego z ostatnich 7 dni ze zmianami. Przywrócenie zastępuje obecną zawartość, a obecna wersja sama staje się kopią.',
   'shell.backups.loading': 'Wczytywanie...',
   'shell.backups.empty': 'Brak kopii. Pojawią się po pierwszej zmianie.',
   'shell.backups.item': 'kopia {n} · {size}',
   'shell.backups.item_download': 'sprzed ostatniego pobrania z folderu synchronizacji · {size}',
+  'shell.backups.item_day': 'sprzed pierwszej zmiany tego dnia · {size}',
+  'shell.backups.restore_day': 'Przywróć wersję z {date}',
   'shell.backups.restore_download': 'Przywróć wersję sprzed pobrania',
   'shell.backups.restore': 'Przywróć',
   'shell.backups.password': 'Hasło główne tej kopii (mogło być inne niż obecne)',
@@ -192,11 +204,13 @@ export const shell = {
 
   // Diagnostic log
   'shell.diag.title': 'Dziennik diagnostyczny',
-  'shell.diag.note': 'Dziennik nie zawiera haseł ani kluczy: tylko zdarzenia (połączenia, błędy, synchronizacja). Żyje w pamięci do zamknięcia aplikacji.',
+  'shell.diag.note': 'Dziennik nie zawiera haseł ani kluczy, ale zawiera nazwy i adresy hostów, bastionów i tuneli, loginy, ścieżki plików i odciski kluczy. „Kopiuj do zgłoszenia” zamienia je na znaczniki; przeczytaj tekst, zanim go opublikujesz. Dziennik żyje w pamięci do zamknięcia aplikacji.',
   'shell.diag.entries': 'Wpisy dziennika',
   'shell.diag.empty': 'Brak wpisów.',
   'shell.diag.refresh': 'Odśwież',
   'shell.diag.copied': 'Skopiowano dziennik.',
+  'shell.diag.copy_report': 'Kopiuj do zgłoszenia',
+  'shell.diag.copied_report': 'Skopiowano dziennik ze znacznikami zamiast nazw i adresów. Przeczytaj go przed publikacją.',
   'shell.diag.copy_failed': 'Nie udało się skopiować.',
 
   // Sessions (terminal and desktop)
@@ -242,6 +256,11 @@ export const shell = {
   'shell.forwards.open': 'Przekierowania portów',
   'shell.forwards.open_failed': 'Przekierowania portów (nieuruchomione: {n})',
   'shell.forwards.listening': 'nasłuch na porcie {port}',
+  'shell.forwards.listening_open': 'nasłuch na porcie {port}, dostępny z innych komputerów',
+  'shell.forwards.waiting_open': 'nie uruchomiono: wpuszczałoby inne komputery przez ten, a na tym komputerze nikt jeszcze na to nie zezwolił',
+  'shell.forwards.waiting_remote': 'nie uruchomiono: wpuszcza serwer do sieci tego komputera, a na tym komputerze nikt jeszcze na to nie zezwolił',
+  'shell.forwards.allow': 'Zezwól na tym komputerze',
+  'shell.forwards.retry': 'Spróbuj ponownie',
   'shell.forwards.failed': 'nie uruchomiono',
   'shell.files.close': 'Zamknij panel plików',
   'shell.files.locate': 'Pokaż bieżący katalog terminala',
@@ -330,6 +349,7 @@ export const shell = {
   'shell.rdp.send_cad': 'Wyślij Ctrl+Alt+Del',
   'shell.vnc.scale_on': 'Obraz skalowany do okna (kliknij: rzeczywisty rozmiar)',
   'shell.vnc.scale_off': 'Rzeczywisty rozmiar (kliknij: skaluj obraz do okna)',
+  'shell.rdp.tls_old': 'Połączenie: serwer ma tylko starsze szyfry TLS ({summary}).',
   'shell.rdp.decode_gpu': 'Obraz: H.264 dekodowane przez kartę graficzną ({decoder}).',
   'shell.rdp.decode_cpu': 'Obraz: H.264 dekodowane przez procesor ({decoder}).',
   'shell.rdp.decode_other': 'Obraz: dekodowany przez procesor (serwer nie wysyła H.264).',

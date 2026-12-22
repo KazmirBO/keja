@@ -1,12 +1,13 @@
 //! VNC sessions: the `rfb` client in the application process, the image to the frontend through
 //! `ipc::Channel` in the same frames as RDP, with the same flow control (`Flow`).
 //!
-//! One task owns the client: it waits for the server's events and, between them, sends the input
-//! from the interface (`vnc-rs` would make input from another task wait for the next event). The
-//! server sends an update only when asked, and the loop asks only while the interface keeps up and
-//! shows the session. The changes gather in the client and go to the interface together, at most
-//! once per `REFRESH_EVERY`, however many messages the server splits them into.
+//! One task owns the client: it sends the input from the interface, asks the server for updates and
+//! hands them over. The server sends an update only when asked, and the loop asks after the last
+//! one is decoded, only while the interface keeps up and shows the session (`Requests`). The changes
+//! gather in the client and go to the interface together, at most once per `FRAME`, however many
+//! rectangles the server splits them into. An idle session wakes the loop once per second.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -19,16 +20,21 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::flow::{Flow, RDP_WINDOW};
+use crate::attempt::Attempt;
+use crate::flow::Flow;
 use crate::sessions::Peer;
-use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, reloaded, session_tag};
+use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, session_tag};
 use crate::state::AppState;
 
-/// Time for the TCP connection to the server (or to the local end of the tunnel).
+/// Time for the TCP connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// How often the loop asks for the changes of the screen (at most one request at a time) and hands
-/// them to the interface.
-const REFRESH_EVERY: Duration = Duration::from_millis(33);
+/// The shortest time between two update requests and between two images for the interface.
+const FRAME: Duration = Duration::from_millis(16);
+/// With the answers of the server at least this far away the loop keeps two requests on the way.
+/// With one the image would change at most once per round trip (20 times per second at 50 ms).
+const FAR: Duration = Duration::from_millis(30);
+/// The time between requests to a server that answers at once also when nothing changed.
+const EMPTY: Duration = Duration::from_millis(100);
 /// A request the server has not answered for this long is sent again (a server that drops an
 /// incremental request would otherwise freeze the image).
 const REFRESH_AGAIN: Duration = Duration::from_secs(1);
@@ -85,11 +91,12 @@ pub async fn connect_vnc(
     state: State<'_, AppState>,
     host_id: Id,
     password: Option<String>,
+    attempt: Option<Uuid>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
     // Read before the first `await`, as for SSH and RDP: a reload or a lock during connecting
     // closes the new session below.
-    let reloads = state.reloads.load(Ordering::SeqCst);
+    let (attempt, _running) = Attempt::begin(&state, attempt);
     let locks = state.locks.load(Ordering::SeqCst);
     let asked = password.as_deref().is_some_and(|p| !p.is_empty());
     let (host, port, peer, creds, inherited, bastions, keepalive_secs) = state
@@ -115,7 +122,7 @@ pub async fn connect_vnc(
             };
             let creds = rfb::Credentials {
                 password: typed
-                    .or_else(|| r.fields.password.clone())
+                    .or_else(|| r.fields.password.as_deref().map(str::to_owned))
                     .map(Zeroizing::new),
                 username: r.fields.username.clone().filter(|_| !inherited.username),
             };
@@ -141,7 +148,7 @@ pub async fn connect_vnc(
             peer,
             model::VNC_ADDRESS.into(),
             model::VNC_NO_KEY.into(),
-            reloaded(app.clone(), reloads),
+            attempt.ended(app.clone()),
         )
         .await
     {
@@ -151,50 +158,35 @@ pub async fn connect_vnc(
         )
         .into());
     }
-    let tunnel =
-        crate::sessions::open_tunnel(&app, bastions, keepalive_secs, &who, reloads, &host, port)
+    let through =
+        crate::sessions::open_direct(&app, bastions, keepalive_secs, &who, attempt, &host, port)
             .await?;
-    let target = match &tunnel {
-        Some(t) => ("127.0.0.1".to_owned(), t.port()),
-        None => (host.clone(), port),
-    };
-    let tcp = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&target))
-        .await
-    {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            state.log(format!("VNC: {who}: cannot connect: {e}"));
-            return Err(lang::tr!(
-                "Cannot connect to {}:{}: {}",
-                "Nie można połączyć się z {}:{}: {}",
-                host,
-                port,
-                e
-            ));
-        }
-        Err(_) => {
-            state.log(format!("VNC: {who}: no connection in time"));
-            return Err(lang::tr!(
-                "Connecting to {}:{} timed out.",
-                "Czas na połączenie z {}:{} minął.",
-                host,
-                port
-            ));
-        }
-    };
-    let _ = tcp.set_nodelay(true);
-    // The connection to a tunnel stays on this computer; the SSH session watches the network then.
-    if tunnel.is_none() {
-        watch_connection(&tcp);
-    }
     let had_password = creds.password.is_some();
     let started = Instant::now();
-    let mut client = match rfb::Client::connect(tcp, creds).await {
+    // The SSH session of the bastions lives as long as the VNC session.
+    let (tunnel, connecting) = match through {
+        Some(ssh::Direct { session, stream }) => (
+            Some(session),
+            attempt
+                .run(&state, &who, rfb::Client::connect(stream, creds))
+                .await?,
+        ),
+        None => {
+            let tcp = attempt.run(&state, &who, dial(&host, port)).await?;
+            let tcp = tcp.map_err(|(entry, message)| {
+                state.log(format!("VNC: {who}: {entry}"));
+                message
+            })?;
+            let connecting = rfb::Client::connect(tcp, creds);
+            (None, attempt.run(&state, &who, connecting).await?)
+        }
+    };
+    let mut client = match connecting {
         Ok(c) => c,
         Err(e) => {
             state.log(format!("VNC: {who}: {e}"));
-            if let Some(t) = tunnel {
-                t.close().await;
+            if let Some(s) = tunnel {
+                s.disconnect().await;
             }
             return Err(if e.password_may_help() && !asked {
                 if !had_password {
@@ -225,22 +217,19 @@ pub async fn connect_vnc(
         .lock()
         .expect("vnc")
         .insert(id, VncLive { commands });
-    let flow = Arc::new(Flow::new(RDP_WINDOW));
+    let flow = Arc::new(Flow::for_desktop(width, height));
     state
         .vnc_flow
         .lock()
         .expect("flow")
         .insert(id, flow.clone());
     let locked = state.inner.lock().await.is_none();
-    if locked
-        || state.locks.load(Ordering::SeqCst) != locks
-        || state.reloads.load(Ordering::SeqCst) != reloads
-    {
+    if locked || state.locks.load(Ordering::SeqCst) != locks || attempt.over(&state) {
         state.vnc.lock().expect("vnc").remove(&id);
         state.vnc_flow.lock().expect("flow").remove(&id);
         client.close().await;
-        if let Some(t) = tunnel {
-            t.close().await;
+        if let Some(s) = tunnel {
+            s.disconnect().await;
         }
         return Err(crate::sessions::interrupted_message(locked).into());
     }
@@ -259,10 +248,8 @@ pub async fn connect_vnc(
                 .expect("vnc")
                 .contains_key(&id)
         };
-        let mut tick = tokio::time::interval(REFRESH_EVERY);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // The time of the unanswered update request; `None` when none is pending.
-        let mut requested: Option<Instant> = None;
+        // The client asked for the first image itself.
+        let mut requests = Requests::started(opened_at);
         let mut visible = true;
         // When the changes were last handed to the interface.
         let mut handed = opened_at;
@@ -270,58 +257,57 @@ pub async fn connect_vnc(
         let mut failed = None;
         loop {
             let congested = flow.congested();
+            let mut wake = None;
+            if !congested {
+                let now = Instant::now();
+                if client.has_updates() {
+                    if now >= handed + FRAME {
+                        handed = now;
+                        if !hand_over(client.take_updates(), &on_event, &flow) {
+                            end_reason = NO_INTERFACE.to_owned();
+                            break;
+                        }
+                        continue;
+                    }
+                    wake = Some(handed + FRAME);
+                }
+                if visible {
+                    if now >= requests.next() {
+                        if let Err(e) = client.input(rfb::Input::Refresh) {
+                            failed = Some(e);
+                            break;
+                        }
+                        requests.sent(now);
+                    }
+                    let next = requests.next();
+                    wake = Some(wake.map_or(next, |w: Instant| w.min(next)));
+                }
+            }
             tokio::select! {
                 biased;
                 cmd = rx.recv() => match cmd {
+                    // The entry in `AppState::vnc` is gone: the session is closed.
                     None => break,
                     Some(Command::Input(input)) => {
-                        if let Err(e) = client.input(input).await {
+                        if let Err(e) = client.input(input) {
                             failed = Some(e);
                             break;
                         }
                     }
                     Some(Command::Redraw) => {
-                        if !send_whole(&client, &on_event, &flow) {
+                        if !hand_over(client.whole(), &on_event, &flow) {
                             end_reason = NO_INTERFACE.to_owned();
                             break;
                         }
                     }
                     Some(Command::Visible(v)) => visible = v,
                 },
-                _ = tick.tick() => {
-                    if !alive() {
-                        break;
-                    }
-                    if !congested && client.has_updates() {
-                        handed = Instant::now();
-                        if !hand_over(&mut client, &on_event, &flow) {
-                            end_reason = NO_INTERFACE.to_owned();
-                            break;
-                        }
-                    }
-                    let due = requested.is_none_or(|t| t.elapsed() >= REFRESH_AGAIN);
-                    if visible && !congested && due {
-                        if let Err(e) = client.input(rfb::Input::Refresh).await {
-                            failed = Some(e);
-                            break;
-                        }
-                        requested = Some(Instant::now());
-                    }
-                }
+                _ = flow.wait(|| true), if congested => {}
+                () = until(wake), if wake.is_some() => {}
                 got = client.next(), if !congested => match got {
-                    Ok(answer) => {
-                        if answer {
-                            requested = None;
-                        }
-                        // A single change (a typed letter) does not wait for the tick, the rest
-                        // of a larger one gathers until it.
-                        if client.has_updates() && handed.elapsed() >= REFRESH_EVERY {
-                            handed = Instant::now();
-                            if !hand_over(&mut client, &on_event, &flow) {
-                                end_reason = NO_INTERFACE.to_owned();
-                                break;
-                            }
-                        }
+                    Ok(rfb::Progress::Started) => {}
+                    Ok(rfb::Progress::Answered) => {
+                        requests.answered(Instant::now(), client.has_updates());
                     }
                     Err(e) => {
                         failed = Some(e);
@@ -346,12 +332,103 @@ pub async fn connect_vnc(
         st.vnc.lock().expect("vnc").remove(&id);
         st.vnc_flow.lock().expect("flow").remove(&id);
         client.close().await;
-        if let Some(t) = tunnel {
-            t.close().await;
+        if let Some(s) = tunnel {
+            s.disconnect().await;
             st.log(format!("SSH tunnel: {who}: closed"));
         }
     });
     Ok(id)
+}
+
+/// Opens the TCP connection to the server. The error is an entry for the log and a message for the
+/// user.
+async fn dial(host: &str, port: u16) -> Result<tokio::net::TcpStream, (String, String)> {
+    let connecting = tokio::net::TcpStream::connect((host, port));
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+        .await
+        .map_err(|_| {
+            (
+                "no connection in time".to_owned(),
+                lang::tr!(
+                    "Connecting to {}:{} timed out.",
+                    "Czas na połączenie z {}:{} minął.",
+                    host,
+                    port
+                ),
+            )
+        })?
+        .map_err(|e| {
+            (
+                format!("cannot connect: {e}"),
+                lang::tr!(
+                    "Cannot connect to {}:{}: {}",
+                    "Nie można połączyć się z {}:{}: {}",
+                    host,
+                    port,
+                    e
+                ),
+            )
+        })?;
+    let _ = tcp.set_nodelay(true);
+    watch_connection(&tcp);
+    Ok(tcp)
+}
+
+/// The update requests on the way to the server and back.
+struct Requests {
+    /// When the unanswered ones were sent, at most two.
+    waiting: VecDeque<Instant>,
+    last: Instant,
+    /// The shortest time to an answer. The rest of it is the time without changes on the screen
+    /// and the work of the server, so only the minimum says how far the server is.
+    nearest: Duration,
+    /// The time from the last request to the next one.
+    gap: Duration,
+}
+
+impl Requests {
+    /// One request sent.
+    fn started(now: Instant) -> Self {
+        Self {
+            waiting: VecDeque::from([now]),
+            last: now,
+            nearest: Duration::MAX,
+            gap: FRAME,
+        }
+    }
+
+    /// When the next one may be sent, unless an answer comes earlier.
+    fn next(&self) -> Instant {
+        let far = self.nearest >= FAR && self.nearest != Duration::MAX;
+        if self.waiting.len() > usize::from(far) {
+            self.last + REFRESH_AGAIN
+        } else {
+            self.last + self.gap
+        }
+    }
+
+    fn sent(&mut self, now: Instant) {
+        // Not answered for so long, the earlier ones are taken for lost.
+        if now >= self.last + REFRESH_AGAIN {
+            self.waiting.clear();
+        }
+        self.waiting.push_back(now);
+        self.last = now;
+    }
+
+    fn answered(&mut self, now: Instant, changes: bool) {
+        self.gap = if changes { FRAME } else { EMPTY };
+        if let Some(sent) = self.waiting.pop_front() {
+            self.nearest = self.nearest.min(now - sent);
+        }
+    }
+}
+
+/// Waits until the moment, when there is one.
+async fn until(moment: Option<Instant>) {
+    if let Some(at) = moment {
+        tokio::time::sleep_until(at.into()).await;
+    }
 }
 
 /// Which login data comes from a folder instead of the host.
@@ -374,16 +451,13 @@ fn watch_connection(tcp: &tokio::net::TcpStream) {
     let _ = socket.set_tcp_user_timeout(Some(TCP_TIMEOUT));
 }
 
-/// Sends the gathered changes; `false` when the interface no longer receives the session.
+/// Sends the changes; `false` when the interface no longer receives the session.
 fn hand_over(
-    client: &mut rfb::Client,
+    updates: Vec<rfb::Update>,
     on_event: &Channel<InvokeResponseBody>,
     flow: &Flow,
 ) -> bool {
-    client
-        .take_updates()
-        .into_iter()
-        .all(|u| send_update(u, on_event, flow))
+    updates.into_iter().all(|u| send_update(u, on_event, flow))
 }
 
 fn control_size(kind: &str, width: u16, height: u16) -> String {
@@ -404,9 +478,12 @@ fn frame(x: u16, y: u16, width: u16, height: u16, rgba: &[u8]) -> Vec<u8> {
 /// Sends one change; `false` when the interface no longer receives the session.
 fn send_update(u: rfb::Update, on_event: &Channel<InvokeResponseBody>, flow: &Flow) -> bool {
     let sent = match u {
-        rfb::Update::Resized { width, height } => on_event.send(InvokeResponseBody::Json(
-            control_size("resized", width, height),
-        )),
+        rfb::Update::Resized { width, height } => {
+            flow.fit_desktop(width, height);
+            on_event.send(InvokeResponseBody::Json(control_size(
+                "resized", width, height,
+            )))
+        }
         rfb::Update::Image {
             x,
             y,
@@ -437,13 +514,6 @@ fn send_update(u: rfb::Update, on_event: &Channel<InvokeResponseBody>, flow: &Fl
         )),
     };
     sent.is_ok()
-}
-
-fn send_whole(client: &rfb::Client, on_event: &Channel<InvokeResponseBody>, flow: &Flow) -> bool {
-    let (width, height) = client.size();
-    let body = frame(0, 0, width, height, client.image());
-    flow.sent(body.len() as u64);
-    on_event.send(InvokeResponseBody::Raw(body)).is_ok()
 }
 
 /// Input from the interface, in order (a synchronous command, like `rdp_send`, so that events do
@@ -512,6 +582,38 @@ mod tests {
         let hidden: VncInput = serde_json::from_str(r#"{"t":"visible","visible":false}"#).unwrap();
         assert!(matches!(hidden, VncInput::Visible { visible: false }));
         assert!(serde_json::from_str::<VncInput>(r#"{"t":"clip","text":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn a_far_server_has_two_requests_on_the_way() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // A near one: the next request only after the answer and not before a frame passes.
+        let mut near = Requests::started(start);
+        assert_eq!(near.next(), start + REFRESH_AGAIN);
+        near.answered(start + ms(5), true);
+        assert_eq!(near.next(), start + FRAME);
+        near.sent(start + FRAME);
+        assert_eq!(near.next(), start + FRAME + REFRESH_AGAIN);
+        // The first answer of 50 ms allows the second request.
+        let mut far = Requests::started(start);
+        far.answered(start + ms(50), true);
+        far.sent(start + ms(50));
+        assert_eq!(far.next(), start + ms(50) + FRAME);
+        far.sent(start + ms(66));
+        assert_eq!(far.next(), start + ms(66) + REFRESH_AGAIN);
+        far.answered(start + ms(100), true);
+        assert_eq!(far.next(), start + ms(66) + FRAME);
+        // A fast answer shows that the server is near after all.
+        far.answered(start + ms(70), true);
+        far.sent(start + ms(110));
+        assert_eq!(far.next(), start + ms(110) + REFRESH_AGAIN);
+        // One that answers without any change is asked less often.
+        near.answered(start + ms(20), false);
+        assert_eq!(near.next(), start + FRAME + EMPTY);
+        // Lost requests do not block the next ones.
+        far.sent(start + ms(1110));
+        assert_eq!(far.waiting.len(), 1);
     }
 
     #[tokio::test]

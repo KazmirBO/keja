@@ -18,6 +18,12 @@
   });
 
   const fmt = (secs: number) => new Date(secs * 1000).toLocaleString(dateLocale());
+  const describe = (b: BackupInfo) => {
+    const size = kb(b.size);
+    if (b.kind === 'download') return t('shell.backups.item_download', { size });
+    return b.kind === 'day' ? t('shell.backups.item_day', { size }) : t('shell.backups.item', { n: b.n, size });
+  };
+  const chosen = $derived(backups?.find((b) => b.n === restoring));
   const kb = (n: number) => `${Math.max(1, Math.round(n / 1024))} KiB`;
 
   async function restore(e: Event) {
@@ -51,7 +57,7 @@
     <ul>
       {#each backups as b (b.n)}
         <li>
-          <div><div>{fmt(b.modified)}</div><div class="muted mono">{b.n ? t('shell.backups.item', { n: b.n, size: kb(b.size) }) : t('shell.backups.item_download', { size: kb(b.size) })}</div></div>
+          <div><div>{fmt(b.modified)}</div><div class="muted mono">{describe(b)}</div></div>
           <button class="btn compact" onclick={() => { restoring = b.n; password = ''; error = ''; }}>{t('shell.backups.restore')}</button>
         </li>
       {/each}
@@ -63,7 +69,7 @@
         <label for="bk-pw">{t('shell.backups.password')}</label>
         <input id="bk-pw" type="password" bind:value={password} autocomplete="off" />
       </div>
-      <button class="btn primary" disabled={busy || !password}>{restoring ? t('shell.backups.restore_n', { n: restoring }) : t('shell.backups.restore_download')}</button>
+      <button class="btn primary" disabled={busy || !password}>{chosen?.kind === 'save' ? t('shell.backups.restore_n', { n: chosen.n }) : chosen?.kind === 'day' ? t('shell.backups.restore_day', { date: fmt(chosen.modified) }) : t('shell.backups.restore_download')}</button>
     </form>
   {/if}
   {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}

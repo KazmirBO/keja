@@ -82,6 +82,17 @@ pub fn local_bind_ok(bind: &str) -> bool {
             .is_ok()
 }
 
+/// Whether a listening address is reachable only from its own computer.
+pub fn is_loopback_bind(bind: &str) -> bool {
+    let b = bind.trim();
+    b.is_empty()
+        || b.eq_ignore_ascii_case("localhost")
+        || b.trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
 fn address_ok(a: &str) -> bool {
     !a.is_empty()
         && a.len() <= MAX_ADDRESS

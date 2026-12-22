@@ -1578,7 +1578,10 @@ mod tests {
                 ..World::default()
             });
             let (tx, replies) = channel();
-            let bridge = Arc::new(Bridge::new(Box::new(FakeKeys::new(key))));
+            let bridge = Arc::new(Bridge::new(
+                Box::new(FakeKeys::new(key)),
+                crate::otp_bridge::tests::focused(),
+            ));
             Self {
                 engine: Engine::new(MockService(Arc::clone(&world)), tx, true)
                     .with_otp_bridge(bridge),

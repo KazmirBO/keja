@@ -1,6 +1,8 @@
 // The console window on Windows is unnecessary in the release build.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod approvals;
+mod attempt;
 mod clipboard;
 mod commands;
 mod config;
@@ -14,6 +16,7 @@ mod idle;
 mod keys;
 mod maintenance;
 mod mfa;
+mod old_copies;
 mod picker;
 mod rdp_sessions;
 mod remote_files;
@@ -131,6 +134,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     );
     let hardware = state.config.lock().expect("config").hardware_acceleration;
     app.manage(state);
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(state::uploads(handle));
     // The main window is created here, not from the configuration, because WebView2 gets
     // its arguments (hardware acceleration off) only when it is created.
     window::create_main(app, hardware)?;
@@ -263,6 +268,8 @@ fn main() {
             sessions::ssh_ack,
             sessions::ssh_close,
             sessions::ssh_forwards,
+            sessions::ssh_forward_start,
+            attempt::cancel_connect,
             upload::sftp_home,
             upload::upload_start,
             upload::upload_chunk,
@@ -285,6 +292,8 @@ fn main() {
             sync_merge::sync_merge,
             maintenance::list_backups,
             maintenance::restore_backup,
+            old_copies::old_copies,
+            old_copies::delete_old_copies,
             maintenance::backup_rescue,
             maintenance::rescue_backup,
             maintenance::get_diagnostics,

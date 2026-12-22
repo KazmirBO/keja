@@ -22,13 +22,15 @@ pub struct Live {
     /// Host name for the diagnostic log.
     pub name: String,
     /// SFTP channel for uploading files, opened with the first upload (`upload.rs`); in a files tab
-    /// opened when connecting.
-    pub sftp: tokio::sync::OnceCell<Arc<ssh::Sftp>>,
+    /// opened when connecting. Replaced when the server closed it (`upload::sftp`).
+    pub sftp: tokio::sync::Mutex<Option<Arc<ssh::Sftp>>>,
     /// Port forwards saved with the host, started after the shell opened (terminal tabs only);
-    /// taken out and dropped before the disconnect (`close_live`).
-    pub forwards: Mutex<Option<ssh::Forwards>>,
+    /// taken out and dropped before the disconnect (`close_live`). One started later from the session
+    /// bar is a group of its own; `None` means that the session is closing.
+    pub forwards: Mutex<Option<Vec<ssh::Forwards>>>,
     /// State of every started forward, in the order of the host's list, for the session bar.
-    pub forward_states: Vec<crate::dto::ForwardStatus>,
+    pub forward_states: Mutex<Vec<crate::dto::ForwardStatus>>,
+    pub host: model::Id,
 }
 
 /// A files tab of an FTP host.
@@ -67,7 +69,7 @@ const PRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const PRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The folder and the hash of the remote file from before the save (the result of `sync_pre`).
-pub type SyncPre = Option<(PathBuf, String)>;
+pub type SyncPre = Option<Upload>;
 
 /// Current time in seconds of the UNIX epoch (0 when the clock is before the epoch).
 pub(crate) fn unix_secs() -> u64 {
@@ -116,6 +118,9 @@ pub struct AppState {
     pub rdp_clip: Mutex<HashMap<Uuid, crate::rdp_sessions::SessionClip>>,
     /// Flow control of the RDP session image (acknowledgments from the interface).
     pub rdp_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
+    /// RDP servers (address, port) that completed a TLS handshake with modern ciphers since the
+    /// application started: the process does not go down to the older ciphers for them.
+    pub rdp_modern_tls: Mutex<HashSet<(String, u16)>>,
     /// VNC sessions (`vnc_sessions.rs`) and the flow control of their image.
     pub vnc: Mutex<HashMap<Uuid, crate::vnc_sessions::VncLive>>,
     pub vnc_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
@@ -130,6 +135,8 @@ pub struct AppState {
     /// Interface reload counter. A connection that started before a reload and finished after it
     /// has no tab in the new interface and closes itself (as with a file lock).
     pub reloads: AtomicU64,
+    /// Connection attempts of the interface that are still running (`attempt.rs`).
+    pub attempts: Mutex<HashSet<Uuid>>,
     /// File lock counter (`lock_all`), changed under the `inner` lock. Unlocking remembers it at
     /// the start and drops the result when the file was locked in the meantime
     /// (`commands::unlock_guard`).
@@ -148,28 +155,64 @@ pub struct AppState {
     /// included. A folder that hangs keeps them all; past `MAX_FOLDER_WAITING` the next operation
     /// is refused at once instead of adding another blocked thread.
     pub sync_pending: Arc<AtomicUsize>,
-    /// Directories in which commands may create files without asking (`picker::confirm_write_dir`):
+    /// Directories in which commands may create files without asking (`picker::confirm_new_file`):
     /// the ones chosen in the system folder dialog and the ones the user confirmed in the system
     /// question, for the run of the program.
     pub write_dirs: Mutex<HashSet<PathBuf>>,
+    /// Uploads to the sync folder in the background; empty until `open_uploads`.
+    uploads_after_save: std::sync::OnceLock<UploadQueue>,
 }
 
 /// Most operations on the sync folder that may wait for it at the same time (`folder_io`).
 const MAX_FOLDER_WAITING: usize = 4;
 
+/// An upload waiting in the queue: the sync folder and the hash of its file from before the save.
+pub type Upload = (PathBuf, String);
+
+/// Does the uploads after saves, one at a time, and tells the interface that the sync state changed.
+/// Runs as long as the program.
+pub async fn uploads(app: tauri::AppHandle) {
+    use tauri::{Emitter, Manager};
+    let state = app.state::<AppState>();
+    let Some(mut queue) = state.open_uploads() else {
+        return;
+    };
+    while let Some(upload) = queue.recv().await {
+        state.run_upload(upload).await;
+        let _ = app.emit("sync-changed", ());
+    }
+}
+
+/// The sending side of the uploads after a save.
+struct UploadQueue {
+    tx: tokio::sync::mpsc::UnboundedSender<Upload>,
+    /// How many are waiting, the running one included.
+    left: tokio::sync::watch::Sender<usize>,
+}
+
+/// How long quitting the program waits for the uploads after the last saves.
+const QUIT_UPLOADS: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The upload after a save: `Ok(Ok(hash))` uploaded, `Ok(Err(Some(state)))` skipped because of the
 /// state, `Ok(Err(None))` skipped because the remote file changed during the upload. Each side is
 /// read once: the decision and the upload use the same bytes, and the upload does not go on when
-/// the remote file changed after the read.
+/// the remote file changed after the read. `base` is the remote file from before the save, and
+/// `known` the last one uploaded: between two quick saves the upload of the first one may land
+/// after the check before the second, and then the folder holds `known`.
 fn auto_upload(
     path: &std::path::Path,
     dir: &std::path::Path,
     base: &str,
+    known: Option<&str>,
 ) -> sync::Result<Result<String, Option<sync::Status>>> {
     let local = sync::read_capped(path)?.ok_or(sync::Error::LocalMissing)?;
     let remote = sync::read_remote(dir)?;
     let local_hash = sync::hash_bytes(&local);
     let remote_hash = remote.as_deref().map(sync::hash_bytes);
+    let base = match known {
+        Some(known) if remote_hash.as_deref() == Some(known) => known,
+        _ => base,
+    };
     match sync::classify(Some(&local_hash), remote_hash.as_deref(), Some(base)) {
         sync::Status::LocalChanged => {
             match sync::push_bytes(&local, dir, Some(base), remote_hash.as_deref()) {
@@ -249,6 +292,7 @@ impl AppState {
             rdp: Mutex::new(HashMap::new()),
             rdp_clip: Mutex::new(HashMap::new()),
             rdp_flow: Mutex::new(HashMap::new()),
+            rdp_modern_tls: Mutex::new(HashSet::new()),
             vnc: Mutex::new(HashMap::new()),
             vnc_flow: Mutex::new(HashMap::new()),
             ssh_flow: Mutex::new(HashMap::new()),
@@ -256,6 +300,7 @@ impl AppState {
             downloads: Mutex::new(HashMap::new()),
             keys: crate::keys::Grabs::default(),
             reloads: AtomicU64::new(0),
+            attempts: Mutex::new(HashSet::new()),
             locks: AtomicU64::new(0),
             quit_pending: AtomicBool::new(false),
             activity: Mutex::new(crate::idle::Activity::now()),
@@ -263,6 +308,7 @@ impl AppState {
             sync_checking: Arc::new(AtomicBool::new(false)),
             sync_pending: Arc::new(AtomicUsize::new(0)),
             write_dirs: Mutex::new(HashSet::new()),
+            uploads_after_save: std::sync::OnceLock::new(),
         };
         if let Some(w) = warning {
             state.log(w);
@@ -385,19 +431,67 @@ impl AppState {
         }
     }
 
+    /// Opens the queue of the uploads after a save, so that saving does not wait for a slow folder.
+    /// The caller passes everything it receives to `run_upload`, one at a time. Until this call an
+    /// upload runs inside the save. `None` when the queue is already open.
+    pub fn open_uploads(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Upload>> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let left = tokio::sync::watch::Sender::new(0);
+        self.uploads_after_save
+            .set(UploadQueue { tx, left })
+            .ok()
+            .map(|()| rx)
+    }
+
+    /// Does one upload from the queue.
+    pub async fn run_upload(&self, (folder, base): Upload) {
+        self.sync_post(folder, base).await;
+        if let Some(queue) = self.uploads_after_save.get() {
+            queue.left.send_modify(|n| *n -= 1);
+        }
+    }
+
+    /// Uploads the file after a save (`pre` from before it): in the background when the queue is
+    /// open.
+    pub async fn upload_saved(&self, pre: SyncPre) {
+        let Some((folder, base)) = pre else { return };
+        match self.uploads_after_save.get() {
+            Some(queue) => {
+                queue.left.send_modify(|n| *n += 1);
+                // The receiver lives as long as the program.
+                let _ = queue.tx.send((folder, base));
+            }
+            None => self.sync_post(folder, base).await,
+        }
+    }
+
+    /// Waits for the uploads that have not ended yet, at most `QUIT_UPLOADS`. Without it quitting
+    /// right after a change would leave the folder without it until the next save.
+    pub async fn finish_uploads(&self) {
+        let Some(queue) = self.uploads_after_save.get() else {
+            return;
+        };
+        let mut left = queue.left.subscribe();
+        let _ = tokio::time::timeout(QUIT_UPLOADS, left.wait_for(|n| *n == 0)).await;
+    }
+
     /// After a save: uploads the file if it was in sync before the save. We check the state again,
     /// because the remote file may have changed during the save (e.g. Syncthing delivered a version
     /// from another machine); then we do not upload, and the user will see a conflict in the sync
     /// window. It is called after the document lock is released. An error goes only to the log.
-    pub async fn sync_post(&self, pre: SyncPre) {
-        let Some((folder, base)) = pre else { return };
+    async fn sync_post(&self, folder: PathBuf, base: String) {
+        let known = self.config.lock().expect("config").sync_base.clone();
         let path = self.path.clone();
         let dir = folder.clone();
         let res = self
-            .folder_io(FOLDER_TIMEOUT, move || auto_upload(&path, &dir, &base))
+            .folder_io(FOLDER_TIMEOUT, move || {
+                auto_upload(&path, &dir, &base, known.as_deref())
+            })
             .await;
         let hash = match res.and_then(|r| r.map_err(|e| e.to_string())) {
             Ok(Ok(hash)) => hash,
+            // The upload of an earlier save has already taken this version too.
+            Ok(Err(Some(sync::Status::InSync))) => return,
             Ok(Err(Some(st))) => {
                 self.log(format!(
                     "sync: automatic upload skipped, state after saving: {st:?}"
@@ -475,7 +569,7 @@ impl AppState {
         // The upload already runs without the document lock: a hung folder does not hold up the
         // file lock.
         drop(guard);
-        self.sync_post(pre).await;
+        self.upload_saved(pre).await;
         Ok(out)
     }
 
@@ -700,7 +794,7 @@ mod tests {
         // A local save and at the same time a new version from another machine.
         std::fs::write(&state.path, b"local write").unwrap();
         std::fs::write(sync::remote_path(&remote), b"from another machine").unwrap();
-        state.sync_post(pre).await;
+        state.upload_saved(pre).await;
         assert_eq!(
             std::fs::read(sync::remote_path(&remote)).unwrap(),
             b"from another machine"
@@ -777,7 +871,7 @@ mod tests {
         // when someone else holds the lock.
         let doc_lock = state.inner.lock().await;
         let hash = sync::file_hash(&state.path).unwrap().unwrap();
-        tokio::time::timeout(outer, state.sync_post(Some((remote.clone(), hash))))
+        tokio::time::timeout(outer, state.upload_saved(Some((remote.clone(), hash))))
             .await
             .expect("the upload waited for the hung folder");
         drop(doc_lock);
@@ -791,6 +885,72 @@ mod tests {
         );
         release.send(()).unwrap();
         hang.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn uploads_run_in_the_background_in_the_order_of_the_saves() {
+        let state = unlocked("autosync-queue").await;
+        let remote = state.data_dir.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        let (_, base) = sync::sync(&state.path, &remote, None, None).unwrap();
+        {
+            let mut c = state.config.lock().unwrap();
+            c.sync_folder = Some(remote.clone());
+            c.sync_base = base;
+        }
+        let mut queue = state.open_uploads().unwrap();
+        assert!(state.open_uploads().is_none(), "one queue");
+        let add = |name: &'static str| {
+            state.mutate(move |d| {
+                d.tree
+                    .add_folder(name, None)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+        };
+        let same = || {
+            std::fs::read(&state.path).unwrap()
+                == std::fs::read(sync::remote_path(&remote)).unwrap()
+        };
+        // Two saves before the first upload starts.
+        add("A").await.unwrap();
+        add("B").await.unwrap();
+        assert!(!same(), "saving does not wait for the upload");
+        let first = queue.recv().await.unwrap();
+        state.run_upload(first).await;
+        assert!(same(), "the first upload takes the newest version");
+        let second = queue.recv().await.unwrap();
+        state.run_upload(second).await;
+        assert!(same());
+
+        // The upload of the first save lands between the check and the write of the second one.
+        add("C").await.unwrap();
+        let pre = state.sync_pre().await;
+        let first = queue.recv().await.unwrap();
+        state.run_upload(first).await;
+        state
+            .inner
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .vault
+            .save(&Document::default())
+            .unwrap();
+        state.upload_saved(pre).await;
+        // Quitting waits for what is still in the queue.
+        let (_, ()) = tokio::join!(state.finish_uploads(), async {
+            let upload = queue.recv().await.unwrap();
+            state.run_upload(upload).await;
+        });
+        assert!(same(), "the second save is uploaded too");
+        assert_eq!(
+            state.config.lock().unwrap().sync_base,
+            sync::file_hash(&state.path).unwrap()
+        );
+        let diag = state.diag.lock().unwrap().clone();
+        assert!(diag.iter().all(|l| !l.contains("skipped")), "{diag:?}");
+        state.finish_uploads().await;
     }
 
     #[tokio::test]
@@ -872,6 +1032,8 @@ mod tests {
             tunnel_port: None,
             audio: false,
             scale: 100,
+            window: None,
+            modern_tls: false,
         };
         let mut attempts = 0;
         let client = loop {

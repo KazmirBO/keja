@@ -25,8 +25,28 @@ export function describeForward(f: Forward): string {
   return `${f.kind === 'local' ? 'L' : 'R'} ${from} → ${endpoint(f.host ?? '', f.host_port)}`;
 }
 
+/** Whether a listening address is reachable only from its own computer (as `model::forward`). */
+export function isLoopbackBind(bind: string): boolean {
+  const b = bind.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  return b === '' || b === 'localhost' || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(b) || /^(0{0,4}:){2,7}0{0,3}1$/.test(b);
+}
+
+/** A forward that listens on this computer for other computers as well. */
+export function opensToOthers(f: Forward): boolean {
+  return f.kind !== 'remote' && !isLoopbackBind(f.bind);
+}
+
+/** Warning under a forward in the host form, `null` when it needs none. */
+export function forwardWarning(f: Forward): string | null {
+  if (isLoopbackBind(f.bind)) return null;
+  if (f.kind === 'remote') return t('hosts.forwards.open_remote');
+  return f.kind === 'dynamic' ? t('hosts.forwards.open_dynamic') : t('hosts.forwards.open_local');
+}
+
 /** Text of a forward's state in a running session. */
 export function statusText(s: ForwardStatus): string {
+  if (s.waiting) return s.forward.kind === 'remote' ? t('shell.forwards.waiting_remote') : t('shell.forwards.waiting_open');
+  if (s.listening !== null && opensToOthers(s.forward)) return t('shell.forwards.listening_open', { port: s.listening });
   if (s.listening !== null) return t('shell.forwards.listening', { port: s.listening });
   return s.error ?? t('shell.forwards.failed');
 }

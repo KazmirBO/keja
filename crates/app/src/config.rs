@@ -1,5 +1,6 @@
 //! Local configuration for this machine (outside the encrypted file, which is synchronized).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,9 @@ pub struct Config {
     /// window or a broken image. Enabled by default; the window part applies after a restart.
     #[serde(default = "default_true")]
     pub hardware_acceleration: bool,
+    /// What the user of this machine allowed the hosts file to do here, as hashes (`approvals.rs`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub approved: BTreeSet<String>,
 }
 
 /// The largest number of `.bakN` backup copies: the backup window sees and restores this many
@@ -69,6 +73,7 @@ impl Default for Config {
             prerelease_updates: false,
             language: None,
             hardware_acceleration: true,
+            approved: BTreeSet::new(),
         }
     }
 }
@@ -173,6 +178,7 @@ mod tests {
             prerelease_updates: true,
             language: Some("pl".into()),
             hardware_acceleration: false,
+            approved: BTreeSet::from(["a1".to_string()]),
         };
         assert!(
             Config::default().rdp_clipboard,

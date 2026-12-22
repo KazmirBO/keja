@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rfb::{Client, Credentials, Error, Input, Update};
+use rfb::{Client, Credentials, Error, Input, Progress, Update};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
 /// Greeting and security up to the security type the client picks; returns the stream.
@@ -63,6 +63,28 @@ fn rect(x: u16, y: u16, w: u16, h: u16, encoding: i32) -> Vec<u8> {
     out
 }
 
+/// Waits for the end of the next update.
+async fn answer(client: &mut Client) {
+    let wait = async { while client.next().await.unwrap() != Progress::Answered {} };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .unwrap();
+}
+
+/// Waits for the end of the session.
+async fn failure(client: &mut Client) -> Error {
+    let wait = async {
+        loop {
+            if let Err(e) = client.next().await {
+                return e;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn updates_are_collected_into_one_change() {
     let (stream, mut server) = duplex(1 << 16);
@@ -99,9 +121,7 @@ async fn updates_are_collected_into_one_change() {
     assert_eq!(client.size(), (4, 2));
     assert_eq!(client.name(), "test desktop[0m");
     assert!(!client.has_updates());
-    for _ in 0..3 {
-        assert!(client.next().await.unwrap());
-    }
+    answer(&mut client).await;
     assert!(client.has_updates());
     let mut image = [10, 20, 30, 255, 40, 50, 60, 255].repeat(2);
     image.extend([0; 16]);
@@ -130,14 +150,9 @@ async fn updates_are_collected_into_one_change() {
             keysym: 0x61,
             down: true,
         })
-        .await
         .unwrap();
-    client.input(Input::Refresh).await.unwrap();
-    let answered = tokio::time::timeout(Duration::from_secs(5), client.next())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(answered);
+    client.input(Input::Refresh).unwrap();
+    answer(&mut client).await;
     assert_eq!(
         client.take_updates(),
         vec![Update::Resized {
@@ -150,10 +165,7 @@ async fn updates_are_collected_into_one_change() {
     // The connection ends: the client reports it as closed.
     server.shutdown().await.unwrap();
     drop(server);
-    let end = tokio::time::timeout(Duration::from_secs(5), client.next())
-        .await
-        .unwrap();
-    assert!(end.is_err());
+    assert!(matches!(failure(&mut client).await, Error::Closed));
 }
 
 /// A connected client and the server side after the first update request.
@@ -183,8 +195,7 @@ async fn an_update_without_an_image_is_an_answer_too() {
     msg.extend([1, 2, 3, 0, 0b1000_0000]);
     msg.extend(rect(0, 0, 0, 0, -239));
     server.write_all(&msg).await.unwrap();
-    assert!(client.next().await.unwrap());
-    assert!(client.next().await.unwrap());
+    answer(&mut client).await;
     // Only the last shape matters.
     assert_eq!(client.take_updates(), vec![Update::CursorDefault]);
     // The layout with an unchanged size.
@@ -193,12 +204,111 @@ async fn an_update_without_an_image_is_an_answer_too() {
     msg.extend([1, 0, 0, 0]);
     msg.extend([0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 2, 0, 0, 0, 0]);
     server.write_all(&msg).await.unwrap();
-    assert!(client.next().await.unwrap());
+    answer(&mut client).await;
     assert!(!client.has_updates());
-    // The bell comes on its own and answers nothing.
-    server.write_all(&[2]).await.unwrap();
-    assert!(!client.next().await.unwrap());
+    // The bell, colors of a palette and a clipboard come on their own and answer nothing; the next
+    // update is read after them.
+    let mut msg = vec![2, 1, 0, 0, 0, 0, 2];
+    msg.extend([9; 12]);
+    msg.extend([3, 0, 0, 0, 0, 0, 0, 5]);
+    msg.extend(b"hello");
+    server.write_all(&msg).await.unwrap();
+    let nothing = tokio::time::timeout(Duration::from_millis(50), client.next()).await;
+    assert!(nothing.is_err());
+    server.write_all(&[0, 0, 0, 0]).await.unwrap();
+    answer(&mut client).await;
     assert!(!client.has_updates());
+}
+
+#[tokio::test]
+async fn a_server_that_sends_without_being_asked_is_stopped() {
+    let (mut client, mut server) = connected(64, 64).await;
+    let mut update = vec![0, 0, 0, 1];
+    update.extend(rect(0, 0, 64, 64, 0));
+    update.extend([5; 64 * 64 * 4]);
+    let mut sent = 0;
+    while tokio::time::timeout(Duration::from_millis(200), server.write_all(&update))
+        .await
+        .is_ok()
+    {
+        sent += 1;
+        assert!(sent < 100, "the client reads without a limit");
+    }
+    // Reading goes on after the updates are reported.
+    for _ in 0..3 {
+        answer(&mut client).await;
+    }
+}
+
+#[tokio::test]
+async fn a_large_update_is_shown_piece_by_piece() {
+    let (mut client, mut server) = connected(4, 2).await;
+    let mut msg = vec![0, 0, 0, 2];
+    msg.extend(rect(0, 0, 1, 1, 0));
+    msg.extend([1, 2, 3, 0]);
+    server.write_all(&msg).await.unwrap();
+    assert_eq!(client.next().await.unwrap(), Progress::Started);
+    assert_eq!(client.take_updates().len(), 1);
+    let mut msg = rect(0, 1, 1, 1, 0);
+    msg.extend([4, 5, 6, 0]);
+    server.write_all(&msg).await.unwrap();
+    answer(&mut client).await;
+    assert_eq!(client.take_updates().len(), 1);
+    // Nothing is left to report.
+    let nothing = tokio::time::timeout(Duration::from_millis(50), client.next()).await;
+    assert!(nothing.is_err());
+}
+
+#[tokio::test]
+async fn a_new_size_is_followed_by_a_request_for_the_whole_image() {
+    let (mut client, mut server) = connected(4, 2).await;
+    let mut msg = vec![0, 0, 0, 1];
+    // A refused request of another kind first: the size stays.
+    msg.extend(rect(1, 3, 100, 100, -308));
+    msg.extend([0; 4]);
+    server.write_all(&msg).await.unwrap();
+    answer(&mut client).await;
+    assert_eq!(client.size(), (4, 2));
+    let mut msg = vec![0, 0, 0, 1];
+    msg.extend(rect(0, 0, 5120, 2880, -308));
+    msg.extend([0; 4]);
+    server.write_all(&msg).await.unwrap();
+    answer(&mut client).await;
+    client.input(Input::Refresh).unwrap();
+    client.input(Input::Refresh).unwrap();
+    client
+        .input(Input::Pointer {
+            x: u16::MAX,
+            y: 3,
+            buttons: 1,
+        })
+        .unwrap();
+    let mut got = [0; 26];
+    server.read_exact(&mut got).await.unwrap();
+    // 5120 x 2880, not incremental only once, and the pointer inside the desktop.
+    assert_eq!(got[..10], [3, 0, 0, 0, 0, 0, 20, 0, 11, 64]);
+    assert_eq!(got[10..20], [3, 1, 0, 0, 0, 0, 20, 0, 11, 64]);
+    assert_eq!(got[20..], [5, 1, 19, 255, 0, 3]);
+    client.close().await;
+    assert_eq!(server.read(&mut got).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn wrong_rectangles_end_the_session() {
+    for msg in [
+        rect(3, 0, 2, 1, 0),
+        [rect(0, 0, 2, 1, 1), vec![0, 3, 0, 0]].concat(),
+        rect(0, 0, 1, 1, 7),
+    ] {
+        let (mut client, mut server) = connected(4, 2).await;
+        server
+            .write_all(&[vec![0, 0, 0, 1], msg].concat())
+            .await
+            .unwrap();
+        let err = failure(&mut client).await;
+        assert!(matches!(err, Error::Protocol(_)), "{err}");
+        assert!(matches!(failure(&mut client).await, Error::Closed));
+    }
 }
 
 #[tokio::test]
@@ -207,23 +317,23 @@ async fn a_desktop_above_the_limit_is_named() {
     let server_task = tokio::spawn(async move {
         assert_eq!(greet(&mut server, &[1]).await, 1);
         server.write_u32(0).await.unwrap();
-        init(&mut server, 3840, 2400).await;
+        init(&mut server, 7680, 4400).await;
         server
     });
     let err = Client::connect(stream, Credentials::default())
         .await
         .err()
         .unwrap();
-    assert!(matches!(err, Error::TooLarge), "{err}");
+    assert!(err.to_string().contains("7680x4400"), "{err}");
     drop(server_task.await.unwrap());
 
     // A monitor attached during the session.
     let (mut client, mut server) = connected(4, 2).await;
     let mut msg = vec![0, 0, 0, 1];
-    msg.extend(rect(0, 0, 5120, 2880, -223));
+    msg.extend(rect(0, 0, 10240, 5760, -223));
     server.write_all(&msg).await.unwrap();
-    let err = client.next().await.unwrap_err();
-    assert!(matches!(err, Error::BadImage), "{err}");
+    let err = failure(&mut client).await;
+    assert!(err.to_string().contains("10240x5760"), "{err}");
 }
 
 #[tokio::test]

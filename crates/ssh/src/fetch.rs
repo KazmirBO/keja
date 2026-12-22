@@ -17,7 +17,7 @@ use russh_sftp::client::fs::File;
 use russh_sftp::protocol::FileType;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::sftp::{Sftp, describe, is_no_such_file, temp_name};
+use crate::sftp::{Sftp, describe, is_no_such_file, server_answered, temp_name};
 use crate::{Error, Result};
 
 /// The most items (files and directories) in one download.
@@ -76,6 +76,10 @@ impl Tree {
             p.push('/');
             p.push_str(part);
         }
+        // The root directory itself (e.g. an account with `ChrootDirectory`).
+        if p.is_empty() {
+            p.push('/');
+        }
         p
     }
 }
@@ -131,8 +135,11 @@ pub trait FetchRead {
 impl FetchSource for Sftp {
     type File = RemoteFile;
     async fn open_file(&self, path: &str) -> std::result::Result<RemoteFile, OpenError> {
-        // A lost SSH connection ends the session, which cancels the download by itself.
-        self.open_read(path).await.map_err(|_| OpenError::File)
+        match self.inner.open(path).await {
+            Ok(file) => Ok(RemoteFile { file }),
+            Err(e) if server_answered(&e) => Err(OpenError::File),
+            Err(e) => Err(OpenError::Source(describe(&e))),
+        }
     }
 }
 
@@ -241,7 +248,9 @@ impl Sftp {
             let budget = MAX_SCAN_ENTRIES.saturating_sub(seen);
             let read = match self.read_dir_limited(dir.as_str(), budget, budget).await {
                 Ok(d) => d,
-                Err(e) if rel.is_empty() => {
+                // Without an answer (a lost connection, a silent server) the other directories would
+                // fail too, and the scan would report an almost empty tree.
+                Err(e) if rel.is_empty() || !server_answered(&e) => {
                     return Err(Error::Sftp(lang::tr!(
                         "reading the directory: {}",
                         "odczyt katalogu: {}",
@@ -943,6 +952,31 @@ mod tests {
         assert_eq!(read_limit(0), 64 << 20);
         assert_eq!(read_limit(400), 500 + (64 << 20));
         assert_eq!(read_limit(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn the_root_directory_has_a_path() {
+        let tree = Tree {
+            root: "/".into(),
+            name: String::new(),
+            kind: TreeKind::Dir,
+            items: Vec::new(),
+            size: 0,
+            files: 0,
+            dirs: 0,
+            skipped_links: 0,
+            skipped_other: 0,
+            unreadable: 0,
+        };
+        let path = |rel: &[&str]| {
+            tree.remote_path(&TreeItem {
+                rel: rel.iter().map(|p| p.to_string()).collect(),
+                kind: TreeKind::Dir,
+                size: 0,
+            })
+        };
+        assert_eq!(path(&[]), "/");
+        assert_eq!(path(&["srv", "a"]), "/srv/a");
     }
 
     #[test]

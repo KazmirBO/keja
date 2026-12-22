@@ -85,6 +85,20 @@ impl Candidate {
 /// a server must not be able to open dozens of them.
 const MAX_CHAINS: usize = 4;
 
+/// Most memory for the pictures kept by all the decoders of a session: it lies in the decoding
+/// library or in the driver, where the memory limit of the process does not reach. Four 4K
+/// surfaces with the most references the standard allows fit in it.
+const MAX_PICTURE_BYTES: u64 = 1024 * 1024 * 1024;
+/// Pictures of a decoder besides those kept for the stream: the one being decoded and the one
+/// being shown.
+const WORKING_PICTURES: u64 = 2;
+
+/// Memory for the pictures of a stream (4:2:0, 12 bits per pixel).
+fn picture_bytes(sps: &sps::Sps) -> u64 {
+    let area = u64::from(sps.coded_width) * u64::from(sps.coded_height);
+    (area * 3 / 2).saturating_mul(u64::from(sps.kept_pictures) + WORKING_PICTURES)
+}
+
 /// What the decoders report to the main loop of the session.
 #[derive(Default)]
 pub struct Status {
@@ -105,6 +119,10 @@ pub struct Status {
     max_area: u64,
     /// A picture larger than `max_area` was already logged.
     too_large_logged: bool,
+    /// Memory for the pictures of every live stream ([`MAX_PICTURE_BYTES`]).
+    picture_bytes: HashMap<u32, u64>,
+    /// A stream over the limit was already logged.
+    memory_logged: bool,
     /// Number of the last H.264 stream (one per chain, for the log).
     streams: u32,
     /// Pictures of the graphics pipeline by codec: the codec, pictures and pixels.
@@ -168,6 +186,30 @@ impl Shared {
                 s.too_large_logged = true;
                 s.log.push(format!(
                     "H.264: the server sent a {width} x {height} stream, larger than the desktop; such pictures are skipped"
+                ));
+            }
+            ok
+        })
+    }
+
+    /// Reserves the memory for the pictures of a stream in place of its previous reservation; false
+    /// when the streams of the session together would take too much. Logs the first refusal.
+    fn reserve(&self, stream: u32, bytes: u64) -> bool {
+        self.with(|s| {
+            let others: u64 = s
+                .picture_bytes
+                .iter()
+                .filter(|(id, _)| **id != stream)
+                .map(|(_, b)| b)
+                .sum();
+            let ok = others.saturating_add(bytes) <= MAX_PICTURE_BYTES;
+            if ok {
+                s.picture_bytes.insert(stream, bytes);
+            } else if !s.memory_logged {
+                s.memory_logged = true;
+                s.log.push(format!(
+                    "H.264 stream {stream}: its pictures would take {} MiB, over the limit of the session; they are skipped",
+                    bytes / (1024 * 1024)
                 ));
             }
             ok
@@ -288,9 +330,9 @@ pub struct Chain {
     pps: Option<Vec<u8>>,
     /// Coded size from the last SPS.
     coded: Option<(u32, u32)>,
-    /// Coded size of every SPS the decoder got, by its identifier: a later access unit may refer to
-    /// any of them, so all of them are checked against the desktop.
-    coded_by_id: HashMap<u32, (u32, u32)>,
+    /// Every SPS the decoder got, by its identifier: a later access unit may refer to any of them,
+    /// so all of them are checked against the desktop and the memory for the pictures.
+    sps_by_id: HashMap<u32, sps::Sps>,
     shared: Shared,
     /// The planes of the last picture: `decode` (RGBA) is not used by the pipeline, because the
     /// chain returns planes (`supports_yuv420`), but the trait requires it.
@@ -330,7 +372,7 @@ impl Chain {
             sps: None,
             pps: None,
             coded: None,
-            coded_by_id: HashMap::new(),
+            sps_by_id: HashMap::new(),
             shared,
             scratch: None,
             stream,
@@ -396,7 +438,18 @@ impl Chain {
             if !self.shared.size_allowed(size.0, size.1) {
                 return false;
             }
-            self.coded_by_id.insert(parsed.id, size);
+            let bytes = self
+                .sps_by_id
+                .values()
+                .filter(|s| s.id != parsed.id)
+                .chain([&parsed])
+                .map(picture_bytes)
+                .max()
+                .unwrap_or(0);
+            if !self.shared.reserve(self.stream, bytes) {
+                return false;
+            }
+            self.sps_by_id.insert(parsed.id, parsed);
             self.coded = Some(size);
             self.sps = Some(nal.to_vec());
         }
@@ -405,9 +458,9 @@ impl Chain {
             self.pps = Some(pps.to_vec());
         }
         // The desktop may have shrunk since an SPS was accepted.
-        self.coded_by_id
+        self.sps_by_id
             .values()
-            .all(|&(w, h)| self.shared.size_allowed(w, h))
+            .all(|s| self.shared.size_allowed(s.coded_width, s.coded_height))
     }
 
     /// The access unit for a decoder that waits for a key frame: `None` without an IDR picture,
@@ -442,7 +495,7 @@ impl Chain {
         let access_unit = annex_b(data);
         if !self.note_parameter_sets(&access_unit) {
             return Err(DecoderError::msg(
-                "the H.264 parameters are unreadable or the picture is larger than the desktop",
+                "the H.264 parameters are unreadable or the pictures are too large",
             ));
         }
         // The key unit borrows the access unit when it already has its parameter sets, so it is
@@ -551,7 +604,10 @@ fn discard(backend: Box<dyn Backend>) {
 impl Drop for Chain {
     fn drop(&mut self) {
         self.log_stats();
-        self.shared.with(|s| s.chains = s.chains.saturating_sub(1));
+        self.shared.with(|s| {
+            s.chains = s.chains.saturating_sub(1);
+            s.picture_bytes.remove(&self.stream);
+        });
         if let Some((_, backend)) = self.current.take() {
             discard(backend);
         }
@@ -998,6 +1054,36 @@ mod tests {
         drop(more);
         drop(other);
         assert_eq!(shared.with(|s| s.chains), 1);
+    }
+
+    #[test]
+    fn the_streams_of_a_session_share_one_memory_limit() {
+        let sps = |side: u32, kept_pictures| sps::Sps {
+            id: 0,
+            coded_width: side,
+            coded_height: side,
+            kept_pictures,
+        };
+        let shared = Shared::default();
+        // The largest desktop with an ordinary stream fits, with the most references it does not.
+        assert!(shared.reserve(1, picture_bytes(&sps(8192, 4))));
+        assert!(!shared.reserve(1, picture_bytes(&sps(8192, 16))));
+        // The first stream keeps its reservation, so a second one like it does not fit either.
+        assert!(!shared.reserve(2, picture_bytes(&sps(8192, 4))));
+        assert_eq!(shared.take_log().len(), 1, "logged once");
+        // A smaller picture of the same stream takes the place of the previous one.
+        assert!(shared.reserve(1, picture_bytes(&sps(1920, 4))));
+        assert!(shared.reserve(2, picture_bytes(&sps(8192, 4))));
+        // A stream that ends gives its share back.
+        let mut chain = Chain::new(
+            vec![Candidate::new("cpu", false, open_working)],
+            Shared::default(),
+        );
+        let shared = chain.shared.clone();
+        assert!(chain.decode_yuv420(testdata::STREAM[0]).is_ok());
+        assert_eq!(shared.with(|s| s.picture_bytes.len()), 1);
+        drop(chain);
+        assert!(shared.with(|s| s.picture_bytes.is_empty()));
     }
 
     fn names(list: Vec<Candidate>) -> Vec<String> {

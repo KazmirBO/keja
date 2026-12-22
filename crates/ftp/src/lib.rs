@@ -49,6 +49,9 @@ const TCP_KEEPALIVE: Duration = Duration::from_secs(60);
 pub enum Error {
     #[error("{}", lang::tr!("cannot connect to {0}", "nie można połączyć z {0}", .0))]
     Connect(String),
+    /// The greeting was a refusal: the server, its text and the code of the reply.
+    #[error("{}", lang::tr!("cannot connect to {0}: {1}", "nie można połączyć z {0}: {1}", .0, .1))]
+    Greeting(String, String, Option<u32>),
     #[error("{}", lang::tr!("{0} does not offer FTPS (it refused AUTH TLS); a connection without encryption must be chosen in the host settings", "{0} nie obsługuje FTPS (odrzucił AUTH TLS); połączenie bez szyfrowania trzeba wybrać w ustawieniach hosta", .0))]
     NoTls(String),
     #[error("{}", lang::tr!("TLS: {0}", "TLS: {0}", .0))]
@@ -72,7 +75,7 @@ pub enum Error {
     #[error("{}", lang::tr!("the certificate of {0} was rejected", "certyfikat {0} został odrzucony", .0))]
     CertRejected(String),
     #[error("{}", lang::tr!("login to {0} failed: {1}", "logowanie do {0} nie powiodło się: {1}", .0, .1))]
-    AuthFailed(String, String),
+    AuthFailed(String, String, Option<u32>),
     #[error("{}", lang::tr!("{0} does not respond (timed out)", "{0} nie odpowiada (przekroczono czas oczekiwania)", .0))]
     Timeout(String),
     #[error("{}", lang::tr!("the file {0} already exists", "plik {0} już istnieje", .0))]
@@ -83,6 +86,10 @@ pub enum Error {
     InvalidFileName,
     #[error("{}", lang::tr!("the target directory {0} does not exist or is not a directory", "katalog docelowy {0} nie istnieje albo nie jest katalogiem", .0))]
     NotADirectory(String),
+    /// The sent file kept its temporary name: the reason, the name and whether the file is still
+    /// there.
+    #[error("{}", no_rename_text(.0, .1, *.2))]
+    NoRename(String, String, bool),
     #[error("{}", lang::tr!("FTP: {0}", "FTP: {0}", .0))]
     Server(String),
     #[error("{}", lang::tr!("the connection to {0} was lost: {1}", "połączenie z {0} zostało zerwane: {1}", .0, .1))]
@@ -92,6 +99,20 @@ pub enum Error {
         lang::pick("the FTP session has ended", "sesja FTP się zakończyła")
     )]
     Closed,
+}
+
+fn no_rename_text(reason: &str, temp: &str, left: bool) -> String {
+    let mut text = lang::tr!(
+        "the server refused to give the sent file its name: {reason}. Send it again: in this session new files now go straight under their names",
+        "serwer odmówił nadania wysłanemu plikowi nazwy: {reason}. Wyślij go jeszcze raz: w tej sesji nowe pliki trafią od razu pod swoje nazwy"
+    );
+    if left {
+        text += &lang::tr!(
+            ". The file {temp} stayed on the server",
+            ". Na serwerze został plik {temp}"
+        );
+    }
+    text
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -146,6 +167,12 @@ struct Inner {
     closed: AtomicBool,
     /// The server does not list hidden names on `LIST -a` (or refuses it), so `LIST` goes plain.
     plain_list: AtomicBool,
+    /// `MLST` has found a hidden file that is surely there, so its "no such file" can be trusted
+    /// without a listing of the directory.
+    mlst_proven: AtomicBool,
+    /// The account may not rename (a drop box, anonymous FTP): new files go straight under their
+    /// names.
+    no_rename: AtomicBool,
 }
 
 /// Readable description of an error of the FTP library.
@@ -223,6 +250,27 @@ pub(crate) fn op_err(target: &str, what: &str, e: &FtpError) -> Error {
 }
 
 impl Error {
+    /// Description for the diagnostic log: the kind and the code of the reply, without the text of
+    /// the server, which may repeat anything it was sent (a careless one even the password).
+    pub fn log(&self) -> String {
+        let with_code = |what: &str, code: &Option<u32>| match code {
+            Some(c) => format!("{what} (the server answered {c})"),
+            None => what.to_string(),
+        };
+        match self {
+            Error::Greeting(_, _, code) => with_code("the server refused the connection", code),
+            Error::AuthFailed(_, _, code) => with_code("login failed", code),
+            Error::Server(_) => "the server refused a command".into(),
+            Error::Lost(..) => "the connection was lost".into(),
+            Error::FileExists(_) => "file already exists".into(),
+            Error::NameTaken(_) => "name already taken".into(),
+            Error::NotADirectory(_) => "the directory does not exist".into(),
+            Error::NoRename(..) => "the server refused to rename the sent file".into(),
+            // No text of the server in these.
+            e => e.to_string(),
+        }
+    }
+
     /// The connection the error came from cannot be used any more.
     fn breaks_connection(&self) -> bool {
         matches!(self, Error::Lost(..) | Error::Timeout(_))
@@ -305,8 +353,8 @@ impl Client {
             fingerprint = Some(text);
         }
         login(&target, &mut stream, &params, addr).await?;
-        let features = timed(&target, stream.feat()).await?.unwrap_or_default();
-        let has = |name: &str| features.keys().any(|k| k.eq_ignore_ascii_case(name));
+        let features = features(&target, &mut stream).await?;
+        let has = |name: &str| features.iter().any(|k| k.eq_ignore_ascii_case(name));
         let mlsd = has("MLST");
         let utf8 = has("UTF8");
         if utf8 {
@@ -330,6 +378,8 @@ impl Client {
                 idle: std::sync::Mutex::new(Vec::new()),
                 closed: AtomicBool::new(false),
                 plain_list: AtomicBool::new(false),
+                mlst_proven: AtomicBool::new(false),
+                no_rename: AtomicBool::new(false),
             }),
         })
     }
@@ -469,6 +519,22 @@ impl Client {
         self.inner.mlsd
     }
 
+    pub(crate) fn mlst_proven(&self) -> bool {
+        self.inner.mlst_proven.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_mlst_proven(&self) {
+        self.inner.mlst_proven.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn no_rename(&self) -> bool {
+        self.inner.no_rename.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_no_rename(&self) {
+        self.inner.no_rename.store(true, Ordering::Relaxed);
+    }
+
     pub(crate) fn plain_list(&self) -> bool {
         self.inner.plain_list.load(Ordering::Relaxed)
     }
@@ -529,7 +595,27 @@ async fn utf8_on(target: &str, stream: &mut Stream) -> Result<()> {
 async fn greet(target: &str, tcp: tokio::net::TcpStream) -> Result<Stream> {
     timed(target, Stream::connect_with_stream(tcp))
         .await?
-        .map_err(|e| Error::Connect(format!("{target}: {}", describe(&e))))
+        .map_err(|e| Error::Greeting(target.to_string(), describe(&e), code(&e)))
+}
+
+/// Names of the extensions of the server. A server without them may answer `FEAT` in one line
+/// (RFC 2389), and then `Stream::feat` waits for a second one that never comes. With `211` among the
+/// expected codes the library also stops at the first line, so the code is not expected here and the
+/// whole reply arrives as an unexpected one. A refusal means no extensions.
+async fn features(target: &str, stream: &mut Stream) -> Result<Vec<String>> {
+    let reply = timed(target, stream.custom_command("FEAT", &[Status::CommandOk])).await?;
+    match reply {
+        Err(FtpError::UnexpectedResponse(r)) if r.status == Status::System => {
+            Ok(String::from_utf8_lossy(&r.body)
+                .lines()
+                .filter(|l| !l.starts_with("211"))
+                .filter_map(|l| l.split_whitespace().next())
+                .map(str::to_string)
+                .collect())
+        }
+        Err(e) if is_broken(&e) => Err(Error::Lost(target.to_string(), describe(&e))),
+        _ => Ok(Vec::new()),
+    }
 }
 
 /// Switches the control connection to TLS (`AUTH TLS`, `PBSZ 0`, `PROT P`). A refusal is an
@@ -581,12 +667,17 @@ async fn login(target: &str, stream: &mut Stream, params: &Params, addr: SocketA
                 "nazwa użytkownika albo hasło ma znaki sterujące",
             )
             .into(),
+            None,
         ));
     }
     match timed(target, stream.login(user, params.password.as_str())).await? {
         Ok(()) => {}
         Err(e @ FtpError::UnexpectedResponse(_)) => {
-            return Err(Error::AuthFailed(target.to_string(), describe(&e)));
+            return Err(Error::AuthFailed(
+                target.to_string(),
+                describe(&e),
+                code(&e),
+            ));
         }
         Err(e) => return Err(server(lang::pick("login", "logowanie"), &e)),
     }

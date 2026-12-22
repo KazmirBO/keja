@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
-  import { connectRdp, rdpClipboardFocus, rdpClose, rdpGrabKeys, rdpSend, type Id, type RdpControl } from './api';
+  import { api, connectRdp, rdpClipboardFocus, rdpClose, rdpGrabKeys, rdpSend, type Id, type RdpControl } from './api';
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
@@ -63,6 +63,8 @@
   /** H.264 decoder of the image, from the process; `null` until the first H.264 picture (the
    *  image then comes in codecs decoded by the processor). */
   let video = $state<{ decoder: string; hardware: boolean } | null>(null);
+  /** Older TLS ciphers of the server; `null` for a modern connection. */
+  let oldTls = $state<string | null>(null);
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
   let sessionId = $state<string | null>(null);
@@ -309,6 +311,7 @@
         ? t(video.hardware ? 'shell.rdp.decode_gpu' : 'shell.rdp.decode_cpu', { decoder: video.decoder })
         : t('shell.rdp.decode_other'),
       t(rendererKind === 'webgl' ? 'shell.rdp.draw_gpu' : 'shell.rdp.draw_cpu'),
+      ...(oldTls === null ? [] : [t('shell.rdp.tls_old', { summary: oldTls })]),
     ].join(' '),
   );
   // Whether the backend has the keyboard of this session grabbed right now, and whether the warning
@@ -427,6 +430,8 @@
 
   onMount(() => {
     let disposed = false;
+    // Closing the tab while it connects ends the attempt in the backend as well.
+    const connecting = crypto.randomUUID();
     // Desktop size fitted to the available room.
     const first = room();
     const desktop = desktopFor(first.width, first.height, window.devicePixelRatio);
@@ -461,7 +466,7 @@
 
     const attempt = (password: string | null): Promise<string> =>
       connectRdp(
-        hostId, desktop, password,
+        hostId, desktop, password, connecting,
         (x, y, w, h, rgba) => renderer?.draw(x, y, w, h, rgba),
         (c) => {
           if (c.t === 'connected' || c.t === 'resized') {
@@ -477,6 +482,8 @@
             applyPointer(c);
           } else if (c.t === 'video') {
             video = { decoder: c.decoder, hardware: c.hardware };
+          } else if (c.t === 'tls') {
+            oldTls = c.modern ? null : c.summary;
           } else if (c.t === 'error') {
             status = 'error';
             message = c.message;
@@ -504,6 +511,7 @@
         // The identifier is not reactive state, and the connection message may have arrived before
         // it: the capture mode that follows from the setting has to be turned on here then.
         setGrab(grabbing);
+        if (focused) void rdpClipboardFocus(id, true);
       })
       .catch((e) => {
         status = 'error';
@@ -572,6 +580,7 @@
       // the tab and on locking the file the zoom is already off.
       if (zoomedForFullscreen) endFullscreenZoom();
       if (sessionId) void rdpClose(sessionId);
+      else void api.cancelConnect(connecting).catch(() => {});
     };
   });
 </script>
@@ -663,7 +672,7 @@
       </button>
       <!-- Where the image is decoded and drawn: text, not color, carries the state. -->
       {#key video?.hardware}
-        <span class="accel" title={accelTitle} aria-label={accelTitle}>{video?.hardware ? 'GPU' : 'CPU'}</span>
+        <span class="accel" title={accelTitle} aria-label={accelTitle}>{video?.hardware ? 'GPU' : 'CPU'}{oldTls === null ? '' : ' · TLS'}</span>
       {/key}
     </div>
   {:else}

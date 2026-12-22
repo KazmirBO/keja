@@ -27,6 +27,9 @@ pub struct FieldsIo {
     /// Playback of the RDP session sound; `None` inherits (on at the end).
     #[serde(default)]
     pub rdp_audio: Option<bool>,
+    /// Clipboard shared with the RDP session; `None` inherits (on at the end).
+    #[serde(default)]
+    pub rdp_clipboard: Option<bool>,
     /// RDP image scaled to the window; `None` inherits (off at the end).
     #[serde(default)]
     pub rdp_scale: Option<bool>,
@@ -99,6 +102,7 @@ impl std::fmt::Debug for FieldsIo {
             .field("rdp_webauthn", &self.rdp_webauthn)
             .field("rdp_smartcard", &self.rdp_smartcard)
             .field("rdp_audio", &self.rdp_audio)
+            .field("rdp_clipboard", &self.rdp_clipboard)
             .field("rdp_scale", &self.rdp_scale)
             .field("has_password", &self.has_password)
             .field("password", &mask(&self.password))
@@ -216,6 +220,7 @@ impl FieldsIo {
             rdp_webauthn: f.rdp_webauthn,
             rdp_smartcard: f.rdp_smartcard,
             rdp_audio: f.rdp_audio,
+            rdp_clipboard: f.rdp_clipboard,
             rdp_scale: f.rdp_scale,
             has_password: f.password.is_some(),
             password: None,
@@ -298,7 +303,7 @@ impl FieldsIo {
             .filter(|p| !p.is_empty());
         match ssh::import_key(&text, pass) {
             Ok((openssh, info)) => Ok(Some(StoredKey {
-                openssh: openssh.to_string(),
+                openssh: openssh.as_str().into(),
                 algorithm: info.algorithm,
                 fingerprint: info.fingerprint,
             })),
@@ -332,7 +337,7 @@ impl FieldsIo {
             None
         } else {
             match self.password {
-                Some(p) if !p.is_empty() => Some(p),
+                Some(p) if !p.is_empty() => Some(p.into()),
                 _ => existing.password.clone(),
             }
         };
@@ -354,12 +359,14 @@ impl FieldsIo {
             rdp_webauthn: self.rdp_webauthn,
             rdp_smartcard: self.rdp_smartcard,
             rdp_audio: self.rdp_audio,
+            rdp_clipboard: self.rdp_clipboard,
             rdp_scale: self.rdp_scale,
             terminal_font_size: self.terminal_font_size.and_then(|v| u8::try_from(v).ok()),
             ssh_login_command: self.ssh_login_command.filter(|s| !s.is_empty()),
             cli_port: self.cli_port,
             cli_shell: self.cli_shell,
             ftp_plain: self.ftp_plain,
+            unknown: existing.unknown.clone(),
         }
     }
 }
@@ -426,6 +433,8 @@ pub struct ForwardStatus {
     pub listening: Option<u16>,
     /// Why the forward did not start.
     pub error: Option<String>,
+    /// Not started, because the user of this computer has not allowed it yet (`approvals.rs`).
+    pub waiting: bool,
 }
 
 #[derive(Debug, Serialize)]

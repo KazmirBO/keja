@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::client::{self, Handle, Msg};
-use russh::{Channel, ChannelOpenFailure, ChannelStream};
+use russh::{Channel, ChannelOpenFailure};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -25,8 +25,12 @@ use crate::{Client, Session, TunnelLog};
 
 /// Most forwards started for one session.
 pub const MAX_FORWARDS: usize = 16;
-/// Most connections one forward carries at a time; further ones are refused until one ends.
+/// Most connections one forward carries at a time. A local listener takes no further ones until one
+/// ends (they wait in the queue of the system), a remote forward refuses them.
 pub const MAX_FORWARD_CONNECTIONS: usize = 64;
+/// The same for a SOCKS5 proxy: a browser keeps several idle connections to every server of every
+/// open page.
+pub const MAX_SOCKS_CONNECTIONS: usize = 512;
 /// Time a SOCKS client has for its greeting and request.
 pub const SOCKS_HANDSHAKE: Duration = Duration::from_secs(10);
 /// Time for connecting to the local target of a remote forward.
@@ -311,7 +315,7 @@ async fn open_direct(
     host: &str,
     port: u16,
     from: SocketAddr,
-) -> io::Result<ChannelStream<Msg>> {
+) -> io::Result<Channel<Msg>> {
     let handle = handles
         .last()
         .ok_or_else(|| io::Error::other("no connection"))?;
@@ -321,7 +325,7 @@ async fn open_direct(
         from.ip().to_string(),
         u32::from(from.port()),
     );
-    let channel = tokio::time::timeout(limit, opening)
+    tokio::time::timeout(limit, opening)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the server did not answer"))?
         .map_err(|_| {
@@ -329,8 +333,7 @@ async fn open_direct(
                 io::ErrorKind::ConnectionRefused,
                 format!("the server did not open a connection to {host}:{port}"),
             )
-        })?;
-    Ok(channel.into_stream())
+        })
 }
 
 /// Accepts connections on a local listener and carries each one through its own channel.
@@ -342,12 +345,17 @@ async fn serve_local(
     what: String,
     log: TunnelLog,
 ) {
+    let most = match target {
+        Target::Fixed(..) => MAX_FORWARD_CONNECTIONS,
+        Target::Socks => MAX_SOCKS_CONNECTIONS,
+    };
     // Dropping the set (an abort of this task) ends the connections still running.
     let mut conns = JoinSet::new();
+    let mut told = false;
     loop {
         tokio::select! {
             Some(_) = conns.join_next(), if !conns.is_empty() => {}
-            got = listener.accept() => {
+            got = listener.accept(), if conns.len() < most => {
                 let (tcp, from) = match got {
                     Ok(c) => c,
                     Err(e) => {
@@ -357,11 +365,13 @@ async fn serve_local(
                         continue;
                     }
                 };
-                if conns.len() >= MAX_FORWARD_CONNECTIONS {
-                    log(format!("forward {what}: limit of {MAX_FORWARD_CONNECTIONS} connections, a connection refused"));
-                    continue;
-                }
                 let _ = tcp.set_nodelay(true);
+                if conns.len() + 1 >= most && !told {
+                    told = true;
+                    log(format!(
+                        "forward {what}: {most} connections at a time, further ones wait for one of them to end"
+                    ));
+                }
                 let (handles, target, what, log) = (handles.clone(), target.clone(), what.clone(), log.clone());
                 conns.spawn(async move {
                     let result = match target {
@@ -642,7 +652,7 @@ impl RemoteForwards {
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connecting timed out"))??;
                 let _ = tcp.set_nodelay(true);
-                relay(tcp, channel.into_stream()).await
+                relay(tcp, channel).await
             };
             tokio::select! {
                 r = work => if let Err(e) = r {

@@ -64,6 +64,8 @@ fn params() -> ConnectParams {
         tunnel_port: None,
         audio: false,
         scale: 100,
+        window: None,
+        modern_tls: false,
     }
 }
 
