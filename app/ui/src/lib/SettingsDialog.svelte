@@ -22,6 +22,7 @@
   import { applyTheme, notify, refresh, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
   import { fetchUpdate, parseVersion } from './updateCheck';
+  import { rebaseSettings } from './settings/rebase';
 
   let { onclose, initial = 'appearance', exportFolder = null }: {
     onclose: () => void;
@@ -32,11 +33,24 @@
   // svelte-ignore state_referenced_locally
   let settings = $state<Settings>(structuredClone($state.snapshot(ui.doc!.settings)));
   // svelte-ignore state_referenced_locally
+  let opened: Settings = structuredClone($state.snapshot(ui.doc!.settings));
+
+  // A merge of two synchronized versions may change the settings under the open window. The
+  // fields the user has not touched take the new values; without this Save would write the old ones.
+  function takeMergedSettings() {
+    if (!ui.doc) return;
+    const now = structuredClone($state.snapshot(ui.doc.settings));
+    settings = rebaseSettings(opened, $state.snapshot(settings), now);
+    opened = now;
+  }
+  // svelte-ignore state_referenced_locally
   let selected = $state<string>(initial);
   let local = $state<LocalConfig | null>(null);
   let oldPw = $state('');
   let newPw = $state('');
   let newPw2 = $state('');
+  /** The snippets panel: it holds a snippet that may be typed and not saved yet. */
+  let snippets = $state<ReturnType<typeof SnippetsPanel>>();
   let error = $state('');
   let invalid = $state<SettingsCategory | null>(null);
   let busy = $state(false);
@@ -119,6 +133,10 @@
     const pw = passwordChangeError(oldPw, newPw, newPw2);
     if (pw) return fail('security', pw);
     busy = true;
+    if (snippets && !(await snippets.saveDraft())) {
+      busy = false;
+      return fail('snippets', t('settings.snippets.draft_not_saved'));
+    }
     try {
       // The password change goes first: a wrong current password is only detected by the backend,
       // and then nothing else may have been saved yet. The fields are cleared so that saving again
@@ -319,11 +337,11 @@
     <KeysPanel />
     <MfaPanel />
   {:else if id === 'sync'}
-    <SyncPanel {onclose} />
+    <SyncPanel {onclose} onmerged={takeMergedSettings} />
   {:else if id === 'transfer'}
     <TransferPanel folder={exportFolder} />
   {:else if id === 'snippets'}
-    <SnippetsPanel />
+    <SnippetsPanel bind:this={snippets} />
   {:else if id === 'shortcuts'}
     <ShortcutsPanel bind:settings />
   {:else if id === 'tools'}

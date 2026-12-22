@@ -162,7 +162,7 @@ export type VaultState = 'missing' | 'locked' | 'unlocked';
 /** What the system picker (`pick_path`) selects. */
 export type PickKind = 'folder' | 'file';
 
-/** A trusted SSH host key or RDP certificate from the hosts file. */
+/** A trusted SSH host key, a certificate or an accepted VNC address from the hosts file. */
 export interface TrustedKey { protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string }
 
 export interface TrustRequest {
@@ -196,8 +196,13 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 };
 
 export type SyncStatus = 'no_file' | 'in_sync' | 'local_changes' | 'remote_changes' | 'conflict';
-/** `mergeable`: in a conflict, the copy of the version from the last sync is there to merge with. */
-export interface SyncView { folder: string | null; status: SyncStatus | null; mergeable: boolean; error: string | null }
+/**
+ * `mergeable`: in a conflict, the file in the folder can be read with the key from memory.
+ * `review`: with `remote_changes`, the program cannot tell that the version in the folder contains the
+ * local changes, so the user has to choose which version to keep.
+ */
+export interface SyncView { folder: string | null; status: SyncStatus | null; mergeable: boolean; review: boolean; error: string | null }
+/** `n` 0 is the version replaced by the last download from the sync folder. */
 export interface BackupInfo { n: number; modified: number; size: number }
 /** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }
@@ -573,7 +578,9 @@ export type VncInput =
   | { t: 'key'; keysym: number; down: boolean }
   | { t: 'pointer'; x: number; y: number; buttons: number }
   /** The interface lost its image (a lost WebGL context): the whole desktop is sent again. */
-  | { t: 'refresh' };
+  | { t: 'refresh' }
+  /** Whether the session is shown; a hidden one does not fetch the changes of its image. */
+  | { t: 'visible'; visible: boolean };
 
 export function connectVnc(
   hostId: Id, password: string | null,

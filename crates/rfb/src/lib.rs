@@ -2,6 +2,10 @@
 //! Desktop authentication, and a framebuffer kept here, so that every change reaches the view as a
 //! plain RGBA rectangle (CopyRect included) and the view needs no image of its own.
 //!
+//! The changes are collected (`Client::next`) and handed over together (`Client::take_updates`):
+//! the number of messages for the view depends on how often the session loop takes them, not on how
+//! many rectangles, cursor shapes or sizes the server sends.
+//!
 //! The server sends an update only when asked (`Input::Refresh`), so the session loop asks only
 //! while the view keeps up with the image; that is the whole flow control towards the server.
 //!
@@ -9,8 +13,13 @@
 //! wait for the next event: one loop has to own the client and send input between the waits
 //! (`next` is cancel-safe for `tokio::select!`).
 
+mod damage;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use damage::Damage;
 use tokio::io::{AsyncRead, AsyncWrite};
 use vnc::{PixelFormat, VncConnector, VncEncoding, VncError, VncEvent, X11Event};
 use zeroize::Zeroizing;
@@ -35,14 +44,9 @@ pub enum Error {
         lang::pick("a password is required by the VNC server", "serwer VNC wymaga hasła")
     )]
     NeedsPassword,
-    #[error(
-        "{}",
-        lang::pick(
-            "the password was rejected by the VNC server",
-            "serwer VNC odrzucił hasło"
-        )
-    )]
-    WrongPassword,
+    /// With the reason given by the server, when there is one.
+    #[error("{}", rejected(.0.as_deref()))]
+    WrongPassword(Option<String>),
     #[error("{}", lang::tr!("the VNC server refused the connection: {}", "serwer VNC odmówił połączenia: {}", .0))]
     Refused(String),
     #[error(
@@ -61,6 +65,24 @@ pub enum Error {
         )
     )]
     Unsupported,
+    /// `vnc-rs` refuses such a desktop by its size alone (8192 on a side, 3840 x 2160 pixels in
+    /// total) and does not say what the size was.
+    #[error(
+        "{}",
+        lang::pick(
+            "the remote desktop is too large: Keja shows VNC desktops of at most 8 294 400 pixels (3840x2160 or 5120x1440); set a lower resolution or share one monitor on the server",
+            "zdalny pulpit jest za duży: Keja pokazuje pulpity VNC do 8 294 400 pikseli (3840x2160 albo 5120x1440); ustaw na serwerze niższą rozdzielczość albo udostępnij jeden monitor"
+        )
+    )]
+    TooLarge,
+    #[error(
+        "{}",
+        lang::pick(
+            "the image from the VNC server could not be read (a desktop enlarged above 3840x2160 pixels ends the session this way too)",
+            "nie udało się odczytać obrazu z serwera VNC (tak samo kończy się powiększenie pulpitu ponad 3840x2160 pikseli)"
+        )
+    )]
+    BadImage,
     #[error("{}", lang::tr!("VNC protocol error: {}", "błąd protokołu VNC: {}", .0))]
     Protocol(String),
     #[error(
@@ -73,7 +95,22 @@ pub enum Error {
 impl Error {
     /// A password given now could help (none was saved, or the saved one was rejected).
     pub fn password_may_help(&self) -> bool {
-        matches!(self, Error::NeedsPassword | Error::WrongPassword)
+        matches!(self, Error::NeedsPassword | Error::WrongPassword(_))
+    }
+}
+
+fn rejected(reason: Option<&str>) -> String {
+    match reason {
+        Some(r) => lang::tr!(
+            "the password was rejected by the VNC server: {}",
+            "serwer VNC odrzucił hasło: {}",
+            r
+        ),
+        None => lang::pick(
+            "the password was rejected by the VNC server",
+            "serwer VNC odrzucił hasło",
+        )
+        .to_owned(),
     }
 }
 
@@ -89,8 +126,8 @@ fn clean(text: &str) -> String {
 fn from_vnc(e: VncError) -> Error {
     match e {
         VncError::NoPassword => Error::NeedsPassword,
-        VncError::WrongPassword => Error::WrongPassword,
-        VncError::ArdAuthFailed(_) => Error::WrongPassword,
+        VncError::WrongPassword | VncError::ArdAuthFailed(_) => Error::WrongPassword(None),
+        VncError::InvalidImageData => Error::BadImage,
         VncError::ArdNotOffered | VncError::InvalidSecurityTyep(_) => Error::Unsupported,
         VncError::General(m) if m.starts_with("Security type apart") => Error::Unsupported,
         VncError::General(m) if m == "Channel closed" => Error::Closed,
@@ -106,10 +143,7 @@ fn from_vnc(e: VncError) -> Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     /// New desktop size; the whole image follows.
-    Resized {
-        width: u16,
-        height: u16,
-    },
+    Resized { width: u16, height: u16 },
     /// A changed rectangle, `rgba` of `width * height * 4` bytes, alpha always 255.
     Image {
         x: u16,
@@ -128,7 +162,6 @@ pub enum Update {
     },
     /// The server hides the cursor (an empty shape) or sent one too large to pass on.
     CursorDefault,
-    Bell,
 }
 
 /// Input for the server.
@@ -194,6 +227,11 @@ impl Framebuffer {
 pub struct Client {
     vnc: vnc::VncClient,
     fb: Framebuffer,
+    damage: Damage,
+    /// The desktop size changed since the last `take_updates`.
+    resized: bool,
+    /// The last cursor shape since the last `take_updates`.
+    cursor: Option<Update>,
     name: String,
 }
 
@@ -206,7 +244,6 @@ impl Client {
         let Credentials { password, username } = creds;
         let mut connector = VncConnector::new(stream)
             .add_encoding(VncEncoding::Zrle)
-            .add_encoding(VncEncoding::Trle)
             .add_encoding(VncEncoding::CopyRect)
             .add_encoding(VncEncoding::Raw)
             .add_encoding(VncEncoding::CursorPseudo)
@@ -214,11 +251,21 @@ impl Client {
             .add_encoding(VncEncoding::ExtendedDesktopSizePseudo)
             .allow_shared(true)
             .set_pixel_format(PixelFormat::rgba());
+        let username = username.filter(|u| !u.is_empty());
+        // Login by an account needs both; without the password the server's offer looks unsupported.
+        let account_without_password = username.is_some() && password.is_none();
+        // Set when the library takes the password for the VNC authentication. In RFB 3.8 a rejected
+        // password and a refusal without one both come as a bare text from the server.
+        let password_used = Arc::new(AtomicBool::new(false));
         if let Some(pw) = &password {
             // The library takes the password as a plain `String`; it lives as long as the
             // handshake.
-            connector = connector.set_auth_method(std::future::ready(Ok(pw.to_string())));
-            if let Some(user) = username.filter(|u| !u.is_empty()) {
+            let (used, pw_text) = (password_used.clone(), pw.to_string());
+            connector = connector.set_auth_method(async move {
+                used.store(true, Ordering::Relaxed);
+                Ok(pw_text)
+            });
+            if let Some(user) = username {
                 connector = connector.set_ard_credentials(user, pw.to_string());
             }
         }
@@ -234,7 +281,16 @@ impl Client {
         };
         let vnc = tokio::time::timeout(HANDSHAKE_TIMEOUT, started)
             .await
-            .map_err(|_| Error::Timeout)??;
+            .map_err(|_| Error::Timeout)?
+            .map_err(|e| match e {
+                Error::Refused(reason) if password_used.load(Ordering::Relaxed) => {
+                    Error::WrongPassword(Some(reason))
+                }
+                Error::Unsupported if account_without_password => Error::NeedsPassword,
+                // Before the first update the library checks only the size of the desktop.
+                Error::BadImage => Error::TooLarge,
+                e => e,
+            })?;
         let name = clean(vnc.server_name());
         // The first event is the size from the server's greeting.
         let (width, height) = match vnc.recv_event().await.map_err(from_vnc)? {
@@ -244,6 +300,9 @@ impl Client {
         Ok(Self {
             vnc,
             fb: Framebuffer::new(width, height),
+            damage: Damage::new(width, height),
+            resized: false,
+            cursor: None,
             name,
         })
     }
@@ -262,28 +321,59 @@ impl Client {
         &self.fb.data
     }
 
-    /// Waits for the next event of the server and turns it into changes for the view. Cancel-safe:
-    /// the only wait is for the event itself.
-    pub async fn next(&mut self) -> Result<Vec<Update>, Error> {
+    /// Waits for the next event of the server and collects the changes it brings. Cancel-safe: the
+    /// only wait is for the event itself.
+    ///
+    /// `true` means that the event is a part of an answer to an update request, also when nothing
+    /// changes on the screen: servers count an update with the cursor or the desktop layout alone
+    /// as the answer, so the next request must not wait for an image.
+    pub async fn next(&mut self) -> Result<bool, Error> {
         let event = self.vnc.recv_event().await.map_err(from_vnc)?;
         self.apply(event)
     }
 
-    fn resize(&mut self, width: u16, height: u16) -> Vec<Update> {
-        if (width, height) == (self.fb.width, self.fb.height) {
-            return Vec::new();
-        }
-        self.fb = Framebuffer::new(width, height);
-        vec![Update::Resized { width, height }]
+    /// Whether `take_updates` has something to hand over.
+    pub fn has_updates(&self) -> bool {
+        self.resized || self.cursor.is_some() || !self.damage.is_empty()
     }
 
-    fn apply(&mut self, event: VncEvent) -> Result<Vec<Update>, Error> {
-        Ok(match event {
+    /// The changes since the last call: the size, the changed parts of the image as they are now
+    /// and the last cursor shape.
+    pub fn take_updates(&mut self) -> Vec<Update> {
+        let mut out = Vec::new();
+        if std::mem::take(&mut self.resized) {
+            let (width, height) = self.size();
+            out.push(Update::Resized { width, height });
+        }
+        for r in self.damage.take() {
+            out.push(Update::Image {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+                rgba: self.fb.take(&r),
+            });
+        }
+        out.extend(self.cursor.take());
+        out
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        if (width, height) != (self.fb.width, self.fb.height) {
+            self.fb = Framebuffer::new(width, height);
+            self.damage = Damage::new(width, height);
+            self.resized = true;
+        }
+    }
+
+    fn apply(&mut self, event: VncEvent) -> Result<bool, Error> {
+        match event {
             VncEvent::SetResolution(s) => self.resize(s.width, s.height),
-            VncEvent::DesktopUpdate(u) => match u.layout {
-                Some(l) => self.resize(l.width, l.height),
-                None => Vec::new(),
-            },
+            VncEvent::DesktopUpdate(u) => {
+                if let Some(l) = u.layout {
+                    self.resize(l.width, l.height);
+                }
+            }
             VncEvent::RawImage(r, mut rgba) => {
                 if !self.fb.holds(&r)
                     || rgba.len() != usize::from(r.width) * usize::from(r.height) * 4
@@ -295,13 +385,7 @@ impl Client {
                     px[3] = 255;
                 }
                 self.fb.put(&r, &rgba);
-                vec![Update::Image {
-                    x: r.x,
-                    y: r.y,
-                    width: r.width,
-                    height: r.height,
-                    rgba,
-                }]
+                self.damage.add(&r);
             }
             VncEvent::Copy(dst, src) => {
                 let src = vnc::Rect {
@@ -314,13 +398,7 @@ impl Client {
                 }
                 let block = self.fb.take(&src);
                 self.fb.put(&dst, &block);
-                vec![Update::Image {
-                    x: dst.x,
-                    y: dst.y,
-                    width: dst.width,
-                    height: dst.height,
-                    rgba: block,
-                }]
+                self.damage.add(&dst);
             }
             VncEvent::SetCursor(r, rgba) => {
                 let ok = r.width > 0
@@ -328,25 +406,30 @@ impl Client {
                     && r.width <= MAX_CURSOR_SIDE
                     && r.height <= MAX_CURSOR_SIDE
                     && rgba.len() == usize::from(r.width) * usize::from(r.height) * 4;
-                if ok {
-                    vec![Update::Cursor {
+                self.cursor = Some(if ok {
+                    Update::Cursor {
                         // The rectangle position of a cursor is its hot spot.
                         hot_x: r.x.min(r.width - 1),
                         hot_y: r.y.min(r.height - 1),
                         width: r.width,
                         height: r.height,
                         rgba,
-                    }]
+                    }
                 } else {
-                    vec![Update::CursorDefault]
-                }
+                    Update::CursorDefault
+                });
             }
-            VncEvent::Bell => vec![Update::Bell],
+            // An error of the reading side arrives as its text alone.
+            VncEvent::Error(m) if m == VncError::InvalidImageData.to_string() => {
+                return Err(Error::BadImage);
+            }
             VncEvent::Error(m) => return Err(Error::Protocol(clean(&m))),
-            // Tight (JPEG) is not asked for, the pixel format is fixed, and the clipboard is not
-            // used: `vnc-rs` writes the text as UTF-8 where RFB expects Latin-1.
-            _ => Vec::new(),
-        })
+            // Tight (JPEG) is not asked for, the pixel format is fixed, the bell is not played and
+            // the clipboard is not used: `vnc-rs` writes the text as UTF-8 where RFB expects
+            // Latin-1. The server sends these on its own, not as an answer.
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     pub async fn input(&self, input: Input) -> Result<(), Error> {

@@ -64,7 +64,7 @@ fn rect(x: u16, y: u16, w: u16, h: u16, encoding: i32) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn updates_become_rgba_rectangles() {
+async fn updates_are_collected_into_one_change() {
     let (stream, mut server) = duplex(1 << 16);
     let server_task = tokio::spawn(async move {
         assert_eq!(greet(&mut server, &[1]).await, 1);
@@ -98,26 +98,22 @@ async fn updates_become_rgba_rectangles() {
         .unwrap();
     assert_eq!(client.size(), (4, 2));
     assert_eq!(client.name(), "test desktop[0m");
-    let mut got = Vec::new();
-    while got.len() < 3 {
-        got.extend(client.next().await.unwrap());
+    assert!(!client.has_updates());
+    for _ in 0..3 {
+        assert!(client.next().await.unwrap());
     }
+    assert!(client.has_updates());
+    let mut image = [10, 20, 30, 255, 40, 50, 60, 255].repeat(2);
+    image.extend([0; 16]);
     assert_eq!(
-        got,
+        client.take_updates(),
         vec![
             Update::Image {
                 x: 0,
                 y: 0,
-                width: 2,
-                height: 1,
-                rgba: vec![10, 20, 30, 255, 40, 50, 60, 255]
-            },
-            Update::Image {
-                x: 2,
-                y: 0,
-                width: 2,
-                height: 1,
-                rgba: vec![10, 20, 30, 255, 40, 50, 60, 255]
+                width: 4,
+                height: 2,
+                rgba: image,
             },
             Update::Cursor {
                 hot_x: 1,
@@ -128,6 +124,7 @@ async fn updates_become_rgba_rectangles() {
             },
         ]
     );
+    assert!(!client.has_updates());
     client
         .input(Input::Key {
             keysym: 0x61,
@@ -136,12 +133,13 @@ async fn updates_become_rgba_rectangles() {
         .await
         .unwrap();
     client.input(Input::Refresh).await.unwrap();
-    let resized = tokio::time::timeout(Duration::from_secs(5), client.next())
+    let answered = tokio::time::timeout(Duration::from_secs(5), client.next())
         .await
         .unwrap()
         .unwrap();
+    assert!(answered);
     assert_eq!(
-        resized,
+        client.take_updates(),
         vec![Update::Resized {
             width: 8,
             height: 6
@@ -156,6 +154,96 @@ async fn updates_become_rgba_rectangles() {
         .await
         .unwrap();
     assert!(end.is_err());
+}
+
+/// A connected client and the server side after the first update request.
+async fn connected(width: u16, height: u16) -> (Client, DuplexStream) {
+    let (stream, mut server) = duplex(1 << 16);
+    let server_task = tokio::spawn(async move {
+        assert_eq!(greet(&mut server, &[1]).await, 1);
+        server.write_u32(0).await.unwrap();
+        init(&mut server, width, height).await;
+        for kind in [0, 2, 3] {
+            assert_eq!(client_message(&mut server).await, kind);
+        }
+        server
+    });
+    let client = Client::connect(stream, Credentials::default())
+        .await
+        .unwrap();
+    (client, server_task.await.unwrap())
+}
+
+#[tokio::test]
+async fn an_update_without_an_image_is_an_answer_too() {
+    let (mut client, mut server) = connected(4, 2).await;
+    // Cursor shapes alone, the last one hidden, as TigerVNC and x11vnc send them.
+    let mut msg = vec![0, 0, 0, 2];
+    msg.extend(rect(0, 0, 1, 1, -239));
+    msg.extend([1, 2, 3, 0, 0b1000_0000]);
+    msg.extend(rect(0, 0, 0, 0, -239));
+    server.write_all(&msg).await.unwrap();
+    assert!(client.next().await.unwrap());
+    assert!(client.next().await.unwrap());
+    // Only the last shape matters.
+    assert_eq!(client.take_updates(), vec![Update::CursorDefault]);
+    // The layout with an unchanged size.
+    let mut msg = vec![0, 0, 0, 1];
+    msg.extend(rect(0, 0, 4, 2, -308));
+    msg.extend([1, 0, 0, 0]);
+    msg.extend([0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 2, 0, 0, 0, 0]);
+    server.write_all(&msg).await.unwrap();
+    assert!(client.next().await.unwrap());
+    assert!(!client.has_updates());
+    // The bell comes on its own and answers nothing.
+    server.write_all(&[2]).await.unwrap();
+    assert!(!client.next().await.unwrap());
+    assert!(!client.has_updates());
+}
+
+#[tokio::test]
+async fn a_desktop_above_the_limit_is_named() {
+    let (stream, mut server) = duplex(1 << 16);
+    let server_task = tokio::spawn(async move {
+        assert_eq!(greet(&mut server, &[1]).await, 1);
+        server.write_u32(0).await.unwrap();
+        init(&mut server, 3840, 2400).await;
+        server
+    });
+    let err = Client::connect(stream, Credentials::default())
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(err, Error::TooLarge), "{err}");
+    drop(server_task.await.unwrap());
+
+    // A monitor attached during the session.
+    let (mut client, mut server) = connected(4, 2).await;
+    let mut msg = vec![0, 0, 0, 1];
+    msg.extend(rect(0, 0, 5120, 2880, -223));
+    server.write_all(&msg).await.unwrap();
+    let err = client.next().await.unwrap_err();
+    assert!(matches!(err, Error::BadImage), "{err}");
+}
+
+#[tokio::test]
+async fn an_account_without_a_password_asks_for_one() {
+    let (stream, mut server) = duplex(4096);
+    let server_task = tokio::spawn(async move {
+        server.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut version = [0u8; 12];
+        server.read_exact(&mut version).await.unwrap();
+        // Apple Remote Desktop only.
+        server.write_all(&[1, 30]).await.unwrap();
+        server
+    });
+    let creds = Credentials {
+        password: None,
+        username: Some("jan".into()),
+    };
+    let err = Client::connect(stream, creds).await.err().unwrap();
+    assert!(matches!(err, Error::NeedsPassword), "{err}");
+    drop(server_task.await.unwrap());
 }
 
 #[tokio::test]
@@ -175,7 +263,7 @@ async fn a_password_is_asked_for_when_none_is_saved() {
 }
 
 #[tokio::test]
-async fn a_refusal_keeps_the_server_reason() {
+async fn a_rejected_password_keeps_the_server_reason() {
     let (stream, mut server) = duplex(4096);
     let server_task = tokio::spawn(async move {
         assert_eq!(greet(&mut server, &[2]).await, 2);
@@ -193,8 +281,33 @@ async fn a_refusal_keeps_the_server_reason() {
         username: None,
     };
     let err = Client::connect(stream, creds).await.err().unwrap();
+    assert!(err.password_may_help());
     match err {
-        Error::Refused(reason) => assert_eq!(reason, "Authentication failed"),
+        Error::WrongPassword(Some(reason)) => assert_eq!(reason, "Authentication failed"),
+        other => panic!("{other}"),
+    }
+    drop(server_task.await.unwrap());
+}
+
+#[tokio::test]
+async fn a_refusal_without_a_password_is_not_a_wrong_password() {
+    let (stream, mut server) = duplex(4096);
+    let server_task = tokio::spawn(async move {
+        assert_eq!(greet(&mut server, &[1]).await, 1);
+        server.write_u32(1).await.unwrap();
+        let reason = b"Too many clients";
+        server.write_u32(reason.len() as u32).await.unwrap();
+        server.write_all(reason).await.unwrap();
+        server
+    });
+    let creds = Credentials {
+        password: Some(format!("secret-{}", 2).into()),
+        username: None,
+    };
+    let err = Client::connect(stream, creds).await.err().unwrap();
+    assert!(!err.password_may_help());
+    match err {
+        Error::Refused(reason) => assert_eq!(reason, "Too many clients"),
         other => panic!("{other}"),
     }
     drop(server_task.await.unwrap());

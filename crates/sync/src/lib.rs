@@ -4,8 +4,13 @@
 //! The file is opaque to this crate: we compare the SHA-256 hashes of three versions: the local
 //! one, the remote one and the base one (the hash from the moment of the last successful
 //! synchronization). A change on one side is an ordinary upload or download, a change on both sides
-//! is a conflict resolved by the user. The losing copy is never lost: it stays next to the file as
+//! is a conflict resolved by the user, and the replaced version then stays next to the file as
 //! `*.conflict-<time>`.
+//!
+//! The hashes alone do not tell whether a new remote file was made from ours: with Syncthing or
+//! Nextcloud the folder is a local copy, so two computers can both upload to "their" folder, and
+//! the tool later keeps one of the two files. The caller, who can read the content, checks that
+//! before a download (`model::lineage`).
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -283,32 +288,56 @@ pub fn push(local: &Path, folder: &Path, base: Option<&str>) -> Result<String> {
     Ok(local_hash)
 }
 
-/// Copy of the version from the last synchronization (the base) next to the local file, for a
-/// three-way merge after a conflict. It is the encrypted file itself, so it needs no protection of
-/// its own; it is overwritten after every synchronization.
-pub fn base_copy(local: &Path) -> PathBuf {
+/// Number of base copies kept. When two computers uploaded to their own copies of the folder, the
+/// last synchronized version is not in the history of the other one, but an earlier one is.
+pub const BASE_COPIES: usize = 10;
+
+/// Copy no. `n` (0 is the newest) of the versions from the last synchronizations (the base) next to
+/// the local file, for a three-way merge after a conflict. It is the encrypted file itself, so it
+/// needs no protection of its own.
+pub fn base_copy(local: &Path, n: usize) -> PathBuf {
     let mut name = local.as_os_str().to_owned();
     name.push(".sync-base");
+    if n > 0 {
+        name.push(format!(".{n}"));
+    }
     PathBuf::from(name)
 }
 
-/// Keeps `data` (the version both sides have after a synchronization) as the base copy.
+/// Keeps `data` (the version both sides have after a synchronization) as the newest base copy; the
+/// oldest one drops out. A version that is already the newest one changes nothing.
 pub fn save_base(local: &Path, data: &[u8]) -> Result<()> {
-    write_atomic(&base_copy(local), data)
-}
-
-/// The base copy when its hash is `base` (`None`: no copy, or a copy of another version, e.g. from
-/// before an upgrade or from another sync folder).
-pub fn read_base(local: &Path, base: &str) -> Result<Option<Vec<u8>>> {
-    Ok(read_capped(&base_copy(local))?.filter(|data| hash_bytes(data) == base))
-}
-
-/// Removes the base copy (another sync folder or sync turned off); a missing copy is not an error.
-pub fn forget_base(local: &Path) -> Result<()> {
-    match fs::remove_file(base_copy(local)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+    if let Ok(Some(newest)) = read_capped(&base_copy(local, 0)) {
+        if newest == data {
+            return Ok(());
+        }
+        for n in (0..BASE_COPIES - 1).rev() {
+            match fs::rename(base_copy(local, n), base_copy(local, n + 1)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
     }
+    write_atomic(&base_copy(local, 0), data)
+}
+
+/// The base copies, the newest first. A copy that cannot be read is skipped.
+pub fn read_bases(local: &Path) -> Vec<Vec<u8>> {
+    (0..BASE_COPIES)
+        .filter_map(|n| read_capped(&base_copy(local, n)).ok().flatten())
+        .collect()
+}
+
+/// Removes the base copies (another sync folder, sync turned off, or a new password or key list,
+/// which the old copies do not have); a missing copy is not an error.
+pub fn forget_base(local: &Path) -> Result<()> {
+    for n in 0..BASE_COPIES {
+        match fs::remove_file(base_copy(local, n)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Keeps `data` (a version that a merge replaces) next to `path` as `*.conflict-<time>`.
@@ -772,18 +801,25 @@ mod tests {
     }
 
     #[test]
-    fn base_copy_is_read_only_for_the_matching_hash() {
-        let d = Dirs::new("base-copy");
-        assert_eq!(read_base(&d.local, &hash_bytes(b"v1")).unwrap(), None);
-        save_base(&d.local, b"v1").unwrap();
-        assert_eq!(
-            read_base(&d.local, &hash_bytes(b"v1")).unwrap().as_deref(),
-            Some(&b"v1"[..])
-        );
-        // A copy of another version (e.g. from before a sync by an older program) does not count.
-        assert_eq!(read_base(&d.local, &hash_bytes(b"v2")).unwrap(), None);
+    fn base_copies_keep_the_last_versions_newest_first() {
+        let d = Dirs::new("base");
+        assert!(read_bases(&d.local).is_empty());
+        for n in 0..BASE_COPIES + 3 {
+            save_base(&d.local, format!("v{n}").as_bytes()).unwrap();
+        }
+        // The same version again does not push an older one out.
+        save_base(&d.local, format!("v{}", BASE_COPIES + 2).as_bytes()).unwrap();
+        let kept: Vec<String> = read_bases(&d.local)
+            .into_iter()
+            .map(|v| String::from_utf8(v).unwrap())
+            .collect();
+        let want: Vec<String> = (3..BASE_COPIES + 3)
+            .rev()
+            .map(|n| format!("v{n}"))
+            .collect();
+        assert_eq!(kept, want);
         forget_base(&d.local).unwrap();
-        assert!(!base_copy(&d.local).exists());
+        assert!(read_bases(&d.local).is_empty());
         forget_base(&d.local).unwrap();
     }
 

@@ -21,9 +21,9 @@ mod keys;
 pub use keys::{KeyError, KeyInfo, MAX_KEY_TEXT, SecretKey, import_key, parse_key, read_key_file};
 mod fetch;
 pub use fetch::{
-    FetchError, FetchOutcome, FetchRead, FetchSource, MAX_FETCH_DEPTH, MAX_FETCH_ITEMS, RemoteFile,
-    Tree, TreeItem, TreeKind, fetch_to, local_name, path_taken, remove_partial_downloads,
-    unique_path,
+    FetchError, FetchOutcome, FetchRead, FetchSource, MAX_FETCH_DEPTH, MAX_FETCH_ITEMS, OpenError,
+    RemoteFile, Tree, TreeItem, TreeKind, fetch_to, local_name, path_taken,
+    remove_partial_downloads, unique_path,
 };
 mod remote;
 pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
