@@ -1,6 +1,7 @@
 // Differences between the local version and the file from the sync folder: types from the backend
 // and texts.
-import type { Id, Protocol, SyncStatus } from './api';
+import type { Forward, Id, Protocol, SyncStatus } from './api';
+import { describeForward } from './forwards';
 import { t, tn } from './i18n/index.svelte';
 
 export type DiffSide = 'local_only' | 'remote_only' | 'changed';
@@ -13,7 +14,7 @@ export type DiffChange =
   | { kind: 'location'; local: string; remote: string }
   | { kind: 'favorite' }
   | { kind: 'notes' }
-  | { kind: 'forwards' }
+  | { kind: 'forwards'; local: Forward[]; remote: Forward[] }
   | { kind: 'order' }
   | { kind: 'part'; part: FieldPart };
 export interface DiffItem {
@@ -55,7 +56,11 @@ export const partLabel = (p: FieldPart): string => PART_LABELS[p];
 
 const place = (path: string) => path || t('data.diff.top_level');
 
-/** One difference in words. Only name, address, protocol and location have values. */
+const forwardList = (list: Forward[]): string =>
+  list.map((f) => (f.enabled ? describeForward(f) : t('data.diff.forward_off', { forward: describeForward(f) }))).join(', ')
+  || t('data.diff.forwards_none');
+
+/** One difference in words. Only name, address, protocol, location and port forwards have values. */
 export function changeText(c: DiffChange): string {
   switch (c.kind) {
     case 'name': return t('data.diff.name', { local: c.local, remote: c.remote });
@@ -64,7 +69,7 @@ export function changeText(c: DiffChange): string {
     case 'location': return t('data.diff.location', { local: place(c.local), remote: place(c.remote) });
     case 'favorite': return t('data.diff.favorite');
     case 'notes': return t('data.diff.notes');
-    case 'forwards': return t('data.diff.forwards');
+    case 'forwards': return t('data.diff.forwards', { local: forwardList(c.local), remote: forwardList(c.remote) });
     case 'order': return t('data.diff.order');
     case 'part': return PART_LABELS[c.part];
   }

@@ -15,7 +15,8 @@ use russh_sftp::protocol::{
     Attrs, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, Status, StatusCode,
     Version,
 };
-use ssh::{Auth, Hop, HostKeyVerifier, Session, Sftp};
+use ssh::{Auth, Hop, HostKeyVerifier, Session, Sftp, fetch_to};
+use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Default)]
@@ -28,6 +29,8 @@ struct Behavior {
     readdir_follows: bool,
     /// Only the group can be changed, as for an ordinary user.
     not_root: bool,
+    /// Ends the SFTP channels, but not the connection.
+    stop: Arc<Notify>,
 }
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -105,6 +108,7 @@ impl russh_sftp::server::Handler for Files {
     }
 
     async fn realpath(&mut self, id: u32, p: String) -> Result<Name, StatusCode> {
+        self.log.lock().unwrap().push("realpath".into());
         let files = vec![File::dummy(p)];
         Ok(Name { id, files })
     }
@@ -144,9 +148,14 @@ impl russh_sftp::server::Handler for Files {
         &mut self,
         id: u32,
         p: String,
-        _: OpenFlags,
+        flags: OpenFlags,
         _: FileAttributes,
     ) -> Result<Handle, StatusCode> {
+        if flags.contains(OpenFlags::READ) {
+            // Reading is not served: the channels end while the client waits for the answer.
+            self.behavior.stop.notify_waiters();
+            std::future::pending::<()>().await;
+        }
         let mut options = std::fs::OpenOptions::new();
         let file = options.write(true).create_new(true).open(&p);
         let (h, handle) = self.handle(id);
@@ -265,6 +274,11 @@ impl Handler for Server {
             next: 0,
         };
         let channel = self.channels.remove(&id).unwrap();
+        let (stop, handle) = (self.behavior.stop.clone(), session.handle());
+        tokio::spawn(async move {
+            stop.notified().await;
+            let _ = handle.close(id).await;
+        });
         russh_sftp::server::run(channel.into_stream(), files).await;
         Ok(())
     }
@@ -420,4 +434,66 @@ async fn removal_leaves_the_targets_of_links() {
         assert!(!root.join("tree").exists());
         assert!(root.join("outside/precious").exists());
     }
+}
+
+/// Removing would stop halfway: the server does not find a file under a name with U+FFFD.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn directory_with_a_name_outside_utf8_is_not_removed_at_all() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = TempDir::new("bytes");
+    let tree = dir.0.join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::write(tree.join("a"), "a").unwrap();
+    std::fs::write(tree.join(std::ffi::OsStr::from_bytes(b"\xb1.txt")), "b").unwrap();
+    let (_session, sftp, _) = connect(Behavior::default()).await;
+    assert!(
+        sftp.plan_removal(&tree.display().to_string())
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_dir(&tree).unwrap().count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_asks_about_its_directory_once() {
+    let dir = TempDir::new("batch");
+    let (_session, sftp, log) = connect(Behavior::default()).await;
+    for name in ["a", "b", "c"] {
+        replace(&sftp, &dir, name).await.unwrap();
+    }
+    let asked = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| *l == "realpath")
+        .count();
+    assert_eq!((asked, dir.names().len()), (1, 3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_channel_stops_a_download_and_a_new_one_works() {
+    let dir = TempDir::new("closed");
+    let tree = dir.0.join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    for name in ["a", "b", "c"] {
+        std::fs::write(tree.join(name), name).unwrap();
+    }
+    let (session, sftp, _) = connect(Behavior::default()).await;
+    let scanned = sftp.scan(&tree.display().to_string()).await.unwrap();
+    assert!(!sftp.is_closed());
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let target = dir.0.join("copy");
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        fetch_to(&sftp, &scanned, &target, &cancel, &|_, _| {}, false),
+    )
+    .await
+    .expect("the download does not wait for the request limit");
+    assert!(res.is_err(), "the other files are not merely unreadable");
+    assert!(sftp.is_closed());
+    // The connection itself works.
+    let again = session.open_sftp().await.unwrap();
+    assert!(!again.is_closed());
+    again.scan(&tree.display().to_string()).await.unwrap();
 }

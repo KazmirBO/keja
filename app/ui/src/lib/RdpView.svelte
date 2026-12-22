@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
-  import { connectRdp, rdpClipboardFocus, rdpClose, rdpGrabKeys, rdpSend, type Id, type RdpControl } from './api';
+  import { api, connectRdp, rdpClipboardFocus, rdpClose, rdpGrabKeys, rdpSend, type Id, type RdpControl } from './api';
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
@@ -430,6 +430,8 @@
 
   onMount(() => {
     let disposed = false;
+    // Closing the tab while it connects ends the attempt in the backend as well.
+    const connecting = crypto.randomUUID();
     // Desktop size fitted to the available room.
     const first = room();
     const desktop = desktopFor(first.width, first.height, window.devicePixelRatio);
@@ -464,7 +466,7 @@
 
     const attempt = (password: string | null): Promise<string> =>
       connectRdp(
-        hostId, desktop, password,
+        hostId, desktop, password, connecting,
         (x, y, w, h, rgba) => renderer?.draw(x, y, w, h, rgba),
         (c) => {
           if (c.t === 'connected' || c.t === 'resized') {
@@ -578,6 +580,7 @@
       // the tab and on locking the file the zoom is already off.
       if (zoomedForFullscreen) endFullscreenZoom();
       if (sessionId) void rdpClose(sessionId);
+      else void api.cancelConnect(connecting).catch(() => {});
     };
   });
 </script>

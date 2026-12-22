@@ -509,8 +509,10 @@ const handlers: Record<string, Handler> = {
     if (!cli) {
       sessionForwards.set(id, (host.forwards ?? []).filter((f) => f.enabled).map((f) => (
         f.port === 1080
-          ? { forward: f, listening: null, error: `cannot listen on ${f.bind}:${f.port}: Address already in use (os error 98)` }
-          : { forward: f, listening: f.port, error: null }
+          ? { forward: f, listening: null, error: `cannot listen on ${f.bind}:${f.port}: Address already in use (os error 98)`, waiting: false }
+          : f.kind === 'remote'
+            ? { forward: f, listening: null, error: null, waiting: true }
+            : { forward: f, listening: f.port, error: null, waiting: false }
       )));
     }
     if (cli) {
@@ -970,6 +972,13 @@ const handlers: Record<string, Handler> = {
   ssh_resize: () => {},
   ssh_close: ({ id }) => { sessions.delete(id); typed.delete(id); sessionForwards.delete(id); },
   ssh_forwards: ({ id }) => sessionForwards.get(id) ?? [],
+  ssh_forward_start: ({ id, index }) => {
+    const list = sessionForwards.get(id) ?? [];
+    const states = list.map((s, i) => (i === index ? { ...s, listening: s.forward.port, error: null, waiting: false } : s));
+    sessionForwards.set(id, states);
+    return states;
+  },
+  cancel_connect: () => {},
   ssh_ack: () => {},
   rdp_grab_keys: () => ({ system: false }),
   rdp_send: ({ id, cmd }) => {

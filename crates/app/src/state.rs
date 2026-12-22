@@ -22,13 +22,15 @@ pub struct Live {
     /// Host name for the diagnostic log.
     pub name: String,
     /// SFTP channel for uploading files, opened with the first upload (`upload.rs`); in a files tab
-    /// opened when connecting.
-    pub sftp: tokio::sync::OnceCell<Arc<ssh::Sftp>>,
+    /// opened when connecting. Replaced when the server closed it (`upload::sftp`).
+    pub sftp: tokio::sync::Mutex<Option<Arc<ssh::Sftp>>>,
     /// Port forwards saved with the host, started after the shell opened (terminal tabs only);
-    /// taken out and dropped before the disconnect (`close_live`).
-    pub forwards: Mutex<Option<ssh::Forwards>>,
+    /// taken out and dropped before the disconnect (`close_live`). One started later from the session
+    /// bar is a group of its own; `None` means that the session is closing.
+    pub forwards: Mutex<Option<Vec<ssh::Forwards>>>,
     /// State of every started forward, in the order of the host's list, for the session bar.
-    pub forward_states: Vec<crate::dto::ForwardStatus>,
+    pub forward_states: Mutex<Vec<crate::dto::ForwardStatus>>,
+    pub host: model::Id,
 }
 
 /// A files tab of an FTP host.
@@ -133,6 +135,8 @@ pub struct AppState {
     /// Interface reload counter. A connection that started before a reload and finished after it
     /// has no tab in the new interface and closes itself (as with a file lock).
     pub reloads: AtomicU64,
+    /// Connection attempts of the interface that are still running (`attempt.rs`).
+    pub attempts: Mutex<HashSet<Uuid>>,
     /// File lock counter (`lock_all`), changed under the `inner` lock. Unlocking remembers it at
     /// the start and drops the result when the file was locked in the meantime
     /// (`commands::unlock_guard`).
@@ -260,6 +264,7 @@ impl AppState {
             downloads: Mutex::new(HashMap::new()),
             keys: crate::keys::Grabs::default(),
             reloads: AtomicU64::new(0),
+            attempts: Mutex::new(HashSet::new()),
             locks: AtomicU64::new(0),
             quit_pending: AtomicBool::new(false),
             activity: Mutex::new(crate::idle::Activity::now()),

@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use crate::attempt::Attempt;
 use crate::clipboard::{Arrived, ClipSync, Outcome, Ready, Resume};
 use crate::flow::Flow;
 use crate::sessions::{CLOSED_IN_PROGRAM, Peer, ask_trust, duration_text, session_tag};
@@ -53,12 +54,12 @@ pub async fn connect_rdp(
     host_id: Id,
     desktop: Desktop,
     password: Option<String>,
+    attempt: Option<Uuid>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
-    // The reload counter must be read before the first `await`, otherwise a reload while waiting
-    // for the document lock would escape the check done after the session is inserted.
-    let reloads = state.reloads.load(Ordering::SeqCst);
-    // Likewise the lock counter: a lock and a new unlock during connecting leave the file unlocked,
+    // Before the first `await`, like the lock counter below.
+    let (attempt, _running) = Attempt::begin(&state, attempt);
+    // A lock and a new unlock during connecting leave the file unlocked,
     // but the interface dropped the tabs of the sessions from before the lock.
     let locks = state.locks.load(Ordering::SeqCst);
     // Read before the document lock, so that the two locks are never held together.
@@ -130,7 +131,7 @@ pub async fn connect_rdp(
     // tunnel lives as long as the session (see the end of the event loop), and dropping it on an
     // early return disconnects the bastions.
     let tunnel =
-        crate::sessions::open_tunnel(&app, bastions, keepalive_secs, &who, reloads, &host, port)
+        crate::sessions::open_tunnel(&app, bastions, keepalive_secs, &who, attempt, &host, port)
             .await?;
     params.tunnel_port = tunnel.as_ref().map(|t| t.port());
 
@@ -179,10 +180,7 @@ pub async fn connect_rdp(
     // client inserted after the lock has to be closed here, before it is returned to the interface.
     // The same after an interface reload during connecting (`reset_after_reload`).
     let locked = state.inner.lock().await.is_none();
-    if locked
-        || state.locks.load(Ordering::SeqCst) != locks
-        || state.reloads.load(Ordering::SeqCst) != reloads
-    {
+    if locked || state.locks.load(Ordering::SeqCst) != locks || attempt.over(&state) {
         state.rdp_clip.lock().expect("clip").remove(&id);
         state.rdp_flow.lock().expect("flow").remove(&id);
         let c = state.rdp.lock().expect("rdp").remove(&id);
@@ -401,6 +399,10 @@ pub async fn connect_rdp(
                     });
                 }
                 Event::Worker(other) => {
+                    // The process has the connection it needs.
+                    if let (FromWorker::Connected { .. }, Some(t)) = (&other, &tunnel) {
+                        t.stop_listening();
+                    }
                     if let FromWorker::Connected { width, height }
                     | FromWorker::Resized { width, height } = other
                     {

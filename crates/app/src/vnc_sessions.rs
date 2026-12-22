@@ -19,12 +19,13 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::attempt::Attempt;
 use crate::flow::Flow;
 use crate::sessions::Peer;
-use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, reloaded, session_tag};
+use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, session_tag};
 use crate::state::AppState;
 
-/// Time for the TCP connection to the server (or to the local end of the tunnel).
+/// Time for the TCP connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the loop asks for the changes of the screen (at most one request at a time) and hands
 /// them to the interface.
@@ -74,11 +75,12 @@ pub async fn connect_vnc(
     state: State<'_, AppState>,
     host_id: Id,
     password: Option<String>,
+    attempt: Option<Uuid>,
     on_event: Channel<InvokeResponseBody>,
 ) -> Result<Uuid, String> {
     // Read before the first `await`, as for SSH and RDP: a reload or a lock during connecting
     // closes the new session below.
-    let reloads = state.reloads.load(Ordering::SeqCst);
+    let (attempt, _running) = Attempt::begin(&state, attempt);
     let locks = state.locks.load(Ordering::SeqCst);
     let asked = password.as_deref().is_some_and(|p| !p.is_empty());
     let (host, port, peer, creds, inherited, bastions, keepalive_secs) = state
@@ -130,7 +132,7 @@ pub async fn connect_vnc(
             peer,
             model::VNC_ADDRESS.into(),
             model::VNC_NO_KEY.into(),
-            reloaded(app.clone(), reloads),
+            attempt.ended(app.clone()),
         )
         .await
     {
@@ -140,50 +142,35 @@ pub async fn connect_vnc(
         )
         .into());
     }
-    let tunnel =
-        crate::sessions::open_tunnel(&app, bastions, keepalive_secs, &who, reloads, &host, port)
+    let through =
+        crate::sessions::open_direct(&app, bastions, keepalive_secs, &who, attempt, &host, port)
             .await?;
-    let target = match &tunnel {
-        Some(t) => ("127.0.0.1".to_owned(), t.port()),
-        None => (host.clone(), port),
-    };
-    let tcp = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&target))
-        .await
-    {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            state.log(format!("VNC: {who}: cannot connect: {e}"));
-            return Err(lang::tr!(
-                "Cannot connect to {}:{}: {}",
-                "Nie można połączyć się z {}:{}: {}",
-                host,
-                port,
-                e
-            ));
-        }
-        Err(_) => {
-            state.log(format!("VNC: {who}: no connection in time"));
-            return Err(lang::tr!(
-                "Connecting to {}:{} timed out.",
-                "Czas na połączenie z {}:{} minął.",
-                host,
-                port
-            ));
-        }
-    };
-    let _ = tcp.set_nodelay(true);
-    // The connection to a tunnel stays on this computer; the SSH session watches the network then.
-    if tunnel.is_none() {
-        watch_connection(&tcp);
-    }
     let had_password = creds.password.is_some();
     let started = Instant::now();
-    let mut client = match rfb::Client::connect(tcp, creds).await {
+    // The SSH session of the bastions lives as long as the VNC session.
+    let (tunnel, connecting) = match through {
+        Some(ssh::Direct { session, stream }) => (
+            Some(session),
+            attempt
+                .run(&state, &who, rfb::Client::connect(stream, creds))
+                .await?,
+        ),
+        None => {
+            let tcp = attempt.run(&state, &who, dial(&host, port)).await?;
+            let tcp = tcp.map_err(|(entry, message)| {
+                state.log(format!("VNC: {who}: {entry}"));
+                message
+            })?;
+            let connecting = rfb::Client::connect(tcp, creds);
+            (None, attempt.run(&state, &who, connecting).await?)
+        }
+    };
+    let mut client = match connecting {
         Ok(c) => c,
         Err(e) => {
             state.log(format!("VNC: {who}: {e}"));
-            if let Some(t) = tunnel {
-                t.close().await;
+            if let Some(s) = tunnel {
+                s.disconnect().await;
             }
             return Err(if e.password_may_help() && !asked {
                 if !had_password {
@@ -221,15 +208,12 @@ pub async fn connect_vnc(
         .expect("flow")
         .insert(id, flow.clone());
     let locked = state.inner.lock().await.is_none();
-    if locked
-        || state.locks.load(Ordering::SeqCst) != locks
-        || state.reloads.load(Ordering::SeqCst) != reloads
-    {
+    if locked || state.locks.load(Ordering::SeqCst) != locks || attempt.over(&state) {
         state.vnc.lock().expect("vnc").remove(&id);
         state.vnc_flow.lock().expect("flow").remove(&id);
         client.close().await;
-        if let Some(t) = tunnel {
-            t.close().await;
+        if let Some(s) = tunnel {
+            s.disconnect().await;
         }
         return Err(crate::sessions::interrupted_message(locked).into());
     }
@@ -335,12 +319,46 @@ pub async fn connect_vnc(
         st.vnc.lock().expect("vnc").remove(&id);
         st.vnc_flow.lock().expect("flow").remove(&id);
         client.close().await;
-        if let Some(t) = tunnel {
-            t.close().await;
+        if let Some(s) = tunnel {
+            s.disconnect().await;
             st.log(format!("SSH tunnel: {who}: closed"));
         }
     });
     Ok(id)
+}
+
+/// Opens the TCP connection to the server. The error is an entry for the log and a message for the
+/// user.
+async fn dial(host: &str, port: u16) -> Result<tokio::net::TcpStream, (String, String)> {
+    let connecting = tokio::net::TcpStream::connect((host, port));
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+        .await
+        .map_err(|_| {
+            (
+                "no connection in time".to_owned(),
+                lang::tr!(
+                    "Connecting to {}:{} timed out.",
+                    "Czas na połączenie z {}:{} minął.",
+                    host,
+                    port
+                ),
+            )
+        })?
+        .map_err(|e| {
+            (
+                format!("cannot connect: {e}"),
+                lang::tr!(
+                    "Cannot connect to {}:{}: {}",
+                    "Nie można połączyć się z {}:{}: {}",
+                    host,
+                    port,
+                    e
+                ),
+            )
+        })?;
+    let _ = tcp.set_nodelay(true);
+    watch_connection(&tcp);
+    Ok(tcp)
 }
 
 /// Which login data comes from a folder instead of the host.

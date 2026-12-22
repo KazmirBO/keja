@@ -25,6 +25,9 @@ describe('changeText', () => {
     expect(changeText({ kind: 'part', part: 'login_command' })).toBe('polecenie po zalogowaniu');
     expect(changeText({ kind: 'notes' })).toBe('notatki');
     expect(changeText({ kind: 'favorite' })).toBe('oznaczenie ulubionego');
+    const forward = { kind: 'remote' as const, bind: '0.0.0.0', port: 2222, host: 'localhost', host_port: 22, enabled: true };
+    expect(changeText({ kind: 'forwards', local: [], remote: [forward, { ...forward, port: 2223, enabled: false }] })).toBe(
+      'przekierowania portów: u Ciebie brak; w folderze R 0.0.0.0:2222 → localhost:22, R 0.0.0.0:2223 → localhost:22 (wyłączone)');
   });
 });
 
