@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "lang"
-version = "0.2.2-rc9"
+version = "0.2.2-rc10"
 
 [[package]]
 name = "libc"
@@ -3039,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "rdp-probe"
-version = "0.2.2-rc9"
+version = "0.2.2-rc10"
 dependencies = [
  "anyhow",
  "clap",
@@ -3057,7 +3057,7 @@ dependencies = [
 
 [[package]]
 name = "rdp-proto"
-version = "0.2.2-rc9"
+version = "0.2.2-rc10"
 dependencies = [
  "serde",
  "serde_json",
@@ -3065,7 +3065,7 @@ dependencies = [
 
 [[package]]
 name = "rdp-worker"
-version = "0.2.2-rc9"
+version = "0.2.2-rc10"
 dependencies = [
  "anyhow",
  "gstreamer",
