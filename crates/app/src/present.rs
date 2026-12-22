@@ -115,7 +115,16 @@ async fn notify(text: &str) -> zbus::Result<()> {
             Some("org.freedesktop.Notifications"),
             "Notify",
             // Program, replaced notification, icon, title, text, actions, hints, time (system default).
-            &("Keja", 0u32, "keja", "Keja", text, Vec::<&str>::new(), hints, -1i32),
+            &(
+                "Keja",
+                0u32,
+                "keja",
+                "Keja",
+                text,
+                Vec::<&str>::new(),
+                hints,
+                -1i32,
+            ),
         )
         .await?;
     Ok(())
