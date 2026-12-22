@@ -54,11 +54,13 @@ pub enum Key {
     Defaults,
     /// Program settings stored in the file.
     Settings,
-    /// Trusted keys of one host and port; `host` in lower case.
+    /// Trusted keys of one host and port on one way (`TrustedKey::via`); `host` in lower case.
     Trusted {
         protocol: Protocol,
         host: String,
         port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
     },
     /// Additional factor required when the file is opened.
     Mfa,
@@ -193,15 +195,20 @@ fn by_id<T>(items: &[T], id: impl Fn(&T) -> Id) -> HashMap<Id, &T> {
     items.iter().map(|t| (id(t), t)).collect()
 }
 
-type TrustKey = (Protocol, String, u16);
+type TrustKey = (Protocol, String, u16, Option<String>);
 
-/// Trusted keys grouped by host and port, each group sorted; with the order of the first
+/// Trusted keys grouped by host, port and way, each group sorted; with the order of the first
 /// appearance of the groups.
 fn trust_groups(keys: &[TrustedKey]) -> (Vec<TrustKey>, HashMap<TrustKey, Vec<TrustedKey>>) {
     let mut order = Vec::new();
     let mut groups: HashMap<TrustKey, Vec<TrustedKey>> = HashMap::new();
     for k in keys {
-        let g = (k.protocol, k.host.to_ascii_lowercase(), k.port);
+        let g = (
+            k.protocol,
+            k.host.to_ascii_lowercase(),
+            k.port,
+            k.via.clone(),
+        );
         let entry = groups.entry(g.clone()).or_default();
         if entry.is_empty() {
             order.push(g);
@@ -376,6 +383,7 @@ fn run(
             protocol: g.0,
             host: g.1.clone(),
             port: g.2,
+            via: g.3.clone(),
         };
         let got = m.take(three(b, l, r), key.clone(), |_, _| Conflict {
             key,
@@ -588,6 +596,7 @@ mod tests {
             port: 22,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:one".into(),
+            via: None,
         });
         Sample {
             doc,
@@ -826,6 +835,7 @@ mod tests {
             port: 22,
             algorithm: "ssh-ed25519".into(),
             fingerprint: fp.into(),
+            via: None,
         };
         let mut local = s.doc.clone();
         let mut remote = s.doc.clone();
@@ -843,11 +853,12 @@ mod tests {
             protocol: Protocol::Ssh,
             host: "10.0.0.5".into(),
             port: 22,
+            via: None,
         };
         assert_eq!(p.conflicts[0].key, k);
         let doc = apply(&s.doc, &local, &remote, &HashMap::from([(k, Pick::Remote)])).unwrap();
         let fps: Vec<&str> = doc
-            .trusted(Protocol::Ssh, "10.0.0.5", 22)
+            .trusted(Protocol::Ssh, "10.0.0.5", 22, None)
             .iter()
             .map(|k| k.fingerprint.as_str())
             .collect();
@@ -903,6 +914,7 @@ mod tests {
                 protocol: Protocol::Rdp,
                 host: "srv".into(),
                 port: 3389,
+                via: None,
             },
         ];
         for k in keys {

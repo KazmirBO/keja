@@ -163,10 +163,14 @@ export type VaultState = 'missing' | 'locked' | 'unlocked';
 export type PickKind = 'folder' | 'file';
 
 /** A trusted SSH host key, a certificate or an accepted VNC address from the hosts file. */
-export interface TrustedKey { protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string }
+export interface TrustedKey { protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string;
+  /** The bastion (address and port) the server was reached through; missing for a direct connection. */
+  via?: string }
 
 export interface TrustRequest {
   id: string; protocol: Protocol; host: string; port: number; algorithm: string; fingerprint: string; previous: string | null;
+  /** Name of the host on the list and the bastion on the way to it. */
+  name: string; via: string | null;
 }
 
 /**

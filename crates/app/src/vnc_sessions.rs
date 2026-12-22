@@ -20,6 +20,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::flow::{Flow, RDP_WINDOW};
+use crate::sessions::Peer;
 use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, reloaded, session_tag};
 use crate::state::AppState;
 
@@ -80,7 +81,7 @@ pub async fn connect_vnc(
     let reloads = state.reloads.load(Ordering::SeqCst);
     let locks = state.locks.load(Ordering::SeqCst);
     let asked = password.as_deref().is_some_and(|p| !p.is_empty());
-    let (host, port, creds, inherited, bastions, keepalive_secs) = state
+    let (host, port, peer, creds, inherited, bastions, keepalive_secs) = state
         .read(|doc| {
             let host = doc
                 .tree
@@ -111,6 +112,7 @@ pub async fn connect_vnc(
             Ok((
                 host.address.clone(),
                 r.port,
+                Peer::new(host.name.clone(), host.address.clone(), r.port, &bastions),
                 creds,
                 inherited,
                 bastions,
@@ -125,8 +127,7 @@ pub async fn connect_vnc(
         && !ask_trust(
             app.clone(),
             Protocol::Vnc,
-            host.clone(),
-            port,
+            peer,
             model::VNC_ADDRESS.into(),
             model::VNC_NO_KEY.into(),
             reloaded(app.clone(), reloads),

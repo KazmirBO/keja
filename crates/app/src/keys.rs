@@ -323,7 +323,7 @@ mod platform {
                 |k| {
                     sent.set(sent.get() + 1);
                     // Keys from the hook do not reach the window, so we report activity here.
-                    app.state::<AppState>().touch_activity();
+                    crate::idle::activity(&app);
                     let _ = client.send(&ToWorker::Key {
                         scancode: k.scancode,
                         extended: k.extended,

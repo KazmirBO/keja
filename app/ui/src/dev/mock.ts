@@ -464,7 +464,7 @@ const handlers: Record<string, Handler> = {
     if (host.protocol !== 'ftp') throw 'This host does not use FTP.';
     const port = host.fields.port ?? 21;
     if (!host.fields.ftp_plain && !trusted.has(`${host.address}:${port}`)) {
-      const ok = await askTrust({ protocol: 'ftp', host: host.address, port, algorithm: 'TLS certificate (SHA-256)', fingerprint: 'AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89' });
+      const ok = await askTrust({ name: host.name, via: null, protocol: 'ftp', host: host.address, port, algorithm: 'TLS certificate (SHA-256)', fingerprint: 'AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89' });
       if (!ok) throw `the certificate of ${host.address}:${port} was rejected`;
       trusted.add(`${host.address}:${port}`);
     }
@@ -488,7 +488,7 @@ const handlers: Record<string, Handler> = {
     if (host.id === 'h4' && !password && !secrets.has(host.id) && !path && !host.fields.has_ssh_key) throw 'NEEDS_PASSWORD:The SSH agent is unavailable: no agent socket';
     const send = nextIndexSender(onEvent.id);
     if (!trusted.has(`${host.address}:${port}`)) {
-      const ok = await askTrust({ protocol: 'ssh', host: host.address, port, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:mock0000000000000000000000000000000000000000' });
+      const ok = await askTrust({ name: host.name, via: null, protocol: 'ssh', host: host.address, port, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:mock0000000000000000000000000000000000000000' });
       if (!ok) throw `the host key of ${host.address}:${port} was rejected`;
       trusted.add(`${host.address}:${port}`);
     }
@@ -548,8 +548,8 @@ const handlers: Record<string, Handler> = {
     if (!secrets.has(hostId) && !password) throw 'NEEDS_PASSWORD:The server asks for a password and none is saved.';
     // `vnc_trust=1`: the password comes from a folder and the address is new.
     if (params.has('vnc_trust')) {
-      const address = doc.hosts.find((h) => h.id === hostId)?.address ?? '';
-      const ok = await askTrust({ protocol: 'vnc', host: address, port: 5900, algorithm: 'VNC address', fingerprint: 'no server key' });
+      const target = doc.hosts.find((h) => h.id === hostId);
+      const ok = await askTrust({ name: target?.name ?? '', via: null, protocol: 'vnc', host: target?.address ?? '', port: 5900, algorithm: 'VNC address', fingerprint: 'no server key' });
       if (!ok) throw 'Not connected: the password of the folder was not sent to this VNC server.';
     }
     const send = nextIndexSender(onEvent.id);
@@ -985,7 +985,7 @@ const syncView = () => ({
 });
 
 const pendingTrust = new Map<string, (ok: boolean) => void>();
-function askTrust(info: { protocol: string; host: string; port: number; algorithm: string; fingerprint: string }) {
+function askTrust(info: { name: string; via: string | null; protocol: string; host: string; port: number; algorithm: string; fingerprint: string }) {
   const id = crypto.randomUUID();
   return new Promise<boolean>((resolve) => {
     pendingTrust.set(id, resolve);

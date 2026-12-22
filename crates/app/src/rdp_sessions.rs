@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::clipboard::{Arrived, ClipSync, Outcome, Ready, Resume};
 use crate::flow::{Flow, RDP_WINDOW};
-use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, session_tag};
+use crate::sessions::{CLOSED_IN_PROGRAM, Peer, ask_trust, duration_text, session_tag};
 use crate::state::AppState;
 
 /// The basic and the largest interval between checks of the local clipboard.
@@ -55,7 +55,7 @@ pub async fn connect_rdp(
     let locks = state.locks.load(Ordering::SeqCst);
     // Read before the document lock, so that the two locks are never held together.
     let hardware_decoding = state.config.lock().expect("config").hardware_acceleration;
-    let (mut params, bastions, keepalive_secs) = state
+    let (mut params, peer, bastions, keepalive_secs) = state
         .read(|doc| {
             let host = doc.tree.host(host_id).ok_or(lang::pick("No such host", "Nie ma takiego hosta"))?;
             if host.protocol != Protocol::Rdp {
@@ -99,7 +99,8 @@ pub async fn connect_rdp(
                 tunnel_port: None,
                 audio: r.fields.rdp_audio.unwrap_or(true),
             };
-            Ok((params, bastions, doc.settings.ssh_keepalive_secs))
+            let peer = Peer::new(host.name.clone(), params.host.clone(), params.port, &bastions);
+            Ok((params, peer, bastions, doc.settings.ssh_keepalive_secs))
         })
         .await?;
     let (host, port) = (params.host.clone(), params.port);
@@ -262,14 +263,13 @@ pub async fn connect_rdp(
                     app.state::<AppState>().log(format!(
                         "RDP {who}: waiting for the answer about the certificate"
                     ));
-                    let (app, host, client) = (app.clone(), host.clone(), client.clone());
+                    let (app, peer, client) = (app.clone(), peer.clone(), client.clone());
                     let mut ended = session_end.subscribe();
                     tokio::spawn(async move {
                         let accept = ask_trust(
                             app,
                             Protocol::Rdp,
-                            host,
-                            port,
+                            peer,
                             model::RDP_CERT_ALGORITHM.into(),
                             fingerprint,
                             async move {

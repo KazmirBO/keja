@@ -20,6 +20,7 @@ describe('keyId', () => {
       keyId({ kind: 'mfa' }),
       keyId({ kind: 'trusted', protocol: 'ssh', host: 'srv', port: 22 }),
       keyId({ kind: 'trusted', protocol: 'rdp', host: 'srv', port: 22 }),
+      keyId({ kind: 'trusted', protocol: 'ssh', host: 'srv', port: 22, via: 'gw:22' }),
       keyId({ kind: 'snippet', id: 'a' }),
     ];
     expect(new Set(ids).size).toBe(ids.length);
@@ -31,6 +32,8 @@ describe('texts', () => {
   it('names the items that are not folders or hosts', () => {
     expect(conflictTitle(conflict({ key: { kind: 'trusted', protocol: 'ssh', host: 'srv', port: 2222 } })))
       .toBe('Zaufany klucz SSH srv:2222');
+    expect(conflictTitle(conflict({ key: { kind: 'trusted', protocol: 'ssh', host: 'srv', port: 22, via: 'gw:22' } })))
+      .toBe('Zaufany klucz SSH srv:22 (przez gw:22)');
     expect(conflictTitle(conflict({ key: { kind: 'defaults' }, parts: ['passwords', 'options'] })))
       .toBe('Domyślne ustawienia drzewa: hasło, opcje połączenia');
     expect(conflictTitle(conflict({ key: { kind: 'settings' } }))).toBe('Ustawienia programu');

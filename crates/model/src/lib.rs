@@ -759,6 +759,16 @@ pub struct TrustedKey {
     #[serde(deserialize_with = "de_algorithm")]
     pub algorithm: String,
     pub fingerprint: String,
+    /// Address and port of the bastion the server was reached through (`route`): private addresses
+    /// repeat between networks, so behind another bastion the same address is another server.
+    /// `None` for a direct connection and in entries of older versions, which did not save it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+}
+
+/// The form of `TrustedKey::via` for a bastion.
+pub fn route(host: &str, port: u16) -> String {
+    format!("{}:{port}", host.to_ascii_lowercase())
 }
 
 /// Identifier of an RDP certificate fingerprint among the trusted keys. It is stored in the file,
@@ -986,34 +996,49 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn trusted(&self, protocol: Protocol, host: &str, port: u16) -> Vec<&TrustedKey> {
-        self.trusted_keys
+    /// Keys that count for a server reached through the bastion `via` (`None`: directly): the ones
+    /// remembered on the same way, then the entries without a way, because older versions did not
+    /// save it.
+    pub fn trusted(
+        &self,
+        protocol: Protocol,
+        host: &str,
+        port: u16,
+        via: Option<&str>,
+    ) -> Vec<&TrustedKey> {
+        let (mut keys, other): (Vec<_>, Vec<_>) = self
+            .trusted_keys
             .iter()
             .filter(|k| {
                 k.protocol == protocol && k.host.eq_ignore_ascii_case(host) && k.port == port
             })
-            .collect()
+            .partition(|k| k.via.as_deref() == via);
+        keys.extend(other.into_iter().filter(|k| k.via.is_none()));
+        keys
     }
 
-    /// Remembers a key (replacing the previous one for this host and algorithm).
+    /// Remembers a key (replacing the previous one for this host, way and algorithm).
     pub fn trust(&mut self, key: TrustedKey) {
         self.trusted_keys.retain(|k| {
             !(k.protocol == key.protocol
                 && k.host.eq_ignore_ascii_case(&key.host)
                 && k.port == key.port
+                && k.via == key.via
                 && k.algorithm == key.algorithm)
         });
         self.trusted_keys.push(key);
     }
 
-    /// Remembers a key as the only trusted one for this host and port (all algorithms). Used after
-    /// a changed key is accepted: an old key of another algorithm must not stay trusted, because
-    /// presented later it would pass verification without a question.
+    /// Remembers a key as the only trusted one for this host, port and way (all algorithms). Used
+    /// after a changed key is accepted: an old key of another algorithm must not stay trusted,
+    /// because presented later it would pass verification without a question. An entry without a way
+    /// stays when the key came through a bastion: it may belong to a server of another network.
     pub fn trust_only(&mut self, key: TrustedKey) {
         self.trusted_keys.retain(|k| {
             !(k.protocol == key.protocol
                 && k.host.eq_ignore_ascii_case(&key.host)
-                && k.port == key.port)
+                && k.port == key.port
+                && k.via == key.via)
         });
         self.trusted_keys.push(key);
     }
@@ -1031,6 +1056,7 @@ impl Document {
                     && k.port == x.port
                     && k.algorithm == x.algorithm
                     && k.fingerprint == x.fingerprint
+                    && k.via == x.via
             })
         });
         before - self.trusted_keys.len()
@@ -1292,13 +1318,14 @@ mod tests {
             port: 22,
             algorithm: "ssh-ed25519".into(),
             fingerprint: fp.into(),
+            via: None,
         };
         d.trust(k("SHA256:a"));
         d.trust(k("SHA256:b"));
-        let t = d.trusted(Protocol::Ssh, "srv", 22);
+        let t = d.trusted(Protocol::Ssh, "srv", 22, None);
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].fingerprint, "SHA256:b");
-        assert!(d.trusted(Protocol::Rdp, "srv", 22).is_empty());
+        assert!(d.trusted(Protocol::Rdp, "srv", 22, None).is_empty());
     }
 
     #[test]
@@ -1310,6 +1337,7 @@ mod tests {
             port,
             algorithm: alg.into(),
             fingerprint: fp.into(),
+            via: None,
         };
         d.trust(k(Protocol::Ssh, "srv", 22, "ssh-ed25519", "a"));
         d.trust(k(Protocol::Ssh, "srv", 22, "ssh-rsa", "b"));
@@ -1325,10 +1353,48 @@ mod tests {
         ]);
         assert_eq!(removed, 1);
         assert_eq!(d.trusted_keys.len(), 3);
-        let left = d.trusted(Protocol::Ssh, "srv", 22);
+        let left = d.trusted(Protocol::Ssh, "srv", 22, None);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].algorithm, "ssh-rsa");
         assert_eq!(d.forget_trusted(&[]), 0);
+    }
+
+    #[test]
+    fn the_same_address_behind_two_bastions_is_two_servers() {
+        let key = |fp: &str, via: Option<&str>| TrustedKey {
+            protocol: Protocol::Ssh,
+            host: "192.168.1.10".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: fp.into(),
+            via: via.map(Into::into),
+        };
+        let prints = |doc: &Document, via: Option<&str>| -> Vec<String> {
+            doc.trusted(Protocol::Ssh, "192.168.1.10", 22, via)
+                .iter()
+                .map(|k| k.fingerprint.clone())
+                .collect()
+        };
+        let (a, b) = (route("Bastion-A", 22), route("bastion-b", 2222));
+        assert_eq!(a, "bastion-a:22");
+        // An entry of an older version, accepted for one of the two servers.
+        let mut doc = Document::default();
+        doc.trust(key("one", None));
+        assert_eq!(prints(&doc, Some(&a)), ["one"]);
+        assert_eq!(prints(&doc, Some(&b)), ["one"]);
+        // The other server shows a different key; accepting it does not forget the first one.
+        doc.trust_only(key("two", Some(&b)));
+        assert_eq!(prints(&doc, Some(&b)), ["two", "one"]);
+        assert_eq!(prints(&doc, Some(&a)), ["one"]);
+        assert_eq!(prints(&doc, None), ["one"]);
+        // A real change behind one bastion replaces only the entry of that bastion.
+        doc.trust_only(key("three", Some(&b)));
+        assert_eq!(prints(&doc, Some(&b)), ["three", "one"]);
+        assert_eq!(doc.forget_trusted(&[key("one", Some(&b))]), 0);
+        // A file without the field reads as before, and an entry without a way saves without it.
+        let json = serde_json::to_string(&key("one", None)).unwrap();
+        assert!(!json.contains("via"));
+        assert_eq!(serde_json::from_str::<TrustedKey>(&json).unwrap().via, None);
     }
 
     #[test]
@@ -1340,16 +1406,17 @@ mod tests {
             port,
             algorithm: alg.into(),
             fingerprint: fp.into(),
+            via: None,
         };
         d.trust(k("srv", 22, "ssh-rsa", "SHA256:old"));
         d.trust(k("srv", 2222, "ssh-rsa", "SHA256:other-port"));
         d.trust(k("other", 22, "ssh-rsa", "SHA256:other-host"));
         d.trust_only(k("SRV", 22, "ssh-ed25519", "SHA256:new"));
-        let t = d.trusted(Protocol::Ssh, "srv", 22);
+        let t = d.trusted(Protocol::Ssh, "srv", 22, None);
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].fingerprint, "SHA256:new");
-        assert_eq!(d.trusted(Protocol::Ssh, "srv", 2222).len(), 1);
-        assert_eq!(d.trusted(Protocol::Ssh, "other", 22).len(), 1);
+        assert_eq!(d.trusted(Protocol::Ssh, "srv", 2222, None).len(), 1);
+        assert_eq!(d.trusted(Protocol::Ssh, "other", 22, None).len(), 1);
     }
 
     #[test]

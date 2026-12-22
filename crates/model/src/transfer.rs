@@ -401,11 +401,12 @@ pub fn check(pkg: &Package) -> Result<(), Error> {
     {
         return Err(Error::BadName);
     }
-    if !pkg
-        .trusted_keys
-        .iter()
-        .all(|k| good_name(&k.host) && good_name(&k.algorithm) && good_name(&k.fingerprint))
-    {
+    if !pkg.trusted_keys.iter().all(|k| {
+        good_name(&k.host)
+            && good_name(&k.algorithm)
+            && good_name(&k.fingerprint)
+            && k.via.as_deref().is_none_or(good_name)
+    }) {
         return Err(Error::BadName);
     }
     if too_deep(pkg) {
@@ -492,7 +493,9 @@ struct TrustPlan<'a> {
 /// address gets all the keys from the package, one per algorithm (as in `Document::trust`): the
 /// document holds e.g. RSA and Ed25519 of one server, so moving one's own export must move both,
 /// and the author of the file decides about all the keys of an address that the user does not know
-/// anyway. An index instead of `Document::trusted`, because key by key it would take quadratic
+/// anyway. The way to the server (`TrustedKey::via`) does not make a known address unknown, because
+/// an entry without a way counts for all of them; only keys of the package itself may repeat an
+/// address with different ways. An index instead of `Document::trusted`, because key by key it would take quadratic
 /// time.
 fn plan_trusted<'a>(doc: &Document, pkg: &'a Package) -> TrustPlan<'a> {
     type Addr = (Protocol, String, u16);
@@ -505,7 +508,7 @@ fn plan_trusted<'a>(doc: &Document, pkg: &'a Package) -> TrustPlan<'a> {
             .push((k.algorithm.as_str(), k.fingerprint.as_str()));
     }
     // Keys from the package for addresses unknown to the document: algorithm -> fingerprint.
-    let mut taken: HashMap<Addr, HashMap<&str, &str>> = HashMap::new();
+    let mut taken: HashMap<(Addr, Option<&str>), HashMap<&str, &str>> = HashMap::new();
     let mut plan = TrustPlan {
         add: Vec::new(),
         conflicts: 0,
@@ -521,7 +524,11 @@ fn plan_trusted<'a>(doc: &Document, pkg: &'a Package) -> TrustPlan<'a> {
             }
             continue;
         }
-        match taken.entry(a).or_default().entry(k.algorithm.as_str()) {
+        match taken
+            .entry((a, k.via.as_deref()))
+            .or_default()
+            .entry(k.algorithm.as_str())
+        {
             Entry::Vacant(e) => {
                 e.insert(k.fingerprint.as_str());
                 plan.add.push(k);
@@ -967,6 +974,7 @@ mod tests {
             port: 2222,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:db".into(),
+            via: None,
         });
         doc.trusted_keys.push(TrustedKey {
             protocol: Protocol::Rdp,
@@ -974,6 +982,7 @@ mod tests {
             port: 3389,
             algorithm: "x509".into(),
             fingerprint: "SHA256:pc".into(),
+            via: None,
         });
         Sample {
             doc,
@@ -1354,13 +1363,14 @@ mod tests {
             port: 2222,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:other".into(),
+            via: None,
         });
         assert_eq!(summarize(&doc, &pkg).trusted_new, 1);
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
         assert_eq!((r.trusted_added, r.trusted_conflicts), (1, 1));
         assert_eq!(doc.trusted_keys.len(), 2);
         assert_eq!(
-            doc.trusted(Protocol::Ssh, "10.0.0.5", 2222)[0].fingerprint,
+            doc.trusted(Protocol::Ssh, "10.0.0.5", 2222, None)[0].fingerprint,
             "SHA256:other"
         );
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
@@ -1381,6 +1391,7 @@ mod tests {
             port: 2222,
             algorithm: alg.into(),
             fingerprint: fp.into(),
+            via: None,
         };
         let pkg = Package {
             format: FORMAT,
@@ -1400,11 +1411,11 @@ mod tests {
         assert_eq!(summarize(&doc, &pkg).trusted_new, 2);
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
         assert_eq!((r.trusted_added, r.trusted_conflicts), (2, 2));
-        let known = doc.trusted(Protocol::Ssh, "10.0.0.5", 2222);
+        let known = doc.trusted(Protocol::Ssh, "10.0.0.5", 2222, None);
         assert_eq!(known.len(), 1);
         assert_eq!(known[0].fingerprint, "SHA256:db");
         let mut new: Vec<_> = doc
-            .trusted(Protocol::Ssh, "new.example", 2222)
+            .trusted(Protocol::Ssh, "new.example", 2222, None)
             .iter()
             .map(|k| k.fingerprint.clone())
             .collect();
