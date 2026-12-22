@@ -519,7 +519,10 @@ async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
     let mut logs = Vec::new();
     loop {
         match next(&mut rx).await {
-            Event::Worker(FromWorker::Log { message }) => logs.push(message),
+            Event::Worker(FromWorker::Log { message }) => {
+                eprintln!("log: {message}");
+                logs.push(message);
+            }
             Event::Worker(FromWorker::Cert { .. }) => break,
             Event::Worker(FromWorker::Error { message }) => {
                 panic!("process error: {message}; log: {logs:?}")
@@ -544,6 +547,7 @@ async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Connected { .. }) => connected = true,
             Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
+            Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
             Event::Image(img) => pixels += img.rgba.len(),
             Event::Worker(_) | Event::Clip { .. } | Event::Pointer(_) => {}
         }
