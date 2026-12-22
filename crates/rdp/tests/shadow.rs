@@ -252,13 +252,14 @@ async fn next(rx: &mut Receiver<Event>) -> Event {
         .expect("channel closed")
 }
 
-/// Waits for the question about the certificate (diagnostic entries come before it) and returns the
-/// fingerprint.
+/// Waits for the question about the certificate (diagnostic entries and the TLS version come before
+/// it) and returns the fingerprint.
 async fn certificate(rx: &mut Receiver<Event>) -> String {
     loop {
         match next(rx).await {
             Event::Worker(FromWorker::Cert { fingerprint, .. }) => return fingerprint,
             Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
+            Event::Worker(FromWorker::Tls { summary, .. }) => eprintln!("TLS: {summary}"),
             Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
             _ => panic!("expected the certificate"),
         }
