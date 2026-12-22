@@ -118,6 +118,9 @@ pub struct AppState {
     pub rdp_clip: Mutex<HashMap<Uuid, crate::rdp_sessions::SessionClip>>,
     /// Flow control of the RDP session image (acknowledgments from the interface).
     pub rdp_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
+    /// RDP servers (address, port) that completed a TLS handshake with modern ciphers since the
+    /// application started: the process does not go down to the older ciphers for them.
+    pub rdp_modern_tls: Mutex<HashSet<(String, u16)>>,
     /// VNC sessions (`vnc_sessions.rs`) and the flow control of their image.
     pub vnc: Mutex<HashMap<Uuid, crate::vnc_sessions::VncLive>>,
     pub vnc_flow: Mutex<HashMap<Uuid, Arc<crate::flow::Flow>>>,
@@ -253,6 +256,7 @@ impl AppState {
             rdp: Mutex::new(HashMap::new()),
             rdp_clip: Mutex::new(HashMap::new()),
             rdp_flow: Mutex::new(HashMap::new()),
+            rdp_modern_tls: Mutex::new(HashSet::new()),
             vnc: Mutex::new(HashMap::new()),
             vnc_flow: Mutex::new(HashMap::new()),
             ssh_flow: Mutex::new(HashMap::new()),
@@ -877,6 +881,8 @@ mod tests {
             tunnel_port: None,
             audio: false,
             scale: 100,
+            window: None,
+            modern_tls: false,
         };
         let mut attempts = 0;
         let client = loop {

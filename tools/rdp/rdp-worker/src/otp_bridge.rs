@@ -17,12 +17,15 @@
 //! KeePassXC looks for keys with a 1-byte test challenge and expects a key that needs a touch to
 //! answer "conditions not satisfied" (`69 85`) instead of waiting. Over HID the bridge does the same
 //! for such a short challenge: when the key starts waiting for a touch, it cancels the command.
-//! A real challenge waits for the touch.
+//! A real challenge waits for the touch and the user is told about it. It is carried out only while
+//! the session has the focus (`focus`): the user could otherwise touch the key for another program
+//! and answer a challenge of the server.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::focus::{Focus, Notice};
 use crate::otp_hid::{self, Fail, Keys, Lookup};
 use crate::scard::{CardOps, Code};
 
@@ -59,14 +62,16 @@ pub(crate) struct Bridge {
     keys: Box<dyn Keys>,
     /// One operation on the key at a time: the HID protocol has one frame in flight.
     busy: Mutex<Option<Instant>>,
+    focus: Arc<Focus>,
     announced: AtomicBool,
     logged: AtomicU32,
 }
 
 impl Bridge {
-    pub(crate) fn new(keys: Box<dyn Keys>) -> Self {
+    pub(crate) fn new(keys: Box<dyn Keys>, focus: Arc<Focus>) -> Self {
         Self {
             keys,
+            focus,
             busy: Mutex::new(None),
             announced: AtomicBool::new(false),
             logged: AtomicU32::new(0),
@@ -212,7 +217,7 @@ impl CardBridge {
                         otp_hid::CMD_DEVICE_SERIAL,
                         &[],
                         otp_hid::SERIAL_SIZE,
-                        true,
+                        Some(&|| ()),
                     )
                 });
                 match serial {
@@ -273,12 +278,26 @@ fn hmac(bridge: &Bridge, command: u8, challenge: &[u8]) -> Vec<u8> {
     }
     // The test challenge of KeePassXC: 1 byte plus padding.
     let probe = challenge_len(challenge) <= 1;
+    if !probe && bridge.focus.check().is_err() {
+        bridge.focus.notify(Notice::Refused);
+        bridge.log(format!(
+            "challenge-response slot {slot}: refused, the session has no focus"
+        ));
+        return SW_CONDITIONS.to_vec();
+    }
     let started = Instant::now();
+    let on_touch: &dyn Fn() = &|| bridge.focus.notify(Notice::Touch);
     let result = bridge.with_key(|link, touch_missed| {
         if !probe && touch_missed.is_some_and(|at| at.elapsed() < TOUCH_COOLDOWN) {
             return Err(Fail::TouchTimeout);
         }
-        let result = otp_hid::exchange(link, command, challenge, otp_hid::HMAC_SIZE, !probe);
+        let result = otp_hid::exchange(
+            link,
+            command,
+            challenge,
+            otp_hid::HMAC_SIZE,
+            (!probe).then_some(on_touch),
+        );
         match &result {
             Err(Fail::TouchTimeout) => *touch_missed = Some(Instant::now()),
             Ok(_) => *touch_missed = None,
@@ -415,7 +434,15 @@ pub(crate) mod tests {
         card: FakeCard,
         bridge: CardBridge,
         key: Arc<Mutex<FakeKey>>,
+        focus: Arc<Focus>,
         opened: Arc<AtomicU32>,
+    }
+
+    /// The view of the session has the focus.
+    pub(crate) fn focused() -> Arc<Focus> {
+        let focus = Focus::default();
+        focus.set(true);
+        Arc::new(focus)
     }
 
     impl Rig {
@@ -426,6 +453,7 @@ pub(crate) mod tests {
         fn with(key: FakeKey, lookup: Option<Lookup>, atr: Vec<u8>) -> Self {
             let key = Arc::new(Mutex::new(key));
             let opened = Arc::new(AtomicU32::new(0));
+            let focus = focused();
             let keys = FakeKeys {
                 key: Arc::clone(&key),
                 lookup,
@@ -436,7 +464,11 @@ pub(crate) mod tests {
                     atr,
                     sent: Mutex::new(Vec::new()),
                 },
-                bridge: CardBridge::new(Some(Arc::new(Bridge::new(Box::new(keys))))),
+                bridge: CardBridge::new(Some(Arc::new(Bridge::new(
+                    Box::new(keys),
+                    Arc::clone(&focus),
+                )))),
+                focus,
                 key,
                 opened,
             }
@@ -551,6 +583,36 @@ pub(crate) mod tests {
         // KeePassXC repeats: the key is not asked again during the cooldown.
         assert_eq!(rig.send(&challenge), SW_CONDITIONS.to_vec());
         assert_eq!(rig.key_frames(), [0x38]);
+    }
+
+    #[test]
+    fn without_focus_a_real_challenge_does_not_reach_the_key() {
+        let mut rig = Rig::new(FakeKey::new(None, Some(Touch::After(3))));
+        // A session that never had the focus (losing it leaves a short grace).
+        let keys = FakeKeys::new(Arc::clone(&rig.key));
+        rig.focus = Arc::new(Focus::default());
+        rig.bridge = CardBridge::new(Some(Arc::new(Bridge::new(
+            Box::new(keys),
+            Arc::clone(&rig.focus),
+        ))));
+        rig.send(&select_otp());
+        let challenge = keepassxc_challenge(0x38, &[0x33; 32]);
+        crate::EMITTED.with(|e| e.borrow_mut().clear());
+        assert_eq!(rig.send(&challenge), SW_CONDITIONS.to_vec());
+        assert!(rig.key_frames().is_empty());
+        let notices = || {
+            crate::EMITTED.with(|e| {
+                std::mem::take(&mut *e.borrow_mut())
+                    .into_iter()
+                    .filter(|m| matches!(m, rdp_proto::FromWorker::Notice { .. }))
+                    .count()
+            })
+        };
+        assert_eq!(notices(), 1);
+        // With the focus it waits for the touch and says so, once.
+        rig.focus.set(true);
+        assert_eq!(rig.send(&challenge).len(), 22);
+        assert_eq!(notices(), 1);
     }
 
     #[test]

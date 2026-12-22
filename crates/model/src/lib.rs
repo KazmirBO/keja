@@ -261,6 +261,9 @@ fields! {
     rdp_smartcard: CardRedirect,
     // Playback of the RDP session sound on this computer; without it on.
     rdp_audio: bool,
+    // Clipboard shared with the RDP session; without it on. The switch in the settings of the
+    // application stands above it.
+    rdp_clipboard: bool,
     // RDP image scaled to the window at a fixed desktop size (like smart sizing); without it off,
     // and the desktop size follows the window.
     rdp_scale: bool,

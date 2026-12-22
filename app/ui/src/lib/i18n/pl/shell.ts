@@ -335,6 +335,7 @@ export const shell = {
   'shell.rdp.send_cad': 'Wyślij Ctrl+Alt+Del',
   'shell.vnc.scale_on': 'Obraz skalowany do okna (kliknij: rzeczywisty rozmiar)',
   'shell.vnc.scale_off': 'Rzeczywisty rozmiar (kliknij: skaluj obraz do okna)',
+  'shell.rdp.tls_old': 'Połączenie: serwer ma tylko starsze szyfry TLS ({summary}).',
   'shell.rdp.decode_gpu': 'Obraz: H.264 dekodowane przez kartę graficzną ({decoder}).',
   'shell.rdp.decode_cpu': 'Obraz: H.264 dekodowane przez procesor ({decoder}).',
   'shell.rdp.decode_other': 'Obraz: dekodowany przez procesor (serwer nie wysyła H.264).',

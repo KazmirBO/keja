@@ -10,7 +10,9 @@
 //! works exactly as before.
 //!
 //! The server is untrusted: an invalid request is skipped with a log entry and does not end the
-//! session, and the user confirms every key operation in the system window.
+//! session, and the user confirms every key operation in the system window. The window looks the
+//! same as for a program of this computer, so an operation starts only while the session has the
+//! focus (`focus`).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
@@ -26,6 +28,8 @@ use ironrdp_rdpewa::{
     RdpewaResponseSender, RpcCommand, WebAuthnSubcommand,
 };
 use ironrdp_svc::{ChannelFlags, SvcMessage};
+
+use crate::focus::{Focus, Notice, Refusal};
 
 /// A response ready after a while: the user confirmed or rejected the operation in the system
 /// window. The session loop sends it through the channel with the given identifier
@@ -45,13 +49,15 @@ pub(crate) struct Listener {
     handler: HandlerFactory,
     /// The first query of the session went to the log (later ones do not: see `Channel::process`).
     query_logged: Arc<AtomicBool>,
+    focus: Arc<Focus>,
 }
 
 impl Listener {
-    pub(crate) fn new(replies: Sender<Reply>, handler: HandlerFactory) -> Self {
+    pub(crate) fn new(replies: Sender<Reply>, handler: HandlerFactory, focus: Arc<Focus>) -> Self {
         Self {
             replies,
             handler,
+            focus,
             query_logged: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -67,6 +73,7 @@ impl DvcChannelListener for Listener {
             (self.handler)(),
             self.replies.clone(),
             Arc::clone(&self.query_logged),
+            Arc::clone(&self.focus),
         )))
     }
 }
@@ -79,6 +86,7 @@ struct Channel {
     query_logged: Arc<AtomicBool>,
     /// The key operation waiting for an answer, for the log entry with its result.
     pending: Arc<Mutex<Option<&'static str>>>,
+    focus: Arc<Focus>,
 }
 
 impl Channel {
@@ -86,15 +94,20 @@ impl Channel {
         handler: Box<dyn RdpewaClientHandler>,
         replies: Sender<Reply>,
         query_logged: Arc<AtomicBool>,
+        focus: Arc<Focus>,
     ) -> Self {
         let id = Arc::new(AtomicU32::new(0));
         let pending = Arc::new(Mutex::new(None));
         let (reply_id, reply_pending) = (Arc::clone(&id), Arc::clone(&pending));
+        let reply_focus = Arc::clone(&focus);
         let client = RdpewaClient::new(handler).with_response_sender_factory(move || {
             let (id, replies) = (Arc::clone(&reply_id), replies.clone());
-            let pending = Arc::clone(&reply_pending);
+            let (pending, focus) = (Arc::clone(&reply_pending), Arc::clone(&reply_focus));
             RdpewaResponseSender::new(move |data| {
                 log_result(&pending, &data);
+                focus.operation_ended(
+                    RdpewaResponse::decode(&data).is_ok_and(|r| is_cancelled(r.hresult)),
+                );
                 // The session may have ended before the user answered: the response is dropped.
                 let _ = replies.send(Reply {
                     channel_id: id.load(Ordering::Acquire),
@@ -107,36 +120,76 @@ impl Channel {
             id,
             query_logged,
             pending,
+            focus,
         }
+    }
+
+    /// The answer to a key operation the user could take for one of another program, or that comes
+    /// right after a cancelled one: refused, like an operation cancelled in the system window.
+    fn refuse(&self, name: &str) -> Option<Vec<DvcMessage>> {
+        let why = match self.focus.check() {
+            Ok(()) => return None,
+            Err(Refusal::NoFocus) => {
+                self.focus.notify(Notice::Refused);
+                "the session has no focus"
+            }
+            Err(Refusal::JustCancelled) => "the previous operation was cancelled a moment ago",
+        };
+        crate::log(format!("WebAuthn: {name}: refused, {why}"));
+        let answer = RdpewaResponse::from_hresult(CANCELLED).to_bytes();
+        Some(vec![Box::new(Raw(answer))])
     }
 }
 
-/// What the server asks for, for the log: the name and whether it is an operation on a key (a
-/// window on this computer) or a query that browsers repeat on many pages. Never the content of
-/// the request (the site, the user, the challenge). `None` for a request the library will not
-/// decode either: it logs that itself (`convert`).
-fn describe(payload: &[u8]) -> Option<(&'static str, bool)> {
+/// What a request means for the user.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// An operation on a key: a window on this computer.
+    Operation,
+    /// The end of such an operation, asked for by the server.
+    Cancel,
+    /// A query that browsers repeat on many pages.
+    Query,
+}
+
+/// What the server asks for, for the log: the name and the kind. Never the content of the request
+/// (the site, the user, the challenge). `None` for a request the library will not decode either: it
+/// logs that itself (`convert`).
+fn describe(payload: &[u8]) -> Option<(&'static str, Kind)> {
     let request = RdpewaRequest::decode(payload).ok()?;
     Some(match request.command {
         RpcCommand::WebAuthn => match request.webauthn_body().map(|body| body.subcommand) {
-            Ok(WebAuthnSubcommand::MakeCredential) => ("registering a key (MakeCredential)", true),
-            Ok(WebAuthnSubcommand::GetAssertion) => ("signing in with a key (GetAssertion)", true),
-            Err(_) => ("a key operation", true),
+            Ok(WebAuthnSubcommand::MakeCredential) => {
+                ("registering a key (MakeCredential)", Kind::Operation)
+            }
+            Ok(WebAuthnSubcommand::GetAssertion) => {
+                ("signing in with a key (GetAssertion)", Kind::Operation)
+            }
+            Err(_) => ("a key operation", Kind::Operation),
         },
-        RpcCommand::CancelCurOp => ("cancelling the key operation", true),
-        RpcCommand::ApiVersion => ("the API version", false),
-        RpcCommand::Iuvpaa => ("whether Windows Hello is available", false),
-        RpcCommand::GetCredentials => ("the list of credentials", false),
-        RpcCommand::GetAuthenticatorList => ("the list of authenticators", false),
+        RpcCommand::CancelCurOp => ("cancelling the key operation", Kind::Cancel),
+        RpcCommand::ApiVersion => ("the API version", Kind::Query),
+        RpcCommand::Iuvpaa => ("whether Windows Hello is available", Kind::Query),
+        RpcCommand::GetCredentials => ("the list of credentials", Kind::Query),
+        RpcCommand::GetAuthenticatorList => ("the list of authenticators", Kind::Query),
     })
+}
+
+/// `HRESULT_FROM_WIN32(ERROR_CANCELLED)`.
+const CANCELLED: u32 = 0x8007_04C7;
+/// `NTE_USER_CANCELLED`.
+const USER_CANCELLED: u32 = 0x8009_0036;
+
+/// Whether the user closed the system window.
+fn is_cancelled(hresult: u32) -> bool {
+    matches!(hresult, CANCELLED | USER_CANCELLED)
 }
 
 /// A readable result of a response (`HRESULT`).
 fn outcome(hresult: u32) -> String {
     match hresult {
         0 => "done".to_owned(),
-        // HRESULT_FROM_WIN32(ERROR_CANCELLED) and NTE_USER_CANCELLED: the window was closed.
-        0x8007_04C7 | 0x8009_0036 => format!("cancelled (code {hresult:#010x})"),
+        code if is_cancelled(code) => format!("cancelled (code {hresult:#010x})"),
         _ => format!("error (code {hresult:#010x})"),
     }
 }
@@ -171,13 +224,18 @@ impl DvcProcessor for Channel {
 
     fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
         match describe(payload) {
-            Some((name, true)) => {
+            Some((name, kind @ (Kind::Operation | Kind::Cancel))) => {
                 crate::log(format!("WebAuthn: the server asks for {name}"));
+                if kind == Kind::Operation
+                    && let Some(refusal) = self.refuse(name)
+                {
+                    return Ok(refusal);
+                }
                 *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(name);
             }
             // Windows opens the channel for every query, so only the first one in the session
             // goes to the log: it shows that the remote system uses the redirection at all.
-            Some((name, false)) if !self.query_logged.swap(true, Ordering::AcqRel) => {
+            Some((name, Kind::Query)) if !self.query_logged.swap(true, Ordering::AcqRel) => {
                 crate::log(format!(
                     "WebAuthn: the server uses the channel (first query: {name})"
                 ));
@@ -258,6 +316,12 @@ mod tests {
     }
 
     fn listener() -> Listener {
+        let focus = Focus::default();
+        focus.set(true);
+        listener_with(Arc::new(focus))
+    }
+
+    fn listener_with(focus: Arc<Focus>) -> Listener {
         let (tx, _rx) = channel();
         Listener::new(
             tx,
@@ -267,6 +331,7 @@ mod tests {
                     uvpaa: true,
                 })
             }),
+            focus,
         )
     }
 
@@ -360,6 +425,37 @@ mod tests {
         // The answer was given, so closing the channel adds nothing.
         channel.close(3);
         assert!(logs().is_empty());
+    }
+
+    #[test]
+    fn a_key_operation_without_focus_is_refused_and_queries_are_not() {
+        logs();
+        let focus = Arc::new(Focus::default());
+        let mut listener = listener_with(Arc::clone(&focus));
+        let mut channel = listener.create(4).expect("channel");
+        channel.start(4).expect("start");
+        let sign = request(RpcCommand::WebAuthn, vec![0x02, 0xA0]);
+        let mut answer = |payload: &[u8]| {
+            let out = channel.process(4, payload).expect("response");
+            RdpewaResponse::decode(&bytes(&out[0]))
+                .expect("decoding")
+                .hresult
+        };
+        assert_eq!(answer(&sign), CANCELLED);
+        assert_eq!(
+            logs(),
+            [
+                "WebAuthn: the server asks for signing in with a key (GetAssertion)",
+                "WebAuthn: signing in with a key (GetAssertion): refused, the session has no focus"
+            ]
+        );
+        assert_eq!(answer(&request(RpcCommand::ApiVersion, Vec::new())), S_OK);
+        // With the focus the request reaches the handler (the stub refuses with its own code).
+        focus.set(true);
+        assert_ne!(answer(&sign), CANCELLED);
+        // The user closed the window: the server does not open it again at once.
+        focus.operation_ended(true);
+        assert_eq!(answer(&sign), CANCELLED);
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// or gave a different one. Increase it with every change of `ToWorker`, `FromWorker` or the
 /// frames: an old process next to a new application silently ran without the newer features (e.g.
 /// without the clipboard), which looked like a bug in the application.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 const KIND_JSON: u8 = 1;
 const KIND_IMAGE: u8 = 2;
 const KIND_CLIP: u8 = 3;
@@ -95,6 +95,15 @@ pub struct ConnectParams {
     /// used to: `width` and `height` are in physical pixels. A missing field means 100.
     #[serde(default = "default_scale")]
     pub scale: u16,
+    /// Handle of the application window (Windows): the parent of the system window that asks for
+    /// a security key.
+    #[serde(default)]
+    pub window: Option<i64>,
+    /// The server already completed a TLS handshake with the built-in library (rustls) since the
+    /// application started: a broken handshake is then an error, not a reason to go down to the
+    /// system library with its older ciphers.
+    #[serde(default)]
+    pub modern_tls: bool,
 }
 
 fn default_scale() -> u16 {
@@ -119,6 +128,8 @@ impl fmt::Debug for ConnectParams {
             .field("tunnel_port", &self.tunnel_port)
             .field("audio", &self.audio)
             .field("scale", &self.scale)
+            .field("window", &self.window)
+            .field("modern_tls", &self.modern_tls)
             .field("profile", &self.profile)
             .field("webauthn", &self.webauthn)
             .field("smartcard", &self.smartcard)
@@ -180,6 +191,11 @@ pub enum ToWorker {
     /// The interface lost its image (a lost WebGL context): ask the server to draw the whole
     /// desktop again.
     Refresh,
+    /// The view of the session gained or lost the focus. Without it the server cannot reach the
+    /// security key of the user (a WebAuthn operation, challenge-response).
+    Focus {
+        focused: bool,
+    },
     /// The local clipboard holds the given formats: announce them to the server (it will fetch the
     /// data through [`FromWorker::ClipRequest`]).
     ClipAnnounce {
@@ -319,29 +335,71 @@ pub enum FromWorker {
         decoder: String,
         hardware: bool,
     },
+    /// The TLS handshake is done: with the built-in library (`modern`) or, for a server that has
+    /// no modern version or cipher suite, with the system one. `summary` names the TLS version and
+    /// the cipher suite.
+    Tls {
+        modern: bool,
+        summary: String,
+    },
 }
 
-/// Piece of the RGBA image.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Image {
+/// Position and dimensions of a piece of the image, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
     pub x: u16,
     pub y: u16,
     pub width: u16,
     pub height: u16,
-    pub rgba: Vec<u8>,
+}
+
+impl Area {
+    fn rgba_len(self) -> usize {
+        usize::from(self.width) * usize::from(self.height) * 4
+    }
+}
+
+/// Piece of the RGBA image, kept as the content of its frame (`x,y,w,h` as `u16 LE`, then the
+/// pixels). The interface takes the same layout, so the application hands the buffer over without
+/// copying the pixels.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Image {
+    body: Vec<u8>,
+}
+
+/// Length of the `x,y,w,h` header of an image and of the header of a pointer.
+const HEAD: usize = 8;
+
+impl Image {
+    /// `None` when the length of the content does not match the dimensions in its header.
+    fn from_body(body: Vec<u8>) -> Option<Self> {
+        let image = Self { body };
+        (image.body.len() >= HEAD && image.rgba().len() == image.area().rgba_len()).then_some(image)
+    }
+
+    pub fn area(&self) -> Area {
+        let at = |i: usize| u16::from_le_bytes([self.body[i], self.body[i + 1]]);
+        Area {
+            x: at(0),
+            y: at(2),
+            width: at(4),
+            height: at(6),
+        }
+    }
+
+    pub fn rgba(&self) -> &[u8] {
+        &self.body[HEAD..]
+    }
+
+    /// The whole buffer: the header and the pixels.
+    pub fn into_body(self) -> Vec<u8> {
+        self.body
+    }
 }
 
 impl fmt::Debug for Image {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Image {}x{} @ {},{} ({} B)",
-            self.width,
-            self.height,
-            self.x,
-            self.y,
-            self.rgba.len()
-        )
+        write!(f, "Image {:?} ({} B)", self.area(), self.rgba().len())
     }
 }
 
@@ -422,21 +480,42 @@ pub fn write_clip(w: &mut impl Write, kind: ClipKind, data: &[u8]) -> io::Result
     write_frame(w, KIND_CLIP, &[&[kind.to_byte()], data])
 }
 
-pub fn write_image(w: &mut impl Write, img: &Image) -> io::Result<()> {
-    if img.rgba.len() != usize::from(img.width) * usize::from(img.height) * 4 {
+/// Writes the piece `area` of an RGBA image with rows of `stride` bytes. The rows go straight to
+/// `w`, without a copy of the whole piece; `w` should be buffered, and other frames must not
+/// interleave (the caller holds the lock).
+pub fn write_image(w: &mut impl Write, data: &[u8], stride: usize, area: Area) -> io::Result<()> {
+    let len = 1 + HEAD + area.rgba_len();
+    if len > MAX_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "buffer size does not match the dimensions",
+            "frame too large",
         ));
     }
-    let mut head = [0u8; 8];
-    for (i, v) in [img.x, img.y, img.width, img.height]
-        .into_iter()
-        .enumerate()
-    {
-        head[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+    let row = usize::from(area.width) * 4;
+    let left = usize::from(area.x) * 4;
+    let rows = usize::from(area.y)..usize::from(area.y) + usize::from(area.height);
+    // Checked before the first byte: a frame cut short would break the whole stream.
+    if left + row > stride || rows.end * stride > data.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the piece does not fit in the image",
+        ));
     }
-    write_frame(w, KIND_IMAGE, &[&head, &img.rgba])
+    w.write_all(&(len as u32).to_le_bytes())?;
+    w.write_all(&[KIND_IMAGE])?;
+    w.write_all(&head([area.x, area.y, area.width, area.height]))?;
+    for y in rows {
+        w.write_all(&data[y * stride + left..][..row])?;
+    }
+    w.flush()
+}
+
+fn head(values: [u16; 4]) -> [u8; HEAD] {
+    let mut out = [0u8; HEAD];
+    for (i, v) in values.into_iter().enumerate() {
+        out[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    out
 }
 
 pub fn write_pointer(w: &mut impl Write, p: &Pointer) -> io::Result<()> {
@@ -446,13 +525,7 @@ pub fn write_pointer(w: &mut impl Write, p: &Pointer) -> io::Result<()> {
             "pointer dimensions are not allowed or do not match the buffer",
         ));
     }
-    let mut head = [0u8; 8];
-    for (i, v) in [p.width, p.height, p.hot_x, p.hot_y]
-        .into_iter()
-        .enumerate()
-    {
-        head[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
-    }
+    let head = head([p.width, p.height, p.hot_x, p.hot_y]);
     write_frame(w, KIND_POINTER, &[&head, &p.rgba])
 }
 
@@ -471,38 +544,23 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
             "invalid frame length",
         ));
     }
-    let mut body = vec![0u8; len];
-    r.read_exact(&mut body)?;
-    let kind = body[0];
-    let payload = &body[1..];
+    let mut kind = [0u8; 1];
+    r.read_exact(&mut kind)?;
+    let [kind] = kind;
+    let mut payload = vec![0u8; len - 1];
+    r.read_exact(&mut payload)?;
     match kind {
-        KIND_JSON => Ok(Some(Message::Json(payload.to_vec()))),
-        KIND_IMAGE => {
-            if payload.len() < 8 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated image header",
-                ));
-            }
-            let u16_at = |i: usize| u16::from_le_bytes([payload[i], payload[i + 1]]);
-            let (x, y, width, height) = (u16_at(0), u16_at(2), u16_at(4), u16_at(6));
-            let rgba = payload[8..].to_vec();
-            if rgba.len() != usize::from(width) * usize::from(height) * 4 {
-                return Err(io::Error::new(
+        KIND_JSON => Ok(Some(Message::Json(payload))),
+        KIND_IMAGE => Image::from_body(payload)
+            .map(|image| Some(Message::Image(image)))
+            .ok_or_else(|| {
+                io::Error::new(
                     io::ErrorKind::InvalidData,
                     "image size does not match the dimensions",
-                ));
-            }
-            Ok(Some(Message::Image(Image {
-                x,
-                y,
-                width,
-                height,
-                rgba,
-            })))
-        }
+                )
+            }),
         KIND_POINTER => {
-            if payload.len() < 8 {
+            if payload.len() < HEAD {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "truncated pointer header",
@@ -514,7 +572,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
                 height: u16_at(2),
                 hot_x: u16_at(4),
                 hot_y: u16_at(6),
-                rgba: payload[8..].to_vec(),
+                rgba: payload.split_off(HEAD),
             };
             if !pointer.is_valid() {
                 return Err(io::Error::new(
@@ -534,7 +592,7 @@ pub fn read_message(r: &mut impl Read) -> io::Result<Option<Message>> {
                 })?;
             Ok(Some(Message::Clip {
                 kind,
-                data: payload[1..].to_vec(),
+                data: payload.split_off(1),
             }))
         }
         other => Err(io::Error::new(
@@ -570,6 +628,8 @@ mod tests {
             tunnel_port: Some(50001),
             audio: true,
             scale: 150,
+            window: Some(66),
+            modern_tls: true,
         }
     }
 
@@ -610,32 +670,45 @@ mod tests {
 
     #[test]
     fn image_round_trip() {
-        let img = Image {
-            x: 3,
-            y: 4,
+        // A 4x3 image with numbered pixels; the piece is 2x2 at (1, 1).
+        let data: Vec<u8> = (0..4 * 3).flat_map(|p| [p, p, p, 255]).collect();
+        let area = Area {
+            x: 1,
+            y: 1,
             width: 2,
-            height: 1,
-            rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            height: 2,
         };
         let mut buf = Vec::new();
-        write_image(&mut buf, &img).unwrap();
-        assert_eq!(
-            read_message(&mut buf.as_slice()).unwrap(),
-            Some(Message::Image(img))
-        );
+        write_image(&mut buf, &data, 16, area).unwrap();
+        let Some(Message::Image(img)) = read_message(&mut buf.as_slice()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(img.area(), area);
+        let pixels: Vec<u8> = img.rgba().chunks(4).map(|p| p[0]).collect();
+        assert_eq!(pixels, [5, 6, 9, 10]);
+        // The interface gets the content of the frame unchanged.
+        assert_eq!(img.into_body(), buf[5..]);
     }
 
     #[test]
     fn rejects_bad_frames() {
-        // A wrong image length on write.
-        let bad = Image {
-            x: 0,
-            y: 0,
-            width: 2,
-            height: 2,
-            rgba: vec![0; 3],
-        };
-        assert!(write_image(&mut Vec::new(), &bad).is_err());
+        // A piece outside the image is refused before anything is written.
+        for (x, y, width, height) in [(1, 0, 2, 1), (0, 1, 2, 2)] {
+            let area = Area {
+                x,
+                y,
+                width,
+                height,
+            };
+            let mut out = Vec::new();
+            assert!(write_image(&mut out, &[0; 16], 8, area).is_err());
+            assert!(out.is_empty());
+        }
+        // Pixels that do not match the dimensions in the header, and a truncated header.
+        assert!(
+            read_message(&mut [10u8, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 1, 0, 7].as_slice()).is_err()
+        );
+        assert!(read_message(&mut [2u8, 0, 0, 0, 2, 0].as_slice()).is_err());
         // A zero and a too large length.
         assert!(read_message(&mut [0u8, 0, 0, 0].as_slice()).is_err());
         assert!(read_message(&mut u32::MAX.to_le_bytes().as_slice()).is_err());
@@ -903,7 +976,8 @@ mod tests {
                     scroll: true,
                 }),
                 ToWorker::Locks { .. } => Some(ToWorker::Refresh),
-                ToWorker::Refresh => Some(ToWorker::ClipAnnounce {
+                ToWorker::Refresh => Some(ToWorker::Focus { focused: true }),
+                ToWorker::Focus { .. } => Some(ToWorker::ClipAnnounce {
                     kinds: vec![ClipKind::Text, ClipKind::Html, ClipKind::Image],
                 }),
                 ToWorker::ClipAnnounce { .. } => Some(ToWorker::ClipAnnounceFiles {
@@ -972,7 +1046,11 @@ mod tests {
                     decoder: "vah264dec".into(),
                     hardware: true,
                 }),
-                FromWorker::Video { .. } => None,
+                FromWorker::Video { .. } => Some(FromWorker::Tls {
+                    modern: false,
+                    summary: "TLS 1.2".into(),
+                }),
+                FromWorker::Tls { .. } => None,
             }
         }
         let mut to = Vec::new();
@@ -1014,7 +1092,7 @@ mod tests {
         );
         // The snapshot is recorded for the current value of PROTOCOL; on a bump update both
         // constants and the number in the assertion below.
-        assert_eq!(PROTOCOL, 8, "after bumping PROTOCOL update the snapshot");
+        assert_eq!(PROTOCOL, 9, "after bumping PROTOCOL update the snapshot");
     }
 
     /// Snapshot of the binary layout: a change of the frame kind numbers, of the `ClipKind` bytes,
@@ -1035,12 +1113,15 @@ mod tests {
         let mut buf = Vec::new();
         write_image(
             &mut buf,
-            &Image {
+            &[
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xa1, 0xa2, 0xa3, 0xa4,
+            ],
+            8,
+            Area {
                 x: 1,
                 y: 2,
                 width: 1,
                 height: 1,
-                rgba: vec![0xa1, 0xa2, 0xa3, 0xa4],
             },
         )
         .unwrap();
@@ -1096,7 +1177,7 @@ mod tests {
     /// Placeholder in the snapshot replaced with the password from `params()`.
     const FIXTURE_PASSWORD: &str = "<FIXTURE>";
     const EXPECTED_TO: &[&str] = &[
-        r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off","hardware_decoding":true,"tunnel_port":50001,"audio":true,"scale":150}"#,
+        r#"{"t":"connect","host":"dc01","port":3389,"username":"u","domain":"D","password":"<FIXTURE>","kerberos":false,"kdc":null,"width":1280,"height":800,"profile":"fast","webauthn":false,"smartcard":"off","hardware_decoding":true,"tunnel_port":50001,"audio":true,"scale":150,"window":66,"modern_tls":true}"#,
         r#"{"t":"trust","accept":true}"#,
         r#"{"t":"mouse_move","x":1,"y":2}"#,
         r#"{"t":"mouse_button","button":2,"down":true}"#,
@@ -1107,6 +1188,7 @@ mod tests {
         r#"{"t":"visible","visible":false}"#,
         r#"{"t":"locks","caps":true,"num":false,"scroll":true}"#,
         r#"{"t":"refresh"}"#,
+        r#"{"t":"focus","focused":true}"#,
         r#"{"t":"clip_announce","kinds":["text","html","image"]}"#,
         r#"{"t":"clip_announce_files","paths":["/a"]}"#,
         r#"{"t":"clip_fetch","kind":"image"}"#,
@@ -1131,5 +1213,6 @@ mod tests {
         r#"{"t":"pointer_default"}"#,
         r#"{"t":"pointer_hidden"}"#,
         r#"{"t":"video","decoder":"vah264dec","hardware":true}"#,
+        r#"{"t":"tls","modern":false,"summary":"TLS 1.2"}"#,
     ];
 }
