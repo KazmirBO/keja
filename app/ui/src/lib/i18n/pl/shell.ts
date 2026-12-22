@@ -121,6 +121,7 @@ export const shell = {
   'shell.password.label': 'Hasło (tylko na tę sesję, nie jest zapisywane)',
   'shell.trusted.title': 'Zaufane klucze i certyfikaty',
   'shell.trusted.note': 'Odciski zaakceptowane przy łączeniu. Zmiana odcisku wywoła ostrzeżenie. Po usunięciu wpisu program przy następnym połączeniu z tym hostem zapyta o klucz ponownie.',
+  'shell.trusted.vnc_address': 'adres zaakceptowany dla hasła z katalogu',
   'shell.trusted.loading': 'Wczytywanie...',
   'shell.trusted.empty': 'Nie ma jeszcze zaufanych kluczy ani certyfikatów.',
   'shell.trusted.search': 'Szukaj po adresie albo odcisku',
@@ -144,6 +145,8 @@ export const shell = {
   'shell.trust.text_ssh_changed': 'Klucz hosta {addr} różni się od zapamiętanego. Może to oznaczać podszywanie się pod serwer. Kontynuuj tylko, jeśli znasz przyczynę zmiany.',
   'shell.trust.text_rdp_new': 'Łączysz się z {addr} po raz pierwszy. Porównaj odcisk certyfikatu z tym, który podał administrator serwera. Hasło zostanie wysłane dopiero po Twojej zgodzie.',
   'shell.trust.text_ssh_new': 'Łączysz się z {addr} po raz pierwszy. Porównaj odcisk klucza z tym, który podał administrator serwera. Hasło zostanie wysłane dopiero po Twojej zgodzie.',
+  'shell.trust.title_vnc': 'Hasło z katalogu dla nowego adresu',
+  'shell.trust.text_vnc': 'Host używa hasła swojego katalogu, a z {addr} łączysz się przez VNC po raz pierwszy. VNC nie potwierdza, kim jest serwer, więc sprawdź, czy adres jest właściwy: hasło zostanie użyte dopiero po Twojej zgodzie.',
   'shell.trust.algorithm': 'Algorytm',
   'shell.trust.fingerprint': 'Odcisk',
   'shell.trust.previous': 'Poprzedni',
@@ -157,6 +160,7 @@ export const shell = {
   'shell.prompt.from_server': 'Tekst od serwera',
   'shell.prompt.answer': 'Odpowiedź',
   'shell.prompt.note': 'Treść pytania pochodzi z serwera. Odpowiedzi idą tylko do niego i nie są zapisywane.',
+  'shell.prompt.waiting': 'Połączenie ma pytanie. Pojawi się, gdy zamkniesz otwarte okno.',
   'shell.prompt.send': 'Wyślij odpowiedź',
 
   // Notifications
@@ -176,6 +180,8 @@ export const shell = {
   'shell.backups.loading': 'Wczytywanie...',
   'shell.backups.empty': 'Brak kopii. Pojawią się po pierwszej zmianie.',
   'shell.backups.item': 'kopia {n} · {size}',
+  'shell.backups.item_download': 'sprzed ostatniego pobrania z folderu synchronizacji · {size}',
+  'shell.backups.restore_download': 'Przywróć wersję sprzed pobrania',
   'shell.backups.restore': 'Przywróć',
   'shell.backups.password': 'Hasło główne tej kopii (mogło być inne niż obecne)',
   'shell.backups.restore_n': 'Przywróć kopię {n}',

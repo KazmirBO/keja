@@ -129,7 +129,7 @@ export const hosts = {
   'hosts.fields.jump_ftp_note': 'Hosty FTP nie łączą się przez bastion: łączą się bezpośrednio i pomijają bastion odziedziczony z katalogu.',
   'hosts.fields.jump_vnc_note': 'Sesja VNC idzie przez bastion (tunel SSH do portu VNC). Bastion musi zezwalać na przekierowanie portów.',
   'hosts.fields.vnc_unencrypted': 'VNC przesyła obraz i klawisze bez szyfrowania. W sieci, której nie ufasz, użyj bastionu.',
-  'hosts.fields.vnc_username_note': 'Tylko dla Udostępniania ekranu w macOS (logowanie Apple Remote Desktop kontem macOS). Inne serwery VNC używają samego hasła.',
+  'hosts.fields.vnc_username_note': 'Dla serwerów z logowaniem kontem (Apple Remote Desktop), np. Udostępniania ekranu w macOS. Liczy się tylko nazwa wpisana tutaj, nie z katalogu. Taki serwer dostaje całe hasło konta, więc poza zaufaną siecią użyj bastionu. Inne serwery VNC używają samego hasła.',
   'hosts.fields.ftp_security': 'Szyfrowanie FTP',
   'hosts.fields.ftp_tls_option': 'FTPS (TLS)',
   'hosts.fields.ftp_plain_option': 'Brak (zwykłe FTP)',

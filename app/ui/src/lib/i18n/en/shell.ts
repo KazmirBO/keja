@@ -119,6 +119,7 @@ export const shell = {
   'shell.password.label': 'Password (for this session only, not saved)',
   'shell.trusted.title': 'Trusted keys and certificates',
   'shell.trusted.note': 'Fingerprints accepted when connecting. A changed fingerprint triggers a warning. After an entry is removed, the next connection to that host asks about the key again.',
+  'shell.trusted.vnc_address': 'address accepted for the password of a folder',
   'shell.trusted.loading': 'Loading...',
   'shell.trusted.empty': 'There are no trusted keys or certificates yet.',
   'shell.trusted.search': 'Search by address or fingerprint',
@@ -142,6 +143,8 @@ export const shell = {
   'shell.trust.text_ssh_changed': 'The host key of {addr} differs from the remembered one. This may mean someone is impersonating the server. Continue only if you know the reason for the change.',
   'shell.trust.text_rdp_new': 'You are connecting to {addr} for the first time. Compare the certificate fingerprint with the one given by the server administrator. The password will be sent only after you agree.',
   'shell.trust.text_ssh_new': 'You are connecting to {addr} for the first time. Compare the key fingerprint with the one given by the server administrator. The password will be sent only after you agree.',
+  'shell.trust.title_vnc': 'Password from a folder for a new address',
+  'shell.trust.text_vnc': 'The host uses the password of its folder, and you are connecting to {addr} over VNC for the first time. VNC does not confirm who the server is, so check that the address is right: the password is used only after you agree.',
   'shell.trust.algorithm': 'Algorithm',
   'shell.trust.fingerprint': 'Fingerprint',
   'shell.trust.previous': 'Previous',
@@ -155,6 +158,7 @@ export const shell = {
   'shell.prompt.from_server': 'Text from the server',
   'shell.prompt.answer': 'Answer',
   'shell.prompt.note': 'The question text comes from the server. Answers go only to it and are not saved.',
+  'shell.prompt.waiting': 'A connection has a question. It will appear when you close the open window.',
   'shell.prompt.send': 'Send answer',
 
   // Notifications
@@ -174,6 +178,8 @@ export const shell = {
   'shell.backups.loading': 'Loading...',
   'shell.backups.empty': 'No backups. They will appear after the first change.',
   'shell.backups.item': 'backup {n} · {size}',
+  'shell.backups.item_download': 'before the last download from the sync folder · {size}',
+  'shell.backups.restore_download': 'Restore the version from before the download',
   'shell.backups.restore': 'Restore',
   'shell.backups.password': 'Master password of this backup (it may differ from the current one)',
   'shell.backups.restore_n': 'Restore backup {n}',

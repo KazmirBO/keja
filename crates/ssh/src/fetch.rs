@@ -103,12 +103,20 @@ impl RemoteFile {
 /// A source of files for `fetch_to`: opens a file on the server by its full path.
 pub trait FetchSource: Sync {
     type File: FetchRead + Send;
-    /// Opens a file for reading. An error only makes the file count as unreadable, so its text
-    /// is not shown.
+    /// Opens a file for reading.
     fn open_file(
         &self,
         path: &str,
-    ) -> impl Future<Output = std::result::Result<Self::File, String>> + Send;
+    ) -> impl Future<Output = std::result::Result<Self::File, OpenError>> + Send;
+}
+
+/// Why a file could not be opened.
+#[derive(Debug)]
+pub enum OpenError {
+    /// This one file (e.g. no permission): it counts as unreadable and the copying goes on.
+    File,
+    /// The connection: the other files would fail too, so the copying stops with this message.
+    Source(String),
 }
 
 /// A file opened by a `FetchSource`.
@@ -122,8 +130,9 @@ pub trait FetchRead {
 
 impl FetchSource for Sftp {
     type File = RemoteFile;
-    async fn open_file(&self, path: &str) -> std::result::Result<RemoteFile, String> {
-        self.open_read(path).await.map_err(|e| e.to_string())
+    async fn open_file(&self, path: &str) -> std::result::Result<RemoteFile, OpenError> {
+        // A lost SSH connection ends the session, which cancels the download by itself.
+        self.open_read(path).await.map_err(|_| OpenError::File)
     }
 }
 
@@ -686,10 +695,11 @@ impl<S: FetchSource> Copy<'_, S> {
             // After a cancellation (e.g. a closed session) the open error is not a separate
             // problem.
             Err(_) if self.cancelled() => return Ok(()),
-            Err(_) => {
+            Err(OpenError::File) => {
                 self.done.unreadable += 1;
                 return Ok(());
             }
+            Err(OpenError::Source(e)) => return Err(fail("opening a file on the server", e)),
         };
         let temp_path = path.with_file_name(temp_name());
         let out = tokio::fs::OpenOptions::new()

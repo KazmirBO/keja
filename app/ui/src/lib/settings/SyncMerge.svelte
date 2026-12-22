@@ -18,7 +18,7 @@
 </script>
 
 <section class="merge" aria-label={t('data.merge.label')}>
-  <p class="note">{t('data.merge.intro')}</p>
+  <p class="note">{t(plan.common ? 'data.merge.intro' : 'data.merge.intro_no_common')}</p>
   {#each summary as line (line)}<p class="note">{line}</p>{/each}
   {#if conflicts.length}
     <ul class="list">

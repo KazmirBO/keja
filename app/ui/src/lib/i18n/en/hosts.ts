@@ -129,7 +129,7 @@ export const hosts = {
   'hosts.fields.jump_ftp_note': 'FTP hosts do not go through a jump host: they connect directly and skip one inherited from a folder.',
   'hosts.fields.jump_vnc_note': 'A VNC session goes through the jump host (an SSH tunnel to the VNC port). The jump host must allow port forwarding.',
   'hosts.fields.vnc_unencrypted': 'VNC sends the image and the keys without encryption. Over a network you do not trust, use a jump host.',
-  'hosts.fields.vnc_username_note': 'Only for macOS Screen Sharing (Apple Remote Desktop login with a macOS account). Other VNC servers use the password alone.',
+  'hosts.fields.vnc_username_note': 'For servers that log in with an account (Apple Remote Desktop), e.g. macOS Screen Sharing. Only a name entered here counts, not one from a folder. Such a server receives the whole account password, so outside a trusted network use a jump host. Other VNC servers use the password alone.',
   'hosts.fields.ftp_security': 'FTP encryption',
   'hosts.fields.ftp_tls_option': 'FTPS (TLS)',
   'hosts.fields.ftp_plain_option': 'None (plain FTP)',

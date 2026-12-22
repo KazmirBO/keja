@@ -9,6 +9,7 @@ pub mod csv;
 pub mod diff;
 pub mod forward;
 pub mod import;
+pub mod lineage;
 pub mod link;
 pub mod merge;
 pub mod mfa;
@@ -748,7 +749,7 @@ impl<'a> JumpIndex<'a> {
     }
 }
 
-/// Trusted SSH host key or RDP certificate.
+/// Trusted SSH host key, certificate, or an address accepted for VNC ([`VNC_ADDRESS`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TrustedKey {
     pub protocol: Protocol,
@@ -765,6 +766,12 @@ pub struct TrustedKey {
 /// so it does not depend on the interface language: a translated label made the same certificate
 /// look changed after a language switch or on a computer with another language.
 pub const RDP_CERT_ALGORITHM: &str = "TLS certificate (SHA-256)";
+
+/// "Algorithm" of a VNC address among the trusted keys. VNC servers have no key to check, so the
+/// entry says only that the password of a folder may go to this address.
+pub const VNC_ADDRESS: &str = "VNC address";
+/// Stands in the place of the fingerprint of a [`VNC_ADDRESS`].
+pub const VNC_NO_KEY: &str = "no server key";
 
 /// The current identifier for an algorithm label read from a file. Versions up to 0.2.1-rc5 stored
 /// the RDP certificate label in the interface language.
@@ -977,6 +984,11 @@ pub struct Document {
     /// as before; versions before 0.2.2-rc8 drop the snippets when they save the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snippets: Vec<snippet::Snippet>,
+    /// Fingerprints of the earlier files of this document (`lineage`), for the order of versions in
+    /// sync. An empty list is not saved. Versions before 0.2.2 drop the list when they save the
+    /// file; the order is then unknown and the user is asked.
+    #[serde(default, skip_serializing_if = "lineage::Lineage::is_empty")]
+    pub lineage: lineage::Lineage,
 }
 
 impl Document {

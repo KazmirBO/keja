@@ -11,7 +11,7 @@ use std::time::Duration;
 use russh::ChannelMsg;
 use russh_sftp::client::error::Error as SftpErr;
 use russh_sftp::client::fs::File;
-use russh_sftp::client::{RawSftpSession, SftpSession};
+use russh_sftp::client::{Config, RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::AsyncWriteExt;
 
@@ -26,6 +26,10 @@ const SUBSYSTEM_TIMEOUT: Duration = Duration::from_secs(15);
 /// Time for an answer to a single SFTP request. Longer than the 10 s default of the library,
 /// because on a slow link the answer to a write waits behind the data sent before it.
 const REQUEST_TIMEOUT_SECS: u64 = 60;
+/// Writes sent ahead without waiting for their answers. With the 16 of the library (512 KiB) an
+/// upload cannot go faster than 512 KiB per round trip, i.e. 10 MiB/s at 50 ms; 64 fill the 2 MiB
+/// window of the channel.
+const WRITES_AHEAD: usize = 64;
 /// Maximum number of READDIR requests when one directory is read. A server that answers with empty
 /// lists and never reports the end of the directory will not hold the listing up forever.
 const MAX_DIR_REQUESTS: usize = 10_000;
@@ -217,10 +221,14 @@ impl Session {
     /// for reading directories. A server without SFTP gives `Error::SftpUnavailable`.
     pub async fn open_sftp(&self) -> Result<Sftp> {
         let channel = self.sftp_channel().await?.ok_or(Error::SftpUnavailable)?;
-        let sftp = SftpSession::new(channel.into_stream())
+        let config = Config {
+            max_concurrent_writes: WRITES_AHEAD,
+            request_timeout_secs: REQUEST_TIMEOUT_SECS,
+            ..Config::default()
+        };
+        let sftp = SftpSession::new_with_config(channel.into_stream(), config)
             .await
             .map_err(|e| sftp_err(lang::pick("starting SFTP", "start SFTP"), e))?;
-        sftp.set_timeout(REQUEST_TIMEOUT_SECS);
         // The directory channel is an extra: its absence does not take file uploads away.
         let dirs = match self.sftp_channel().await {
             Ok(Some(channel)) => {
@@ -359,11 +367,11 @@ impl Sftp {
                 return Err(Error::FileExists(name.to_string()));
             }
         }
-        // An overwritten file keeps its permissions (e.g. the execute bit of a script).
-        let keep_mode = existing
-            .filter(|m| !m.is_symlink())
-            .and_then(|m| m.permissions)
-            .map(|p| p & 0o7777);
+        // An overwritten file keeps its permissions (e.g. the execute bit of a script), its owner
+        // and its group (a file replaced by root must stay readable for the service it belongs to).
+        let existing = existing.filter(|m| !m.is_symlink());
+        let keep_owner = existing.as_ref().and_then(|m| m.uid.zip(m.gid));
+        let keep_mode = existing.and_then(|m| m.permissions).map(|p| p & 0o7777);
         let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
         // A temporary file that replaces an existing file is created right away with that file's
         // permissions for the group and others (plus read and write for the owner), not with the
@@ -392,6 +400,7 @@ impl Sftp {
                         name: name.to_string(),
                         overwrite,
                         keep_mode,
+                        keep_owner,
                         written: 0,
                     });
                 }
@@ -426,6 +435,8 @@ pub struct Upload {
     name: String,
     overwrite: bool,
     keep_mode: Option<u32>,
+    /// User and group of the replaced file.
+    keep_owner: Option<(u32, u32)>,
     written: u64,
 }
 
@@ -456,19 +467,50 @@ impl Upload {
     /// Waits for all writes to be confirmed, closes the file and gives it its proper name. After an
     /// error the temporary file is removed.
     pub async fn finish(mut self) -> Result<()> {
-        let res = self.complete().await;
-        if res.is_err() {
+        // The temporary file stays when it is the only copy of the data that is left.
+        let mut keep_temp = false;
+        let res = self.complete(&mut keep_temp).await;
+        if res.is_err() && !keep_temp {
             let _ = self.sftp.remove_file(self.temp.as_str()).await;
         }
         res
     }
 
-    async fn complete(&mut self) -> Result<()> {
+    /// Gives the temporary file the owner and the group of the replaced one. An extra like the
+    /// permissions: only root can change the owner, and an ordinary user only the group to one of
+    /// their own, so after a refusal at least the group is tried.
+    async fn restore_owner(&self) {
+        let Some((uid, gid)) = self.keep_owner else {
+            return;
+        };
+        let temp = self.temp.as_str();
+        let Ok(now) = self.sftp.symlink_metadata(temp).await else {
+            return;
+        };
+        if now.uid == Some(uid) && now.gid == Some(gid) {
+            return;
+        }
+        // SFTP sends both numbers together, so one alone would reset the other.
+        let owner = |uid, gid| FileAttributes {
+            uid: Some(uid),
+            gid: Some(gid),
+            ..FileAttributes::empty()
+        };
+        if self.sftp.set_metadata(temp, owner(uid, gid)).await.is_err()
+            && let Some(own) = now.uid
+        {
+            let _ = self.sftp.set_metadata(temp, owner(own, gid)).await;
+        }
+    }
+
+    async fn complete(&mut self, keep_temp: &mut bool) -> Result<()> {
         if let Some(mut file) = self.file.take() {
             file.shutdown()
                 .await
                 .map_err(|e| Error::Sftp(lang::tr!("write: {e}", "zapis: {e}")))?;
         }
+        // Before the permissions, because a change of the owner clears the setuid bits.
+        self.restore_owner().await;
         if let Some(mode) = self.keep_mode {
             let attrs = FileAttributes {
                 permissions: Some(mode),
@@ -482,36 +524,69 @@ impl Upload {
         }
         let (temp, target) = (self.temp.as_str(), self.target.as_str());
         if self.overwrite {
-            // Atomic replacement when the server has the OpenSSH extension; otherwise a removal and
-            // a rename.
+            // Atomic replacement when the server has the OpenSSH extension; otherwise the old file is
+            // moved aside and removed only after the new one has its name, so a refused rename does
+            // not lose both.
             match self.sftp.posix_rename(temp, target).await {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(e) => return Err(sftp_err(lang::pick("renaming", "zmiana nazwy"), e)),
             }
-            match self.sftp.remove_file(target).await {
-                Ok(()) => {}
-                Err(e) if is_no_such_file(&e) => {}
-                Err(e) => {
-                    return Err(sftp_err(
-                        lang::pick("replacing the file", "zastąpienie pliku"),
-                        e,
-                    ));
-                }
-            }
+            return self.replace(keep_temp).await;
         }
         // An ordinary rename in SFTP does not replace an existing file, so a file that appeared
         // during the upload stays untouched.
         match self.sftp.rename(temp, target).await {
             Ok(()) => Ok(()),
             Err(e) => {
-                if !self.overwrite && self.sftp.symlink_metadata(target).await.is_ok() {
+                if self.sftp.symlink_metadata(target).await.is_ok() {
                     Err(Error::FileExists(self.name.clone()))
                 } else {
                     Err(sftp_err(lang::pick("renaming", "zmiana nazwy"), e))
                 }
             }
         }
+    }
+
+    /// Replaces the target without the rename extension: old file aside, new file in place, old file
+    /// removed.
+    async fn replace(&self, keep_temp: &mut bool) -> Result<()> {
+        let (temp, target) = (self.temp.as_str(), self.target.as_str());
+        let dir = target.rsplit_once('/').map_or("", |(d, _)| d);
+        let backup = join(if dir.is_empty() { "/" } else { dir }, &temp_name());
+        let what = lang::pick("replacing the file", "zastąpienie pliku");
+        // After a lost connection nobody knows how far the server got, so both names are given.
+        let both = |e: Error| {
+            Error::Sftp(lang::tr!(
+                "{e}; the previous file may now be {backup} and the sent one {temp}",
+                "{e}; poprzedni plik może mieć teraz nazwę {backup}, a wysłany {temp}"
+            ))
+        };
+        let moved = match self.sftp.rename(target, backup.as_str()).await {
+            Ok(()) => true,
+            Err(e) if is_no_such_file(&e) => false,
+            Err(e @ SftpErr::Status(_)) => return Err(sftp_err(what, e)),
+            Err(e) => {
+                *keep_temp = true;
+                return Err(both(sftp_err(what, e)));
+            }
+        };
+        let Err(e) = self.sftp.rename(temp, target).await else {
+            if moved {
+                let _ = self.sftp.remove_file(backup.as_str()).await;
+            }
+            return Ok(());
+        };
+        let refused = matches!(e, SftpErr::Status(_));
+        let err = sftp_err(lang::pick("renaming", "zmiana nazwy"), e);
+        if !moved && refused {
+            return Err(err);
+        }
+        if refused && self.sftp.rename(backup.as_str(), target).await.is_ok() {
+            return Err(err);
+        }
+        *keep_temp = true;
+        Err(both(err))
     }
 
     /// Aborts the upload and removes the temporary file (errors are ignored: the connection may

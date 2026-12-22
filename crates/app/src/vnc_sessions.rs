@@ -3,13 +3,15 @@
 //!
 //! One task owns the client: it waits for the server's events and, between them, sends the input
 //! from the interface (`vnc-rs` would make input from another task wait for the next event). The
-//! server sends an update only when asked, and the loop asks only while the interface keeps up.
+//! server sends an update only when asked, and the loop asks only while the interface keeps up and
+//! shows the session. The changes gather in the client and go to the interface together, at most
+//! once per `REFRESH_EVERY`, however many messages the server splits them into.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use model::{Id, Protocol};
+use model::{Id, Protocol, Source};
 use serde::Deserialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State};
@@ -18,16 +20,19 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::flow::{Flow, RDP_WINDOW};
-use crate::sessions::{CLOSED_IN_PROGRAM, duration_text, session_tag};
+use crate::sessions::{CLOSED_IN_PROGRAM, ask_trust, duration_text, reloaded, session_tag};
 use crate::state::AppState;
 
 /// Time for the TCP connection to the server (or to the local end of the tunnel).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// How often the loop asks for the changes of the screen (at most one request at a time).
+/// How often the loop asks for the changes of the screen (at most one request at a time) and hands
+/// them to the interface.
 const REFRESH_EVERY: Duration = Duration::from_millis(33);
 /// A request the server has not answered for this long is sent again (a server that drops an
 /// incremental request would otherwise freeze the image).
 const REFRESH_AGAIN: Duration = Duration::from_secs(1);
+/// Time after which a connection without any answer from the other end is broken.
+const TCP_TIMEOUT: Duration = Duration::from_secs(30);
 const NO_INTERFACE: &str = "the interface no longer receives the session";
 
 /// A running VNC session in `AppState::vnc`. Taking it out of the map drops the sender, which ends
@@ -40,6 +45,9 @@ enum Command {
     Input(rfb::Input),
     /// The interface lost its image (a lost WebGL context): the whole framebuffer again.
     Redraw,
+    /// Whether the interface shows the session. A hidden one is not asked for its changes: the
+    /// server gathers them and sends them together after the session is shown again.
+    Visible(bool),
 }
 
 /// Input from the interface.
@@ -49,11 +57,16 @@ pub enum VncInput {
     Key { keysym: u32, down: bool },
     Pointer { x: u16, y: u16, buttons: u8 },
     Refresh,
+    Visible { visible: bool },
 }
 
 /// Connects a VNC host: directly or through an SSH tunnel of its bastions. A server that requires
 /// a password, when none is saved or the saved one is rejected, gives `NEEDS_PASSWORD:`; the
 /// password given then is not saved.
+///
+/// VNC does not prove who the server is, and a login with an account (Apple Remote Desktop) hands
+/// it the whole password. So the user name counts only when it is set on the host itself, and a
+/// password from a folder goes to an address only after the user accepts that address once.
 #[tauri::command]
 pub async fn connect_vnc(
     app: AppHandle,
@@ -67,7 +80,7 @@ pub async fn connect_vnc(
     let reloads = state.reloads.load(Ordering::SeqCst);
     let locks = state.locks.load(Ordering::SeqCst);
     let asked = password.as_deref().is_some_and(|p| !p.is_empty());
-    let (host, port, creds, bastions, keepalive_secs) = state
+    let (host, port, creds, inherited, bastions, keepalive_secs) = state
         .read(|doc| {
             let host = doc
                 .tree
@@ -80,20 +93,26 @@ pub async fn connect_vnc(
                 );
             }
             let r = doc.tree.resolve(host_id).map_err(|e| e.to_string())?;
-            let password = password
-                .clone()
-                .filter(|p| !p.is_empty())
-                .or_else(|| r.fields.password.clone())
-                .map(Zeroizing::new);
+            let typed = password.clone().filter(|p| !p.is_empty());
+            let own = |s: Option<Source>| s == Some(Source::Host);
+            let inherited = Inherited {
+                password: typed.is_none()
+                    && r.fields.password.is_some()
+                    && !own(r.sources.password),
+                username: r.fields.username.is_some() && !own(r.sources.username),
+            };
             let creds = rfb::Credentials {
-                password,
-                username: r.fields.username.clone(),
+                password: typed
+                    .or_else(|| r.fields.password.clone())
+                    .map(Zeroizing::new),
+                username: r.fields.username.clone().filter(|_| !inherited.username),
             };
             let bastions = crate::sessions::bastion_plans(doc, host_id)?;
             Ok((
                 host.address.clone(),
                 r.port,
                 creds,
+                inherited,
                 bastions,
                 doc.settings.ssh_keepalive_secs,
             ))
@@ -102,6 +121,24 @@ pub async fn connect_vnc(
     let id = Uuid::new_v4();
     let who = format!("{host} [{}]", session_tag(id));
     state.log(format!("VNC: connecting to {who}, port {port}"));
+    if inherited.password
+        && !ask_trust(
+            app.clone(),
+            Protocol::Vnc,
+            host.clone(),
+            port,
+            model::VNC_ADDRESS.into(),
+            model::VNC_NO_KEY.into(),
+            reloaded(app.clone(), reloads),
+        )
+        .await
+    {
+        return Err(lang::pick(
+            "Not connected: the password of the folder was not sent to this VNC server.",
+            "Nie połączono: hasło z katalogu nie zostało wysłane do tego serwera VNC.",
+        )
+        .into());
+    }
     let tunnel =
         crate::sessions::open_tunnel(&app, bastions, keepalive_secs, &who, reloads, &host, port)
             .await?;
@@ -134,6 +171,10 @@ pub async fn connect_vnc(
         }
     };
     let _ = tcp.set_nodelay(true);
+    // The connection to a tunnel stays on this computer; the SSH session watches the network then.
+    if tunnel.is_none() {
+        watch_connection(&tcp);
+    }
     let had_password = creds.password.is_some();
     let started = Instant::now();
     let mut client = match rfb::Client::connect(tcp, creds).await {
@@ -150,6 +191,12 @@ pub async fn connect_vnc(
                     ));
                 }
                 format!("NEEDS_PASSWORD:{e}")
+            } else if matches!(e, rfb::Error::Unsupported) && inherited.username {
+                lang::tr!(
+                    "{}. A macOS or system account works only with the user name set on the host itself, not in the folder.",
+                    "{}. Logowanie kontem macOS albo kontem systemowym działa tylko z nazwą użytkownika wpisaną w samym hoście, nie w katalogu.",
+                    e
+                )
             } else {
                 e.to_string()
             });
@@ -204,6 +251,9 @@ pub async fn connect_vnc(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // The time of the unanswered update request; `None` when none is pending.
         let mut requested: Option<Instant> = None;
+        let mut visible = true;
+        // When the changes were last handed to the interface.
+        let mut handed = opened_at;
         let mut end_reason = CLOSED_IN_PROGRAM.to_owned();
         let mut failed = None;
         loop {
@@ -224,13 +274,21 @@ pub async fn connect_vnc(
                             break;
                         }
                     }
+                    Some(Command::Visible(v)) => visible = v,
                 },
                 _ = tick.tick() => {
                     if !alive() {
                         break;
                     }
+                    if !congested && client.has_updates() {
+                        handed = Instant::now();
+                        if !hand_over(&mut client, &on_event, &flow) {
+                            end_reason = NO_INTERFACE.to_owned();
+                            break;
+                        }
+                    }
                     let due = requested.is_none_or(|t| t.elapsed() >= REFRESH_AGAIN);
-                    if !congested && due {
+                    if visible && !congested && due {
                         if let Err(e) = client.input(rfb::Input::Refresh).await {
                             failed = Some(e);
                             break;
@@ -239,20 +297,18 @@ pub async fn connect_vnc(
                     }
                 }
                 got = client.next(), if !congested => match got {
-                    Ok(updates) => {
-                        let mut gone = false;
-                        for u in updates {
-                            if matches!(u, rfb::Update::Image { .. } | rfb::Update::Resized { .. }) {
-                                requested = None;
-                            }
-                            if !send_update(u, &on_event, &flow) {
-                                gone = true;
+                    Ok(answer) => {
+                        if answer {
+                            requested = None;
+                        }
+                        // A single change (a typed letter) does not wait for the tick, the rest
+                        // of a larger one gathers until it.
+                        if client.has_updates() && handed.elapsed() >= REFRESH_EVERY {
+                            handed = Instant::now();
+                            if !hand_over(&mut client, &on_event, &flow) {
+                                end_reason = NO_INTERFACE.to_owned();
                                 break;
                             }
-                        }
-                        if gone {
-                            end_reason = NO_INTERFACE.to_owned();
-                            break;
                         }
                     }
                     Err(e) => {
@@ -284,6 +340,38 @@ pub async fn connect_vnc(
         }
     });
     Ok(id)
+}
+
+/// Which login data comes from a folder instead of the host.
+struct Inherited {
+    password: bool,
+    username: bool,
+}
+
+/// Makes a silent loss of the network end the session: without it the image freezes and the
+/// keys go nowhere until the system gives up, about 15 minutes on Linux.
+fn watch_connection(tcp: &tokio::net::TcpStream) {
+    let socket = socket2::SockRef::from(tcp);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(TCP_TIMEOUT)
+        .with_interval(TCP_TIMEOUT / 3);
+    let _ = socket.set_tcp_keepalive(&keepalive);
+    // Keepalive does not work while sent data waits for a confirmation, and the loop sends a
+    // request every second.
+    #[cfg(target_os = "linux")]
+    let _ = socket.set_tcp_user_timeout(Some(TCP_TIMEOUT));
+}
+
+/// Sends the gathered changes; `false` when the interface no longer receives the session.
+fn hand_over(
+    client: &mut rfb::Client,
+    on_event: &Channel<InvokeResponseBody>,
+    flow: &Flow,
+) -> bool {
+    client
+        .take_updates()
+        .into_iter()
+        .all(|u| send_update(u, on_event, flow))
 }
 
 fn control_size(kind: &str, width: u16, height: u16) -> String {
@@ -335,7 +423,6 @@ fn send_update(u: rfb::Update, on_event: &Channel<InvokeResponseBody>, flow: &Fl
         rfb::Update::CursorDefault => on_event.send(InvokeResponseBody::Json(
             r#"{"t":"pointer_default"}"#.into(),
         )),
-        rfb::Update::Bell => Ok(()),
     };
     sent.is_ok()
 }
@@ -357,6 +444,7 @@ pub fn vnc_send(state: State<'_, AppState>, id: Uuid, input: VncInput) -> Result
             Command::Input(rfb::Input::Pointer { x, y, buttons })
         }
         VncInput::Refresh => Command::Redraw,
+        VncInput::Visible { visible } => Command::Visible(visible),
     };
     let map = state.vnc.lock().expect("vnc");
     let live = map.get(&id).ok_or(lang::pick(
@@ -409,7 +497,22 @@ mod tests {
                 buttons: 1
             }
         ));
+        let hidden: VncInput = serde_json::from_str(r#"{"t":"visible","visible":false}"#).unwrap();
+        assert!(matches!(hidden, VncInput::Visible { visible: false }));
         assert!(serde_json::from_str::<VncInput>(r#"{"t":"clip","text":"x"}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_is_watched() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        watch_connection(&tcp);
+        let socket = socket2::SockRef::from(&tcp);
+        assert!(socket.keepalive().unwrap());
+        #[cfg(target_os = "linux")]
+        assert_eq!(socket.tcp_user_timeout().unwrap(), Some(TCP_TIMEOUT));
     }
 
     #[test]

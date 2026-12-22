@@ -117,6 +117,7 @@ dependencies = [
  "rfb",
  "serde",
  "serde_json",
+ "socket2",
  "ssh",
  "sync",
  "tauri",
