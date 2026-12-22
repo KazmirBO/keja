@@ -1,6 +1,7 @@
 //! Integration test on a local `freerdp-shadow-cli` server with NLA (NTLM). It requires a built
 //! process (`cargo build --manifest-path tools/rdp/Cargo.toml`), `freerdp-shadow-cli`, `openssl`
-//! with the legacy provider (MD4) and an X11 display. Without them the test ends without an error.
+//! with the legacy provider (MD4) and an X11 display. Without them the test ends without an error,
+//! unless `KEJA_RDP_SERVER_TESTS=required` is set (CI on Linux): then what is missing is an error.
 //! The server shares only a 200x200 px rectangle, and the images stay in the memory of the test.
 #![cfg(unix)]
 
@@ -42,22 +43,47 @@ fn which(bin: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn worker() -> Option<PathBuf> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/rdp/target/debug/rdp-worker");
-    p.is_file().then_some(p)
+/// Something that the test needs. `None` means that the test is to be skipped, which counts as
+/// passed; where the tests must run, a missing thing is an error.
+fn needed<T>(found: Result<T, String>) -> Option<T> {
+    match found {
+        Ok(found) => Some(found),
+        Err(missing) => {
+            assert!(
+                std::env::var_os("KEJA_RDP_SERVER_TESTS").is_none_or(|v| v != "required"),
+                "the test cannot run: {missing}"
+            );
+            eprintln!("skipped: {missing}");
+            None
+        }
+    }
 }
 
-fn start_server() -> Option<Server> {
-    let shadow = which("freerdp-shadow-cli")?;
-    which("openssl")?;
-    std::env::var_os("DISPLAY")?;
+/// The RDP process and a running test server.
+fn setup() -> Option<(PathBuf, Server)> {
+    let worker =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/rdp/target/debug/rdp-worker");
+    needed(if worker.is_file() {
+        start_server().map(|server| (worker, server))
+    } else {
+        Err("no rdp-worker process".into())
+    })
+}
+
+fn start_server() -> Result<Server, String> {
+    // Packages of FreeRDP 3 add the version to the name of the program.
+    let shadow = which("freerdp-shadow-cli")
+        .or_else(|| which("freerdp-shadow-cli3"))
+        .ok_or("no freerdp-shadow-cli")?;
+    which("openssl").ok_or("no openssl")?;
+    std::env::var_os("DISPLAY").ok_or("no DISPLAY")?;
     // The tests run in parallel in one process, so the directory must be unique for every server.
     static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("mrm-rdp-test-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let shadow_dir = dir.join("cfg/freerdp/shadow");
-    std::fs::create_dir_all(&shadow_dir).ok()?;
+    std::fs::create_dir_all(&shadow_dir).map_err(|e| e.to_string())?;
 
     let ok = Command::new("openssl")
         .args([
@@ -77,15 +103,17 @@ fn start_server() -> Option<Server> {
         .arg(shadow_dir.join("shadow.crt"))
         .stderr(Stdio::null())
         .status()
-        .ok()?
+        .map_err(|e| e.to_string())?
         .success();
     if !ok {
-        return None;
+        return Err("openssl did not make a certificate".into());
     }
     // One-time password from /dev/urandom; openssl computes the NT hash (MD4 from the legacy
     // provider).
     let mut raw = [0u8; 9];
-    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").ok()?, &mut raw).ok()?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut raw))
+        .map_err(|e| e.to_string())?;
     let password: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     let utf16: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut md4 = Command::new("openssl")
@@ -101,28 +129,28 @@ fn start_server() -> Option<Server> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    std::io::Write::write_all(md4.stdin.as_mut()?, &utf16).ok()?;
-    drop(md4.stdin.take());
-    let out = md4.wait_with_output().ok()?;
+        .map_err(|e| e.to_string())?;
+    // Without the provider openssl exits without reading; the length of the hash below tells it.
+    let _ = std::io::Write::write_all(&mut md4.stdin.take().expect("piped stdin"), &utf16);
+    let out = md4.wait_with_output().map_err(|e| e.to_string())?;
     let hash = String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
-        .last()?
+        .last()
+        .unwrap_or_default()
         .to_owned();
     if hash.len() != 32 {
-        return None;
+        return Err("openssl has no MD4 (legacy provider)".into());
     }
     let sam = dir.join("SAM");
     std::fs::write(
         &sam,
         format!("tester:WORKGROUP:{}:{hash}:::\n", "0".repeat(32)),
     )
-    .ok()?;
+    .map_err(|e| e.to_string())?;
 
     let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .ok()?
-        .local_addr()
-        .ok()?
+        .and_then(|l| l.local_addr())
+        .map_err(|e| e.to_string())?
         .port();
     let child = Command::new(shadow)
         .env("XDG_CONFIG_HOME", dir.join("cfg"))
@@ -132,9 +160,9 @@ fn start_server() -> Option<Server> {
         .arg("/rect:0,0,200,200")
         .arg("/log-level:INFO")
         .stdout(Stdio::null())
-        .stderr(std::fs::File::create(dir.join("server.log")).ok()?)
+        .stderr(std::fs::File::create(dir.join("server.log")).map_err(|e| e.to_string())?)
         .spawn()
-        .ok()?;
+        .map_err(|e| e.to_string())?;
     let server = Server {
         child,
         port,
@@ -143,11 +171,14 @@ fn start_server() -> Option<Server> {
     };
     for _ in 0..60 {
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return Some(server);
+            return Ok(server);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    None
+    let log = std::fs::read_to_string(server.dir.join("server.log")).unwrap_or_default();
+    Err(format!(
+        "freerdp-shadow-cli does not listen; its log:\n{log}"
+    ))
 }
 
 /// Proxy in front of the test server that knows only old cipher suites in TLS
@@ -218,17 +249,28 @@ async fn next(rx: &mut Receiver<Event>) -> Event {
         .expect("channel closed")
 }
 
+/// Waits for the question about the certificate (diagnostic entries come before it) and returns the
+/// fingerprint.
+async fn certificate(rx: &mut Receiver<Event>) -> String {
+    loop {
+        match next(rx).await {
+            Event::Worker(FromWorker::Cert { fingerprint, .. }) => return fingerprint,
+            Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
+            Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
+            _ => panic!("expected the certificate"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn nla_login_delivers_frames_and_accepts_input() {
-    let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
+    let Some((worker, server)) = setup() else {
+        return;
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
 
-    let Event::Worker(FromWorker::Cert { fingerprint, .. }) = next(&mut rx).await else {
-        panic!("expected Cert")
-    };
+    let fingerprint = certificate(&mut rx).await;
     assert_eq!(
         fingerprint.split(':').count(),
         32,
@@ -293,15 +335,12 @@ async fn nla_login_delivers_frames_and_accepts_input() {
 
 #[tokio::test]
 async fn wrong_password_is_reported_as_error() {
-    let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
+    let Some((worker, server)) = setup() else {
+        return;
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, "wrong-pass"), tx).unwrap();
-    assert!(matches!(
-        next(&mut rx).await,
-        Event::Worker(FromWorker::Cert { .. })
-    ));
+    certificate(&mut rx).await;
     client.send(&ToWorker::Trust { accept: true }).unwrap();
     loop {
         match next(&mut rx).await {
@@ -326,33 +365,31 @@ async fn wrong_password_is_reported_as_error() {
 
 #[tokio::test]
 async fn rejected_certificate_stops_before_credentials() {
-    let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
+    let Some((worker, server)) = setup() else {
+        return;
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
-    assert!(matches!(
-        next(&mut rx).await,
-        Event::Worker(FromWorker::Cert { .. })
-    ));
+    certificate(&mut rx).await;
     client.send(&ToWorker::Trust { accept: false }).unwrap();
-    let Event::Worker(FromWorker::Error { message }) = next(&mut rx).await else {
-        panic!("expected Error")
+    let message = loop {
+        match next(&mut rx).await {
+            Event::Worker(FromWorker::Error { message }) => break message,
+            Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
+            _ => panic!("expected Error"),
+        }
     };
     assert!(message.contains("rejected"), "{message}");
 }
 
 #[tokio::test]
 async fn resize_request_is_answered_and_never_silent() {
-    let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
+    let Some((worker, server)) = setup() else {
+        return;
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(&worker, params(&server, &server.password), tx).unwrap();
-    assert!(matches!(
-        next(&mut rx).await,
-        Event::Worker(FromWorker::Cert { .. })
-    ));
+    certificate(&mut rx).await;
     client.send(&ToWorker::Trust { accept: true }).unwrap();
     loop {
         match next(&mut rx).await {
@@ -393,8 +430,8 @@ async fn resize_request_is_answered_and_never_silent() {
 /// server sends them) have correct dimensions.
 #[tokio::test]
 async fn slow_profile_connects_and_delivers_frames() {
-    let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
+    let Some((worker, server)) = setup() else {
+        return;
     };
     let (tx, mut rx) = channel(rdp::EVENT_QUEUE);
     let client = RdpClient::spawn(
@@ -403,10 +440,7 @@ async fn slow_profile_connects_and_delivers_frames() {
         tx,
     )
     .unwrap();
-    assert!(matches!(
-        next(&mut rx).await,
-        Event::Worker(FromWorker::Cert { .. })
-    ));
+    certificate(&mut rx).await;
     client.send(&ToWorker::Trust { accept: true }).unwrap();
     let (mut connected, mut pixels) = (false, 0usize);
     // Pointer: shapes, the default and the hidden one (the test server may send none).
@@ -470,11 +504,12 @@ async fn slow_profile_connects_and_delivers_frames() {
 /// and the NLA login and the image work on unchanged.
 #[tokio::test]
 async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
-    let (Some(worker), Some(server)) = (worker(), start_server()) else {
-        return eprintln!("skipped: no rdp-worker process, freerdp-shadow-cli, openssl or DISPLAY");
+    let Some((worker, server)) = setup() else {
+        return;
     };
-    let Some(proxy) = start_legacy_proxy(&server) else {
-        return eprintln!("skipped: no python3 for the proxy with old ciphers");
+    let proxy = start_legacy_proxy(&server).ok_or("no python3 for the proxy with old ciphers");
+    let Some(proxy) = needed(proxy.map_err(String::from)) else {
+        return;
     };
     let mut p = params(&server, &server.password);
     p.port = proxy.port;
@@ -484,7 +519,10 @@ async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
     let mut logs = Vec::new();
     loop {
         match next(&mut rx).await {
-            Event::Worker(FromWorker::Log { message }) => logs.push(message),
+            Event::Worker(FromWorker::Log { message }) => {
+                eprintln!("log: {message}");
+                logs.push(message);
+            }
             Event::Worker(FromWorker::Cert { .. }) => break,
             Event::Worker(FromWorker::Error { message }) => {
                 panic!("process error: {message}; log: {logs:?}")
@@ -509,6 +547,7 @@ async fn server_with_legacy_tls_ciphers_connects_through_system_tls() {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Connected { .. }) => connected = true,
             Event::Worker(FromWorker::Error { message }) => panic!("process error: {message}"),
+            Event::Worker(FromWorker::Log { message }) => eprintln!("log: {message}"),
             Event::Image(img) => pixels += img.rgba.len(),
             Event::Worker(_) | Event::Clip { .. } | Event::Pointer(_) => {}
         }
