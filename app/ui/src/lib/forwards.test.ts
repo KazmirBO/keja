@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeForward, failedCount, newForward, statusText } from './forwards';
+import { describeForward, failedCount, forwardWarning, isLoopbackBind, newForward, statusText } from './forwards';
 import { setLanguage } from './i18n/index.svelte';
 
 describe('forwards', () => {
@@ -18,10 +18,25 @@ describe('forwards', () => {
   it('gives the state of a running forward', () => {
     setLanguage('en');
     const f = newForward();
-    const ok = { forward: f, listening: 8080, error: null };
-    const bad = { forward: f, listening: null, error: 'address in use' };
+    const ok = { forward: f, listening: 8080, error: null, waiting: false };
+    const bad = { forward: f, listening: null, error: 'address in use', waiting: false };
     expect(statusText(ok)).toBe('listening on port 8080');
     expect(statusText(bad)).toBe('address in use');
     expect(failedCount([ok, bad])).toBe(1);
+    expect(statusText({ ...ok, forward: { ...f, bind: '0.0.0.0' } })).toContain('reachable from other computers');
+    expect(statusText({ ...bad, error: null, waiting: true })).toContain('nobody allowed it');
+  });
+  it('recognizes a loopback address like the backend', () => {
+    for (const a of ['', ' localhost ', '127.0.0.1', '127.9.9.9', '::1', '[::1]', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1']) {
+      expect(isLoopbackBind(a), a).toBe(true);
+    }
+    for (const a of ['0.0.0.0', '::', '10.0.0.5', 'fe80::1', '2001:db8::1', '1127.0.0.1']) expect(isLoopbackBind(a), a).toBe(false);
+  });
+  it('warns about a port open to others, most strongly about a proxy', () => {
+    setLanguage('en');
+    expect(forwardWarning(newForward('dynamic'))).toBeNull();
+    expect(forwardWarning({ ...newForward('dynamic'), bind: '0.0.0.0' })).toContain('without a password');
+    expect(forwardWarning({ ...newForward('local'), bind: '::' })).toContain('Other computers');
+    expect(forwardWarning({ ...newForward('remote'), bind: '0.0.0.0' })).toContain('through this computer');
   });
 });

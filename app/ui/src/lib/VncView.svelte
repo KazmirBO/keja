@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { connectVnc, vncClose, vncSend, type Id, type VncControl, type VncInput } from './api';
+  import { api, connectVnc, vncClose, vncSend, type Id, type VncControl, type VncInput } from './api';
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
@@ -263,12 +263,14 @@
 
   onMount(() => {
     let disposed = false;
+    // Closing the tab while it connects ends the attempt in the backend as well.
+    const connecting = crypto.randomUUID();
     box = room();
     void startRenderer(ui.gpu);
 
     const attempt = (password: string | null): Promise<string> =>
       connectVnc(
-        hostId, password,
+        hostId, password, connecting,
         (x, y, w, h, rgba) => renderer?.draw(x, y, w, h, rgba),
         (c) => {
           if (c.t === 'connected' || c.t === 'resized') {
@@ -319,6 +321,7 @@
       if (fullscreen) void import('@tauri-apps/api/window').then((m) => m.getCurrentWindow().setFullscreen(false)).catch(() => {});
       if (zoomedForFullscreen) endFullscreenZoom();
       if (sessionId) void vncClose(sessionId);
+      else void api.cancelConnect(connecting).catch(() => {});
     };
   });
 </script>
