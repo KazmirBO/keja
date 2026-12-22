@@ -66,7 +66,7 @@ Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/de
 - Opcjonalnie **klucz sprzętowy FIDO2** staje się częścią szyfrowania (rozszerzenie hmac-secret): plik otwiera wtedy tylko hasło razem z jednym z maksymalnie czterech zarejestrowanych kluczy. Klucz musi mieć PIN. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu, bo kodu odzyskiwania nie ma. Kopie zapasowe sprzed dodania klucza nadal otwiera samo hasło.
 - Opcjonalnie przed otwarciem pliku wymagany jest **kod jednorazowy (TOTP)**, z kodami zapasowymi. To bramka w programie, a nie część szyfrowania. Plik z kluczem sprzętowym albo kodami ma nowszą wersję formatu, której starsze wersje programu nie otworzą.
 - Klucz prywatny SSH można zapisać w pliku hostów, pod ochroną hasła głównego, albo wskazać ścieżką.
-- Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie.
+- Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie. Ten sam adres prywatny za dwoma bastionami to dwa różne serwery.
 - Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć w Ustawieniach.
 - Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs`. Dziennik diagnostyczny pomija sekrety.
 - Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia.
@@ -94,7 +94,9 @@ Oprócz własnych plików eksportu Keja importuje zwykłą listę hostów w CSV 
 
 Separatorem może być przecinek, średnik albo tabulator, pola mogą być w cudzysłowach, a plik musi być w UTF-8. Polskie nazwy kolumn z wersji do 0.1.x (`nazwa`, `adres`, `protokol`, `katalog`) są nadal przyjmowane. Lista niesie tylko nazwy, adresy, protokół i katalogi; loginy i hasła ustawia się w programie, np. raz we właściwościach katalogu.
 
-Identyfikator hosta wynika z jego adresu, a katalogu z jego ścieżki, więc import odświeżonej listy z opcją "Aktualizuj" zmienia te same hosty zamiast je dublować i zachowuje dane ustawione w programie. Import nie usuwa hostów, które zniknęły z listy.
+Identyfikator hosta wynika z jego adresu, a katalogu z jego ścieżki, więc import odświeżonej listy z opcją "Zaktualizuj" zmienia te same hosty zamiast je dublować i zachowuje dane ustawione w programie. Import nie usuwa hostów, które zniknęły z listy.
+
+Nowy host w katalogu z zapisanym hasłem loguje się tym hasłem, dlatego podgląd i raport każdego importu wymieniają takie hosty z adresami.
 
 <details>
 <summary>Przykład: komputery z jednostki organizacyjnej Active Directory</summary>
@@ -117,7 +119,7 @@ Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
 
 ## Import z innych programów
 
-To samo okno (Ustawienia, "Import i eksport") czyta pliki innych programów; rodzaj pliku program rozpoznaje po zawartości. Ponowny import odświeżonego pliku z opcją "Aktualizuj" zmienia te same hosty zamiast je dublować. Wpisy, których nie da się zachować, są pomijane, a podgląd mówi, ile ich było.
+To samo okno (Ustawienia, "Import i eksport") czyta pliki innych programów; rodzaj pliku program rozpoznaje po zawartości. Ponowny import odświeżonego pliku z opcją "Zaktualizuj" zmienia te same hosty zamiast je dublować: adres, port i wartości zapisane w pliku pochodzą z pliku, a to, co ustawisz w Keja, a czego plik nie ma, zostaje. Wpisy, których nie da się zachować, są pomijane, a podgląd mówi, ile ich było.
 
 - **Konfiguracja klienta OpenSSH** (`~/.ssh/config`): każdy alias `Host` bez wzorca staje się hostem SSH w katalogu `ssh_config`, z wartościami ustalonymi tak jak w `ssh` (wygrywa pierwsza wartość, `Host *` daje domyślne): `HostName`, `Port`, `User`, pierwszy `IdentityFile` (bezwzględny albo od `~`), `ProxyJump` jako bastion, gdy host skoku jest w tym samym pliku, oraz starsze algorytmy, gdy lista algorytmów dodaje któryś przez `+`. `Match` i `Include` są pomijane.
 - **mRemoteNG** (`confCons.xml`): kontenery stają się katalogami, a połączenia SSH2, RDP i VNC hostami z portem, użytkownikiem, domeną, hasłem i opisem jako notatką; wartości, które mRemoteNG dziedziczy, zostają dziedziczone z katalogu. Hasła program odszyfrowuje domyślnym hasłem głównym mRemoteNG albo, gdy plik ma własne, tym, które wpiszesz (pliki AES-GCM z mRemoteNG 1.76 i starsze AES-CBC; inne szyfry przychodzą bez haseł). Hasła trafiają do programu tylko przy zaznaczonym polu "Hasła".

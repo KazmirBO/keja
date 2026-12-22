@@ -432,6 +432,7 @@ fn open_package(
             (c.package, c.skipped)
         }
     };
+    transfer::strip_marks(&mut pkg);
     transfer::check(&pkg).map_err(import_err)?;
     let network = clean(&mut pkg)?;
     Ok(Opened {
@@ -550,6 +551,18 @@ async fn import_as(
         state.log(format!(
             "import: {} hosts kept the old address and protocol because they inherit a local password or key",
             report.addresses_kept
+        ));
+    }
+    if report.forwards_disabled > 0 {
+        state.log(format!(
+            "import: port forwards of {} hosts were switched off, because the file changed their address or protocol",
+            report.forwards_disabled
+        ));
+    }
+    if report.inherit_password_total > 0 {
+        state.log(format!(
+            "import: {} added hosts use a password saved on a local folder or in the default settings",
+            report.inherit_password_total
         ));
     }
     if skipped > 0 {
@@ -671,6 +684,7 @@ mod tests {
             port: 2222,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:db".into(),
+            via: None,
         });
         (doc, prod, bastion, db)
     }

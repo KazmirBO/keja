@@ -4,7 +4,7 @@ import { t, tn } from './i18n/index.svelte';
 import { compareText } from './tree';
 
 export type PartId =
-  | 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'rdp_auth' | 'login_command' | 'notes' | 'trusted_keys';
+  | 'usernames' | 'passwords' | 'ssh_keys' | 'key_paths' | 'options' | 'route' | 'rdp_auth' | 'login_command' | 'notes' | 'trusted_keys';
 /** Data categories; the same as `model::transfer::Parts` in the backend. */
 export type Parts = Record<PartId, boolean>;
 
@@ -16,7 +16,12 @@ export interface ImportSummary {
   trusted_new: number;
   /** Entries of a file from another program that cannot be imported (other protocols, patterns). */
   skipped?: number;
+  /** New hosts that will sign in with a saved local password (the first ones) and their number. */
+  inherit_password: InheritingHost[];
+  inherit_password_total: number;
 }
+/** A new host that uses a password saved on a local folder or in the default settings. */
+export interface InheritingHost { name: string; address: string }
 export interface ImportReport {
   folders_added: number; folders_updated: number;
   hosts_added: number; hosts_updated: number;
@@ -28,6 +33,11 @@ export interface ImportReport {
   /** Hosts whose address or protocol the file wanted to change, but they inherit a local password or
    *  key. */
   addresses_kept: number;
+  /** Hosts whose port forwards were switched off, because the file changed the address. */
+  forwards_disabled: number;
+  /** Added hosts that sign in with a saved local password (the first ones) and their number. */
+  inherit_password: InheritingHost[];
+  inherit_password_total: number;
 }
 export interface ExportDone { path: string; folders: number; hosts: number; trusted_keys: number }
 
@@ -72,14 +82,17 @@ export const MAX_IMPORT_FILE = 4 * 1024 * 1024;
  * unchecked by default on import: a command from the file would run on the server after connecting,
  * a trusted key from the file turns off the host key question, and the RDP sign-in settings could
  * point Kerberos at a KDC of the file's author or hand a server the user's card or security key, so
- * they are taken deliberately.
+ * they are taken deliberately. `update` is data unchecked by default only when the import updates
+ * hosts that are already on the list: for a new host it comes together with the address, but for a
+ * known one it would lead the saved password another way.
  */
-export const PARTS: { id: PartId; label: string; secret?: boolean; trust?: boolean }[] = [
+export const PARTS: { id: PartId; label: string; secret?: boolean; trust?: boolean; update?: boolean }[] = [
   { id: 'usernames', get label() { return t('data.transfer.part_usernames'); } },
   { id: 'passwords', get label() { return t('data.transfer.part_passwords'); }, secret: true },
   { id: 'ssh_keys', get label() { return t('data.transfer.part_ssh_keys'); }, secret: true },
   { id: 'key_paths', get label() { return t('data.transfer.part_key_paths'); }, secret: true },
   { id: 'options', get label() { return t('data.transfer.part_options'); } },
+  { id: 'route', get label() { return t('data.transfer.part_route'); }, update: true },
   { id: 'rdp_auth', get label() { return t('data.transfer.part_rdp_auth'); }, trust: true },
   { id: 'login_command', get label() { return t('data.transfer.part_login_command'); }, trust: true },
   { id: 'notes', get label() { return t('data.transfer.part_notes'); } },
@@ -94,6 +107,23 @@ export const PARTS: { id: PartId; label: string; secret?: boolean; trust?: boole
 export function defaultParts(available?: Parts): Parts {
   const out = {} as Parts;
   for (const p of PARTS) out[p.id] = !p.secret && (available ? available[p.id] && !p.trust : true);
+  return out;
+}
+
+/** Selection after the choice between skipping and updating the existing items changed. */
+export function partsForExisting(parts: Parts, available: Parts, existing: 'skip' | 'update'): Parts {
+  const out = { ...parts };
+  for (const p of PARTS) if (p.update) out[p.id] = available[p.id] && existing === 'skip';
+  return out;
+}
+
+/** Reasons to be careful with the categories of the file, for the note under the selection. */
+export function trustNotes(available: Parts, existing: 'skip' | 'update'): string[] {
+  const out: string[] = [];
+  if (available.route && existing === 'update') out.push(t('data.transfer_panel.trust_route'));
+  if (available.rdp_auth) out.push(t('data.transfer_panel.trust_rdp_auth'));
+  if (available.login_command) out.push(t('data.transfer_panel.trust_login_command'));
+  if (available.trusted_keys) out.push(t('data.transfer_panel.trust_trusted_keys'));
   return out;
 }
 
@@ -150,5 +180,6 @@ export function reportText(r: ImportReport): string {
   if (r.jumps_dropped) out.push(t('data.transfer.report_jumps_dropped', { n: r.jumps_dropped }));
   if (r.secrets_cleared) out.push(t('data.transfer.report_secrets_cleared', { n: r.secrets_cleared }));
   if (r.addresses_kept) out.push(t('data.transfer.report_addresses_kept', { n: r.addresses_kept }));
+  if (r.forwards_disabled) out.push(t('data.transfer.report_forwards_disabled', { n: r.forwards_disabled }));
   return out.length ? out.join(' ') : t('data.transfer.report_nothing');
 }

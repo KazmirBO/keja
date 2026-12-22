@@ -57,8 +57,14 @@ fn percent_decode(s: &str) -> Result<String, LinkError> {
 
 /// Unicode format characters (category Cf): text direction, zero-width characters, BOM. They would
 /// allow forging the address shown in the confirmation window.
-fn is_format_char(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+pub(crate) fn is_format_char(c: char) -> bool {
+    is_direction_char(c) || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}')
+}
+
+/// The format characters that change the direction of the text. Unlike the zero-width joiner, which
+/// belongs to some emoji and scripts, they have no place in a name.
+pub(crate) fn is_direction_char(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 fn valid_text(s: &str) -> bool {

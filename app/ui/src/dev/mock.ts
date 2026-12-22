@@ -195,7 +195,7 @@ function emitEvent(event: string, payload: unknown) {
 }
 
 const IMPORT_PARTS = {
-  usernames: true, passwords: false, ssh_keys: false, key_paths: false, options: true, rdp_auth: false, login_command: false, notes: true, trusted_keys: true,
+  usernames: true, passwords: false, ssh_keys: false, key_paths: false, options: true, route: true, rdp_auth: false, login_command: false, notes: true, trusted_keys: true,
 };
 /**
  * Like `open_package` in the backend: size limit, then the file marker and password or the CSV header.
@@ -466,7 +466,7 @@ const handlers: Record<string, Handler> = {
     if (host.protocol !== 'ftp') throw 'This host does not use FTP.';
     const port = host.fields.port ?? 21;
     if (!host.fields.ftp_plain && !trusted.has(`${host.address}:${port}`)) {
-      const ok = await askTrust({ protocol: 'ftp', host: host.address, port, algorithm: 'TLS certificate (SHA-256)', fingerprint: 'AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89' });
+      const ok = await askTrust({ name: host.name, via: null, protocol: 'ftp', host: host.address, port, algorithm: 'TLS certificate (SHA-256)', fingerprint: 'AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89' });
       if (!ok) throw `the certificate of ${host.address}:${port} was rejected`;
       trusted.add(`${host.address}:${port}`);
     }
@@ -490,7 +490,7 @@ const handlers: Record<string, Handler> = {
     if (host.id === 'h4' && !password && !secrets.has(host.id) && !path && !host.fields.has_ssh_key) throw 'NEEDS_PASSWORD:The SSH agent is unavailable: no agent socket';
     const send = nextIndexSender(onEvent.id);
     if (!trusted.has(`${host.address}:${port}`)) {
-      const ok = await askTrust({ protocol: 'ssh', host: host.address, port, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:mock0000000000000000000000000000000000000000' });
+      const ok = await askTrust({ name: host.name, via: null, protocol: 'ssh', host: host.address, port, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:mock0000000000000000000000000000000000000000' });
       if (!ok) throw `the host key of ${host.address}:${port} was rejected`;
       trusted.add(`${host.address}:${port}`);
     }
@@ -559,8 +559,8 @@ const handlers: Record<string, Handler> = {
     if (!secrets.has(hostId) && !password) throw 'NEEDS_PASSWORD:The server asks for a password and none is saved.';
     // `vnc_trust=1`: the password comes from a folder and the address is new.
     if (params.has('vnc_trust')) {
-      const address = doc.hosts.find((h) => h.id === hostId)?.address ?? '';
-      const ok = await askTrust({ protocol: 'vnc', host: address, port: 5900, algorithm: 'VNC address', fingerprint: 'no server key' });
+      const target = doc.hosts.find((h) => h.id === hostId);
+      const ok = await askTrust({ name: target?.name ?? '', via: null, protocol: 'vnc', host: target?.address ?? '', port: 5900, algorithm: 'VNC address', fingerprint: 'no server key' });
       if (!ok) throw 'Not connected: the password of the folder was not sent to this VNC server.';
     }
     const send = nextIndexSender(onEvent.id);
@@ -892,17 +892,19 @@ const handlers: Record<string, Handler> = {
     const existing = doc.hosts.some((h) => h.id === 'h2') ? 1 : 0;
     const added = doc.hosts.some((h) => h.id === 'imp-h1');
     return {
-      parts: format === 'csv' ? NO_PARTS : format === 'mrmx' ? IMPORT_PARTS : { ...NO_PARTS, usernames: true, options: true, passwords: format === 'mremoteng' },
+      parts: format === 'csv' ? NO_PARTS : format === 'mrmx' ? IMPORT_PARTS : { ...NO_PARTS, usernames: true, options: true, route: format === 'ssh_config', passwords: format === 'mremoteng' },
       folders_new: added ? 0 : 1, folders_existing: added ? 1 : 0,
       hosts_new: added ? 0 : 2 + (1 - existing), hosts_existing: added ? 3 : existing,
       trusted_new: format !== 'mrmx' || trusted.has('import') ? 0 : 1,
       skipped: format === 'ssh_config' || format === 'mremoteng' ? 2 : 0,
+      inherit_password: added ? [] : [{ name: 'web-01', address: '10.0.7.11' }, { name: 'web-02', address: '10.0.7.12' }],
+      inherit_password_total: added ? 0 : 2,
     };
   },
   import_hosts: ({ data, password: pw, format, parts: chosen, existing }) => {
     openImport(data, pw, format);
     const parts = format === 'csv' ? NO_PARTS : format === 'mrmx' ? chosen : { ...chosen, trusted_keys: false, notes: false };
-    const report = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0 };
+    const report = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0, forwards_disabled: 0, inherit_password: [] as { name: string; address: string }[], inherit_password_total: 0 };
     if (doc.folders.some((f) => f.id === 'imp-f1')) report.unchanged += 1;
     else { doc.folders.push({ id: 'imp-f1', name: 'Imported', parent: null, fields: emptyFields() }); report.folders_added += 1; }
     for (const [id, name, address] of [['imp-h1', 'web-01', '10.0.7.11'], ['imp-h2', 'web-02', '10.0.7.12']]) {
@@ -1000,7 +1002,7 @@ const syncView = () => ({
 });
 
 const pendingTrust = new Map<string, (ok: boolean) => void>();
-function askTrust(info: { protocol: string; host: string; port: number; algorithm: string; fingerprint: string }) {
+function askTrust(info: { name: string; via: string | null; protocol: string; host: string; port: number; algorithm: string; fingerprint: string }) {
   const id = crypto.randomUUID();
   return new Promise<boolean>((resolve) => {
     pendingTrust.set(id, resolve);

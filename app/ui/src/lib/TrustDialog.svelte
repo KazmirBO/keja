@@ -44,15 +44,21 @@
       {#each pieces(text) as part}{#if part === '{addr}'}<b>{request.host}:{request.port}</b>{:else}{part}{/if}{/each}
     </p>
   </div>
-  {#if !vnc}<dl>
-    <dt>{t('shell.trust.algorithm')}</dt><dd class="mono">{request.algorithm}</dd>
-    <dt>{t('shell.trust.fingerprint')}</dt><dd class="mono">{request.fingerprint}</dd>
-    {#if changed}<dt>{t('shell.trust.previous')}</dt><dd class="mono">{request.previous}</dd>{/if}
-  </dl>{/if}
+  <dl>
+    <!-- Private addresses repeat between networks, so the address alone does not name the server. -->
+    <dt>{t('shell.trust.host')}</dt><dd>{request.name}</dd>
+    {#if request.via}<dt>{t('shell.trust.via')}</dt><dd>{request.via}</dd>{/if}
+    {#if !vnc}
+      <dt>{t('shell.trust.algorithm')}</dt><dd class="mono">{request.algorithm}</dd>
+      <dt>{t('shell.trust.fingerprint')}</dt><dd class="mono">{request.fingerprint}</dd>
+      {#if changed}<dt>{t('shell.trust.previous')}</dt><dd class="mono">{request.previous}</dd>{/if}
+    {/if}
+  </dl>
   {#snippet footer()}
-    <button class="btn" onclick={() => answer(false, false)}>{t('shell.trust.reject')}</button>
+    <!-- A changed key may be an attack, so then the safe answer stands out. -->
+    <button class="btn" class:primary={changed} onclick={() => answer(false, false)}>{t('shell.trust.reject')}</button>
     <button class="btn" disabled={!ready} onclick={() => answer(true, false)}>{t('shell.trust.once')}</button>
-    <button class="btn primary" disabled={!ready} onclick={() => answer(true, true)}>{changed ? (rdp ? t('shell.trust.accept_new_cert') : t('shell.trust.accept_new_key')) : t('shell.trust.remember')}</button>
+    <button class="btn" class:primary={!changed} disabled={!ready} onclick={() => answer(true, true)}>{changed ? (rdp ? t('shell.trust.accept_new_cert') : t('shell.trust.accept_new_key')) : t('shell.trust.remember')}</button>
   {/snippet}
 </Modal>
 

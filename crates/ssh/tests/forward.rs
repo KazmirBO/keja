@@ -20,7 +20,14 @@ fn test_password() -> String {
 
 /// Server that forwards `direct-tcpip` only to `127.0.0.1` and serves `tcpip-forward` on
 /// `127.0.0.1` (port 0 gets a free one).
-struct Server;
+///
+/// A session channel answers every `exec` with `EXEC_ANSWER`.
+#[derive(Default)]
+struct Server {
+    sessions: std::collections::HashMap<russh::ChannelId, Channel<Msg>>,
+}
+
+const EXEC_ANSWER: &[u8] = b"still here";
 
 impl Handler for Server {
     type Error = russh::Error;
@@ -64,6 +71,34 @@ impl Handler for Server {
             let mut stream = channel.into_stream();
             let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
         });
+        Ok(())
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.sessions.insert(channel.id(), channel);
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        id: russh::ChannelId,
+        _command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(id)?;
+        if let Some(channel) = self.sessions.remove(&id) {
+            tokio::spawn(async move {
+                let _ = channel.data(EXEC_ANSWER).await;
+                let _ = channel.exit_status(0).await;
+                let _ = channel.close().await;
+            });
+        }
         Ok(())
     }
 
@@ -123,7 +158,9 @@ async fn server() -> u16 {
         while let Ok((socket, _)) = listener.accept().await {
             let config = config.clone();
             tokio::spawn(async move {
-                if let Ok(session) = russh::server::run_stream(config, socket, Server).await {
+                if let Ok(session) =
+                    russh::server::run_stream(config, socket, Server::default()).await
+                {
                     let _ = session.await;
                 }
             });
@@ -290,6 +327,70 @@ async fn a_failed_forward_does_not_stop_the_others() {
     );
     let ok = port_of(&states[3]);
     assert_eq!(echo_through(ok, b"still").await.unwrap(), b"still");
+}
+
+/// A server that sends `total` bytes to every client at once and then keeps the connection open.
+async fn sender(total: usize) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let block = vec![7u8; 1 << 16];
+                for _ in 0..total / block.len() {
+                    if s.write_all(&block).await.is_err() {
+                        return;
+                    }
+                }
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_does_not_read_does_not_stop_the_session() {
+    let limit = Duration::from_secs(8);
+    let to = |host_port| ForwardSpec::Local {
+        bind: "127.0.0.1".into(),
+        port: 0,
+        host: "127.0.0.1".into(),
+        host_port,
+    };
+    // One that fits into the buffer (it stays connected) and one that does not (it is closed).
+    for (total, stays) in [(12 << 20, true), (200 << 20, false)] {
+        let session = connect(server().await).await;
+        let specs = [to(sender(total).await), to(echo_server().await)];
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let entries = log.clone();
+        let (_forwards, states) = session
+            .forward(&specs, Arc::new(move |e| entries.lock().unwrap().push(e)))
+            .await;
+        let mut stalled = tokio::net::TcpStream::connect(("127.0.0.1", port_of(&states[0])))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (answer, ..) = session.exec_capture("x", 100, limit).await.unwrap();
+        assert_eq!(answer, EXEC_ANSWER, "{total}");
+        let echo = tokio::time::timeout(limit, echo_through(port_of(&states[1]), b"other"));
+        assert_eq!(echo.await.unwrap().unwrap(), b"other", "{total}");
+        let mut got = 0;
+        let mut buf = vec![0u8; 1 << 16];
+        while got < total {
+            match tokio::time::timeout(limit, stalled.read(&mut buf)).await {
+                Ok(Ok(n)) if n > 0 => got += n,
+                _ => break,
+            }
+        }
+        assert_eq!(got == total, stays, "{got} of {total}");
+        let closed = log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.contains("does not read"));
+        assert_eq!(closed, !stays);
+    }
 }
 
 #[tokio::test]

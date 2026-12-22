@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyFields, type FolderView } from './api';
 import { setLanguage } from './i18n/index.svelte';
-import { PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat, reportText, summaryText, type ImportReport, type Parts } from './transfer';
+import { PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat, partsForExisting, reportText, summaryText, trustNotes, type ImportReport, type Parts } from './transfer';
 
 // The expected texts here are in Polish (also the Polish plural forms), and the default language is
 // English.
@@ -16,7 +16,7 @@ describe('defaultParts', () => {
     expect(d.passwords).toBe(false);
     expect(d.ssh_keys).toBe(false);
     expect(d.key_paths).toBe(false);
-    expect(d.usernames && d.options && d.rdp_auth && d.login_command && d.notes && d.trusted_keys).toBe(true);
+    expect(d.usernames && d.options && d.route && d.rdp_auth && d.login_command && d.notes && d.trusted_keys).toBe(true);
   });
   it('on import does not check a category the file does not have', () => {
     const d = defaultParts({ ...all(false), usernames: true, passwords: true });
@@ -24,7 +24,21 @@ describe('defaultParts', () => {
   });
   it('on import the command after login, RDP sign-in and trusted keys have to be checked by hand', () => {
     const d = defaultParts(all(true));
-    expect(d).toEqual({ ...all(false), usernames: true, options: true, notes: true });
+    expect(d).toEqual({ ...all(false), usernames: true, options: true, route: true, notes: true });
+  });
+  it('the way to the server is unchecked when the import updates hosts already on the list', () => {
+    const start = { ...defaultParts(all(true)), usernames: false };
+    const update = partsForExisting(start, all(true), 'update');
+    expect(update).toEqual({ ...start, route: false });
+    expect(partsForExisting(update, all(true), 'skip')).toEqual(start);
+    expect(partsForExisting(update, all(false), 'skip').route).toBe(false);
+  });
+  it('warns only about what the file has', () => {
+    expect(trustNotes(all(false), 'update')).toEqual([]);
+    expect(trustNotes({ ...all(false), route: true }, 'skip')).toEqual([]);
+    expect(trustNotes({ ...all(false), route: true }, 'update')).toHaveLength(1);
+    expect(trustNotes({ ...all(false), rdp_auth: true }, 'skip')[0]).toMatch('KDC');
+    expect(trustNotes(all(true), 'skip')).toHaveLength(3);
   });
   it('covers every category exactly once', () => {
     expect(new Set(PARTS.map((p) => p.id)).size).toBe(PARTS.length);
@@ -82,13 +96,13 @@ describe('texts', () => {
   });
   it('import preview', () => {
     const parts = all(false);
-    expect(summaryText({ parts, folders_new: 3, folders_existing: 0, hosts_new: 12, hosts_existing: 0, trusted_new: 0 }))
+    expect(summaryText({ parts, folders_new: 3, folders_existing: 0, hosts_new: 12, hosts_existing: 0, trusted_new: 0, inherit_password: [], inherit_password_total: 0 }))
       .toBe('W pliku: 12 hostów i 3 katalogi.');
-    expect(summaryText({ parts: { ...parts, trusted_keys: true }, folders_new: 1, folders_existing: 2, hosts_new: 10, hosts_existing: 2, trusted_new: 5 }))
+    expect(summaryText({ parts: { ...parts, trusted_keys: true }, folders_new: 1, folders_existing: 2, hosts_new: 10, hosts_existing: 2, trusted_new: 5, inherit_password: [], inherit_password_total: 0 }))
       .toBe('W pliku: 12 hostów (10 nowych, 2 już masz) i 3 katalogi (1 nowy, 2 już masz). Zaufane klucze do dodania: 5.');
   });
   it('import result', () => {
-    const none: ImportReport = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0 };
+    const none: ImportReport = { folders_added: 0, folders_updated: 0, hosts_added: 0, hosts_updated: 0, unchanged: 0, trusted_added: 0, trusted_conflicts: 0, jumps_dropped: 0, secrets_cleared: 0, addresses_kept: 0, forwards_disabled: 0, inherit_password: [], inherit_password_total: 0 };
     expect(reportText(none)).toBe('Plik nie wniósł żadnych zmian.');
     expect(reportText({ ...none, hosts_added: 2, folders_added: 1 })).toBe('Dodano 2 hosty i 1 katalog.');
     expect(reportText({ ...none, hosts_updated: 1, unchanged: 4, trusted_added: 2, trusted_conflicts: 1, jumps_dropped: 1 }))

@@ -4,7 +4,7 @@
   import Modal from '../Modal.svelte';
   import { t } from '../i18n/index.svelte';
   import { notify, refresh } from '../store.svelte';
-  import { MRNG_PASSWORD, PARTS, defaultParts, reportText, summaryText, type ImportFormat, type ImportSummary, type Parts } from '../transfer';
+  import { MRNG_PASSWORD, PARTS, defaultParts, partsForExisting, reportText, summaryText, trustNotes, type ImportFormat, type ImportSummary, type InheritingHost, type Parts } from '../transfer';
 
   // Import of hosts from a file in a separate window, step by step: file password (.mrmx, and the
   // master password of an mRemoteNG file when the backend asks for it), preview with a choice of
@@ -21,6 +21,11 @@
   let error = $state('');
   let busy = $state(false);
   let done = $state('');
+  /** Hosts to check after the import: they use a saved local password. */
+  let inheriting = $state<{ hosts: InheritingHost[]; total: number }>({ hosts: [], total: 0 });
+  /** The import itself runs. It writes the hosts file, so the window waits for it; reading the file
+   *  changes nothing, so the window can be closed meanwhile. */
+  let importing = $state(false);
 
   /** What the file was recognized as. */
   const kind = $derived(({
@@ -32,7 +37,7 @@
   } satisfies Record<ImportFormat, string>)[format]);
   const existingCount = $derived(summary ? summary.hosts_existing + summary.folders_existing : 0);
   const available = $derived(summary ? PARTS.filter((p) => summary!.parts[p.id]) : []);
-  const needsTrust = $derived(available.some((p) => p.trust));
+  const warnings = $derived(summary ? trustNotes(summary.parts, existing) : []);
 
   async function preview() {
     if (busy || (format === 'mrmx' && !password)) return;
@@ -42,6 +47,7 @@
       const s = await api.importPreview(data, password, format, name);
       parts = defaultParts(s.parts);
       existing = 'skip';
+      inheriting = { hosts: s.inherit_password, total: s.inherit_password_total };
       summary = s;
       step = 'preview';
     } catch (e) {
@@ -64,10 +70,11 @@
   async function run() {
     if (busy || !summary) return;
     error = '';
-    busy = true;
+    busy = importing = true;
     try {
       const report = await api.importHosts(data, password, format, name, $state.snapshot(parts), existing);
       done = reportText(report);
+      inheriting = { hosts: report.inherit_password, total: report.inherit_password_total };
       step = 'done';
       password = '';
       await refresh();
@@ -75,7 +82,7 @@
     } catch (e) {
       error = String(e);
     } finally {
-      busy = false;
+      busy = importing = false;
     }
   }
 
@@ -88,9 +95,29 @@
       }
     };
   }
+  function chooseExisting(value: 'skip' | 'update') {
+    existing = value;
+    if (summary) parts = partsForExisting(parts, summary.parts, value);
+  }
 </script>
 
-<Modal title={t('data.import_dialog.title')} {onclose} width={560} dismissible={!busy}>
+{#snippet inheritList()}
+  {#if inheriting.total}
+    <div class="inherit">
+      <p class="form-note">{t('data.transfer_panel.inherit_note', { n: inheriting.total })}</p>
+      <ul>
+        {#each inheriting.hosts as h, i (i)}
+          <li>{h.name} <span class="mono muted">{h.address}</span></li>
+        {/each}
+        {#if inheriting.total > inheriting.hosts.length}
+          <li class="muted">{t('data.transfer_panel.inherit_more', { n: inheriting.total - inheriting.hosts.length })}</li>
+        {/if}
+      </ul>
+    </div>
+  {/if}
+{/snippet}
+
+<Modal title={t('data.import_dialog.title')} {onclose} width={560} dismissible={!importing}>
   <p class="file"><Icon name="file-text" size={14} /> <span class="mono">{name}</span> <span class="muted kind">{kind}</span></p>
   {#if step === 'password'}
     <p class="note muted">{t(format === 'mremoteng' ? 'data.import_dialog.mrng_password_note' : 'data.import_dialog.password_note')}</p>
@@ -115,8 +142,11 @@
           {#each available as p (p.id)}
             <label class="check"><input type="checkbox" bind:checked={parts[p.id]} /><span>{p.label}</span></label>
           {/each}
-          {#if needsTrust}
-            <p class="form-note">{t('data.transfer_panel.trust_warning')}</p>
+          {#if warnings.length}
+            <div class="form-note warn">
+              {t('data.transfer_panel.trust_warning')}
+              <ul>{#each warnings as w (w)}<li>{w}</li>{/each}</ul>
+            </div>
           {/if}
         </fieldset>
       {:else}
@@ -125,13 +155,15 @@
       {#if existingCount}
         <fieldset class="parts">
           <legend>{t('data.transfer_panel.existing', { n: existingCount })}</legend>
-          <label class="check"><input type="radio" name="imp-existing" value="skip" bind:group={existing} /><span>{t('data.transfer_panel.existing_skip')}</span></label>
-          <label class="check"><input type="radio" name="imp-existing" value="update" bind:group={existing} /><span>{t('data.transfer_panel.existing_update')}</span></label>
+          <label class="check"><input type="radio" name="imp-existing" value="skip" checked={existing === 'skip'} onchange={() => chooseExisting('skip')} /><span>{t('data.transfer_panel.existing_skip')}</span></label>
+          <label class="check"><input type="radio" name="imp-existing" value="update" checked={existing === 'update'} onchange={() => chooseExisting('update')} /><span>{t('data.transfer_panel.existing_update')}</span></label>
         </fieldset>
       {/if}
+      {@render inheritList()}
     {/if}
   {:else}
     <div class="result" role="status"><Icon name="check-circle" size={16} /> <span>{done}</span></div>
+    {@render inheritList()}
   {/if}
   {#snippet footer()}
     {#if error}
@@ -140,7 +172,7 @@
     {#if step === 'done'}
       <button class="btn primary" type="button" onclick={onclose}>{t('common.close')}</button>
     {:else}
-      <button class="btn" type="button" disabled={busy} onclick={onclose}>{t('common.cancel')}</button>
+      <button class="btn" type="button" disabled={importing} onclick={onclose}>{t('common.cancel')}</button>
       {#if step === 'password'}
         <button class="btn primary" type="button" disabled={busy || !password} onclick={preview}>{t('data.import_dialog.next')}</button>
       {:else}
@@ -158,6 +190,9 @@
   .parts legend { font-size: 12px; color: var(--text-muted); padding: 0 4px; }
   .parts .check { margin-bottom: 10px; }
   .state { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 12px; margin-bottom: 14px; font-size: 13px; }
+  .warn ul, .inherit ul { margin: 4px 0 0; padding-left: 18px; }
+  .inherit { font-size: 13px; margin-top: 14px; }
+  .inherit ul { max-height: 140px; overflow-y: auto; overflow-wrap: anywhere; }
   .result { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
   /* Short enter fade for notes and rows that appear after an action. */
   .state, .result, .note { animation: fade-in var(--dur) var(--ease-out); }

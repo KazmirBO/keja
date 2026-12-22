@@ -64,9 +64,15 @@ pub struct Parts {
     pub ssh_keys: bool,
     /// Paths of SSH key files (machine dependent).
     pub key_paths: bool,
-    /// Connection options: port, bastion, terminal type, legacy algorithms, RDP options, terminal
-    /// scheme and font size. Without the RDP sign-in settings, which are `rdp_auth`.
+    /// Connection options: port, terminal type, RDP options, terminal scheme and font size. Without
+    /// the settings that weaken a connection or send it another way (`route`) and without the RDP
+    /// sign-in settings (`rdp_auth`).
     pub options: bool,
+    /// The way to the server and its protection: bastion, plain FTP and legacy SSH algorithms. A
+    /// separate category, because a file that updates a host keeps its address and its saved
+    /// password, and these settings alone would lead that password through a server of the file's
+    /// author or in clear text; the interface leaves it unchecked by default for an update.
+    pub route: bool,
     /// RDP sign-in settings: Kerberos with the KDC address and the redirection of card readers and
     /// security keys. A separate category, because a file could point Kerberos at a KDC of its
     /// author or give a server the user's card or security key; the interface leaves it unchecked
@@ -87,6 +93,7 @@ impl Parts {
         ssh_keys: true,
         key_paths: true,
         options: true,
+        route: true,
         rdp_auth: true,
         login_command: true,
         notes: true,
@@ -101,6 +108,7 @@ impl Parts {
             ssh_keys: self.ssh_keys && other.ssh_keys,
             key_paths: self.key_paths && other.key_paths,
             options: self.options && other.options,
+            route: self.route && other.route,
             rdp_auth: self.rdp_auth && other.rdp_auth,
             login_command: self.login_command && other.login_command,
             notes: self.notes && other.notes,
@@ -109,9 +117,9 @@ impl Parts {
     }
 }
 
-/// `Parts` as written in a file or sent by the interface. Files from before the `rdp_auth`
-/// category held the RDP sign-in settings under `options`, so a missing `rdp_auth` means the same
-/// as `options`: such a file still offers these settings, and the import takes them only when the
+/// `Parts` as written in a file or sent by the interface. Files from before the `rdp_auth` and
+/// `route` categories held these settings under `options`, so a missing one means the same as
+/// `options`: such a file still offers these settings, and the import takes them only when the
 /// user chooses the category.
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -121,6 +129,7 @@ struct PartsIo {
     ssh_keys: bool,
     key_paths: bool,
     options: bool,
+    route: Option<bool>,
     rdp_auth: Option<bool>,
     login_command: bool,
     notes: bool,
@@ -135,6 +144,7 @@ impl From<PartsIo> for Parts {
             ssh_keys: p.ssh_keys,
             key_paths: p.key_paths,
             options: p.options,
+            route: p.route.unwrap_or(p.options),
             rdp_auth: p.rdp_auth.unwrap_or(p.options),
             login_command: p.login_command,
             notes: p.notes,
@@ -143,18 +153,31 @@ impl From<PartsIo> for Parts {
     }
 }
 
-/// Assembles the fields from two sources: the categories chosen in `parts` come from `file`, the
-/// others from `local`. A category is replaced as a whole, with empty values too. The destructuring
-/// of `Fields` is exhaustive, so a new inherited field will not compile without being assigned to a
-/// category.
-fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
-    fn pick<T: Clone>(from_file: bool, local: &Option<T>, file: &Option<T>) -> Option<T> {
-        if from_file {
-            file.clone()
-        } else {
-            local.clone()
+/// Chooses one field in `mix`.
+#[derive(Clone, Copy)]
+struct Pick {
+    keep_missing: bool,
+}
+
+impl Pick {
+    fn take<T: Clone>(self, from_file: bool, local: &Option<T>, file: &Option<T>) -> Option<T> {
+        match file {
+            _ if !from_file => local.clone(),
+            None if self.keep_missing => local.clone(),
+            _ => file.clone(),
         }
     }
+}
+
+/// Assembles the fields from two sources: the categories chosen in `parts` come from `file`, the
+/// others from `local`. A category is replaced as a whole, with empty values too, unless `overlay`
+/// (`Package::overlay`): then a value the file does not have leaves the local one. The
+/// destructuring of `Fields` is exhaustive, so a new inherited field will not compile without being
+/// assigned to a category.
+fn mix(local: &Fields, file: &Fields, parts: Parts, overlay: bool) -> Fields {
+    let p = Pick {
+        keep_missing: overlay,
+    };
     let Fields {
         port,
         username,
@@ -181,39 +204,39 @@ fn mix(local: &Fields, file: &Fields, parts: Parts) -> Fields {
         ftp_plain,
     } = file;
     Fields {
-        port: pick(parts.options, &local.port, port),
-        username: pick(parts.usernames, &local.username, username),
-        domain: pick(parts.usernames, &local.domain, domain),
-        password: pick(parts.passwords, &local.password, password),
-        ssh_key: pick(parts.ssh_keys, &local.ssh_key, ssh_key),
-        ssh_key_path: pick(parts.key_paths, &local.ssh_key_path, ssh_key_path),
-        ssh_term: pick(parts.options, &local.ssh_term, ssh_term),
-        ssh_legacy: pick(parts.options, &local.ssh_legacy, ssh_legacy),
-        jump_host: pick(parts.options, &local.jump_host, jump_host),
-        terminal_scheme: pick(parts.options, &local.terminal_scheme, terminal_scheme),
-        rdp_multimon: pick(parts.options, &local.rdp_multimon, rdp_multimon),
-        rdp_kerberos: pick(parts.rdp_auth, &local.rdp_kerberos, rdp_kerberos),
-        rdp_kdc: pick(parts.rdp_auth, &local.rdp_kdc, rdp_kdc),
-        rdp_profile: pick(parts.options, &local.rdp_profile, rdp_profile),
-        rdp_webauthn: pick(parts.rdp_auth, &local.rdp_webauthn, rdp_webauthn),
-        rdp_smartcard: pick(parts.rdp_auth, &local.rdp_smartcard, rdp_smartcard),
-        rdp_audio: pick(parts.options, &local.rdp_audio, rdp_audio),
-        rdp_scale: pick(parts.options, &local.rdp_scale, rdp_scale),
-        terminal_font_size: pick(parts.options, &local.terminal_font_size, terminal_font_size),
-        ssh_login_command: pick(
+        port: p.take(parts.options, &local.port, port),
+        username: p.take(parts.usernames, &local.username, username),
+        domain: p.take(parts.usernames, &local.domain, domain),
+        password: p.take(parts.passwords, &local.password, password),
+        ssh_key: p.take(parts.ssh_keys, &local.ssh_key, ssh_key),
+        ssh_key_path: p.take(parts.key_paths, &local.ssh_key_path, ssh_key_path),
+        ssh_term: p.take(parts.options, &local.ssh_term, ssh_term),
+        ssh_legacy: p.take(parts.route, &local.ssh_legacy, ssh_legacy),
+        jump_host: p.take(parts.route, &local.jump_host, jump_host),
+        terminal_scheme: p.take(parts.options, &local.terminal_scheme, terminal_scheme),
+        rdp_multimon: p.take(parts.options, &local.rdp_multimon, rdp_multimon),
+        rdp_kerberos: p.take(parts.rdp_auth, &local.rdp_kerberos, rdp_kerberos),
+        rdp_kdc: p.take(parts.rdp_auth, &local.rdp_kdc, rdp_kdc),
+        rdp_profile: p.take(parts.options, &local.rdp_profile, rdp_profile),
+        rdp_webauthn: p.take(parts.rdp_auth, &local.rdp_webauthn, rdp_webauthn),
+        rdp_smartcard: p.take(parts.rdp_auth, &local.rdp_smartcard, rdp_smartcard),
+        rdp_audio: p.take(parts.options, &local.rdp_audio, rdp_audio),
+        rdp_scale: p.take(parts.options, &local.rdp_scale, rdp_scale),
+        terminal_font_size: p.take(parts.options, &local.terminal_font_size, terminal_font_size),
+        ssh_login_command: p.take(
             parts.login_command,
             &local.ssh_login_command,
             ssh_login_command,
         ),
-        cli_port: pick(parts.options, &local.cli_port, cli_port),
-        cli_shell: pick(parts.options, &local.cli_shell, cli_shell),
-        ftp_plain: pick(parts.options, &local.ftp_plain, ftp_plain),
+        cli_port: p.take(parts.options, &local.cli_port, cli_port),
+        cli_shell: p.take(parts.options, &local.cli_shell, cli_shell),
+        ftp_plain: p.take(parts.route, &local.ftp_plain, ftp_plain),
     }
 }
 
 /// Leaves only the chosen categories in the fields.
 fn keep(fields: &Fields, parts: Parts) -> Fields {
-    mix(&Fields::default(), fields, parts)
+    mix(&Fields::default(), fields, parts, false)
 }
 
 /// Category of inherited fields (without notes and trusted keys, which are not fields). It is for
@@ -226,17 +249,19 @@ pub enum FieldPart {
     SshKeys,
     KeyPaths,
     Options,
+    Route,
     RdpAuth,
     LoginCommand,
 }
 
 impl FieldPart {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Usernames,
         Self::Passwords,
         Self::SshKeys,
         Self::KeyPaths,
         Self::Options,
+        Self::Route,
         Self::RdpAuth,
         Self::LoginCommand,
     ];
@@ -249,6 +274,7 @@ impl FieldPart {
             Self::SshKeys => p.ssh_keys = true,
             Self::KeyPaths => p.key_paths = true,
             Self::Options => p.options = true,
+            Self::Route => p.route = true,
             Self::RdpAuth => p.rdp_auth = true,
             Self::LoginCommand => p.login_command = true,
         }
@@ -276,6 +302,12 @@ pub struct Package {
     /// stays where it is (the package does not have its parent folder).
     #[serde(default)]
     pub root: Option<Id>,
+    /// The package comes from a file of another program, which holds only what its format knows, so
+    /// on an update a missing value leaves the local one instead of clearing it. Only the readers of
+    /// such files set it, never a file. The exception is the port of a host: the readers write the
+    /// default port as a missing value, so the port always comes from the file.
+    #[serde(skip)]
+    pub overlay: bool,
     #[serde(default)]
     pub folders: Vec<Folder>,
     #[serde(default)]
@@ -364,6 +396,7 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
         format: FORMAT,
         parts,
         root,
+        overlay: false,
         folders,
         hosts,
         trusted_keys,
@@ -372,6 +405,25 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
 
 pub(crate) fn good_name(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= MAX_NAME && !s.chars().any(char::is_control)
+}
+
+/// Removes Unicode format characters: from names the ones that change the direction of the text,
+/// from addresses all of them. With them a host would read differently in the tree and in the key
+/// question than it is. They are removed rather than refused, because a name pasted from another
+/// program may hold them by accident.
+pub fn strip_marks(pkg: &mut Package) {
+    let clean = |s: &mut String, bad: fn(char) -> bool| {
+        if s.contains(bad) {
+            s.retain(|c| !bad(c));
+        }
+    };
+    for f in &mut pkg.folders {
+        clean(&mut f.name, crate::link::is_direction_char);
+    }
+    for h in &mut pkg.hosts {
+        clean(&mut h.name, crate::link::is_direction_char);
+        clean(&mut h.address, crate::link::is_format_char);
+    }
 }
 
 /// Checks a package independently of the document: the format version, the limits, repeated
@@ -401,11 +453,12 @@ pub fn check(pkg: &Package) -> Result<(), Error> {
     {
         return Err(Error::BadName);
     }
-    if !pkg
-        .trusted_keys
-        .iter()
-        .all(|k| good_name(&k.host) && good_name(&k.algorithm) && good_name(&k.fingerprint))
-    {
+    if !pkg.trusted_keys.iter().all(|k| {
+        good_name(&k.host)
+            && good_name(&k.algorithm)
+            && good_name(&k.fingerprint)
+            && k.via.as_deref().is_none_or(good_name)
+    }) {
         return Err(Error::BadName);
     }
     if too_deep(pkg) {
@@ -472,6 +525,56 @@ pub struct Summary {
     /// Entries of a file from another program that cannot be imported (`import::Converted`); the
     /// application fills it in, `summarize` gives 0.
     pub skipped: usize,
+    /// New hosts that will sign in with a password the user saved on a local folder or in the
+    /// default settings (at most `MAX_LISTED`).
+    pub inherit_password: Vec<Inheriting>,
+    /// How many such hosts there are.
+    pub inherit_password_total: usize,
+}
+
+/// Most hosts listed by name in the preview and in the report.
+pub const MAX_LISTED: usize = 50;
+
+/// A new host that uses a saved local password: connecting to it sends that password to an address
+/// that came from the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Inheriting {
+    pub name: String,
+    pub address: String,
+}
+
+impl Inheriting {
+    fn new(h: &Host) -> Self {
+        Self {
+            name: h.name.trim().to_owned(),
+            address: h.address.trim().to_owned(),
+        }
+    }
+}
+
+/// New hosts of the package that will inherit a local password. The password of the file does not
+/// count, because its category is unchecked by default; with it chosen fewer hosts may inherit, and
+/// the report after the import gives the exact list.
+fn new_inheriting<'a>(doc: &Document, pkg: &'a Package) -> Vec<&'a Host> {
+    let local: HashMap<Id, &Folder> = doc.tree.folders.iter().map(|f| (f.id, f)).collect();
+    let file: HashMap<Id, &Folder> = pkg.folders.iter().map(|f| (f.id, f)).collect();
+    let known: HashSet<Id> = doc.tree.hosts.iter().map(|h| h.id).collect();
+    let inherits = |h: &Host| {
+        let mut seen = HashSet::new();
+        let mut cur = h.folder;
+        while let Some(id) = cur.filter(|id| seen.insert(*id)) {
+            cur = match (local.get(&id), file.get(&id)) {
+                (Some(f), _) if f.fields.password.is_some() => return true,
+                (Some(f), _) | (None, Some(f)) => f.parent,
+                (None, None) => None,
+            };
+        }
+        doc.tree.defaults.password.is_some()
+    };
+    pkg.hosts
+        .iter()
+        .filter(|h| !known.contains(&h.id) && inherits(h))
+        .collect()
 }
 
 /// What the import will do with the trusted keys of the package.
@@ -492,7 +595,9 @@ struct TrustPlan<'a> {
 /// address gets all the keys from the package, one per algorithm (as in `Document::trust`): the
 /// document holds e.g. RSA and Ed25519 of one server, so moving one's own export must move both,
 /// and the author of the file decides about all the keys of an address that the user does not know
-/// anyway. An index instead of `Document::trusted`, because key by key it would take quadratic
+/// anyway. The way to the server (`TrustedKey::via`) does not make a known address unknown, because
+/// an entry without a way counts for all of them; only keys of the package itself may repeat an
+/// address with different ways. An index instead of `Document::trusted`, because key by key it would take quadratic
 /// time.
 fn plan_trusted<'a>(doc: &Document, pkg: &'a Package) -> TrustPlan<'a> {
     type Addr = (Protocol, String, u16);
@@ -505,7 +610,7 @@ fn plan_trusted<'a>(doc: &Document, pkg: &'a Package) -> TrustPlan<'a> {
             .push((k.algorithm.as_str(), k.fingerprint.as_str()));
     }
     // Keys from the package for addresses unknown to the document: algorithm -> fingerprint.
-    let mut taken: HashMap<Addr, HashMap<&str, &str>> = HashMap::new();
+    let mut taken: HashMap<(Addr, Option<&str>), HashMap<&str, &str>> = HashMap::new();
     let mut plan = TrustPlan {
         add: Vec::new(),
         conflicts: 0,
@@ -521,7 +626,11 @@ fn plan_trusted<'a>(doc: &Document, pkg: &'a Package) -> TrustPlan<'a> {
             }
             continue;
         }
-        match taken.entry(a).or_default().entry(k.algorithm.as_str()) {
+        match taken
+            .entry((a, k.via.as_deref()))
+            .or_default()
+            .entry(k.algorithm.as_str())
+        {
             Entry::Vacant(e) => {
                 e.insert(k.fingerprint.as_str());
                 plan.add.push(k);
@@ -554,6 +663,7 @@ pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
     } else {
         0
     };
+    let inheriting = new_inheriting(doc, pkg);
     Summary {
         parts: pkg.parts,
         folders_new: pkg.folders.len() - folders_existing,
@@ -562,6 +672,12 @@ pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
         hosts_existing,
         trusted_new,
         skipped: 0,
+        inherit_password_total: inheriting.len(),
+        inherit_password: inheriting
+            .into_iter()
+            .take(MAX_LISTED)
+            .map(Inheriting::new)
+            .collect(),
     }
 }
 
@@ -597,14 +713,16 @@ pub struct Report {
     /// old one, because they inherit a password, SSH key or key path from outside the file (from a
     /// local folder or from the default settings).
     pub addresses_kept: usize,
+    /// Updated hosts whose address or protocol the file changed and whose port forwards were
+    /// therefore switched off, so that the session does not open them to another server.
+    pub forwards_disabled: usize,
+    /// Added hosts that sign in with a password saved on a local folder or in the default settings
+    /// (at most `MAX_LISTED`).
+    pub inherit_password: Vec<Inheriting>,
+    /// How many such hosts there are.
+    pub inherit_password_total: usize,
 }
 
-/// Whether a host in the folder `folder` with its own fields `own` (already after the import, so
-/// only from the file) will use, when connecting, a password, SSH key or key path from outside the
-/// file. As in `Tree::resolve` the value comes from the nearest level that has it. From outside the
-/// file are the value of a local folder, of a folder from the package for which the import left the
-/// local value of this category (it is not in `from_file` or the category is not chosen), and of
-/// the default settings of the tree (a package does not have them).
 /// Own RDP sign-in settings of an item (category `rdp_auth`).
 fn has_rdp_auth(f: &Fields) -> bool {
     f.rdp_kerberos.is_some()
@@ -620,21 +738,31 @@ fn clear_rdp_auth(f: &mut Fields) {
     f.rdp_smartcard = None;
 }
 
+/// Whether a host in the folder `folder` with its own fields `own` (already after the import, so
+/// only from the file) will use, when connecting, a password, SSH key or key path from outside the
+/// file. As in `Tree::resolve` the value comes from the nearest level that has it. From outside the
+/// file are the value of a local folder, of a folder from the package for which the import left the
+/// local value of this category (it is not in `from_file` or the category is not chosen), and of
+/// the default settings of the tree (a package does not have them).
+type Has = fn(&Fields) -> bool;
+
+/// Fields of the folders this import set (new and updated), as they are in the package.
+struct FromFile<'a> {
+    fields: HashMap<Id, &'a Fields>,
+    overlay: bool,
+}
+
+const HAS_PASSWORD: Has = |f| f.password.is_some();
+
 fn inherits_local_secret(
     folders: &[Folder],
     defaults: &Fields,
     folder_at: &HashMap<Id, usize>,
-    from_file: &HashSet<Id>,
+    from_file: &FromFile<'_>,
     folder: Option<Id>,
     own: &Fields,
-    parts: Parts,
+    secrets: &[(Has, bool)],
 ) -> bool {
-    type Has = fn(&Fields) -> bool;
-    let secrets: [(Has, bool); 3] = [
-        (|f| f.password.is_some(), parts.passwords),
-        (|f| f.ssh_key.is_some(), parts.ssh_keys),
-        (|f| f.ssh_key_path.is_some(), parts.key_paths),
-    ];
     secrets.iter().any(|&(has, taken)| {
         if has(own) {
             return false;
@@ -652,7 +780,12 @@ fn inherits_local_secret(
             }
             let f = &folders[i];
             if has(&f.fields) {
-                return !(taken && from_file.contains(&id));
+                // An overlay leaves the local value where the file has none.
+                return !(taken
+                    && from_file
+                        .fields
+                        .get(&id)
+                        .is_some_and(|file| !from_file.overlay || has(file)));
             }
             cur = f.parent;
         }
@@ -730,8 +863,16 @@ pub fn import(
         .map(|(i, h)| (h.id, i))
         .collect();
 
-    // Folders whose fields this import set (new and updated).
-    let mut from_file: HashSet<Id> = HashSet::new();
+    let secrets: [(Has, bool); 3] = [
+        (HAS_PASSWORD, parts.passwords),
+        (|f| f.ssh_key.is_some(), parts.ssh_keys),
+        (|f| f.ssh_key_path.is_some(), parts.key_paths),
+    ];
+    let mut from_file = FromFile {
+        fields: HashMap::new(),
+        overlay: pkg.overlay,
+    };
+    let mut added: Vec<usize> = Vec::new();
     for f in &pkg.folders {
         let parent = place(f.parent);
         match folder_at.get(&f.id).map(|&i| &mut doc.tree.folders[i]) {
@@ -740,14 +881,14 @@ pub fn import(
                     report.unchanged += 1;
                     continue;
                 }
-                from_file.insert(f.id);
+                from_file.fields.insert(f.id, &f.fields);
                 let before = local.clone();
                 local.name = f.name.trim().to_owned();
                 if pkg.root != Some(f.id) && local.parent != parent {
                     local.parent = parent;
                     local.position = None;
                 }
-                local.fields = mix(&local.fields, &f.fields, parts);
+                local.fields = mix(&local.fields, &f.fields, parts, pkg.overlay);
                 if *local == before {
                     report.unchanged += 1;
                 } else {
@@ -767,7 +908,7 @@ pub fn import(
                         f.position
                     },
                 });
-                from_file.insert(f.id);
+                from_file.fields.insert(f.id, &f.fields);
                 report.folders_added += 1;
             }
         }
@@ -804,8 +945,8 @@ pub fn import(
                         &folder_at,
                         &from_file,
                         folder,
-                        &mix(&cleared, &h.fields, parts),
-                        parts,
+                        &mix(&cleared, &h.fields, parts, pkg.overlay),
+                        &secrets,
                     );
                     if keep_address {
                         report.addresses_kept += 1;
@@ -818,6 +959,14 @@ pub fn import(
                             report.secrets_cleared += 1;
                         }
                         base = cleared;
+                        // Forwards start by themselves after login: a remote one would let the new
+                        // server into the user's network, a local one would send it their traffic.
+                        if local.forwards.iter().any(|f| f.enabled) {
+                            for f in &mut local.forwards {
+                                f.enabled = false;
+                            }
+                            report.forwards_disabled += 1;
+                        }
                     }
                 }
                 local.name = h.name.trim().to_owned();
@@ -829,10 +978,13 @@ pub fn import(
                     local.folder = folder;
                     local.position = None;
                 }
-                if parts.notes {
+                if parts.notes && !(pkg.overlay && h.notes.is_empty()) {
                     local.notes = h.notes.clone();
                 }
-                local.fields = mix(&base, &h.fields, parts);
+                local.fields = mix(&base, &h.fields, parts, pkg.overlay);
+                if parts.options {
+                    local.fields.port = h.fields.port;
+                }
                 if *local == before {
                     report.unchanged += 1;
                 } else {
@@ -841,6 +993,7 @@ pub fn import(
             }
             None => {
                 host_at.insert(h.id, doc.tree.hosts.len());
+                added.push(doc.tree.hosts.len());
                 doc.tree.hosts.push(Host {
                     id: h.id,
                     name: h.name.trim().to_owned(),
@@ -872,6 +1025,25 @@ pub fn import(
         .any(|f| depths.get(&f.id).is_some_and(|&d| d > MAX_DEPTH))
     {
         return Err(Error::TooDeep);
+    }
+
+    // After the folders are in place: which new hosts use a password the user saved.
+    for i in added {
+        let h = &doc.tree.hosts[i];
+        if inherits_local_secret(
+            &doc.tree.folders,
+            &doc.tree.defaults,
+            &folder_at,
+            &from_file,
+            h.folder,
+            &h.fields,
+            &[(HAS_PASSWORD, parts.passwords)],
+        ) {
+            report.inherit_password_total += 1;
+            if report.inherit_password.len() < MAX_LISTED {
+                report.inherit_password.push(Inheriting::new(h));
+            }
+        }
     }
 
     // A bastion that does not exist after the merge disappears from the items that come from the
@@ -967,6 +1139,7 @@ mod tests {
             port: 2222,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:db".into(),
+            via: None,
         });
         doc.trusted_keys.push(TrustedKey {
             protocol: Protocol::Rdp,
@@ -974,6 +1147,7 @@ mod tests {
             port: 3389,
             algorithm: "x509".into(),
             fingerprint: "SHA256:pc".into(),
+            via: None,
         });
         Sample {
             doc,
@@ -1018,6 +1192,10 @@ mod tests {
                 ..Default::default()
             },
             Parts {
+                route: true,
+                ..Default::default()
+            },
+            Parts {
                 rdp_auth: true,
                 ..Default::default()
             },
@@ -1056,7 +1234,7 @@ mod tests {
         assert_eq!(differing(&all, &b), vec![FieldPart::Usernames]);
         assert_eq!(
             serde_json::to_string(&FieldPart::ALL).unwrap(),
-            r#"["usernames","passwords","ssh_keys","key_paths","options","rdp_auth","login_command"]"#
+            r#"["usernames","passwords","ssh_keys","key_paths","options","route","rdp_auth","login_command"]"#
         );
     }
 
@@ -1117,6 +1295,7 @@ mod tests {
         let parts = Parts {
             usernames: true,
             options: true,
+            route: true,
             notes: true,
             ..Default::default()
         };
@@ -1354,13 +1533,14 @@ mod tests {
             port: 2222,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:other".into(),
+            via: None,
         });
         assert_eq!(summarize(&doc, &pkg).trusted_new, 1);
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
         assert_eq!((r.trusted_added, r.trusted_conflicts), (1, 1));
         assert_eq!(doc.trusted_keys.len(), 2);
         assert_eq!(
-            doc.trusted(Protocol::Ssh, "10.0.0.5", 2222)[0].fingerprint,
+            doc.trusted(Protocol::Ssh, "10.0.0.5", 2222, None)[0].fingerprint,
             "SHA256:other"
         );
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
@@ -1381,11 +1561,13 @@ mod tests {
             port: 2222,
             algorithm: alg.into(),
             fingerprint: fp.into(),
+            via: None,
         };
         let pkg = Package {
             format: FORMAT,
             parts: Parts::ALL,
             root: None,
+            overlay: false,
             folders: Vec::new(),
             hosts: Vec::new(),
             trusted_keys: vec![
@@ -1400,11 +1582,11 @@ mod tests {
         assert_eq!(summarize(&doc, &pkg).trusted_new, 2);
         let r = import(&mut doc, &pkg, Parts::ALL, Existing::Skip).unwrap();
         assert_eq!((r.trusted_added, r.trusted_conflicts), (2, 2));
-        let known = doc.trusted(Protocol::Ssh, "10.0.0.5", 2222);
+        let known = doc.trusted(Protocol::Ssh, "10.0.0.5", 2222, None);
         assert_eq!(known.len(), 1);
         assert_eq!(known[0].fingerprint, "SHA256:db");
         let mut new: Vec<_> = doc
-            .trusted(Protocol::Ssh, "new.example", 2222)
+            .trusted(Protocol::Ssh, "new.example", 2222, None)
             .iter()
             .map(|k| k.fingerprint.clone())
             .collect();
@@ -1569,6 +1751,7 @@ mod tests {
             format: FORMAT,
             parts: Parts::default(),
             root: None,
+            overlay: false,
             folders,
             hosts: Vec::new(),
             trusted_keys: Vec::new(),
@@ -1834,5 +2017,194 @@ mod tests {
         assert!(new.options && !new.rdp_auth);
         let json = serde_json::to_string(&Parts::ALL).unwrap();
         assert_eq!(serde_json::from_str::<Parts>(&json).unwrap(), Parts::ALL);
+    }
+
+    /// The way to the server: a bastion, plain FTP and legacy algorithms.
+    #[test]
+    fn a_new_way_to_the_server_comes_only_with_its_own_category() {
+        let s = sample();
+        let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+        let db = pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.fields.jump_host = Some(s.loose);
+        db.fields.ftp_plain = Some(true);
+        db.fields.ssh_legacy = Some(true);
+        db.fields.port = Some(2022);
+        let before = host(&s.doc, s.db).fields.clone();
+
+        let options = Parts {
+            options: true,
+            ..Default::default()
+        };
+        let mut doc = s.doc.clone();
+        import(&mut doc, &pkg, options, Existing::Update).unwrap();
+        let f = &host(&doc, s.db).fields;
+        assert_eq!(f.port, Some(2022));
+        assert_eq!(
+            (f.jump_host, f.ftp_plain, f.ssh_legacy),
+            (before.jump_host, before.ftp_plain, before.ssh_legacy)
+        );
+
+        let route = Parts {
+            route: true,
+            ..Default::default()
+        };
+        let mut doc = s.doc.clone();
+        import(&mut doc, &pkg, route, Existing::Update).unwrap();
+        let f = &host(&doc, s.db).fields;
+        assert_eq!(f.port, before.port);
+        assert_eq!(
+            (f.jump_host, f.ftp_plain, f.ssh_legacy),
+            (Some(s.loose), Some(true), Some(true))
+        );
+
+        // A file from before the category offers it whenever it has the options.
+        let old: Parts = serde_json::from_str(r#"{"options":true}"#).unwrap();
+        assert!(old.route && old.rdp_auth);
+    }
+
+    #[test]
+    fn a_file_of_another_program_changes_only_what_it_holds() {
+        let s = sample();
+        let mut doc = s.doc.clone();
+        let db = doc.tree.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.notes = "mine".into();
+        db.fields.port = Some(2222);
+        db.fields.terminal_scheme = Some("nord".into());
+        let company = doc.tree.folders.iter_mut().find(|f| f.id == s.company);
+        company.unwrap().fields.port = Some(2200);
+        let before = host(&doc, s.db).fields.clone();
+
+        // The file knows a new user name, no notes and the default port.
+        let mut pkg = export(&doc, None, Parts::ALL).unwrap();
+        pkg.overlay = true;
+        for f in &mut pkg.folders {
+            f.fields = Fields::default();
+        }
+        for h in &mut pkg.hosts {
+            h.fields = Fields::default();
+            h.notes.clear();
+        }
+        let db = pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.fields.username = Some("from-file".into());
+        import(&mut doc, &pkg, Parts::ALL, Existing::Update).unwrap();
+
+        let h = host(&doc, s.db);
+        assert_eq!(h.notes, "mine");
+        let expected = Fields {
+            username: Some("from-file".into()),
+            port: None,
+            ..before
+        };
+        assert_eq!(h.fields, expected);
+        let company = doc.tree.folder(s.company).unwrap();
+        assert_eq!(company.fields.port, Some(2200));
+    }
+
+    #[test]
+    fn an_overlay_does_not_hide_the_local_password_of_a_folder() {
+        let s = sample();
+        let mut doc = s.doc.clone();
+        let prod = doc.tree.folders.iter_mut().find(|f| f.id == s.prod);
+        prod.unwrap().fields.password = Some("folder-pass".into());
+        // The file has the folder without a password, so the local one stays and the host must not
+        // move to a new address with it, although the category is chosen.
+        let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+        pkg.overlay = true;
+        let db = pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.address = "foreign.example".into();
+        db.fields.password = None;
+        let r = import(&mut doc, &pkg, Parts::ALL, Existing::Update).unwrap();
+        assert_eq!(r.addresses_kept, 1);
+        assert_eq!(host(&doc, s.db).address, "10.0.0.5");
+    }
+
+    #[test]
+    fn new_hosts_that_use_a_saved_password_are_listed() {
+        let s = sample();
+        let mut doc = s.doc.clone();
+        let company = doc.tree.folders.iter_mut().find(|f| f.id == s.company);
+        company.unwrap().fields.password = Some("folder-pass".into());
+        let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+        let new = |name: &str, folder: Option<Id>, password: Option<&str>| Host {
+            id: Id::new_v4(),
+            name: name.into(),
+            address: format!("{name}.example"),
+            folder,
+            fields: Fields {
+                password: password.map(Into::into),
+                ..Fields::default()
+            },
+            ..host(&s.doc, s.loose).clone()
+        };
+        pkg.hosts.push(new("inside", Some(s.prod), None));
+        pkg.hosts.push(new("own", Some(s.prod), Some("from-file")));
+        pkg.hosts.push(new("top", None, None));
+
+        let names = |l: &[Inheriting]| l.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+        let sum = summarize(&doc, &pkg);
+        assert_eq!(names(&sum.inherit_password), ["inside", "own"]);
+        assert_eq!(sum.inherit_password[0].address, "inside.example");
+        let mut skip = doc.clone();
+        let r = import(&mut skip, &pkg, Parts::default(), Existing::Skip).unwrap();
+        assert_eq!(names(&r.inherit_password), ["inside", "own"]);
+        // With the passwords from the file one host has its own.
+        let passwords = Parts {
+            passwords: true,
+            ..Default::default()
+        };
+        let mut skip = doc.clone();
+        let r = import(&mut skip, &pkg, passwords, Existing::Skip).unwrap();
+        assert_eq!(names(&r.inherit_password), ["inside"]);
+
+        // A password in the default settings reaches every new host.
+        doc.tree.defaults.password = Some("default-pass".into());
+        let sum = summarize(&doc, &pkg);
+        assert_eq!(sum.inherit_password_total, 3);
+        for i in 0..MAX_LISTED {
+            pkg.hosts.push(new(&format!("h{i}"), None, None));
+        }
+        let sum = summarize(&doc, &pkg);
+        assert_eq!(sum.inherit_password.len(), MAX_LISTED);
+        assert_eq!(sum.inherit_password_total, MAX_LISTED + 3);
+    }
+
+    #[test]
+    fn a_new_address_switches_off_the_port_forwards() {
+        let s = sample();
+        let mut doc = s.doc.clone();
+        let db = doc.tree.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.forwards = vec![crate::forward::Forward {
+            kind: crate::forward::ForwardKind::Remote,
+            bind: "127.0.0.1".into(),
+            port: 9000,
+            host: "192.168.1.10".into(),
+            host_port: 5432,
+            enabled: true,
+        }];
+        let mut pkg = export(&doc, None, Parts::ALL).unwrap();
+        let mut same = doc.clone();
+        let r = import(&mut same, &pkg, Parts::ALL, Existing::Update).unwrap();
+        assert_eq!(r.forwards_disabled, 0);
+        assert!(host(&same, s.db).forwards[0].enabled);
+
+        let db = pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.address = "foreign.example".into();
+        let r = import(&mut doc, &pkg, Parts::ALL, Existing::Update).unwrap();
+        assert_eq!(r.forwards_disabled, 1);
+        let f = &host(&doc, s.db).forwards;
+        assert_eq!((f.len(), f[0].enabled, f[0].port), (1, false, 9000));
+    }
+
+    #[test]
+    fn direction_marks_are_removed_from_names_and_addresses() {
+        let s = sample();
+        let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+        pkg.folders[0].name = "Com\u{202E}pany".into();
+        pkg.hosts[0].name = "dev \u{1F468}\u{200D}\u{1F4BB}\u{2066}".into();
+        pkg.hosts[0].address = "10.0.\u{200B}0.1\u{200E}".into();
+        strip_marks(&mut pkg);
+        assert_eq!(pkg.folders[0].name, "Company");
+        assert_eq!(pkg.hosts[0].name, "dev \u{1F468}\u{200D}\u{1F4BB}");
+        assert_eq!(pkg.hosts[0].address, "10.0.0.1");
     }
 }
