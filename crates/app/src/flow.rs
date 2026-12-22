@@ -10,8 +10,9 @@ use tokio::sync::Notify;
 const IMAGE_WINDOW_MIN: u64 = 4 * 1024 * 1024;
 const IMAGE_WINDOW_MAX: u64 = 64 * 1024 * 1024;
 /// SSH terminal output window. The terminal processes data slower than the network delivers it
-/// (e.g. `cat` of a big file), and many sessions at once should not take memory beyond measure.
-pub const SSH_WINDOW: u64 = 4 * 1024 * 1024;
+/// (e.g. `cat` of a big file), and many sessions at once should not take memory beyond measure. All of
+/// it is still written out after Ctrl+C, so the window is a few acknowledgements (256 KiB) wide.
+pub const SSH_WINDOW: u64 = 1024 * 1024;
 
 /// Flow control of one session. The channel to the interface has no limit, so without it a slowly
 /// drawing interface (or a quickly changing screen, a quickly flowing terminal) would make memory
@@ -134,7 +135,7 @@ mod tests {
 
     #[tokio::test]
     async fn ssh_window_is_smaller_and_released_by_acks() {
-        assert_eq!(SSH_WINDOW, 4 * 1024 * 1024);
+        assert_eq!(SSH_WINDOW, 1024 * 1024);
         let flow = Flow::new(SSH_WINDOW);
         flow.sent(SSH_WINDOW);
         assert!(flow.wait(|| true).await, "exactly the window still fits");

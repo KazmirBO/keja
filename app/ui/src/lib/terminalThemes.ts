@@ -11,18 +11,22 @@ export const SCHEMES: Record<string, string> = {
 
 // ANSI palette in grayscale (interface without hue). Order: black, red, green, yellow, blue,
 // magenta, cyan, white, then the bright variants. The shades differ in lightness, so that colors
-// can be told apart without hue. Dark background: light shades, "black" dark as in ordinary
-// palettes.
-const GRAY_DARK = [
-  '#1a1a1a', '#8a8a8a', '#9a9a9a', '#b0b0b0', '#7a7a7a', '#a0a0a0', '#c0c0c0', '#d0d0d0',
-  '#5a5a5a', '#a8a8a8', '#b8b8b8', '#d8d8d8', '#989898', '#c4c4c4', '#e0e0e0', '#f2f2f2',
+// can be told apart without hue; red and green the most, because `git diff` and test results use
+// them as a pair. Every shade except "black" has a contrast of at least 4.5:1 with the backgrounds
+// of the default and the dimmed scheme (a test guards both rules). Dark background: light shades,
+// "black" dark as in ordinary palettes.
+export const GRAY_DARK = [
+  '#1a1a1a', '#8c8c8c', '#c8c8c8', '#dcdcdc', '#969696', '#a8a8a8', '#bcbcbc', '#d0d0d0',
+  '#868686', '#b0b0b0', '#f0f0f0', '#e6e6e6', '#a4a4a4', '#c4c4c4', '#dadada', '#f8f8f8',
 ];
-// Light background: all shades at most #767676, that is a contrast of at least 4.5:1 on white, also
-// "white" and "brightWhite", which programs often use as ordinary text.
-const GRAY_LIGHT = [
-  '#000000', '#3c3c3c', '#505050', '#5e5e5e', '#2e2e2e', '#464646', '#585858', '#6a6a6a',
-  '#727272', '#262626', '#404040', '#4c4c4c', '#1e1e1e', '#363636', '#525252', '#606060',
+// Light background: dark shades, also "white" and "brightWhite", which programs often use as
+// ordinary text.
+export const GRAY_LIGHT = [
+  '#000000', '#6a6a6a', '#363636', '#2a2a2a', '#5e5e5e', '#505050', '#464646', '#6a6a6a',
+  '#6e6e6e', '#565656', '#1e1e1e', '#242424', '#4c4c4c', '#404040', '#303030', '#606060',
 ];
+/** Backgrounds of the dimmed scheme. */
+export const DIM_BG = { dark: '#1c1c1c', light: '#f2f2f2' };
 
 // Color scheme (user decision of 2026-12-02): hue only in the terminal contents, that is in what
 // programs on the server print (ls, git diff, syntax highlighting); the interface stays monochrome.
@@ -63,7 +67,7 @@ export function terminalTheme(scheme: string, css: CSSStyleDeclaration): ITheme 
   }
   if (scheme === 'gray') {
     // Dimmed: lower contrast of background and text, for long work.
-    return { ...base, background: light ? '#f2f2f2' : '#1c1c1c', foreground: light ? '#3a3a3a' : '#b4b4b4' };
+    return { ...base, background: light ? DIM_BG.light : DIM_BG.dark, foreground: light ? '#3a3a3a' : '#b4b4b4' };
   }
   if (scheme === 'contrast') {
     return {

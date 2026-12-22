@@ -28,14 +28,6 @@ fn icon(kind: Kind) -> tauri::Result<Image<'static>> {
     })
 }
 
-fn show_main(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-}
-
 /// Texts of the menu items in the current language: show the window, lock the file, quit.
 fn labels() -> [&'static str; 3] {
     [
@@ -66,7 +58,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main(app),
+            "show" => crate::present::show_main(app, None),
             "lock" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -87,7 +79,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show_main(tray.app_handle());
+                crate::present::show_main(tray.app_handle(), None);
             }
         })
         .build(app)?;

@@ -44,11 +44,14 @@ button:disabled { opacity: 0.45; cursor: default; }
 .field > label, .field > .label { font-size: 13px; font-weight: 500; }
 .field .hint { font-size: 12px; color: var(--text-muted); display: flex; gap: 6px; align-items: center; }
 .field .error { font-size: 12px; display: flex; gap: 6px; align-items: center; }
-input[type='text'], input[type='password'], input[type='number'], select, textarea {
+input[type='text'], input[type='password'], input[type='number'], input[type='search'], select, textarea {
   height: 36px; padding: 0 10px; border-radius: var(--radius-control);
-  border: 1px solid var(--border-strong); background-color: var(--surface); width: 100%;
+  border: 1px solid var(--border-control); background-color: var(--surface); width: 100%;
   transition: border-color var(--dur) var(--ease-out), background-color var(--dur) var(--ease-out);
 }
+/* Without it WebKitGTK gives the search field the look of its own theme. */
+input[type='search'] { appearance: none; }
+::placeholder { color: var(--text-muted); opacity: 1; }
 textarea { height: auto; padding: 8px 10px; resize: vertical; min-height: 64px; }
 /* WebKitGTK draws a native select in the GTK theme (light background) and ignores `background`,
    and the text inherits the light color of the dark theme, so it was nearly invisible. Own look
@@ -82,8 +85,11 @@ input.invalid { border-color: var(--text); }
 }
 .menu { animation: menu-in var(--dur-fast) var(--ease-out); transform-origin: top left; position: fixed; z-index: 70; min-width: 200px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 4px; display: flex; flex-direction: column; }
 .menu button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; background: transparent; border: none; border-radius: var(--radius-control); text-align: left; transition: background-color var(--dur-fast) var(--ease-out); }
-.menu button:hover:not(:disabled) { background: var(--hover); }
-.menu button:disabled { color: var(--text-muted); }
+.menu:focus { outline: none; }
+.menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--hover); }
+.menu button:focus-visible { outline-offset: -2px; }
+/* The muted color is enough; the general fading of disabled buttons would make it unreadable. */
+.menu button:disabled { color: var(--text-muted); opacity: 0.75; }
 .menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
 
 /* Forms with tabs and categories (Tabs, Modal with `flush`). */

@@ -5,7 +5,7 @@ export const hosts = {
   'hosts.tab.connection': 'Połączenie',
   'hosts.tab.terminal': 'Terminal',
   'hosts.tab.redirects': 'Przekierowania',
-  'hosts.tab.forwards': 'Tunele',
+  'hosts.tab.forwards': 'Porty',
 
   'hosts.forwards.intro': 'Uruchamiane z każdym terminalem tego hosta i zamykane razem z nim. Lokalne: port na tym komputerze prowadzi do adresu osiągalnego z serwera. Zdalne: port na serwerze prowadzi do adresu osiągalnego z tego komputera. SOCKS5: proxy na tym komputerze, którego połączenia wychodzą z serwera.',
   'hosts.forwards.empty': 'Brak przekierowań portów.',
@@ -42,6 +42,7 @@ export const hosts = {
   'hosts.host.title_edit': 'Edycja hosta',
   'hosts.host.title_link': 'Połączenie z linku',
   'hosts.host.title_new': 'Nowy host',
+  'hosts.host.discard': 'Zmiany tego hosta nie są zapisane i przepadną.',
   'hosts.host.title_copy': 'Kopia hosta',
   'hosts.host.copy_name': '{name} (kopia)',
   'hosts.host.copy_note': 'Kopia ma te same ustawienia co host {name}, także zapisane hasło i klucz SSH. Zmień, co trzeba, i zapisz.',
@@ -59,6 +60,7 @@ export const hosts = {
 
   'hosts.folder.title_edit': 'Edycja katalogu',
   'hosts.folder.title_new': 'Nowy katalog',
+  'hosts.folder.discard': 'Zmiany tego katalogu nie są zapisane i przepadną.',
   'hosts.folder.tabs_label': 'Ustawienia katalogu',
   'hosts.folder.parent': 'Katalog nadrzędny',
   'hosts.folder.inherit_note': 'Ustawienia w pozostałych zakładkach dziedziczą hosty i podkatalogi, dopóki nie nadpiszą ich własnymi.',
@@ -81,6 +83,7 @@ export const hosts = {
   'hosts.fields.domain': 'Domena (RDP)',
   'hosts.fields.password_placeholder_saved': 'Zapisane. Wpisz, aby zmienić.',
   'hosts.fields.password_placeholder_empty': 'Puste: klucz, agent SSH albo dziedziczenie',
+  'hosts.fields.password_placeholder_inherit': 'Puste: dziedziczenie z katalogu',
   'hosts.fields.password_will_be_removed': 'Zapisane hasło zostanie usunięte.',
   'hosts.fields.password_is_saved': 'Hasło jest zapisane w zaszyfrowanym pliku.',
   'hosts.fields.undo': 'Cofnij',

@@ -1,14 +1,14 @@
 <script lang="ts">
-  import { MediaQuery } from 'svelte/reactivity';
   import { untrack } from 'svelte';
   import { api, type FolderView, type HostView, type Id, type TreeSort } from './api';
   import { slide } from 'svelte/transition';
   import Icon from './Icon.svelte';
+  import Menu from './Menu.svelte';
   import Modal from './Modal.svelte';
   import { DUR, duration } from './motion';
   import { pieces, t, tn } from './i18n/index.svelte';
-  import { notify, openHost, refresh, ui } from './store.svelte';
-  import { baseTop, buildTree, compareText, descendantIds, dropSpot, edgeScrollSpeed, matches, placeAmong, siblingOrder, type FolderNode } from './tree';
+  import { modalOpen, notify, openHost, refresh, ui } from './store.svelte';
+  import { baseTop, buildTree, compareText, limitedMatches, treeRows, descendantIds, dropSpot, edgeScrollSpeed, hasShown, placeAmong, siblingOrder, type FolderNode } from './tree';
 
   let {
     onNewHost, onNewFolder, onEditHost, onDuplicateHost, onEditFolder, onExportFolder, onSettings, onSync, onLock, onImport,
@@ -28,7 +28,20 @@
   } = $props();
 
   type Sel = { kind: 'host' | 'folder'; id: Id } | null;
+  /** Text in the search field, and the text the tree is filtered by: it follows after a short pause in
+   *  typing, because the first letter builds the rows of nearly every host. */
   let query = $state('');
+  let applied = $state('');
+  const FILTER_DELAY_MS = 100;
+  $effect(() => {
+    const text = query;
+    if (!text.trim()) {
+      applied = '';
+      return;
+    }
+    const timer = setTimeout(() => (applied = text), FILTER_DELAY_MS);
+    return () => clearTimeout(timer);
+  });
   let searchInput = $state<HTMLInputElement>();
 
   /** Clears the search field and leaves focus in it, so that typing can go on right away. */
@@ -41,8 +54,6 @@
   // Preview of a host note: a small box next to the row after hovering for a moment or right away
   // after moving to the row with the keyboard. It disappears on leaving, scrolling, dragging and
   // the menu.
-  /** The collapsed sidebar shows no names, so the tooltip gives the name also of a host with a note. */
-  const narrow = new MediaQuery('max-width: 899px');
   const PEEK_DELAY_MS = 450;
   let peek = $state<{ host: HostView; x: number; y: number } | null>(null);
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
@@ -100,16 +111,6 @@
     });
   });
 
-  // Below 900 px the search field is hidden, so a filter must not stay active without a way to
-  // clear it.
-  $effect(() => {
-    const narrow = matchMedia('(max-width: 899px)');
-    const onChange = () => { if (narrow.matches) query = ''; };
-    onChange();
-    narrow.addEventListener('change', onChange);
-    return () => narrow.removeEventListener('change', onChange);
-  });
-
   const folders = $derived(ui.doc?.folders ?? []);
   // Selected folder that still exists (after a removal or pulling the remote version the id may be
   // stale).
@@ -117,11 +118,13 @@
   const hosts = $derived(ui.doc?.hosts ?? []);
   const sort = $derived<TreeSort>(ui.doc?.settings.tree_sort ?? 'name');
   const tree = $derived(buildTree(folders, hosts, sort));
-  const filtering = $derived(query.trim().length > 0);
-  const favorites = $derived(hosts.filter((h) => h.favorite && matches(h, query)).sort((a, b) => compareText(a.name, b.name)));
+  const filtering = $derived(applied.trim().length > 0);
+  /** Found hosts, at most `MAX_FOUND` in the order of the tree: more rows only take time to build. */
+  const MAX_FOUND = 200;
+  const found = $derived(filtering ? limitedMatches(tree, applied, MAX_FOUND) : null);
+  const shown = (h: HostView) => !found || found.ids.has(h.id);
+  const favorites = $derived(hosts.filter((h) => h.favorite && shown(h)).sort((a, b) => compareText(a.name, b.name)));
 
-  const subtreeHasMatch = (n: FolderNode): boolean =>
-    n.hosts.some((h) => matches(h, query)) || n.folders.some(subtreeHasMatch);
   const isOpen = (id: Id) => filtering || expanded.has(id);
 
   function openMenu(e: MouseEvent | KeyboardEvent, target: Sel, el?: HTMLElement) {
@@ -129,16 +132,48 @@
     const r = el?.getBoundingClientRect();
     const x = e instanceof MouseEvent ? e.clientX : (r?.left ?? 0) + 24;
     const y = e instanceof MouseEvent ? e.clientY : (r?.bottom ?? 0);
-    menu = { x: Math.min(x, innerWidth - 220), y: Math.min(y, innerHeight - 260), target };
+    menu = { x, y, target };
     selected = target;
   }
-  const closeMenu = () => { menu = null; sortMenu = null; };
+
+  let treeEl: HTMLDivElement;
+
+  // Keyboard: the tree is one stop of Tab (the row used last), the arrows walk through its rows. A
+  // favorite is shown twice, so rows have their own keys.
+  const rowKeys = $derived(treeRows(favorites, tree, isOpen, found && shown));
+  let lastRow = $state<string | null>(null);
+  let lastIndex = 0;
+  const stop = $derived(lastRow !== null && rowKeys.some((r) => r.key === lastRow) ? lastRow : rowKeys[0]?.key ?? null);
+  const rowEl = (key: string) => treeEl.querySelector<HTMLElement>(`[data-row="${key}"]`);
+
+  function focusRow(i: number) {
+    const r = rowKeys[i];
+    if (!r) return;
+    selected = { kind: r.kind, id: r.id };
+    rowEl(r.key)?.focus();
+  }
+
+  function rowFocused(key: string) {
+    lastRow = key;
+    lastIndex = rowKeys.findIndex((r) => r.key === key);
+  }
+
+  // A removed row hands focus to the row that took its place.
+  let rowHadFocus = false;
+  $effect.pre(() => {
+    void rowKeys;
+    rowHadFocus = !!treeEl?.contains(document.activeElement);
+  });
+  $effect(() => {
+    if (!rowKeys.length || !rowHadFocus || treeEl.contains(document.activeElement) || modalOpen()) return;
+    focusRow(Math.min(Math.max(lastIndex, 0), rowKeys.length - 1));
+  });
 
   function openSortMenu(e: MouseEvent) {
     e.stopPropagation();
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     menu = null;
-    sortMenu = sortMenu ? null : { x: Math.min(r.left, innerWidth - 240), y: r.bottom + 4 };
+    sortMenu = sortMenu ? null : { x: r.left, y: r.bottom + 4 };
   }
 
   async function setSort(value: TreeSort) {
@@ -269,7 +304,6 @@
 
   // Scrolling the list while dragging: the browser does not deliver mouse wheel events then, so the
   // list moves by itself when the dragged element is at its top or bottom edge.
-  let treeEl: HTMLDivElement;
   let scrollSpeed = 0;
   let scrollFrame = 0;
 
@@ -311,13 +345,37 @@
     await run(() => (payload.kind === 'host' ? api.moveHost(payload.id, dest) : api.moveFolder(payload.id, dest)));
   }
 
-  function rowKey(e: KeyboardEvent, kind: 'host' | 'folder', id: Id, el: HTMLElement) {
-    if (e.key === 'Enter') {
-      if (kind === 'host') { const h = hosts.find((x) => x.id === id); if (h) openHost(h); } else toggle(id);
-    } else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) openMenu(e, { kind, id }, el);
-    else if (e.key === 'ArrowRight' && kind === 'folder' && !expanded.has(id)) toggle(id);
-    else if (e.key === 'ArrowLeft' && kind === 'folder' && expanded.has(id)) toggle(id);
-    else if (e.key === 'Delete') askDelete(kind, id);
+  function rowKey(e: KeyboardEvent, kind: 'host' | 'folder', id: Id, key: string) {
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) return openMenu(e, { kind, id }, e.currentTarget as HTMLElement);
+    // The rest are plain keys; combinations belong to the application shortcuts.
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const i = rowKeys.findIndex((r) => r.key === key);
+    const row = rowKeys[i];
+    switch (e.key) {
+      case 'Enter':
+        if (kind === 'host') { const h = hosts.find((x) => x.id === id); if (h) openHost(h); } else toggle(id);
+        break;
+      case ' ':
+        selected = { kind, id };
+        if (kind === 'folder') toggle(id);
+        break;
+      case 'ArrowDown': focusRow(i + 1); break;
+      case 'ArrowUp': focusRow(i - 1); break;
+      case 'Home': focusRow(0); break;
+      case 'End': focusRow(rowKeys.length - 1); break;
+      case 'ArrowRight':
+        if (kind !== 'folder') return;
+        if (!isOpen(id)) toggle(id);
+        else if (rowKeys[i + 1]?.parent === key) focusRow(i + 1);
+        break;
+      case 'ArrowLeft':
+        if (kind === 'folder' && !filtering && expanded.has(id)) toggle(id);
+        else if (row?.parent) focusRow(rowKeys.findIndex((r) => r.key === row.parent));
+        break;
+      case 'Delete': askDelete(kind, id); break;
+      default: return;
+    }
+    e.preventDefault();
   }
 
   const syncLabels = (): Record<string, string> => ({
@@ -345,8 +403,7 @@
   }
 </script>
 
-<!-- The right button anywhere closes an open menu (capture phase) before a tree element opens a new one. -->
-<svelte:window onclick={closeMenu} oncontextmenucapture={closeMenu} onkeydown={(e) => { if (e.key === 'Escape') { closeMenu(); hidePeek(); } }} />
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape') hidePeek(); }} />
 
 {#snippet dropGap(depth: number)}
   <!-- An empty place where the dragged element will land; it takes the drop too (#55). -->
@@ -355,56 +412,59 @@
 {/snippet}
 
 {#snippet hostRow(h: HostView, depth: number, fav = false)}
+  {@const key = fav ? `fav-${h.id}` : `host-${h.id}`}
   {#if !fav && gapAt('host', h.id, false)}{@render dropGap(depth)}{/if}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div
-    class="row" data-host={h.id} class:sel={selected?.kind === 'host' && selected.id === h.id}
-    role="treeitem" aria-selected={selected?.kind === 'host' && selected.id === h.id} tabindex="0"
-    style="padding-left:{8 + depth * 16}px" title={h.notes.trim() && !narrow.current ? undefined : `${h.name} (${h.address})`}
+    class="row" data-host={h.id} data-row={key} class:sel={selected?.kind === 'host' && selected.id === h.id}
+    role="treeitem" aria-selected={selected?.kind === 'host' && selected.id === h.id} aria-level={depth + 1} tabindex={stop === key ? 0 : -1}
+    style="padding-left:{8 + depth * 16}px" title={h.notes.trim() ? undefined : `${h.name} (${h.address})`}
     aria-describedby={peek?.host.id === h.id ? 'host-peek' : undefined}
     onmouseenter={(e) => showPeek(h, e.currentTarget, PEEK_DELAY_MS)} onmouseleave={hidePeek}
-    onfocus={(e) => e.currentTarget.matches(':focus-visible') && showPeek(h, e.currentTarget, 0)} onblur={hidePeek}
+    onfocus={(e) => { rowFocused(key); if (e.currentTarget.matches(':focus-visible')) showPeek(h, e.currentTarget, 0); }} onblur={hidePeek}
     draggable="true" ondragstart={(e) => { hidePeek(); dragStart(e, 'host', h.id); }} ondragend={dragEnd}
     ondragover={(e) => rowDragOver(e, 'host', h.id, h.folder, false, fav)} ondragleave={() => (dropTarget = null)} ondrop={(e) => rowDrop(e, 'host', h.id, h.folder)}
     onclick={() => (selected = { kind: 'host', id: h.id })} ondblclick={() => openHost(h)}
     oncontextmenu={(e) => { hidePeek(); openMenu(e, { kind: 'host', id: h.id }); }}
-    onkeydown={(e) => rowKey(e, 'host', h.id, e.currentTarget)}
+    onkeydown={(e) => rowKey(e, 'host', h.id, key)}
   >
     <span class="chev"></span>
     <span class="badge {h.protocol}">{h.protocol.toUpperCase()}</span>
-    <span class="label name">{h.name}</span>
-    {#if h.notes.trim()}<span class="label star" aria-label={t('shell.sidebar.has_note')} role="img"><Icon name="file-text" size={12} /></span>{/if}
-    {#if h.favorite}<span class="label star"><Icon name="star" size={12} /></span>{/if}
+    <span class="name">{h.name}</span>
+    {#if h.notes.trim()}<span class="star" aria-label={t('shell.sidebar.has_note')} role="img"><Icon name="file-text" size={12} /></span>{/if}
+    {#if h.favorite}<span class="star"><Icon name="star" size={12} /></span>{/if}
   </div>
   {#if !fav && gapAt('host', h.id, true)}{@render dropGap(depth)}{/if}
 {/snippet}
 
 {#snippet folderRow(n: FolderNode, depth: number)}
-  {#if !filtering || subtreeHasMatch(n)}
+  {#if !filtering || hasShown(n, shown)}
     {@const open = isOpen(n.folder.id)}
     {@const full = open && (n.folders.length > 0 || n.hosts.length > 0)}
     {#if gapAt('folder', n.folder.id, false)}{@render dropGap(depth)}{/if}
+    {@const key = `folder-${n.folder.id}`}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div
-      class="row" class:sel={selected?.kind === 'folder' && selected.id === n.folder.id} class:drop={dropTarget === n.folder.id}
-      role="treeitem" aria-expanded={open} aria-selected={selected?.kind === 'folder' && selected.id === n.folder.id} tabindex="0"
+      class="row" data-row={key} class:sel={selected?.kind === 'folder' && selected.id === n.folder.id} class:drop={dropTarget === n.folder.id}
+      role="treeitem" aria-expanded={open} aria-selected={selected?.kind === 'folder' && selected.id === n.folder.id} aria-level={depth + 1} tabindex={stop === key ? 0 : -1}
+      onfocus={() => rowFocused(key)}
       style="padding-left:{8 + depth * 16}px" title={n.folder.name}
       draggable="true" ondragstart={(e) => dragStart(e, 'folder', n.folder.id)} ondragend={dragEnd}
       ondragover={(e) => rowDragOver(e, 'folder', n.folder.id, n.folder.parent, full)} ondragleave={() => (dropTarget = null)} ondrop={(e) => rowDrop(e, 'folder', n.folder.id, n.folder.parent)}
       onclick={() => { selected = { kind: 'folder', id: n.folder.id }; toggle(n.folder.id); }}
       oncontextmenu={(e) => openMenu(e, { kind: 'folder', id: n.folder.id })}
-      onkeydown={(e) => rowKey(e, 'folder', n.folder.id, e.currentTarget)}
+      onkeydown={(e) => rowKey(e, 'folder', n.folder.id, key)}
     >
       <span class="chev" class:open><Icon name="chevron-right" size={14} /></span>
       <Icon name={open ? 'folder-open' : 'folder'} size={16} />
-      <span class="label name">{n.folder.name}</span>
+      <span class="name">{n.folder.name}</span>
     </div>
     {#if open}
       <!-- Folders only open by click, key or reveal, never during a drag; still no slide while
            dragging or filtering, so rows are not left mid-move under the pointer. -->
       <div role="group" transition:slide={{ duration: slideDuration() }}>
         {#each n.folders as c (c.folder.id)}{@render folderRow(c, depth + 1)}{/each}
-        {#each n.hosts.filter((h) => matches(h, query)) as h (h.id)}{@render hostRow(h, depth + 1)}{/each}
+        {#each n.hosts.filter(shown) as h (h.id)}{@render hostRow(h, depth + 1)}{/each}
       </div>
     {/if}
     {#if gapAt('folder', n.folder.id, true)}{@render dropGap(depth)}{/if}
@@ -413,14 +473,14 @@
 
 <aside>
   <div class="head">
-    <div class="title label">{t('shell.sidebar.hosts')}</div>
+    <div class="title">{t('shell.sidebar.hosts')}</div>
     <div class="tools">
       <button class="icon-btn" aria-label={t('shell.sidebar.sort')} title={t('shell.sidebar.sort')} aria-haspopup="menu" aria-expanded={!!sortMenu} onclick={openSortMenu}><Icon name="sort" /></button>
       <button class="icon-btn" aria-label={t('shell.sidebar.new_host')} title={t('shell.sidebar.new_host')} onclick={() => onNewHost(selFolder)}><Icon name="plus" /></button>
       <button class="icon-btn" aria-label={t('shell.sidebar.new_folder')} title={t('shell.sidebar.new_folder')} onclick={() => onNewFolder(selFolder)}><Icon name="folder" /></button>
     </div>
   </div>
-  <div class="search label">
+  <div class="search">
     <Icon name="search" size={14} />
     <input id="host-search" type="text" bind:value={query} bind:this={searchInput} placeholder={t('shell.sidebar.search')} aria-label={t('shell.sidebar.search_hosts')} />
     {#if query}
@@ -432,7 +492,7 @@
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="tree" class:drop={dropTarget === 'root'} role="tree" tabindex="-1" bind:this={treeEl}
+    class="tree" class:drop={dropTarget === 'root'} role="tree" aria-label={t('shell.sidebar.hosts')} tabindex="-1" bind:this={treeEl}
     onscroll={hidePeek}
     ondragovercapture={dragScroll}
     ondragover={(e) => dragOver(e, 'root')} ondrop={(e) => drop(e, 'root')}
@@ -444,36 +504,32 @@
     oncontextmenu={(e) => e.target === e.currentTarget && openMenu(e, null)}
   >
     {#if hosts.length === 0 && folders.length === 0}
-      <!-- In narrow mode an icon and a button without a label remain, so that an empty panel is not
-           completely empty. -->
       <div class="empty">
-        <span class="label"><Icon name="host" size={28} /></span>
-        <p class="label">{t('shell.sidebar.no_hosts')}</p>
-        <p class="label hint">{t('shell.sidebar.no_hosts_hint')}</p>
-        <button class="btn compact" aria-label={t('shell.sidebar.new_host')} title={t('shell.sidebar.new_host')} onclick={() => onNewHost(null)}>
-          <Icon name="plus" size={14} /><span class="label">{t('shell.sidebar.new_host')}</span>
+        <Icon name="host" size={28} />
+        <p>{t('shell.sidebar.no_hosts')}</p>
+        <p class="hint">{t('shell.sidebar.no_hosts_hint')}</p>
+        <button class="btn compact" onclick={() => onNewHost(null)}>
+          <Icon name="plus" size={14} />{t('shell.sidebar.new_host')}
         </button>
-        <button class="btn compact" aria-label={t('shell.sidebar.new_folder')} title={t('shell.sidebar.new_folder')} onclick={() => onNewFolder(null)}>
-          <Icon name="folder" size={14} /><span class="label">{t('shell.sidebar.new_folder')}</span>
+        <button class="btn compact" onclick={() => onNewFolder(null)}>
+          <Icon name="folder" size={14} />{t('shell.sidebar.new_folder')}
         </button>
-        <button class="btn compact" aria-label={t('shell.sidebar.import_hosts')} title={t('shell.sidebar.import_hosts')} onclick={onImport}>
-          <Icon name="download" size={14} /><span class="label">{t('shell.sidebar.import_hosts')}</span>
+        <button class="btn compact" onclick={onImport}>
+          <Icon name="download" size={14} />{t('shell.sidebar.import_hosts')}
         </button>
       </div>
     {:else}
       {#if favorites.length}
-        <!-- In narrow mode the headings disappear, so favorites (repeated below) are hidden
-             too. -->
-        <div class="fav">
-          <div class="section label">{t('shell.sidebar.favorites')}</div>
-          {#each favorites as h (h.id)}{@render hostRow(h, 0, true)}{/each}
-          <div class="section label">{t('shell.sidebar.all')}</div>
-        </div>
+        <div class="section">{t('shell.sidebar.favorites')}</div>
+        {#each favorites as h (h.id)}{@render hostRow(h, 0, true)}{/each}
+        <div class="section">{t('shell.sidebar.all')}</div>
       {/if}
       {#each tree.roots as n (n.folder.id)}{@render folderRow(n, 0)}{/each}
-      {#each tree.rootHosts.filter((h) => matches(h, query)) as h (h.id)}{@render hostRow(h, 0)}{/each}
-      {#if filtering && !hosts.some((h) => matches(h, query))}
-        <div class="empty label"><Icon name="search" size={28} /><p>{t('shell.sidebar.no_results', { query })}</p></div>
+      {#each tree.rootHosts.filter(shown) as h (h.id)}{@render hostRow(h, 0)}{/each}
+      {#if found && found.total === 0}
+        <div class="empty"><Icon name="search" size={28} /><p>{t('shell.sidebar.no_results', { query: applied })}</p></div>
+      {:else if found && found.total > found.ids.size}
+        <p class="more" role="status">{t('shell.sidebar.search_more', { shown: found.ids.size, total: found.total })}</p>
       {/if}
     {/if}
   </div>
@@ -497,7 +553,7 @@
 {/if}
 
 {#if menu}
-  <div class="menu" role="menu" style="left:{menu.x}px; top:{menu.y}px">
+  <Menu x={menu.x} y={menu.y} onclose={() => (menu = null)}>
     {#if menuHost}
       <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name={menuHost.protocol === 'ftp' ? 'folder' : 'terminal'} /> {t('shell.connect')}</button>
       {#if menuHost.protocol === 'rdp'}
@@ -524,17 +580,17 @@
       <button role="menuitem" onclick={() => onNewHost(null)}><Icon name="plus" /> {t('shell.sidebar.new_host')}</button>
       <button role="menuitem" onclick={() => onNewFolder(null)}><Icon name="folder" /> {t('shell.sidebar.new_folder')}</button>
     {/if}
-  </div>
+  </Menu>
 {/if}
 
 {#if sortMenu}
-  <div class="menu" role="menu" aria-label={t('shell.sidebar.sort')} style="left:{sortMenu.x}px; top:{sortMenu.y}px">
+  <Menu x={sortMenu.x} y={sortMenu.y} label={t('shell.sidebar.sort')} onclose={() => (sortMenu = null)}>
     {#each [['name', t('shell.sidebar.sort_name')], ['name_desc', t('shell.sidebar.sort_name_desc')], ['custom', t('shell.sidebar.sort_custom')]] as [value, label] (value)}
       <button role="menuitemradio" aria-checked={sort === value} onclick={() => setSort(value as TreeSort)}>
-        <span class="check">{#if sort === value}<Icon name="check-circle" size={14} />{/if}</span>{label}
+        <span class="mark">{#if sort === value}<Icon name="check-circle" size={14} />{/if}</span>{label}
       </button>
     {/each}
-  </div>
+  </Menu>
 {/if}
 
 {#if confirm}
@@ -554,11 +610,12 @@
 {/if}
 
 <style>
-  aside { width: 300px; min-width: 56px; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; }
+  aside { width: 300px; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; }
   .head { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 8px 16px; }
   .title { font-size: 16px; font-weight: 600; }
   .tools { display: flex; gap: 2px; }
-  .search { display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 0 10px; height: 32px; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface); }
+  .search { display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 0 10px; height: 32px; border: 1px solid var(--border-control); border-radius: var(--radius-control); background: var(--surface); transition: border-color var(--dur-fast) var(--ease-out); }
+  .search:focus-within { border-color: var(--accent); }
   .search input { border: none; background: transparent; height: 100%; padding: 0; outline: none; flex: 1; min-width: 0; }
   /* The clear button fits inside the field: without its own background and frame, the lightness
      of the icon sets it apart. */
@@ -569,12 +626,13 @@
   .section { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); padding: 10px 10px 4px; }
   .row { transition: background-color var(--dur-fast) var(--ease-out); height: 32px; display: flex; align-items: center; gap: 8px; border-radius: var(--radius-control); cursor: default; user-select: none; padding-right: 8px; }
   .row:hover { background: var(--hover); }
-  .row.sel { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border-strong); }
+  /* The accent bar sets the selected row apart from the hovered one, like in the settings tabs. */
+  .row.sel { background: var(--hover); box-shadow: inset 2px 0 0 var(--accent); }
   .row.drop { background: var(--hover); outline: 2px solid var(--accent); outline-offset: -2px; }
   /* Place in the custom order: an empty dotted gap between the rows (shape, not color), indented
      like the row it stands next to. Its height moves the rows below it (`baseTop`). */
   .gap { height: 12px; margin-right: 8px; box-sizing: border-box; border: 2px dotted var(--accent); border-radius: var(--radius-control); }
-  .check { width: 14px; display: inline-flex; }
+  .mark { width: 14px; display: inline-flex; }
   .row:focus-visible { outline-offset: -2px; }
   .chev { width: 14px; display: inline-flex; flex-shrink: 0; transition: transform var(--dur) var(--ease-out); }
   .chev.open { transform: rotate(90deg); }
@@ -587,7 +645,8 @@
   .peek-addr { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
   .peek-note { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: hidden; }
   .empty { animation: fade-in var(--dur) var(--ease-out); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 12px; color: var(--text-muted); text-align: center; }
-  .empty p { margin: 0; }
+  .empty p { margin: 0; overflow-wrap: anywhere; }
+  .more { margin: 0; padding: 8px 10px 12px; font-size: 12px; color: var(--text-muted); }
   .empty .hint { font-size: 12px; }
   .sync { position: relative; }
   .dot { animation: dot-in var(--dur) var(--ease-out); position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); border: 1px solid var(--panel); }
@@ -596,14 +655,13 @@
   @keyframes fade-in { from { opacity: 0; } }
   @keyframes dot-in { from { opacity: 0; transform: scale(0.4); } }
 
-  /* Below 900 px the sidebar collapses to icons. */
+  /* Below 900 px the sidebar gets narrower, but the names stay: badges alone do not tell hosts
+     apart. */
   @media (max-width: 899px) {
-    aside { width: 56px; }
-    .label, .tools, .fav { display: none; }
-    .empty { padding: 16px 0; }
-    .head { justify-content: center; padding: 12px 0; }
-    .foot { flex-direction: column; align-items: center; }
-    .row { padding-left: 8px !important; justify-content: center; }
-    .chev { display: none; }
+    aside { width: 190px; }
+    .head { padding: 10px 8px 6px 12px; }
+    .search { margin: 0 8px 6px; }
+    .tree { padding: 4px; }
+    .row { gap: 6px; padding-right: 6px; }
   }
 </style>

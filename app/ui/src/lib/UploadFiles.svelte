@@ -10,12 +10,16 @@
   // Uploading files to an SSH session: the target directory window, the question about an existing
   // file and the progress bar above the terminal (without a modal window, so that typing can go on
   // meanwhile).
-  let { sessionId, hostId, hostName, ondone }: {
+  let { sessionId, hostId, hostName, transport = 'sftp', ondone }: {
     sessionId: string | null; hostId: Id; hostName: string;
+    /** What carries the files, for the note under the target directory. */
+    transport?: 'sftp' | 'ftps' | 'ftp';
     /** After an upload in which at least one file reached the server (the directory as it was
      *  typed). */
     ondone?: (dir: string) => void;
   } = $props();
+
+  const HINTS = { sftp: 'shell.upload.dir_hint', ftps: 'shell.upload.dir_hint_ftps', ftp: 'shell.upload.dir_hint_ftp' } as const;
 
   /** How many file names the window shows before the note "and n more". */
   const SHOWN = 5;
@@ -169,7 +173,7 @@
         {#if p.invalid}
           <span class="error"><Icon name="alert" size={14} /> {t('shell.upload.no_dir')}</span>
         {:else}
-          <span class="hint">{t('shell.upload.dir_hint')}</span>
+          <span class="hint">{#if transport === 'ftp'}<Icon name="alert" size={12} /> {/if}{t(HINTS[transport])}</span>
         {/if}
       </div>
     </form>
@@ -198,7 +202,7 @@
 
 {#if progress}
   {@const p = progress}
-  <div class="progress" role="status">
+  <div class="progress">
     <div class="line">
       <Icon name="upload" size={14} />
       <span class="name">{t('shell.upload.progress', { index: p.index, count: p.count, name: p.name })}</span>
@@ -206,7 +210,7 @@
         <Icon name="close" size={14} />
       </button>
     </div>
-    <div class="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
+    <div class="bar" role="progressbar" aria-label={t('shell.upload.progress', { index: p.index, count: p.count, name: p.name })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
       <div class="fill" style="width:{percent}%"></div>
     </div>
     <div class="bytes muted">

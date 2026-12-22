@@ -12,6 +12,7 @@
   import OldCopiesDialog from './lib/OldCopiesDialog.svelte';
   import PasswordPrompt from './lib/PasswordPrompt.svelte';
   import Icon from './lib/Icon.svelte';
+  import Menu from './lib/Menu.svelte';
   import Modal from './lib/Modal.svelte';
   import QuickConnect from './lib/QuickConnect.svelte';
   import SettingsDialog from './lib/SettingsDialog.svelte';
@@ -62,7 +63,8 @@
     const queued: Question[] = [
       ...trustQueue.map((r) => ({ kind: 'trust' as const, id: r.id })),
       ...promptQueue.map((r) => ({ kind: 'prompt' as const, id: r.id })),
-      ...ui.passwordQueue.map((r) => ({ kind: 'password' as const, id: r.id })),
+      // A connection started before the lock may still ask; nothing is shown above the unlock screen.
+      ...(ui.phase === 'unlocked' ? ui.passwordQueue : []).map((r) => ({ kind: 'password' as const, id: r.id })),
     ];
     const now = question;
     if (now) {
@@ -218,6 +220,14 @@
     }
   });
 
+  /** From the session, which takes every other key, to its tab, and from there back to the session. */
+  function leaveSession() {
+    const tab = tabsEl?.querySelector<HTMLElement>(`[data-tab="${ui.activeTab}"] [role="tab"]`);
+    if (tab && document.activeElement !== tab) tab.focus();
+    else if (tab) ui.sessionFocus++;
+    else document.getElementById('host-search')?.focus();
+  }
+
   function keydown(e: KeyboardEvent) {
     // A reload closes every session; in development (`pnpm dev`) it keeps working.
     if (import.meta.env.PROD && isReloadKey(e)) e.preventDefault();
@@ -244,7 +254,8 @@
         break;
       }
       case 'move_tab_left': if (ui.activeTab) moveTab(ui.activeTab, -1); break;
-      case 'toggle_files': if (ui.activeTab) terminalAction(ui.activeTab)?.toggleFiles(); break;
+      case 'toggle_files': if (ui.activeTab) terminalAction(ui.activeTab)?.toggleFiles(true); break;
+      case 'leave_session': leaveSession(); break;
       case 'find_terminal': if (ui.activeTab) terminalAction(ui.activeTab)?.find(); break;
       case 'send_snippet': dialog = { kind: 'snippets', tab: ui.activeTab }; break;
       case 'move_tab_right': if (ui.activeTab) moveTab(ui.activeTab, 1); break;
@@ -286,7 +297,7 @@
 
   function openTabMenu(e: MouseEvent, tabId: string) {
     e.preventDefault();
-    tabMenu = { x: Math.min(e.clientX, innerWidth - 220), y: Math.min(e.clientY, innerHeight - 200), tabId };
+    tabMenu = { x: e.clientX, y: e.clientY, tabId };
   }
 
   /** Closes all tabs except the given one (`null` closes all). */
@@ -414,14 +425,8 @@
   });
 </script>
 
-<!-- The right button anywhere closes an open tab menu (capture phase) before a tab opens a new one. -->
 <svelte:window
-  onkeydown={(e) => {
-    if (e.key === 'Escape') tabMenu = null;
-    keydown(e);
-  }}
-  onclick={() => (tabMenu = null)}
-  oncontextmenucapture={() => (tabMenu = null)}
+  onkeydown={keydown}
   oncontextmenu={contextmenu}
   onkeydowncapture={() => reportActivity()}
   onpointerdowncapture={() => reportActivity()}
@@ -606,7 +611,7 @@
 
 {#if tabMenu && menuTab}
   {@const tab = menuTab}
-  <div class="menu" role="menu" style="left:{tabMenu.x}px; top:{tabMenu.y}px">
+  <Menu x={tabMenu.x} y={tabMenu.y} label={tab.title} onclose={() => (tabMenu = null)}>
     <button role="menuitem" onclick={() => reconnect(tab.id)}><Icon name="refresh" /> {t('shell.reconnect')}</button>
     <button role="menuitem" disabled={!menuTabHost} onclick={() => menuTabHost && openHost(menuTabHost, { tab: tab.id, stage: stageSize }, tab.cli, tab.files)}><Icon name="copy" /> {t('shell.app.tab_duplicate')}</button>
     {#if tab.protocol === 'ssh' || tab.protocol === 'ftp'}
@@ -632,14 +637,19 @@
     <button role="menuitem" onclick={() => requestCloseTabs([tab.id])}><Icon name="close" /> {t('shell.close_tab')}</button>
     <button role="menuitem" disabled={ui.tabs.length < 2} onclick={() => closeTabsExcept(tab.id)}><Icon name="close" /> {t('shell.app.tab_close_others')}</button>
     <button role="menuitem" onclick={() => closeTabsExcept(null)}><Icon name="close" /> {t('shell.app.tab_close_all')}</button>
-  </div>
+  </Menu>
 {/if}
 
-{#if ui.notice}
+<!-- The live regions stand here all the time: a screen reader may skip text that appears together with
+     its region. -->
+<div role="status">{#if ui.notice && !ui.noticeError}{@render toast(ui.notice, 'info')}{/if}</div>
+<div role="alert">{#if ui.notice && ui.noticeError}{@render toast(ui.notice, 'alert')}{/if}</div>
+
+{#snippet toast(text: string, icon: string)}
   <!-- An error is told apart by the icon (shape), not color alone. -->
   <!-- Only opacity leaves the element on exit, so the translateX centering stays intact. -->
-  <div class="toast" role={ui.noticeError ? 'alert' : 'status'} out:fade={{ duration: duration(DUR) }}><Icon name={ui.noticeError ? 'alert' : 'info'} size={14} /> {ui.notice}</div>
-{/if}
+  <div class="toast" out:fade={{ duration: duration(DUR) }}><Icon name={icon} size={14} /> {text}</div>
+{/snippet}
 
 <style>
   /* Opacity only: no transform or z-index near the session area. */
@@ -688,7 +698,7 @@
   .welcome p { margin: 0; }
   kbd { font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-badge); padding: 1px 5px; background: var(--surface); }
   .status { height: 26px; background: var(--panel); border-top: 1px solid var(--border); display: flex; gap: 16px; align-items: center; padding: 0 12px; flex-shrink: 0; }
-  .bell { margin-left: auto; background: none; border: none; display: inline-flex; gap: 4px; align-items: center; color: var(--text-muted); padding: 0 4px; height: 100%; }
+  .bell { margin-left: auto; min-width: 26px; background: none; border: none; display: inline-flex; gap: 4px; align-items: center; justify-content: center; color: var(--text-muted); padding: 0 4px; height: 100%; }
   .bell:hover { color: var(--text); }
   .toast { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); z-index: 80; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 10px 14px; box-shadow: var(--shadow-float); display: flex; gap: 8px; align-items: center; max-width: 90vw; animation: toast-in var(--dur) var(--ease-out); }
   /* The keyframes keep translateX(-50%), the centering of the toast. */

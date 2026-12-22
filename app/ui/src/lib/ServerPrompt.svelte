@@ -17,6 +17,7 @@
     ondone: () => void;
   } = $props();
   let answers = $state(untrack(() => request.fields.map(() => '')));
+  const many = $derived(request.fields.length > 1);
   const notes = $derived([...serverLines(request.name), ...serverLines(request.instructions)]);
 
   // The server chooses the moment of the question, so for a moment after showing the window takes no
@@ -50,17 +51,19 @@
         {#each pieces(t('shell.prompt.text')) as part}{#if part === '{addr}'}<b>{request.host}:{request.port}</b>{:else if part === '{user}'}<b>{request.username}</b>{:else}{part}{/if}{/each}
       </p>
     </div>
-    {#if notes.length}
-      <!-- Text from the server: plain text in a frame, so that it does not look like a program
-           message. -->
-      <div class="server" aria-label={t('shell.prompt.from_server')}>
-        {#each notes as line}<p>{line}</p>{/each}
-      </div>
-    {/if}
+    <!-- Everything the server wrote, also its questions, stands in one signed frame: plain text that
+         cannot pass for a message or a field name of the program. -->
+    <section class="server" aria-labelledby="sp-from">
+      <h3 id="sp-from">{t('shell.prompt.from_server')}</h3>
+      {#each notes as line}<p>{line}</p>{/each}
+      {#each request.fields as field, i}
+        <p id="sp-q-{i}" class="ask">{#if many}{i + 1}. {/if}{fieldLabel(field.prompt, t('shell.prompt.no_text'))}</p>
+      {/each}
+    </section>
     {#each request.fields as field, i}
       <div class="field">
-        <label for="sp-{i}">{fieldLabel(field.prompt, t('shell.prompt.answer'))}</label>
-        <input id="sp-{i}" type={field.echo ? 'text' : 'password'} bind:value={answers[i]} autocomplete="off" spellcheck="false" />
+        <label for="sp-{i}">{many ? t('shell.prompt.answer_n', { n: i + 1 }) : t('shell.prompt.answer')}</label>
+        <input id="sp-{i}" aria-describedby="sp-q-{i}" type={field.echo ? 'text' : 'password'} bind:value={answers[i]} autocomplete="off" spellcheck="false" />
       </div>
     {/each}
     <p class="muted note">{t('shell.prompt.note')}</p>
@@ -77,8 +80,10 @@
   @keyframes sp-fade { from { opacity: 0; } }
   .head { display: flex; gap: 16px; align-items: flex-start; }
   .head p { margin: 0 0 16px; }
-  .server { margin: 0 0 16px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-control); font-size: 13px; overflow-wrap: anywhere; }
+  .server { margin: 0 0 16px; padding: 8px 12px; border: 1px dashed var(--border-control); border-radius: var(--radius-control); font-size: 13px; overflow-wrap: anywhere; }
+  .server h3 { margin: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--text-muted); }
   .server p { margin: 0; }
+  .server .ask { font-weight: 500; }
   .server p + p { margin-top: 4px; }
   label { overflow-wrap: anywhere; }
   .note { margin: 0; font-size: 12px; }

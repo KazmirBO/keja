@@ -42,6 +42,7 @@ export const hosts = {
   'hosts.host.title_edit': 'Edit host',
   'hosts.host.title_link': 'Connection from link',
   'hosts.host.title_new': 'New host',
+  'hosts.host.discard': 'The changes in this host have not been saved and will be lost.',
   'hosts.host.title_copy': 'Copy of host',
   'hosts.host.copy_name': '{name} (copy)',
   'hosts.host.copy_note': 'The copy has the same settings as the host {name}, including the saved password and SSH key. Change what you need and save.',
@@ -59,6 +60,7 @@ export const hosts = {
 
   'hosts.folder.title_edit': 'Edit folder',
   'hosts.folder.title_new': 'New folder',
+  'hosts.folder.discard': 'The changes in this folder have not been saved and will be lost.',
   'hosts.folder.tabs_label': 'Folder settings',
   'hosts.folder.parent': 'Parent folder',
   'hosts.folder.inherit_note': 'Settings in the other tabs are inherited by hosts and subfolders until they override them with their own.',
@@ -81,6 +83,7 @@ export const hosts = {
   'hosts.fields.domain': 'Domain (RDP)',
   'hosts.fields.password_placeholder_saved': 'Saved. Type to change.',
   'hosts.fields.password_placeholder_empty': 'Empty: key, SSH agent or inheritance',
+  'hosts.fields.password_placeholder_inherit': 'Empty: inherited from the folder',
   'hosts.fields.password_will_be_removed': 'The saved password will be removed.',
   'hosts.fields.password_is_saved': 'The password is stored in the encrypted file.',
   'hosts.fields.undo': 'Undo',

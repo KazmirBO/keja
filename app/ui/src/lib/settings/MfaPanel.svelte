@@ -13,6 +13,11 @@
   // Backup codes shown once, right after enabling.
   let recovery = $state<string[] | null>(null);
   let code = $state('');
+
+  /** Backup codes are on the screen: they cannot be shown again. */
+  export function codesShown(): boolean {
+    return recovery !== null;
+  }
   let error = $state('');
   let busy = $state(false);
 

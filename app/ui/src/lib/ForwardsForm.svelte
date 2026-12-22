@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Forward, ForwardKind } from './api';
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
@@ -16,8 +17,11 @@
   function add() {
     forwards = [...forwards, newForward()];
   }
+  let addBtn = $state<HTMLButtonElement>();
   function remove(i: number) {
     forwards = forwards.filter((_, j) => j !== i);
+    // Focus stays in the list: on the next forward's button, or on the one that adds.
+    void tick().then(() => (document.getElementById(`fwd-remove-${Math.min(i, forwards.length - 1)}`) ?? addBtn)?.focus());
   }
   /** A changed kind keeps the listening side and fills in what the new kind needs. */
   function setKind(i: number, kind: ForwardKind) {
@@ -75,13 +79,13 @@
     {#if forwardWarning(f)}<p class="open"><Icon name="alert" size={12} /> {forwardWarning(f)}</p>{/if}
     <div class="foot">
       <label class="check"><input type="checkbox" bind:checked={f.enabled} /> {t('hosts.forwards.enabled')}</label>
-      <button class="icon-btn" type="button" aria-label={t('hosts.forwards.remove', { n: i + 1 })} title={t('hosts.forwards.remove', { n: i + 1 })} onclick={() => remove(i)}>
+      <button id="fwd-remove-{i}" class="icon-btn" type="button" aria-label={t('hosts.forwards.remove', { n: i + 1 })} title={t('hosts.forwards.remove', { n: i + 1 })} onclick={() => remove(i)}>
         <Icon name="trash" size={14} />
       </button>
     </div>
   </fieldset>
 {/each}
-<button class="btn compact" type="button" onclick={add} disabled={forwards.length >= MAX_FORWARDS}>
+<button bind:this={addBtn} class="btn compact" type="button" onclick={add} disabled={forwards.length >= MAX_FORWARDS}>
   <Icon name="plus" size={14} /> {t('hosts.forwards.add')}
 </button>
 {#if forwards.length >= MAX_FORWARDS}<span class="muted limit">{t('hosts.forwards.limit', { n: MAX_FORWARDS })}</span>{/if}
@@ -99,6 +103,8 @@
   .grow { flex: 1; min-width: 0; }
   .port { flex: 0 0 96px; }
   .foot { display: flex; justify-content: space-between; align-items: center; }
-  .foot .check { margin-bottom: 8px; }
+  .foot { padding-bottom: 8px; }
+  .foot .check { margin: 0; align-items: center; }
+  .foot .check input { margin: 0; }
   .limit { font-size: 12px; margin-left: 8px; }
 </style>

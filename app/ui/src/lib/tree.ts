@@ -111,6 +111,67 @@ export function descendantIds(folders: FolderView[], id: Id): Set<Id> {
   return out;
 }
 
+/** A visible row of the tree: `key` is unique also for a favorite, which is shown twice. */
+export interface TreeRow {
+  key: string;
+  kind: 'host' | 'folder';
+  id: Id;
+  /** Key of the folder row it lies in. */
+  parent: string | null;
+}
+
+/**
+ * Visible rows from top to bottom, for walking through them with the keyboard. `shown` is the filter
+ * (`null` without one): folders without a found host are then hidden.
+ */
+export function treeRows(
+  favorites: HostView[], tree: { roots: FolderNode[]; rootHosts: HostView[] },
+  open: (id: Id) => boolean, shown: ((h: HostView) => boolean) | null,
+): TreeRow[] {
+  const out: TreeRow[] = favorites.map((h) => ({ key: `fav-${h.id}`, kind: 'host', id: h.id, parent: null }));
+  const addHosts = (hosts: HostView[], parent: string | null) => {
+    for (const h of hosts) if (!shown || shown(h)) out.push({ key: `host-${h.id}`, kind: 'host', id: h.id, parent });
+  };
+  const walk = (n: FolderNode, parent: string | null) => {
+    if (shown && !hasShown(n, shown)) return;
+    const key = `folder-${n.folder.id}`;
+    out.push({ key, kind: 'folder', id: n.folder.id, parent });
+    if (!open(n.folder.id)) return;
+    for (const c of n.folders) walk(c, key);
+    addHosts(n.hosts, key);
+  };
+  for (const n of tree.roots) walk(n, null);
+  addHosts(tree.rootHosts, null);
+  return out;
+}
+
+/** Whether a folder has a found host at any depth. */
+export function hasShown(n: FolderNode, shown: (h: HostView) => boolean): boolean {
+  return n.hosts.some(shown) || n.folders.some((c) => hasShown(c, shown));
+}
+
+/** Hosts matching the query: how many there are, and the first `limit` of them in tree order. */
+export function limitedMatches(
+  tree: { roots: FolderNode[]; rootHosts: HostView[] }, query: string, limit: number,
+): { ids: Set<Id>; total: number } {
+  const ids = new Set<Id>();
+  let total = 0;
+  const take = (hosts: HostView[]) => {
+    for (const h of hosts) {
+      if (!matches(h, query)) continue;
+      total++;
+      if (ids.size < limit) ids.add(h.id);
+    }
+  };
+  const walk = (n: FolderNode) => {
+    n.folders.forEach(walk);
+    take(n.hosts);
+  };
+  tree.roots.forEach(walk);
+  take(tree.rootHosts);
+  return { ids, total };
+}
+
 export function matches(h: HostView, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;

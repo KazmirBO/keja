@@ -54,6 +54,20 @@ describe('createAcker', () => {
     acker.ready();
     expect(sent).toEqual([11]);
   });
+  it('a hidden document acknowledges ahead only up to the backlog limit', () => {
+    const sent: number[] = [];
+    const acker = createAcker((n) => sent.push(n), () => true, 100, 50);
+    acker.ready();
+    const d1 = acker.receive(40);
+    const d2 = acker.receive(20);
+    expect(sent).toEqual([40]);
+    d1();
+    expect(sent).toEqual([40, 20]);
+    d2();
+    expect(sent).toEqual([40, 20]);
+    acker.receive(60)();
+    expect(sent).toEqual([40, 20, 60]);
+  });
   it('a return to visibility goes back to counting after processing', () => {
     const { sent, state, acker } = setup(10);
     acker.ready();

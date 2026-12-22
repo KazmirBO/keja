@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COLOR_DARK, COLOR_LIGHT } from './terminalThemes';
+import { COLOR_DARK, COLOR_LIGHT, DIM_BG, GRAY_DARK, GRAY_LIGHT } from './terminalThemes';
 
 /** WCAG contrast between two `#rrggbb` colors. */
 function contrast(a: string, b: string): number {
@@ -15,6 +15,20 @@ function contrast(a: string, b: string): number {
 // Terminal backgrounds from `tokens.css` (`--terminal` for the dark and the light theme).
 const DARK_BG = '#0A0A0A';
 const LIGHT_BG = '#FFFFFF';
+
+describe('gray schemes', () => {
+  it('text shades have a contrast of at least 4.5:1 with both backgrounds', () => {
+    for (const bg of [DARK_BG, DIM_BG.dark]) GRAY_DARK.slice(1).forEach((c) => expect(contrast(c, bg), c).toBeGreaterThanOrEqual(4.5));
+    for (const bg of [LIGHT_BG, DIM_BG.light]) GRAY_LIGHT.forEach((c) => expect(contrast(c, bg), c).toBeGreaterThanOrEqual(4.5));
+  });
+
+  it('red and green differ clearly in lightness', () => {
+    for (const p of [GRAY_DARK, GRAY_LIGHT]) {
+      expect(contrast(p[1], p[2])).toBeGreaterThanOrEqual(1.8);
+      expect(contrast(p[9], p[10])).toBeGreaterThanOrEqual(1.8);
+    }
+  });
+});
 
 describe('color scheme', () => {
   it('has 16 colors each in #rrggbb notation', () => {

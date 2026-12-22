@@ -15,7 +15,7 @@
   import { createRenderer, type RdpRenderer, type RendererKind } from './rdpCanvas';
   import { binding, matchAction } from './shortcuts';
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
-  import { releaseFocusInside } from './focus';
+  import { busyOutside, releaseFocusInside } from './focus';
 
   // `visible`: the view is shown (without a screen split only the focused tab), `active`: it has
   // focus, key capture depends on it. `place`: position in the screen split, empty text means the
@@ -401,7 +401,8 @@
   }
 
   $effect(() => {
-    if (active && status === 'connected') queueMicrotask(() => !modalOpen() && canvas?.focus());
+    void ui.sessionFocus;
+    if (active && status === 'connected') queueMicrotask(() => !modalOpen() && !busyOutside(wrap, document.activeElement) && canvas?.focus());
     // A hidden tab may not get `blur`, so pressed keys are also released on switching.
     if (!active) releaseAll();
     // Pane focus lost: the view gives up DOM focus (`focus.ts`), because in a screen split it stays
@@ -475,7 +476,7 @@
             status = 'connected';
             // The window may have changed size while connecting or during a session reactivation.
             scheduleResize();
-            if (active) queueMicrotask(() => !modalOpen() && canvas?.focus());
+            if (active) queueMicrotask(() => !modalOpen() && !busyOutside(wrap, document.activeElement) && canvas?.focus());
           } else if (c.t === 'notice') {
             notify(c.message);
           } else if (c.t === 'pointer' || c.t === 'pointer_default' || c.t === 'pointer_hidden') {
@@ -495,7 +496,8 @@
       ).catch(async (e) => {
         // RDP with NLA requires a password: without a saved one we ask for this session.
         const reason = needsPassword(e);
-        if (reason === null || password !== null) throw e;
+        // A view closed in the meantime must not ask about anything.
+        if (disposed || reason === null || password !== null) throw e;
         const pw = await requestPassword(t('shell.session.subject_host', { name: hostById(hostId)?.name ?? '' }).trim(), reason, tabId);
         if (pw === null || disposed) throw t('shell.session.cancelled');
         return attempt(pw);

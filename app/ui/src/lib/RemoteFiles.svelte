@@ -2,8 +2,9 @@
   import { onMount, tick } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import Icon from './Icon.svelte';
+  import Menu from './Menu.svelte';
   import { api } from './api';
-  import { notify } from './store.svelte';
+  import { modalOpen, notify } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
   import { ancestors, displayName, isDir, openDirs, parentPath, refreshOrder, ROOT, rows, sameListing, type DirState, type EntryKind, type Row } from './remoteTree';
   import { droppedFiles, formatSize, hasFiles } from './upload';
@@ -18,7 +19,7 @@
   // button and by itself after terminal events that are usually followed by a change: after a sent
   // Enter (when the output goes quiet) and after a new prompt reported with the OSC 7 sequence.
   let {
-    sessionId, cwdHint, onclose, onupload, onpick, ondownload, onmanage, terminal = true,
+    sessionId, cwdHint, onclose, onupload, onpick, ondownload, onmanage, terminal = true, plain = false,
   }: {
     sessionId: string | null;
     /** Directory reported by the shell with the OSC 7 sequence (when the shell does that). */
@@ -29,6 +30,8 @@
     onmanage: (action: 'mkdir' | 'rename' | 'remove', path: string) => void;
     /** The panel stands next to a terminal (`false`: a files tab without a shell). */
     terminal?: boolean;
+    /** The files go over plain FTP: the header says that nothing is encrypted. */
+    plain?: boolean;
     onupload: (files: File[], dir: string) => void;
     onpick: (dir: string) => void;
     /** Download of a file or directory to the local disk. */
@@ -130,6 +133,44 @@
     if (dirs.has(path)) void load(path, true);
   }
 
+  /** Forgets a removed or renamed entry with everything below it: a new directory of the same name
+   *  must not show the old contents. */
+  export function forget(path: string) {
+    for (const p of [...dirs.keys(), ...expanded]) {
+      if (p !== path && !p.startsWith(`${path}/`)) continue;
+      dirs.delete(p);
+      expanded.delete(p);
+    }
+  }
+
+  let tree: HTMLDivElement;
+  /** Focus waits for the tree to be read. */
+  let focusWanted = false;
+
+  /** Moves focus to the tree: to its current row, or to the tree itself until the rows are there. */
+  export function focusTree() {
+    const row = document.getElementById(rowId(focused));
+    focusWanted = !row;
+    (row ?? tree).focus({ preventScroll: true });
+  }
+
+  // A focused row that disappears (removed, renamed, a changed list) hands focus to the nearest
+  // directory that is still there.
+  let rowHadFocus = false;
+  $effect.pre(() => {
+    void list;
+    rowHadFocus = !!tree?.contains(document.activeElement);
+  });
+  $effect(() => {
+    if (!entries.length) return;
+    if (!entries.some((r) => r.path === focused)) {
+      let p = focused;
+      while (p !== ROOT && !entries.some((r) => r.path === p)) p = parentPath(p);
+      focused = p;
+    }
+    if (rowHadFocus && !tree.contains(document.activeElement) && !modalOpen()) focusRow(focused);
+  });
+
   /** Determines the current directory of the terminal and expands the tree to it. */
   async function locate() {
     const id = sessionId;
@@ -151,6 +192,8 @@
     focused = cwd;
     await tick();
     document.getElementById(rowId(cwd))?.scrollIntoView({ block: 'center' });
+    if (focusWanted && document.activeElement === tree) focusTree();
+    focusWanted = false;
   }
 
   function toggle(path: string) {
@@ -195,8 +238,16 @@
     e.stopPropagation();
   }
 
+  /** Escape closes the panel also from its header buttons. */
+  function panelKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !onclose) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onclose();
+  }
+
   function openMenu(x: number, y: number, path: string, kind: EntryKind) {
-    menu = { x: Math.min(x, innerWidth - 220), y: Math.min(y, innerHeight - 300), path, dir: isDir(kind), kind };
+    menu = { x, y, path, dir: isDir(kind), kind };
   }
 
   function copyPath(path: string) {
@@ -206,7 +257,7 @@
       notify(t('shell.files.copy_control'), true);
       return;
     }
-    navigator.clipboard?.writeText(path).then(() => notify(t('shell.files.copied')), () => {});
+    navigator.clipboard?.writeText(path).then(() => notify(t('shell.files.copied')), () => notify(t('shell.files.copy_failed'), true));
   }
 
   // Dropping files on a row uploads them to that directory (on a file: to the file's directory),
@@ -240,16 +291,16 @@
   });
 </script>
 
-<svelte:window onclick={() => (menu = null)} onkeydown={(e) => e.key === 'Escape' && (menu = null)} />
-
-<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside
   class="panel" class:full={!terminal} aria-label={t('shell.files.title')}
+  onkeydown={panelKey}
   ondragenter={(e) => dragOver(e, null)} ondragover={(e) => dragOver(e, null)}
   ondragleave={() => (dropTarget = null)} ondrop={(e) => drop(e, null)}
 >
   <header>
     <span class="title">{t('shell.files.title')}</span>
+    {#if plain}<span class="plain" title={t('shell.files.plain_hint')}><Icon name="alert" size={12} /> {t('shell.files.plain')}</span>{/if}
     {#if terminal}
       <button class="icon-btn" type="button" aria-label={t('shell.files.locate')} title={t('shell.files.locate')} disabled={locating} onclick={() => void locate()}>
         <Icon name="terminal" size={14} />
@@ -275,7 +326,7 @@
   {#if current}
     <div class="cwd mono" title={displayName(current)}><span>{displayName(current)}</span></div>
   {/if}
-  <div class="tree" role="tree" aria-label={t('shell.files.title')}>
+  <div class="tree" role="tree" tabindex="-1" aria-label={t('shell.files.title')} bind:this={tree}>
     {#each list as r (`${r.type}:${r.path}`)}
       {#if r.type === 'entry'}
         {@const dir = isDir(r.kind)}
@@ -311,7 +362,7 @@
 
 {#if menu}
   {@const m = menu}
-  <div class="menu" role="menu" style="left:{m.x}px; top:{m.y}px">
+  <Menu x={m.x} y={m.y} label={displayName(m.path)} onclose={() => (menu = null)}>
     <button role="menuitem" disabled={!sessionId || m.kind === 'other'} onclick={() => ondownload(m.path)}><Icon name="download" /> {t('shell.download.menu')}</button>
     <button role="menuitem" disabled={!sessionId} onclick={() => onpick(m.dir ? m.path : parentPath(m.path))}><Icon name="upload" /> {t('shell.files.upload_here')}</button>
     {#if m.dir}
@@ -321,7 +372,7 @@
     <button role="menuitem" disabled={!sessionId} onclick={() => onmanage('mkdir', m.dir ? m.path : parentPath(m.path))}><Icon name="plus" /> {t('shell.files.new_folder')}</button>
     <button role="menuitem" disabled={!sessionId || m.path === ROOT} onclick={() => onmanage('rename', m.path)}><Icon name="pencil" /> {t('shell.files.rename')}</button>
     <button role="menuitem" disabled={!sessionId || m.path === ROOT} onclick={() => onmanage('remove', m.path)}><Icon name="trash" /> {t('shell.files.delete')}</button>
-  </div>
+  </Menu>
 {/if}
 
 <style>
@@ -334,6 +385,8 @@
   .panel.full { width: auto; left: 0; border-left: none; z-index: auto; }
   header { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--border); }
   .title { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plain { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-right: 6px; padding: 2px 6px; font-size: 11px; font-weight: 600; border: 1px dashed var(--text); border-radius: var(--radius-badge); }
+  .tree:focus-visible { outline: none; }
   /* A long path is cut from the left: its end matters more. */
   .cwd { padding: 6px 12px; border-bottom: 1px solid var(--border); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--text-muted); }
   .cwd span { direction: ltr; unicode-bidi: plaintext; }
@@ -343,7 +396,7 @@
      fill, so no transform is left on the row. */
   @keyframes row-in { from { opacity: 0; transform: translateY(-3px); } }
   .row:hover { background: var(--hover); }
-  .row.current { box-shadow: inset 0 0 0 1px var(--border-strong); font-weight: 600; }
+  .row.current { box-shadow: inset 2px 0 0 var(--accent); font-weight: 600; }
   .row.drop { background: var(--hover); outline: 2px solid var(--accent); outline-offset: -2px; }
   .row:focus-visible { outline-offset: -2px; }
   .chev { width: 12px; flex: none; display: inline-flex; transition: transform var(--dur-fast) var(--ease-out); }

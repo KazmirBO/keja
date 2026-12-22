@@ -15,6 +15,8 @@ describe('isReloadKey', () => {
     expect(isReloadKey(ev('F5', { ctrlKey: true }))).toBe(true);
     expect(isReloadKey(ev('KeyR', { ctrlKey: true }))).toBe(true);
     expect(isReloadKey(ev('KeyR', { ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(isReloadKey(ev('F5', { shiftKey: true }))).toBe(true);
+    expect(isReloadKey(ev('BrowserRefresh'))).toBe(true);
     expect(isReloadKey(ev('KeyR'))).toBe(false);
     expect(isReloadKey(ev('F5', { altKey: true }))).toBe(false);
     expect(isReloadKey(ev('F6'))).toBe(false);

@@ -15,6 +15,9 @@
   const results = $derived(quickResults(ui.doc?.hosts ?? [], query, ui.recent));
   const recent = $derived(new Set(query.trim() ? [] : ui.recent));
   $effect(() => { query; index = 0; });
+  /** Option read by a screen reader as the current one; focus stays in the field. */
+  const current = $derived(isLink ? 'qc-link' : results[index] ? `qc-${index}` : undefined);
+  $effect(() => { if (current) document.getElementById(current)?.scrollIntoView({ block: 'nearest' }); });
   // Focus returns to where it was (e.g. the terminal), unless the chosen host took it over.
   $effect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -45,11 +48,11 @@
   <div class="box" role="dialog" aria-modal="true" aria-label={t('shell.quick_connect')}>
     <div class="search">
       <Icon name="search" size={16} />
-      <input bind:this={input} bind:value={query} type="text" placeholder={t('shell.quick.placeholder')} aria-label={t('shell.quick.search_label')} />
+      <input bind:this={input} bind:value={query} type="text" role="combobox" aria-expanded="true" aria-controls="qc-results" aria-activedescendant={current} autocomplete="off" placeholder={t('shell.quick.placeholder')} aria-label={t('shell.quick.search_label')} />
     </div>
-    <ul role="listbox">
+    <ul id="qc-results" role="listbox" aria-label={t('shell.quick_connect')}>
       {#if isLink}
-        <li role="option" aria-selected="true" class="in">
+        <li id="qc-link" role="option" aria-selected="true" class="in">
           <button tabindex="-1" class="sel" onclick={() => { onlink(query.trim()); onclose(); }}>
             <Icon name="link" size={16} />
             <span class="name">{t('shell.quick.open_link')}</span>
@@ -58,7 +61,7 @@
         </li>
       {/if}
       {#each results as h, i (h.id)}
-        <li role="option" aria-selected={i === index} class="in" style:animation-delay="{i < 6 ? i * 25 : 0}ms">
+        <li id="qc-{i}" role="option" aria-selected={!isLink && i === index} class="in" style:animation-delay="{i < 6 ? i * 25 : 0}ms">
           <button tabindex="-1" class:sel={i === index} onclick={() => choose(h)} onmousemove={() => (index = i)}>
             <span class="badge {h.protocol}">{h.protocol.toUpperCase()}</span>
             <span class="name">{h.name}</span>
@@ -78,11 +81,14 @@
   .backdrop { animation: qc-fade var(--dur-fast) var(--ease-out); }
   .box { width: min(560px, 94vw); height: fit-content; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window); box-shadow: var(--shadow-float); overflow: hidden; }
   .search { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--border); }
+  /* The focus sign of the field: its line in the accent color. */
+  .search { transition: border-color var(--dur-fast) var(--ease-out); }
+  .search:focus-within { border-bottom-color: var(--accent); }
   .search input { border: none; background: transparent; height: 48px; padding: 0; outline: none; }
   ul { list-style: none; margin: 0; padding: 6px; max-height: 50vh; overflow: auto; }
   li button { width: 100%; height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 10px; background: transparent; border: none; border-radius: var(--radius-control); text-align: left; }
   li button { transition: background-color var(--dur-fast) var(--ease-out); }
-  li button.sel { background: var(--hover); }
+  li button.sel { background: var(--hover); box-shadow: inset 2px 0 0 var(--accent); }
   /* Backwards fill keeps staggered items hidden until their delay ends; no fill after, so nothing lingers. */
   li.in { animation: qc-fade var(--dur) var(--ease-out) backwards; }
   @keyframes qc-fade { from { opacity: 0; } }

@@ -4,14 +4,15 @@
   import { changeText } from '../syncDiff';
   import { choicesFor, conflictTitle, editsText, keyId, planSummary, type MergeKey, type MergePick, type MergePlan } from '../syncMerge';
 
-  let { plan, busy, onapply, oncancel }: {
+  let { plan, busy, picks = $bindable(), onapply, oncancel }: {
     plan: MergePlan;
+    /** Chosen versions by `keyId`, kept by the panel. */
+    picks: Record<string, MergePick>;
     busy: boolean;
     onapply: (choices: { key: MergeKey; pick: MergePick }[]) => void;
     oncancel: () => void;
   } = $props();
 
-  let picks = $state<Record<string, MergePick>>({});
   const conflicts = $derived(plan.plan.conflicts);
   const choices = $derived(choicesFor(conflicts, picks));
   const summary = $derived(planSummary(plan.plan));

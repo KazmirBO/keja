@@ -455,15 +455,13 @@ pub async fn request_quit(app: tauri::AppHandle) {
         quit_now(&app, &state).await;
         return;
     }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
+    crate::present::show_main(&app, None);
     let _ = app.emit(
         "quit-requested",
         serde_json::json!({ "sessions": sessions }),
     );
+    #[cfg(target_os = "linux")]
+    crate::present::notify_quit_question(&app).await;
 }
 
 /// Closes the sessions, finishes the uploads to the sync folder and ends the program. The window

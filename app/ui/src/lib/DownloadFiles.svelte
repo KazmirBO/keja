@@ -161,7 +161,7 @@
 
 {#if progress}
   {@const p = progress}
-  <div class="progress" role="status">
+  <div class="progress">
     <div class="line">
       <Icon name="download" size={14} />
       <span class="name">{t('shell.download.progress', { name: p.name })}</span>
@@ -169,7 +169,7 @@
         <Icon name="close" size={14} />
       </button>
     </div>
-    <div class="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
+    <div class="bar" role="progressbar" aria-label={t('shell.download.progress', { name: p.name })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
       <div class="fill" style="width:{percent}%"></div>
     </div>
     <div class="bytes muted">

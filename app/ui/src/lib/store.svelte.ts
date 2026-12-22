@@ -67,6 +67,8 @@ export const ui = $state({
   reveal: null as Id | null,
   /** Counter of changes of the effective theme (light/dark) that terminals react to. */
   themeRev: 0,
+  /** Grows when the active session should take focus back (a click on its tab, `leave_session`). */
+  sessionFocus: 0,
   notice: null as string | null,
   noticeError: false,
   /** Position of the button panel in the RDP view, shared by all tabs. */
@@ -206,7 +208,8 @@ export interface TerminalActions {
   /** Opens the picker of files to upload. */
   pickUpload: () => void;
   /** Opens or closes the panel of files on the server. */
-  toggleFiles: () => void;
+  /** `keyboard`: from the shortcut, which in the terminal goes to an open panel. */
+  toggleFiles: (keyboard?: boolean) => void;
   /** Opens or closes the search bar in the terminal. */
   find: () => void;
   /** Sends a snippet to the shell (`snippets.ts`); false when the session is not connected. Only
@@ -339,6 +342,7 @@ function removeFromLayout(id: string): boolean {
  */
 export function selectTab(id: string) {
   if (!ui.tabs.some((t) => t.id === id)) return;
+  if (ui.activeTab === id) ui.sessionFocus++;
   if (ui.layout && !contains(ui.layout, id)) {
     const focused = contains(ui.layout, ui.activeTab) ? ui.activeTab! : panes(ui.layout)[0];
     setLayout(replacePane(ui.layout, focused, id));
