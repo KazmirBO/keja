@@ -5,15 +5,19 @@
 //! only after all the data is received. So an interrupted upload does not leave a cut-off file
 //! under the proper name, and a file that must not be overwritten is not touched even for a moment.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use russh::ChannelMsg;
 use russh_sftp::client::error::Error as SftpErr;
 use russh_sftp::client::fs::File;
 use russh_sftp::client::{Config, RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::{Error, Result, Session};
 
@@ -137,6 +141,13 @@ pub(crate) fn is_no_such_file(e: &SftpErr) -> bool {
     matches!(e, SftpErr::Status(s) if s.status_code == StatusCode::NoSuchFile)
 }
 
+/// Whether the error is an answer of the server about this one request, and not a lost connection or
+/// no answer at all.
+pub(crate) fn server_answered(e: &SftpErr) -> bool {
+    matches!(e, SftpErr::Status(s)
+        if !matches!(s.status_code, StatusCode::NoConnection | StatusCode::ConnectionLost))
+}
+
 /// Unique name of a hidden temporary file. It does not depend on the name of the file being sent,
 /// so it does not exceed the name length limit; opening with `EXCLUDE` rules a collision out.
 pub fn temp_name() -> String {
@@ -161,6 +172,65 @@ pub struct Sftp {
     /// not allow opening a second channel (e.g. `MaxSessions`): uploads still work then, and
     /// reading directories returns an error.
     dirs: Option<RawSftpSession>,
+    /// Set when the server closes one of the channels.
+    closed: Arc<AtomicBool>,
+    /// The directory of the last upload, so that a batch of small files does not ask about it
+    /// before every one of them.
+    target: Mutex<Option<TargetDir>>,
+}
+
+/// A checked target directory of uploads.
+struct TargetDir {
+    /// As given by the user (`remote_dir`).
+    requested: String,
+    /// Full path from the server.
+    path: String,
+    used: Instant,
+}
+
+/// How long after the last upload the check of its directory stays valid.
+const TARGET_DIR_VALID: Duration = Duration::from_secs(5);
+
+/// Stream of an SFTP channel that notes its end. The library reads all the time and does not tell
+/// anyone that the channel is gone; every later request would only fail.
+struct Noted<S> {
+    inner: S,
+    closed: Arc<AtomicBool>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Noted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let got = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(r) = &got
+            && (r.is_err() || (buf.filled().len() == before && buf.remaining() > 0))
+        {
+            self.closed.store(true, Ordering::Relaxed);
+        }
+        got
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Noted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 /// Directory entry read by `read_dir_limited`.
@@ -226,13 +296,18 @@ impl Session {
             request_timeout_secs: REQUEST_TIMEOUT_SECS,
             ..Config::default()
         };
-        let sftp = SftpSession::new_with_config(channel.into_stream(), config)
+        let closed = Arc::new(AtomicBool::new(false));
+        let noted = |channel: russh::Channel<russh::client::Msg>| Noted {
+            inner: channel.into_stream(),
+            closed: closed.clone(),
+        };
+        let sftp = SftpSession::new_with_config(noted(channel), config)
             .await
             .map_err(|e| sftp_err(lang::pick("starting SFTP", "start SFTP"), e))?;
         // The directory channel is an extra: its absence does not take file uploads away.
         let dirs = match self.sftp_channel().await {
             Ok(Some(channel)) => {
-                let raw = RawSftpSession::new(channel.into_stream());
+                let raw = RawSftpSession::new(noted(channel));
                 raw.set_timeout(REQUEST_TIMEOUT_SECS);
                 raw.init().await.ok().map(|_| raw)
             }
@@ -241,11 +316,54 @@ impl Session {
         Ok(Sftp {
             inner: Arc::new(sftp),
             dirs,
+            closed,
+            target: Mutex::new(None),
         })
     }
 }
 
 impl Sftp {
+    /// Whether the server closed a channel (e.g. `ChannelTimeout`, a killed `sftp-server`) while the
+    /// connection itself may still work: the next operation needs `Session::open_sftp` again.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+
+    /// The checked directory of an upload a moment ago, when it was the same one.
+    fn known_target(&self, requested: &str) -> Option<String> {
+        let mut last = self.target.lock().expect("target");
+        let dir = last
+            .as_mut()
+            .filter(|d| d.requested == requested && d.used.elapsed() < TARGET_DIR_VALID)?;
+        dir.used = Instant::now();
+        Some(dir.path.clone())
+    }
+
+    /// Full path of the target directory of an upload (`requested` as in `remote_dir`).
+    async fn target_dir(&self, requested: String) -> Result<String> {
+        if let Some(path) = self.known_target(&requested) {
+            return Ok(path);
+        }
+        let failed = |e| sftp_err(lang::pick("target directory", "katalog docelowy"), e);
+        let path = match self.inner.canonicalize(requested.as_str()).await {
+            Ok(d) => d,
+            Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(requested)),
+            Err(e) => return Err(failed(e)),
+        };
+        match self.inner.metadata(path.as_str()).await {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(Error::NotADirectory(path)),
+            Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(path)),
+            Err(e) => return Err(failed(e)),
+        }
+        *self.target.lock().expect("target") = Some(TargetDir {
+            requested,
+            path: path.clone(),
+            used: Instant::now(),
+        });
+        Ok(path)
+    }
+
     /// Reads the directory `path` request by request: keeps `keep` entries, only counts the further
     /// ones and ends after `cap` entries (`truncated`). So the memory is bounded also when the
     /// server never reports the end of the directory.
@@ -322,27 +440,7 @@ impl Sftp {
             return Err(Error::InvalidFileName);
         }
         let requested = remote_dir(dir).ok_or(Error::NotADirectory(dir.trim().to_string()))?;
-        let dir = match self.inner.canonicalize(requested.as_str()).await {
-            Ok(d) => d,
-            Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(requested)),
-            Err(e) => {
-                return Err(sftp_err(
-                    lang::pick("target directory", "katalog docelowy"),
-                    e,
-                ));
-            }
-        };
-        match self.inner.metadata(dir.as_str()).await {
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => return Err(Error::NotADirectory(dir)),
-            Err(e) if is_no_such_file(&e) => return Err(Error::NotADirectory(dir)),
-            Err(e) => {
-                return Err(sftp_err(
-                    lang::pick("target directory", "katalog docelowy"),
-                    e,
-                ));
-            }
-        }
+        let dir = self.target_dir(requested).await?;
         let target = join(&dir, name);
         // `lstat`: a symbolic link under this name is an existing file that would be replaced (the
         // new file takes the place of the link, it does not write through it).
@@ -410,6 +508,8 @@ impl Sftp {
                     last = Some(SftpErr::Status(s));
                 }
                 Err(e) => {
+                    // The directory may be gone since its last check.
+                    *self.target.lock().expect("target") = None;
                     return Err(sftp_err(
                         lang::pick("creating the file", "utworzenie pliku"),
                         e,

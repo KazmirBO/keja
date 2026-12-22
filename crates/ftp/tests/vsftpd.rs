@@ -23,6 +23,12 @@ struct Behavior {
     list_all_is_a_name: bool,
     /// The connection is cut at this `RNTO` (counted from 1).
     drop_at_rnto: usize,
+    /// Refuses every `RNFR` and `DELE`, like an anonymous account that may only add files.
+    add_only: bool,
+    /// Refuses names that start with a dot.
+    no_dot_names: bool,
+    /// Answers `FEAT` in one line, without extensions.
+    no_features: bool,
     /// These `RNTO` are refused.
     refuse_rnto: Vec<usize>,
     /// More connections than this get 421 in the greeting (0: no limit).
@@ -157,6 +163,7 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
             "PASS" => "230 Login successful.".into(),
             "TYPE" | "OPTS" | "NOOP" | "SITE" => "200 Ok.".into(),
             "QUIT" => return w.write_all(b"221 Goodbye.\r\n").await,
+            "FEAT" if b.no_features => "211 No features".into(),
             "FEAT" => format!(
                 "211-Features:\r\n SIZE\r\n{} UTF8\r\n211 End",
                 if b.mlsd { " MLST type*;size*;\r\n" } else { "" }
@@ -178,6 +185,7 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                 let kind = if path.is_dir() { "dir" } else { "file" };
                 format!("250-Listing\r\n type={kind};size=1; {arg}\r\n250 End")
             }
+            "RNFR" | "DELE" if b.add_only => done(false),
             "PASV" => {
                 let l = TcpListener::bind("127.0.0.1:0").await?;
                 let port = l.local_addr()?.port();
@@ -192,6 +200,10 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                 let (mut d, _) = data.take().expect("PASV first").accept().await?;
                 if cmd == "RETR" && !path.is_file() {
                     w.write_all(b"550 Failed to open file.\r\n").await?;
+                    continue;
+                }
+                if cmd == "STOR" && b.no_dot_names && arg.contains("/.") {
+                    w.write_all(b"553 Prohibited file name.\r\n").await?;
                     continue;
                 }
                 w.write_all(b"150 Ok to send data.\r\n").await?;
@@ -505,4 +517,93 @@ async fn special_files_do_not_block_the_directory() {
     s.put("d/a", "x");
     assert!(c.plan_removal("/d").await.is_err());
     assert_eq!(s.count("DELE"), 0);
+}
+
+/// A drop box: the account may add files, but not rename or remove them.
+#[tokio::test]
+async fn account_that_only_adds_files_can_upload() {
+    for mlsd in [false, true] {
+        let (s, c) = start(Behavior {
+            add_only: true,
+            mlsd,
+            ..Default::default()
+        })
+        .await;
+        s.put("taken.txt", "OLD");
+        let e = upload(&c, "/", "a.txt", false).await.unwrap_err();
+        let Error::NoRename(_, temp, left) = &e else {
+            panic!("{e:?}");
+        };
+        assert!(*left && e.to_string().contains(temp.as_str()), "{e}");
+        assert_eq!(s.read(temp.trim_start_matches('/')), "NEW");
+        // From now on straight under the name, but never over a file.
+        upload(&c, "/", "a.txt", false).await.unwrap();
+        assert_eq!(s.read("a.txt"), "NEW");
+        for overwrite in [false, true] {
+            assert!(upload(&c, "/", "taken.txt", overwrite).await.is_err());
+            assert_eq!(s.read("taken.txt"), "OLD");
+        }
+    }
+}
+
+#[tokio::test]
+async fn server_that_refuses_names_with_a_dot_gets_the_file() {
+    let (s, c) = start(Behavior {
+        no_dot_names: true,
+        ..Default::default()
+    })
+    .await;
+    s.put("taken.txt", "OLD");
+    upload(&c, "/", "a.txt", false).await.unwrap();
+    assert_eq!(s.read("a.txt"), "NEW");
+    assert!(upload(&c, "/", "taken.txt", true).await.is_err());
+    assert_eq!(s.read("taken.txt"), "OLD");
+}
+
+/// The library waits for a second line of such a reply until the time limit.
+#[tokio::test]
+async fn server_without_extensions_connects_at_once() {
+    let started = std::time::Instant::now();
+    let (_s, c) = start(Behavior {
+        no_features: true,
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(c.home(), "/");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Later files of a batch ask about one name instead of listing the directory twice each.
+#[tokio::test]
+async fn a_batch_does_not_list_the_directory_for_every_file() {
+    let (s, c) = start(Behavior {
+        mlsd: true,
+        ..Default::default()
+    })
+    .await;
+    s.put(".hidden", "OLD");
+    for i in 0..5 {
+        upload(&c, "/", &format!("{i}.txt"), false).await.unwrap();
+    }
+    assert_eq!(s.count("MLSD"), 1);
+    assert!(matches!(
+        upload(&c, "/", ".hidden", false).await,
+        Err(Error::FileExists(_))
+    ));
+    assert_eq!(s.read(".hidden"), "OLD");
+}
+
+#[test]
+fn log_text_has_no_words_of_the_server() {
+    let said = "530 wrong secret-word";
+    for e in [
+        Error::AuthFailed("h:21".into(), said.into(), Some(530)),
+        Error::Greeting("h:21".into(), said.into(), Some(421)),
+        Error::Server(said.into()),
+        Error::Lost("h:21".into(), said.into()),
+    ] {
+        assert!(!e.log().contains("secret-word"), "{}", e.log());
+    }
+    let refused = Error::AuthFailed("h:21".into(), said.into(), Some(530));
+    assert_eq!(refused.log(), "login failed (the server answered 530)");
 }

@@ -3,10 +3,12 @@
 //! IronRDP runs in a separate process, because its dependencies do not fit in one `Cargo.lock` with
 //! `russh`. The password goes to the process through stdin, not through arguments.
 
-use std::io;
+use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::mpsc::Sender;
 
@@ -19,8 +21,9 @@ pub use rdp_proto::{
 /// receiver. The queue is bounded on purpose: when the receiver does not keep up (e.g. the
 /// interface draws the image slowly), the thread waits, the pipe fills up, the process stops
 /// reading from the network and the RDP server slows down, instead of image frames (up to 16 MiB
-/// each) growing in memory without a limit.
-pub const EVENT_QUEUE: usize = 8;
+/// each) growing in memory without a limit. It is short, because everything in it is an old image
+/// that the user still has to wait for.
+pub const EVENT_QUEUE: usize = 2;
 
 /// Name of the executable of the process next to the application.
 const WORKER_NAME: &str = if cfg!(windows) {
@@ -88,12 +91,59 @@ fn greeting_ok(first: &FromWorker) -> bool {
     matches!(first, FromWorker::Hello { protocol } if *protocol == rdp_proto::PROTOCOL)
 }
 
-fn mismatch_message(worker: &Path) -> String {
+/// The process and the application come from one package, so in a release they differ only when the
+/// package was updated under a running application.
+fn mismatch_message(worker: &Path, development: bool) -> String {
+    if !development {
+        return lang::pick(
+            "Keja was updated while it was running, and this window is still the old version. Close Keja and start it again.",
+            "Keja została zaktualizowana w trakcie działania, a to okno to nadal stara wersja. Zamknij Keja i uruchom ponownie.",
+        )
+        .to_owned();
+    }
     lang::tr!(
         "The RDP process ({}) is a different version than the application. Build it again: cargo build --manifest-path tools/rdp/Cargo.toml (package: scripts/build-release.sh).",
         "Proces RDP ({}) jest w innej wersji niż aplikacja. Zbuduj go ponownie: cargo build --manifest-path tools/rdp/Cargo.toml (pakiet: scripts/build-release.sh).",
         worker.display()
     )
+}
+
+/// Exit code of a program that the dynamic loader of Linux could not start.
+const LOADER_FAILED: i32 = 127;
+/// How long to wait for the end of stderr once the process has ended.
+const STDERR_WAIT: Duration = Duration::from_millis(500);
+/// The kept end of stderr.
+const STDERR_TAIL: usize = 2048;
+
+/// Passes stderr of the process on to that of the application and keeps its end, which comes
+/// through the receiver when the process closes it. The end is for recognizing a failed start only:
+/// the text of a panic may quote session data, so it must not reach the log or the interface.
+fn tail_of(mut stderr: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut tail = Vec::new();
+        let mut buf = [0u8; 1024];
+        while let Ok(n @ 1..) = stderr.read(&mut buf) {
+            let _ = io::stderr().write_all(&buf[..n]);
+            tail.extend_from_slice(&buf[..n]);
+            let extra = tail.len().saturating_sub(STDERR_TAIL);
+            tail.drain(..extra);
+        }
+        let _ = tx.send(tail);
+    });
+    rx
+}
+
+/// Name of the library from the message of the loader: `<program>: error while loading shared
+/// libraries: <library>: cannot open shared object file: ...` (glibc).
+fn missing_library(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let (_, rest) = text.split_once("error while loading shared libraries: ")?;
+    let name = rest.split(':').next()?.trim();
+    let plausible = !name.is_empty()
+        && name.len() <= 128
+        && name.chars().all(|c| c.is_ascii_graphic() && c != '/');
+    plausible.then(|| name.to_owned())
 }
 
 struct Inner {
@@ -118,7 +168,7 @@ impl RdpClient {
         cmd.arg(format!("--lang={}", lang::current().code()));
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::piped());
         // The process is a console application: without this flag Windows would open a console
         // window for every session, and closing it would end the session.
         #[cfg(windows)]
@@ -134,6 +184,7 @@ impl RdpClient {
                 "brak stdout procesu",
             ))
         })?;
+        let stderr = child.stderr.take().map(tail_of);
         let stdin = child.stdin.take().ok_or_else(|| {
             io::Error::other(lang::pick("the process has no stdin", "brak stdin procesu"))
         })?;
@@ -144,7 +195,11 @@ impl RdpClient {
         let client = Self {
             inner: inner.clone(),
         };
-        client.send(&ToWorker::Connect(params))?;
+        match client.send(&ToWorker::Connect(params)) {
+            // The process already ended (e.g. a missing library): the thread below says why.
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
+            sent => sent?,
+        }
 
         // The thread holds only a weak reference, so that dropping the last `RdpClient` ends the
         // process.
@@ -165,7 +220,7 @@ impl RdpClient {
                         Ok(ev) if !greeted && greeting_ok(&ev) => greeted = true,
                         Ok(_) | Err(_) if !greeted => {
                             finished = true;
-                            let message = mismatch_message(&worker);
+                            let message = mismatch_message(&worker, cfg!(debug_assertions));
                             let _ =
                                 events.blocking_send(Event::Worker(FromWorker::Error { message }));
                             break;
@@ -211,7 +266,18 @@ impl RdpClient {
             }
             if !finished {
                 let status = inner.upgrade().and_then(|i| reap(&i));
+                let missing = status
+                    .filter(|s| cfg!(target_os = "linux") && s.code() == Some(LOADER_FAILED))
+                    .and_then(|_| stderr?.recv_timeout(STDERR_WAIT).ok())
+                    .and_then(|tail| missing_library(&tail));
                 let message = match status {
+                    _ if missing.is_some() => {
+                        let library = missing.unwrap_or_default();
+                        lang::tr!(
+                            "the RDP process did not start: the system library {library} is missing. Install the package that provides it (the requirements are in the README)",
+                            "proces RDP nie wystartował: brakuje biblioteki systemowej {library}. Zainstaluj pakiet, który ją zawiera (wymagania są w README)"
+                        )
+                    }
                     // The status names the code or, outside Windows, the signal: out of memory and
                     // a crash look the same without it.
                     Some(s) => lang::tr!(
@@ -255,7 +321,7 @@ impl RdpClient {
         // write.
         let inner = self.inner.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(3));
             if let Ok(mut c) = inner.child.lock() {
                 let _ = c.kill();
                 let _ = c.wait();
@@ -278,7 +344,7 @@ fn reap(inner: &Inner) -> Option<ExitStatus> {
         {
             return Some(status);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
     }
     let mut c = inner.child.lock().ok()?;
     let _ = c.kill();
@@ -310,6 +376,21 @@ mod tests {
     }
 
     #[test]
+    fn missing_library_is_read_from_the_message_of_the_loader() {
+        let message = b"/usr/bin/keja-rdp-worker: error while loading shared libraries: libgstapp-1.0.so.0: cannot open shared object file: No such file or directory\n";
+        assert_eq!(
+            missing_library(message).as_deref(),
+            Some("libgstapp-1.0.so.0")
+        );
+        assert_eq!(missing_library(b"thread 'main' panicked"), None);
+        // Only the end of a long stderr is kept.
+        let text = [vec![b'x'; STDERR_TAIL], b"end".to_vec()].concat();
+        let tail = tail_of(io::Cursor::new(text)).recv().unwrap();
+        assert_eq!(tail.len(), STDERR_TAIL);
+        assert!(tail.ends_with(b"end"));
+    }
+
+    #[test]
     fn worker_must_greet_with_matching_protocol() {
         assert!(greeting_ok(&FromWorker::Hello {
             protocol: rdp_proto::PROTOCOL
@@ -322,22 +403,26 @@ mod tests {
             fingerprint: "aa".into(),
             subject: String::new(),
         }));
-        assert!(mismatch_message(Path::new("/x/rdp-worker")).contains("/x/rdp-worker"));
+        let worker = Path::new("/x/rdp-worker");
+        assert!(mismatch_message(worker, true).contains("/x/rdp-worker"));
+        // A user of the package gets what to do, not a build command.
+        let release = mismatch_message(worker, false);
+        assert!(release.contains("start it again") && !release.contains("cargo"));
     }
 
-    /// A process that does not read stdin while the pipe is full: `close` must not hang, and the
-    /// process is to be killed after the delay.
+    /// Starts a shell script in place of the process; the caller removes the directory.
     #[cfg(unix)]
-    #[test]
-    fn close_kills_worker_even_when_stdin_pipe_is_full() {
+    fn spawn_script(
+        name: &str,
+        body: &str,
+    ) -> (RdpClient, tokio::sync::mpsc::Receiver<Event>, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        use std::time::{Duration, Instant};
 
-        let dir = std::env::temp_dir().join(format!("mrm-rdp-close-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mrm-rdp-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("rdp-worker");
-        std::fs::write(&script, "#!/bin/sh\nexec sleep 100\n").unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let params = ConnectParams {
@@ -357,21 +442,47 @@ mod tests {
             tunnel_port: None,
             audio: false,
             scale: 100,
+            window: None,
+            modern_tls: false,
         };
-        let (tx, _rx) = tokio::sync::mpsc::channel(EVENT_QUEUE);
+        let (tx, rx) = tokio::sync::mpsc::channel(EVENT_QUEUE);
         // A freshly written script is sometimes "busy" for a moment (ETXTBSY) when another test
         // forks a process.
         let mut attempts = 0;
-        let client = loop {
+        loop {
             match RdpClient::spawn(&script, params.clone(), tx.clone()) {
-                Ok(c) => break c,
+                Ok(client) => return (client, rx, dir),
                 Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
                     attempts += 1;
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(e) => panic!("{e}"),
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_without_a_system_library_names_the_library() {
+        let (_client, mut rx, dir) = spawn_script(
+            "library",
+            "echo \"rdp-worker: error while loading shared libraries: libgstapp-1.0.so.0: cannot open shared object file\" >&2\nexit 127",
+        );
+        let Some(Event::Worker(FromWorker::Error { message })) = rx.blocking_recv() else {
+            panic!("no error");
         };
+        assert!(message.contains("libgstapp-1.0.so.0"), "{message}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A process that does not read stdin while the pipe is full: `close` must not hang, and the
+    /// process is to be killed after the delay.
+    #[cfg(unix)]
+    #[test]
+    fn close_kills_worker_even_when_stdin_pipe_is_full() {
+        use std::time::Instant;
+
+        let (client, _rx, dir) = spawn_script("close", "exec sleep 100");
         // Fills the pipe: the write blocks with the stdin lock held.
         let writer = client.clone();
         let filler =

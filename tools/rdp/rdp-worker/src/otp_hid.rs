@@ -48,6 +48,8 @@ const TOUCH_WAIT: Duration = Duration::from_millis(100);
 /// The key ends waiting for a touch by itself; this limit only guards against a key that stops
 /// answering in the middle of a response.
 const RESPONSE_LIMIT: Duration = Duration::from_secs(30);
+/// This many reads, `BUSY_WAIT` apart, for a report that is a status.
+const STATUS_TRIES: u32 = 10;
 
 /// A failed operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub(crate) enum Fail {
     BadResponse(&'static str),
     /// The key stopped answering in the middle of a response.
     Timeout,
+    /// Another program uses the key.
+    Busy,
 }
 
 impl std::fmt::Display for Fail {
@@ -75,6 +79,7 @@ impl std::fmt::Display for Fail {
             Fail::WouldBlock => f.write_str("the key waits for a touch"),
             Fail::BadResponse(what) => write!(f, "bad response: {what}"),
             Fail::Timeout => f.write_str("the key stopped answering"),
+            Fail::Busy => f.write_str("another program uses the key"),
         }
     }
 }
@@ -122,23 +127,32 @@ pub(crate) fn crc16(data: &[u8]) -> u16 {
     crc
 }
 
-/// The status of the OTP application: version, programming sequence and touch level.
+/// The status of the OTP application: version, programming sequence and touch level. A report with
+/// any flag is not a status but a piece of a response of another program (the interface is shared)
+/// or the state of a command in progress, so it must not go to the server.
 pub(crate) fn status(link: &mut dyn Link) -> Result<[u8; STATUS_SIZE], Fail> {
-    let report = link.receive()?;
-    let mut status = [0; STATUS_SIZE];
-    status.copy_from_slice(&report[1..=STATUS_SIZE]);
-    Ok(status)
+    for _ in 0..STATUS_TRIES {
+        let report = link.receive()?;
+        if report[REPORT_DATA_SIZE] == 0 {
+            let mut status = [0; STATUS_SIZE];
+            status.copy_from_slice(&report[1..=STATUS_SIZE]);
+            return Ok(status);
+        }
+        link.pause(BUSY_WAIT);
+    }
+    Err(Fail::Busy)
 }
 
 /// Sends a command with up to 64 bytes of data and reads a response of `expected_len` bytes
-/// (checked with the CRC). `may_block` false ends at once with `WouldBlock` when the key starts
-/// waiting for a touch, and cancels the command in the key.
+/// (checked with the CRC). When the key starts waiting for a touch, `on_touch` is called once and
+/// the command waits with the key; without it the command is cancelled in the key and ends at once
+/// with `WouldBlock`.
 pub(crate) fn exchange(
     link: &mut dyn Link,
     command: u8,
     data: &[u8],
     expected_len: usize,
-    may_block: bool,
+    on_touch: Option<&dyn Fn()>,
 ) -> Result<Vec<u8>, Fail> {
     if data.len() > SLOT_DATA_SIZE {
         return Err(Fail::BadResponse("data longer than a frame"));
@@ -147,7 +161,7 @@ pub(crate) fn exchange(
     payload[..data.len()].copy_from_slice(data);
     let frame = format_frame(command, &payload);
     let prog_seq = send_frame(link, &frame)?;
-    let mut raw = read_frame(link, prog_seq, may_block)?;
+    let mut raw = read_frame(link, prog_seq, on_touch)?;
     let result = strip_crc(&raw, expected_len);
     raw.fill(0);
     result
@@ -207,7 +221,11 @@ fn reset_state(link: &mut dyn Link) -> Result<(), Fail> {
     link.send(&report)
 }
 
-fn read_frame(link: &mut dyn Link, prog_seq: u8, may_block: bool) -> Result<Vec<u8>, Fail> {
+fn read_frame(
+    link: &mut dyn Link,
+    prog_seq: u8,
+    on_touch: Option<&dyn Fn()>,
+) -> Result<Vec<u8>, Fail> {
     let deadline = Instant::now() + RESPONSE_LIMIT;
     let mut response = Vec::new();
     let mut seq = 0u8;
@@ -238,9 +256,12 @@ fn read_frame(link: &mut dyn Link, prog_seq: u8, may_block: bool) -> Result<Vec<
                 Fail::NoData
             });
         } else if flags & RESP_TIMEOUT_WAIT_FLAG != 0 {
-            if !may_block {
+            let Some(on_touch) = on_touch else {
                 reset_state(link)?;
                 return Err(Fail::WouldBlock);
+            };
+            if !needs_touch {
+                on_touch();
             }
             needs_touch = true;
             link.pause(TOUCH_WAIT);
@@ -551,9 +572,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_piece_of_a_foreign_response_is_not_taken_for_the_status() {
+        let mut key = FakeKey::new(None, None);
+        // Another program read only a part of its response.
+        key.queue_response(&[0xAA; 6]);
+        assert_eq!(status(&mut key).unwrap(), [5, 4, 3, 7, 0x03, 0]);
+        // A longer one, still being read: no status, and nothing of the response.
+        key.queue_response(&[0xAA; 100]);
+        assert_eq!(status(&mut key), Err(Fail::Busy));
+    }
+
+    #[test]
     fn serial_number_round_trip() {
         let mut key = FakeKey::new(None, None);
-        let serial = exchange(&mut key, CMD_DEVICE_SERIAL, &[], SERIAL_SIZE, true).unwrap();
+        let serial = exchange(&mut key, CMD_DEVICE_SERIAL, &[], SERIAL_SIZE, Some(&|| ())).unwrap();
         assert_eq!(serial, 0x0123_4567u32.to_be_bytes());
     }
 
@@ -561,7 +593,7 @@ pub(crate) mod tests {
     fn hmac_without_touch() {
         let mut key = FakeKey::new(None, Some(Touch::Never));
         let challenge = [0x11u8; SLOT_DATA_SIZE];
-        let response = exchange(&mut key, CMD_HMAC_2, &challenge, HMAC_SIZE, true).unwrap();
+        let response = exchange(&mut key, CMD_HMAC_2, &challenge, HMAC_SIZE, Some(&|| ())).unwrap();
         assert_eq!(response, FakeKey::fake_hmac(CMD_HMAC_2, &challenge));
         assert_eq!(key.resets, 1, "the state is reset after the response");
     }
@@ -570,14 +602,14 @@ pub(crate) mod tests {
     fn hmac_waits_for_touch_when_allowed() {
         let mut key = FakeKey::new(Some(Touch::After(4)), None);
         let challenge = [0x22u8; SLOT_DATA_SIZE];
-        let response = exchange(&mut key, CMD_HMAC_1, &challenge, HMAC_SIZE, true).unwrap();
+        let response = exchange(&mut key, CMD_HMAC_1, &challenge, HMAC_SIZE, Some(&|| ())).unwrap();
         assert_eq!(response, FakeKey::fake_hmac(CMD_HMAC_1, &challenge));
     }
 
     #[test]
     fn hmac_needing_touch_is_cancelled_when_blocking_is_not_allowed() {
         let mut key = FakeKey::new(Some(Touch::After(4)), None);
-        let result = exchange(&mut key, CMD_HMAC_1, &[1], HMAC_SIZE, false);
+        let result = exchange(&mut key, CMD_HMAC_1, &[1], HMAC_SIZE, None);
         assert_eq!(result, Err(Fail::WouldBlock));
         assert_eq!(key.resets, 1, "the command is cancelled in the key");
     }
@@ -585,21 +617,21 @@ pub(crate) mod tests {
     #[test]
     fn missing_touch_is_reported() {
         let mut key = FakeKey::new(None, Some(Touch::Missing));
-        let result = exchange(&mut key, CMD_HMAC_2, &[1], HMAC_SIZE, true);
+        let result = exchange(&mut key, CMD_HMAC_2, &[1], HMAC_SIZE, Some(&|| ()));
         assert_eq!(result, Err(Fail::TouchTimeout));
     }
 
     #[test]
     fn slot_without_challenge_response_gives_no_data() {
         let mut key = FakeKey::new(None, None);
-        let result = exchange(&mut key, CMD_HMAC_1, &[1], HMAC_SIZE, false);
+        let result = exchange(&mut key, CMD_HMAC_1, &[1], HMAC_SIZE, None);
         assert_eq!(result, Err(Fail::NoData));
     }
 
     #[test]
     fn data_longer_than_a_frame_is_refused() {
         let mut key = FakeKey::new(None, None);
-        let result = exchange(&mut key, CMD_HMAC_1, &[0; 65], HMAC_SIZE, true);
+        let result = exchange(&mut key, CMD_HMAC_1, &[0; 65], HMAC_SIZE, Some(&|| ()));
         assert!(matches!(result, Err(Fail::BadResponse(_))));
         assert!(key.frames.is_empty());
     }

@@ -76,8 +76,10 @@
   const forFtp = $derived(protocol === null || protocol === 'ftp');
   const ftpHint = $derived(inherited(folders, startFolder, 'ftp_plain'));
   const audioHint = $derived(inherited(folders, startFolder, 'rdp_audio'));
+  const clipboardHint = $derived(inherited(folders, startFolder, 'rdp_clipboard'));
   const scaleHint = $derived(inherited(folders, startFolder, 'rdp_scale'));
   const audioName = (v: unknown) => (v ? t('hosts.fields.audio_play') : t('hosts.fields.audio_off'));
+  const clipboardName = (v: unknown) => (v ? t('hosts.fields.clipboard_on') : t('hosts.fields.clipboard_off'));
   const scaleName = (v: unknown) => (v ? t('hosts.fields.scale_on') : t('hosts.fields.scale_off'));
   const ftpName = (v: unknown) => (v ? t('hosts.fields.ftp_plain_option') : t('hosts.fields.ftp_tls_option'));
   const yesNo = (v: unknown) => (v ? t('hosts.fields.yes_lower') : t('hosts.fields.no_lower'));
@@ -375,6 +377,20 @@
       <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.inherited_from', { from: audioHint.from, value: audioName(audioHint.value) })}</span>
     {/if}
     <span class="hint">{t('hosts.fields.audio_note')}</span>
+  </div>
+  <div class="field">
+    <label for="f-clipboard">{t('hosts.fields.clipboard')}</label>
+    <!-- Without a value on any level the clipboard is shared (the default). -->
+    <select id="f-clipboard" value={fields.rdp_clipboard === null ? 'inherit' : fields.rdp_clipboard ? 'yes' : 'no'}
+      onchange={(e) => { const v = e.currentTarget.value; fields.rdp_clipboard = v === 'inherit' ? null : v === 'yes'; }}>
+      <option value="inherit">{t('hosts.fields.inherit_value', { value: clipboardName(clipboardHint?.value ?? true) })}</option>
+      <option value="yes">{t('hosts.fields.clipboard_on_option')}</option>
+      <option value="no">{t('hosts.fields.clipboard_off_option')}</option>
+    </select>
+    {#if fields.rdp_clipboard === null && clipboardHint}
+      <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.inherited_from', { from: clipboardHint.from, value: clipboardName(clipboardHint.value) })}</span>
+    {/if}
+    <span class="hint">{t('hosts.fields.clipboard_note')}</span>
   </div>
   <div class="field">
     <label for="f-webauthn">{t('hosts.fields.webauthn')}</label>

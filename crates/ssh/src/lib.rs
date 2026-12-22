@@ -30,11 +30,13 @@ pub use remote::{Entry, EntryKind, Listing, MAX_ENTRIES};
 mod manage;
 pub use manage::{RemovalKind, RemovalPlan};
 mod tunnel;
-pub use tunnel::{MAX_TUNNEL_CONNECTIONS, Tunnel, TunnelLog};
+pub use tunnel::{Direct, MAX_TUNNEL_CONNECTIONS, Tunnel, TunnelLog};
 mod forward;
+mod link;
 mod relay;
 pub use forward::{
-    ForwardSpec, ForwardState, Forwards, MAX_FORWARD_CONNECTIONS, MAX_FORWARDS, SOCKS_HANDSHAKE,
+    ForwardSpec, ForwardState, Forwards, MAX_FORWARD_CONNECTIONS, MAX_FORWARDS,
+    MAX_SOCKS_CONNECTIONS, SOCKS_HANDSHAKE,
 };
 mod sftp;
 pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, temp_name, valid_file_name};
@@ -664,11 +666,14 @@ fn legacy_gex() -> client::GexParams {
     client::GexParams::new(2048, 3072, 8192).unwrap_or_default()
 }
 
+/// Keepalives without an answer after which the connection is broken.
+const KEEPALIVE_MAX: u32 = 3;
+
 fn config(legacy: bool, gex: bool, keepalive: Option<Duration>) -> Arc<client::Config> {
     Arc::new(client::Config {
         nodelay: true,
         keepalive_interval: keepalive,
-        keepalive_max: 3,
+        keepalive_max: KEEPALIVE_MAX as usize,
         preferred: preferred(legacy, gex),
         gex: if legacy {
             legacy_gex()
@@ -1353,7 +1358,9 @@ pub struct Session {
 
 /// Result of one attempt to set up a connection to a hop (before authentication).
 enum Dialed {
-    Connected(Handle<Client>),
+    /// The hold keeps the connection open while the hop is being authenticated: dropped with an
+    /// abandoned attempt, it ends the connection.
+    Connected(Handle<Client>, link::Hold),
     /// `russh` aborted the key exchange with the general `KexInit` error. The most common cause
     /// with old devices: in group-exchange the server gave a DH group smaller than allowed.
     KexFailed,
@@ -1385,22 +1392,31 @@ async fn dial(
     let connecting = async {
         match connected.last() {
             None => {
-                Ok::<_, Error>(client::connect(cfg, (hop.host.as_str(), hop.port), handler).await)
+                let tcp = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port))
+                    .await
+                    .map_err(|_| Error::Connect(target.clone()))?;
+                let _ = tcp.set_nodelay(true);
+                // As long as `keepalive_max` unanswered keepalives; without keepalive the user wants
+                // the session to outlast a silent network.
+                let stall = hop.keepalive.map(|k| k * (KEEPALIVE_MAX + 1));
+                let (tcp, hold) = link::Link::new(tcp, stall);
+                Ok::<_, Error>((client::connect_stream(cfg, tcp, handler).await, hold))
             }
             Some(prev) => {
                 let ch = prev
                     .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
                     .await
                     .map_err(|_| Error::Connect(target.clone()))?;
-                Ok(client::connect_stream(cfg, ch.into_stream(), handler).await)
+                let (ch, hold) = link::Link::new(ch.into_stream(), None);
+                Ok((client::connect_stream(cfg, ch, handler).await, hold))
             }
         }
     };
-    let connected = within(connecting, limit, asking)
+    let (connected, hold) = within(connecting, limit, asking)
         .await
         .ok_or_else(|| Error::Timeout(target.clone()))??;
     let e = match connected {
-        Ok(handle) => return Ok(Dialed::Connected(handle)),
+        Ok(handle) => return Ok(Dialed::Connected(handle, hold)),
         Err(e) => e,
     };
     if rej_rx.await.is_ok() {
@@ -1669,28 +1685,28 @@ impl Session {
             // the server gets the best fixed group it knows. The error arises before the host key
             // is checked, so the trust question does not appear twice.
             let skip_gex = gex_failed(&target);
-            let mut handle = match dial(
+            let (mut handle, hold) = match dial(
                 &handles, hop, &verifier, &asking, &remote, limit, !skip_gex,
             )
             .await?
             {
-                Dialed::Connected(handle) => {
+                Dialed::Connected(handle, hold) => {
                     if skip_gex {
                         notes.push(format!(
                             "{target}: skipped group-exchange key exchange (it failed on the previous connection)"
                         ));
                     }
-                    handle
+                    (handle, hold)
                 }
                 Dialed::KexFailed if skip_gex => return Err(kex_failed(&target)),
                 Dialed::KexFailed => {
                     match dial(&handles, hop, &verifier, &asking, &remote, limit, false).await {
-                        Ok(Dialed::Connected(handle)) => {
+                        Ok(Dialed::Connected(handle, hold)) => {
                             remember_gex_failed(&target);
                             notes.push(format!(
                                 "{target}: group-exchange key exchange failed (the server gave a DH group that is too small or aborted it), connected with a fixed DH group"
                             ));
-                            handle
+                            (handle, hold)
                         }
                         // Without group-exchange there is no common key exchange any more, or the
                         // fixed group fails too: the first error is the real cause.
@@ -1713,6 +1729,7 @@ impl Session {
                         e
                     }
                 })?;
+            hold.keep();
             auth_used.push(used);
             handles.push(handle);
         }
