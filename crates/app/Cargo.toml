@@ -29,6 +29,8 @@ ssh = { path = "../ssh" }
 ftp = { path = "../ftp" }
 # VNC sessions (`vnc_sessions.rs`).
 rfb = { path = "../rfb" }
+# Detecting a lost network in VNC sessions (`set_tcp_user_timeout` needs the feature).
+socket2 = { version = "0.6.7", features = ["all"] }
 sync = { path = "../sync" }
 rdp = { path = "../rdp" }
 keygrab = { path = "../keygrab" }

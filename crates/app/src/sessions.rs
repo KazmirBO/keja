@@ -45,17 +45,7 @@ async fn ask_ssh_trust(app: AppHandle, info: HostKeyInfo, reloads: u64) -> bool 
     if state.reloads.load(Ordering::SeqCst) != reloads {
         return false;
     }
-    let reloaded = {
-        let app = app.clone();
-        async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                if app.state::<AppState>().reloads.load(Ordering::SeqCst) != reloads {
-                    return;
-                }
-            }
-        }
-    };
+    let reloaded = reloaded(app.clone(), reloads);
     ask_trust(
         app,
         Protocol::Ssh,
@@ -68,7 +58,15 @@ async fn ask_ssh_trust(app: AppHandle, info: HostKeyInfo, reloads: u64) -> bool 
     .await
 }
 
-/// Checks the remembered trust and asks the user if needed (SSH: host key, RDP: certificate).
+/// Ends when the interface was reloaded since `reloads` was read (checked every 200 ms).
+pub(crate) async fn reloaded(app: AppHandle, reloads: u64) {
+    while app.state::<AppState>().reloads.load(Ordering::SeqCst) == reloads {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Checks the remembered trust and asks the user if needed (SSH: host key, RDP and FTPS:
+/// certificate, VNC: only the address, because there is no key).
 /// Completion of `cancel` (e.g. the session closed during the question) closes the dialog in the
 /// interface and rejects the key.
 pub async fn ask_trust(
@@ -108,8 +106,10 @@ pub async fn ask_trust(
         Protocol::Ssh => format!("SSH: {}:{}: host key", info.host, info.port),
         Protocol::Rdp => format!("RDP {}:{}: certificate", info.host, info.port),
         Protocol::Ftp => format!("FTP {}:{}: certificate", info.host, info.port),
-        // VNC has no server identity to trust; it never asks.
-        Protocol::Vnc => format!("VNC {}:{}: certificate", info.host, info.port),
+        Protocol::Vnc => format!(
+            "VNC {}:{}: address for a password from a folder",
+            info.host, info.port
+        ),
     };
     state.log(format!(
         "{subject} {} ({}): trust question",

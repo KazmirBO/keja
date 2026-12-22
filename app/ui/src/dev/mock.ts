@@ -546,6 +546,12 @@ const handlers: Record<string, Handler> = {
   },
   connect_vnc: async ({ onEvent, hostId, password }) => {
     if (!secrets.has(hostId) && !password) throw 'NEEDS_PASSWORD:The server asks for a password and none is saved.';
+    // `vnc_trust=1`: the password comes from a folder and the address is new.
+    if (params.has('vnc_trust')) {
+      const address = doc.hosts.find((h) => h.id === hostId)?.address ?? '';
+      const ok = await askTrust({ protocol: 'vnc', host: address, port: 5900, algorithm: 'VNC address', fingerprint: 'no server key' });
+      if (!ok) throw 'Not connected: the password of the folder was not sent to this VNC server.';
+    }
     const send = nextIndexSender(onEvent.id);
     const id = crypto.randomUUID();
     setTimeout(() => {

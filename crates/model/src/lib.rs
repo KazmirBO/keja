@@ -748,7 +748,7 @@ impl<'a> JumpIndex<'a> {
     }
 }
 
-/// Trusted SSH host key or RDP certificate.
+/// Trusted SSH host key, certificate, or an address accepted for VNC ([`VNC_ADDRESS`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TrustedKey {
     pub protocol: Protocol,
@@ -765,6 +765,12 @@ pub struct TrustedKey {
 /// so it does not depend on the interface language: a translated label made the same certificate
 /// look changed after a language switch or on a computer with another language.
 pub const RDP_CERT_ALGORITHM: &str = "TLS certificate (SHA-256)";
+
+/// "Algorithm" of a VNC address among the trusted keys. VNC servers have no key to check, so the
+/// entry says only that the password of a folder may go to this address.
+pub const VNC_ADDRESS: &str = "VNC address";
+/// Stands in the place of the fingerprint of a [`VNC_ADDRESS`].
+pub const VNC_NO_KEY: &str = "no server key";
 
 /// The current identifier for an algorithm label read from a file. Versions up to 0.2.1-rc5 stored
 /// the RDP certificate label in the interface language.
