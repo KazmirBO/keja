@@ -9,6 +9,7 @@ pub mod csv;
 pub mod diff;
 pub mod forward;
 pub mod import;
+pub mod lineage;
 pub mod link;
 pub mod merge;
 pub mod mfa;
@@ -977,6 +978,11 @@ pub struct Document {
     /// as before; versions before 0.2.2-rc8 drop the snippets when they save the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snippets: Vec<snippet::Snippet>,
+    /// Fingerprints of the earlier files of this document (`lineage`), for the order of versions in
+    /// sync. An empty list is not saved. Versions before 0.2.2 drop the list when they save the
+    /// file; the order is then unknown and the user is asked.
+    #[serde(default, skip_serializing_if = "lineage::Lineage::is_empty")]
+    pub lineage: lineage::Lineage,
 }
 
 impl Document {

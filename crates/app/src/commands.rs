@@ -543,7 +543,9 @@ pub async fn change_password(
     let pre = state.sync_pre().await;
     // Argon2 (about 64 MiB) takes long to compute: `block_in_place` does not stop other tokio
     // tasks.
+    state.extend_lineage(&mut u.doc);
     tokio::task::block_in_place(|| u.vault.change_password(&new, &u.doc)).map_err(vault_err)?;
+    crate::maintenance::drop_old_bases(&state);
     drop(guard);
     state.sync_post(pre).await;
     state.log("master password changed");

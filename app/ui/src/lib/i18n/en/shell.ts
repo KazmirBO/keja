@@ -174,6 +174,8 @@ export const shell = {
   'shell.backups.loading': 'Loading...',
   'shell.backups.empty': 'No backups. They will appear after the first change.',
   'shell.backups.item': 'backup {n} · {size}',
+  'shell.backups.item_download': 'before the last download from the sync folder · {size}',
+  'shell.backups.restore_download': 'Restore the version from before the download',
   'shell.backups.restore': 'Restore',
   'shell.backups.password': 'Master password of this backup (it may differ from the current one)',
   'shell.backups.restore_n': 'Restore backup {n}',
