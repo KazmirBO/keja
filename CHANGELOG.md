@@ -2,6 +2,31 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc9 - 2026-12-22
+
+A pre-release, the ninth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc8 and the repairs from an audit of that version. The changes were checked by the tests, now also with a real RDP server (FreeRDP) in every test run; they were not yet checked in the running program with a Windows server, a Kerberos domain, a real VNC server, Syncthing or Nextcloud.
+
+### Changes
+
+- Kerberos in RDP (behavior change): a host with Kerberos on never signs in with NTLM any more, even when the server asks for it, and needs the name of the server instead of an IP address. Hosts that quietly used NTLM until now will not connect and say why: turn Kerberos off for them or enter the full name.
+- RDP library: a new series of IronRDP. The connection measurements of the server are answered in every phase, and according to the library authors Windows Server 2012 shows an image again.
+- RDP image: on a screen with a scale above 100% the desktop has the physical pixels of the window and its scale, so the text is sharp. This needs more bandwidth, and a server that ignores the scale shows small text. A tab hidden for 2 seconds pauses the image; programs that take screenshots in the remote session may stop working then.
+- RDP stability: a slow network, a big clipboard transfer, a stuck sound device or a slow local disk no longer freezes the session, and sound arriving during a resolution change no longer ends it. Caps, Num and Scroll Lock follow the keyboard, and a key released during a shortcut no longer stays pressed on the server.
+- Sync: the file remembers its earlier versions, so with Syncthing or Nextcloud a file from the other computer made without our changes is a conflict to merge and no longer silently replaces them. The last ten common versions are kept for merging, and the first sync can be merged too.
+- FTP and SFTP: names with a leading dot are visible on servers that leave them out of the listing (vsftpd), and sending or renaming a file no longer replaces them without a question. A replaced file keeps its owner, group and permissions as far as the server allows, a download cut on the way is an error, and closing the session stops a removal. Uploads over SFTP are faster on links with a high delay.
+- SSH: a program that stops reading its forwarded connection no longer stops the terminal; when more than 16 MiB waits for 3 seconds, only that connection is closed. Trusted host keys remember the bastion they were met through, so the same private address behind two bastions is two servers.
+- VNC: a password taken from a folder goes to a new address only after a one-time question, and a macOS account has to be set on the host itself (behavior change: a name inherited from a folder is ignored). A rejected password asks again, a lost network ends the session after about 30 seconds on Linux, moving the mouse no longer holds the image back, and AltGr works on Windows.
+- Import: refreshing a list from another program keeps what was set in Keja. Settings that could send a saved password another way (bastion, plain FTP, older SSH algorithms) are a separate category, a new address switches the port forwards of the host off, and new hosts that inherit a saved password are listed.
+- Interface: a question from a server no longer takes the focus while something is typed in another window or terminal, a snippet goes to the tab its window was opened for, and "Save" in Settings also saves a snippet being written. After waking the computer up the first mouse move no longer postpones the automatic lock.
+- Compatibility: 0.2.2-rc8 and older versions open the hosts file, but drop the list of earlier versions and the bastions of trusted keys when they save it, and 0.2.2-rc8 refuses to merge a file saved by this version. Update every computer that synchronizes the file.
+
+### Packages
+
+- `keja_0.2.2-rc9_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc9_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc9_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc8 - 2026-12-19
 
 A pre-release, the eighth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc7 and adds command snippets, port forwards saved with SSH hosts and VNC hosts. The changes were checked by the tests (an SSH server and a VNC server stand-in in the test suite); they were not yet checked in the running program, with a real VNC server or with port forwards on a real SSH server.
