@@ -57,3 +57,6 @@ gtk = { version = "0.19", features = ["v3_24"] }
 # Hardware acceleration policy of the window (`window::create_main`). The same version as in
 # wry, so no new packages.
 webkit2gtk = { version = "3.1", features = ["v2_16"] }
+# Desktop notification when the question about quitting may be hidden (`present.rs`). Already
+# required by the single instance plugin.
+zbus = "5.9"

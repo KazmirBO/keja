@@ -54,7 +54,14 @@
   }
 
   function reset(id: string) {
+    const def = ACTIONS.find((a) => a.id === id)!.default;
+    const clash = def ? findConflict(settings, id, def) : null;
+    if (clash) {
+      fail(id, t('settings.shortcuts.err_default_taken', { combo: def, action: label(clash) }), clash);
+      return;
+    }
     delete settings.shortcuts[id];
+    error = null;
   }
 
   /** Turns off the shortcut of an action. An action without a default shortcut simply goes back

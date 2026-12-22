@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import { WebglAddon } from '@xterm/addon-webgl';
@@ -20,8 +20,8 @@
   import { droppedFiles, hasFiles } from './upload';
   import { decodeOsc7, linkHintParts } from './remoteTree';
   import { hasControl, sanitizePaste } from './paste';
-  import { releaseFocusInside } from './focus';
-  import { t } from './i18n/index.svelte';
+  import { busyOutside, releaseFocusInside } from './focus';
+  import { t, tn } from './i18n/index.svelte';
 
   // `visible`: the view is shown (without a screen split only the focused tab), `active`: it has
   // focus. `place`: position in the screen split (style from `split.ts`), empty text means the
@@ -120,8 +120,10 @@
     });
   }
 
-  // After switching to the tab the container has a non-zero size, so we fit the terminal.
+  // After switching to the tab the container has a non-zero size, so we fit the terminal. A click on
+  // the active tab and the `leave_session` action bring focus back here (`ui.sessionFocus`).
   $effect(() => {
+    void ui.sessionFocus;
     if (active) queueMicrotask(() => { refit(); if (!modalOpen()) term?.focus(); });
   });
 
@@ -192,13 +194,20 @@
     else changer?.remove(path);
   }
 
-  function toggleFiles() {
+  /** Opens the files panel with focus in its tree, or closes it. The shortcut (`keyboard`) used in the
+   *  terminal goes to an open panel instead of closing it, because no other key leads there. */
+  function toggleFiles(keyboard = false) {
     if (!filesOpen && status !== 'connected') {
       notify(t('shell.upload.not_connected'), true);
       return;
     }
+    if (filesOpen && keyboard && el.contains(document.activeElement)) {
+      files?.focusTree();
+      return;
+    }
     filesOpen = !filesOpen;
-    if (!filesOpen && active && !modalOpen()) queueMicrotask(() => term?.focus());
+    if (filesOpen) void tick().then(() => files?.focusTree());
+    else if (active && !modalOpen()) queueMicrotask(() => term?.focus());
   }
 
   // A disconnected session has nothing to show in the files panel, and its terminal is covered by
@@ -250,9 +259,29 @@
     };
   }
 
+  /** Pause in typing after which the search starts: a long history takes a moment to walk through. */
+  const SEARCH_DELAY = 150;
+  /** History length from which new output no longer refreshes the matches by itself: the addon walks
+   *  through the whole buffer every time, which stops the window for a moment. */
+  const SEARCH_LIVE_ROWS = 20_000;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function findSoon() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(findFresh, searchText ? SEARCH_DELAY : 0);
+  }
+
+  /** Takes the frames off and stops following the output until the next Enter. */
+  function pauseSearch() {
+    if (!searchResults) return;
+    search?.clearDecorations();
+    searchResults = null;
+  }
+
   // New text or a change of case sensitivity: the search starts from the end of the buffer, so the
   // first match is the newest occurrence.
   function findFresh() {
+    clearTimeout(searchTimer);
     term?.clearSelection();
     if (!searchText) {
       search?.clearDecorations();
@@ -277,6 +306,7 @@
   }
 
   function closeSearch() {
+    clearTimeout(searchTimer);
     searchOpen = false;
     searchMiss = false;
     search?.clearDecorations();
@@ -285,14 +315,19 @@
   }
 
   function searchKey(e: KeyboardEvent) {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      findStep(!e.shiftKey);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeSearch();
-    }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    // The text typed a moment ago is searched for first.
+    clearTimeout(searchTimer);
+    findStep(!e.shiftKey);
+  }
+
+  /** Escape closes the search also from the buttons of the bar. */
+  function searchBarKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeSearch();
   }
 
   // A link in the terminal comes from the server: Ctrl+click opens it in the system browser, and
@@ -306,7 +341,7 @@
       return;
     }
     if (e.shiftKey) {
-      navigator.clipboard?.writeText(uri).then(() => notify(t('shell.term.link_copied')), () => {});
+      navigator.clipboard?.writeText(uri).then(() => notify(t('shell.term.link_copied')), () => notify(t('shell.term.link_copy_failed'), true));
       return;
     }
     api.openLink(uri).catch((err) => notify(String(err), true));
@@ -417,9 +452,19 @@
     });
     term.onBinary((s) => sessionId && void sshWrite(sessionId, Uint8Array.from(s, (c) => c.charCodeAt(0))));
 
-    // Copy on select: after the mouse button is released, when there is a selection.
+    // Copy on select: after the mouse button is released, when there is a selection. A selection often
+    // ends outside the terminal, so the release is awaited in the whole document. Searching stops
+    // following the output meanwhile: its refresh would replace the text selected by the user.
+    const onMouseMove = (e: MouseEvent) => { if (e.buttons & 1) pauseSearch(); };
     const onMouseUp = () => {
-      if (opts.copyOnSelect && term?.hasSelection()) copySelection();
+      document.removeEventListener('mousemove', onMouseMove);
+      if (!term?.hasSelection()) return;
+      pauseSearch();
+      if (opts.copyOnSelect) copySelection();
+    };
+    const onMouseDown = () => {
+      document.addEventListener('mousemove', onMouseMove);
+      document.addEventListener('mouseup', onMouseUp, { once: true });
     };
     // Paste with the right button: the backend reads the text (the browser clipboard may be
     // blocked).
@@ -444,11 +489,13 @@
       const clean = sanitizePaste(e.clipboardData.getData('text/plain'));
       if (clean) term?.paste(clean);
     };
-    el.addEventListener('mouseup', onMouseUp);
+    el.addEventListener('mousedown', onMouseDown, true);
     el.addEventListener('contextmenu', onContext, true);
     el.addEventListener('paste', onPaste, true);
     stopOpts = () => {
-      el.removeEventListener('mouseup', onMouseUp);
+      el.removeEventListener('mousedown', onMouseDown, true);
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
       el.removeEventListener('contextmenu', onContext, true);
       el.removeEventListener('paste', onPaste, true);
     };
@@ -467,6 +514,7 @@
         (bytes, done) => {
           term?.write(bytes, done);
           files?.outputSeen();
+          if (searchResults && term && term.buffer.active.length > SEARCH_LIVE_ROWS) pauseSearch();
         },
         (c) => {
           // The tab may already belong to the next connection (`reconnect`).
@@ -481,6 +529,8 @@
       ).catch(async (e) => {
         // Encrypted key from the path: we ask for its passphrase (after a wrong one the backend
         // asks again).
+        // A view closed in the meantime must not ask about anything.
+        if (disposed) throw e;
         const keyReason = needsKeyPassphrase(e);
         if (keyReason !== null) {
           const kp = await requestPassword(t('shell.session.subject_key', { name: h?.name ?? t('shell.session.host_word') }), keyReason, tabId);
@@ -507,10 +557,15 @@
         setTabLive(tabId, status === 'connected');
         if (status !== 'connected') return;
         refit();
-        void api.sshForwards(id).then((s) => { if (!disposed && sessionId === id) forwardStates = s; }).catch(() => {});
+        void api.sshForwards(id).then((s) => {
+          if (disposed || sessionId !== id) return;
+          forwardStates = s;
+          const failed = failedCount(s);
+          if (failed) notify(tn('shell.forwards.not_started', failed, { host: hostName }), true);
+        }).catch(() => {});
         // The trust dialog gives focus back to the tree row, so after connecting the terminal takes
-        // it over again, unless the user is typing in another window right now.
-        if (active && !modalOpen()) term?.focus();
+        // it over again, unless the user is typing in another window or field right now.
+        if (active && !modalOpen() && !busyOutside(wrap, document.activeElement)) term?.focus();
       })
       .catch((e) => {
         // A late error of an abandoned attempt must not mark the new connection as closed.
@@ -523,6 +578,7 @@
     return () => {
       disposed = true;
       destroyed = true;
+      clearTimeout(searchTimer);
       unregisterActions();
       cancelPasswordPrompts(tabId);
       observer.disconnect();
@@ -548,24 +604,25 @@
       ondone={(dir) => files?.refresh(dir)}
     />
   </div>
-  <RemoteChange bind:this={changer} sessionId={status === 'connected' ? sessionId : null} ondone={(dir) => files?.refresh(dir)} />
+  <RemoteChange bind:this={changer} sessionId={status === 'connected' ? sessionId : null} ondone={(dir, gone) => { if (gone) files?.forget(gone); files?.refresh(dir); }} />
   {#if filesOpen}
     <RemoteFiles
       bind:this={files} sessionId={status === 'connected' ? sessionId : null} cwdHint={oscCwd}
-      onclose={toggleFiles} onupload={(f, dir) => uploader?.start(f, dir)} onpick={(dir) => uploader?.pick(dir)}
+      onclose={() => toggleFiles()} onupload={(f, dir) => uploader?.start(f, dir)} onpick={(dir) => uploader?.pick(dir)}
       ondownload={(path) => downloader?.start(path)} onmanage={manage}
     />
   {:else if status === 'connected' && !searchOpen}
-    <button class="files-btn corner-btn icon-btn" type="button" aria-label={t('shell.files.open')} title={t('shell.files.open')} onclick={toggleFiles}>
+    <button class="files-btn corner-btn icon-btn" type="button" aria-label={t('shell.files.open')} title={t('shell.files.open')} onclick={() => toggleFiles()}>
       <Icon name="folder" size={14} />
     </button>
   {/if}
   {#if searchOpen}
-    <div class="findbar" role="search" style:right={filesOpen ? 'calc(var(--files-w) + 18px)' : '18px'}>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="findbar" role="search" onkeydown={searchBarKey} style:right={filesOpen ? 'calc(var(--files-w) + 18px)' : '18px'}>
       <input
         type="text" bind:this={searchInput} bind:value={searchText} class:invalid={searchMiss}
         placeholder={t('shell.term.search_placeholder')} aria-label={t('shell.term.search')}
-        spellcheck="false" autocomplete="off" oninput={findFresh} onkeydown={searchKey}
+        spellcheck="false" autocomplete="off" oninput={findSoon} onkeydown={searchKey}
       />
       {#if searchMiss}<span class="miss" role="status">{t('shell.term.search_none')}</span>
       {:else if searchResults && searchResults.count > 0}<span class="miss count" role="status">{searchCount(searchResults)}</span>{/if}
@@ -582,7 +639,7 @@
   {#if status === 'connected' && !searchOpen && forwardStates.length > 0}
     {@const label = forwardsFailed ? t('shell.forwards.open_failed', { n: forwardsFailed }) : t('shell.forwards.open')}
     <button
-      bind:this={forwardsBtn} class="fwd-btn corner-btn icon-btn" type="button" aria-label={label} title={label}
+      bind:this={forwardsBtn} class="fwd-btn corner-btn icon-btn" class:failed={forwardsFailed > 0} type="button" aria-label={label} title={label}
       aria-expanded={forwardsOpen} style:right={filesOpen ? 'calc(var(--files-w) + 52px)' : '86px'}
       onclick={() => (forwardsOpen = !forwardsOpen)}
     >
@@ -641,7 +698,9 @@
      the screen split. It does not create a stacking context, so modal windows (`position: fixed`)
      are not clipped by it. */
   .wrap { position: absolute; inset: 0; background: var(--terminal); overflow: hidden; }
-  .wrap.hidden { visibility: hidden; pointer-events: none; }
+  /* Moved out of the window as well: xterm stops drawing only when an IntersectionObserver no longer
+     sees it, and that looks at the position, not at the visibility. The size stays. */
+  .wrap.hidden { visibility: hidden; pointer-events: none; transform: translateX(-200vw); }
   /* Own stacking context: xterm arranges its layers with `z-index` (WebGL renderer canvases, scrollbar)
      and without this they ended up above the session state overlay, capturing clicks on its buttons. */
   .term { position: absolute; inset: 8px 0 0 8px; isolation: isolate; }
@@ -651,8 +710,11 @@
   .transfers > :global(*) { pointer-events: auto; }
   /* Buttons in the terminal corner (files panel, search): semi-transparent, so that they do not cover
      text. */
-  .corner-btn { position: absolute; top: 6px; z-index: 2; opacity: 0.45; background: var(--panel); border-color: var(--border); }
-  .corner-btn:hover, .corner-btn:focus-visible { opacity: 1; }
+  .corner-btn { position: absolute; top: 6px; z-index: 2; background: var(--panel); border-color: var(--border); }
+  .corner-btn { opacity: 0.6; }
+  .corner-btn:hover, .corner-btn:focus-visible, .corner-btn[aria-expanded='true'] { opacity: 1; }
+  /* A forward that did not start: a full, framed sign, because nothing else stays on the screen. */
+  .corner-btn.failed { opacity: 1; border-color: var(--text); }
   .files-btn { right: 18px; }
   /* List of the session's port forwards under its corner button. */
   .fwd-pop {
@@ -696,7 +758,7 @@
   .card { animation: card-in var(--dur-slow) var(--ease-out); }
   @keyframes card-in { from { opacity: 0; transform: translateY(6px); } }
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(460px, calc(100% - 66px)); text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); background: var(--panel); }
-  .card p { margin: 0; }
+  .card p { margin: 0; overflow-wrap: anywhere; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
   /* The drag overlay does not capture events: they stay with `.wrap`, so it does not flicker
      when the cursor passes over its elements. */

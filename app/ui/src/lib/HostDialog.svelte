@@ -59,6 +59,11 @@
     if (target) tab = target;
   }
 
+  /** Everything the form holds; closing the window with changes asks first. */
+  const contents = () => JSON.stringify([name, address, protocol, folder, notes, fields, forwards]);
+  const opened = contents();
+  const guard = () => (contents() === opened ? null : t('hosts.host.discard'));
+
   const folders = $derived(ui.doc?.folders ?? []);
   const hosts = $derived(ui.doc?.hosts ?? []);
   const nameInvalid = $derived(touched && !name.trim());
@@ -95,7 +100,7 @@
   }
 </script>
 
-<Modal title={host ? t('hosts.host.title_edit') : copy ? t('hosts.host.title_copy') : prefill ? t('hosts.host.title_link') : t('hosts.host.title_new')} {onclose} width={600} height={620} flush>
+<Modal title={host ? t('hosts.host.title_edit') : copy ? t('hosts.host.title_copy') : prefill ? t('hosts.host.title_link') : t('hosts.host.title_new')} {onclose} {guard} width={600} height={620} flush>
   <form id="host-form" class="form-fill" novalidate onsubmit={save}>
     <Tabs label={t('hosts.host.tabs_label')} idPrefix="host" items={tabItems} bind:selected={tab}>
       {#snippet panel(id)}

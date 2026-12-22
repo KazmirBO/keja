@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { api, connectFtp, connectSsh, type Id } from './api';
-  import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive } from './store.svelte';
+  import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
   import RemoteFiles from './RemoteFiles.svelte';
@@ -9,6 +9,7 @@
   import RemoteChange from './RemoteChange.svelte';
   import { releaseFocusInside } from './focus';
   import { t } from './i18n/index.svelte';
+  import { inherited } from './tree';
 
   // Files tab of an SSH host: the same connection as a terminal tab, but without a shell, only the
   // files panel over SFTP (browsing, uploading, downloading, new folder, rename, delete). It also
@@ -26,11 +27,24 @@
   let changer = $state<ReturnType<typeof RemoteChange>>();
   let files = $state<ReturnType<typeof RemoteFiles>>();
   const hostName = $derived(hostById(hostId)?.name ?? '');
+  /** Plain FTP, also inherited: the panel says that nothing is encrypted. */
+  const plain = $derived.by(() => {
+    const h = hostById(hostId);
+    return ftp && !!h && !!(h.fields.ftp_plain ?? inherited(ui.doc?.folders ?? [], h.folder, 'ftp_plain')?.value);
+  });
   const live = $derived(status === 'connected' ? sessionId : null);
 
   // Pane focus lost: the view gives up DOM focus (see `Terminal.svelte`).
   $effect(() => {
     if (!active) untrack(() => !modalOpen() && releaseFocusInside(wrap, document.activeElement as HTMLElement | null));
+  });
+
+  // A click on the active tab and the `leave_session` action bring focus here.
+  let focusSeen = untrack(() => ui.sessionFocus);
+  $effect(() => {
+    if (ui.sessionFocus === focusSeen) return;
+    focusSeen = ui.sessionFocus;
+    if (active) untrack(() => !modalOpen() && files?.focusTree());
   });
 
   function manage(action: 'mkdir' | 'rename' | 'remove', path: string) {
@@ -57,7 +71,8 @@
     const attemptFtp = (password: string | null): Promise<string> =>
       connectFtp(hostId, password, onClosed).catch(async (e) => {
         const reason = needsPassword(e);
-        if (reason === null || password !== null) throw e;
+        // A view closed in the meantime must not ask about anything.
+        if (disposed || reason === null || password !== null) throw e;
         const pw = await requestPassword(t('shell.session.subject_host', { name: h?.name ?? '' }).trim(), reason, tabId);
         if (pw === null || disposed) throw t('shell.session.cancelled');
         return attemptFtp(pw);
@@ -70,6 +85,7 @@
         onClosed,
         false, true,
       ).catch(async (e) => {
+        if (disposed) throw e;
         const keyReason = needsKeyPassphrase(e);
         if (keyReason !== null) {
           const kp = await requestPassword(t('shell.session.subject_key', { name: h?.name ?? t('shell.session.host_word') }), keyReason, tabId);
@@ -116,15 +132,15 @@
   onpointerdowncapture={() => focusPane(tabId)} onfocusin={() => visible && focusPane(tabId)}>
   {#if status === 'connected'}
     <RemoteFiles
-      bind:this={files} sessionId={live} cwdHint={null} terminal={false}
+      bind:this={files} sessionId={live} cwdHint={null} terminal={false} {plain}
       onupload={(f, dir) => uploader?.start(f, dir)} onpick={(dir) => uploader?.pick(dir)}
       ondownload={(path) => downloader?.start(path)} onmanage={manage}
     />
   {/if}
-  <RemoteChange bind:this={changer} sessionId={live} ondone={(dir) => files?.refresh(dir)} />
+  <RemoteChange bind:this={changer} sessionId={live} ondone={(dir, gone) => { if (gone) files?.forget(gone); files?.refresh(dir); }} />
   <div class="transfers">
     <DownloadFiles bind:this={downloader} sessionId={live} {hostName} />
-    <UploadFiles bind:this={uploader} sessionId={live} {hostId} {hostName} ondone={(dir) => files?.refresh(dir)} />
+    <UploadFiles bind:this={uploader} sessionId={live} {hostId} {hostName} transport={ftp ? (plain ? 'ftp' : 'ftps') : 'sftp'} ondone={(dir) => files?.refresh(dir)} />
   </div>
   {#if status !== 'connected'}
     <div class="overlay" role="status">
@@ -157,6 +173,6 @@
   @keyframes fade-in { from { opacity: 0; } }
   .card { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: min(460px, calc(100% - 66px)); text-align: center; padding: 24px; border: 1px solid var(--border-strong); border-radius: var(--radius-window); animation: card-in var(--dur-slow) var(--ease-out); }
   @keyframes card-in { from { opacity: 0; transform: translateY(6px); } }
-  .card p { margin: 0; }
+  .card p { margin: 0; overflow-wrap: anywhere; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 </style>

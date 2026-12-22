@@ -11,7 +11,7 @@
   import { matchAppAction } from './shortcuts';
   import { buttonMask, createKeyTracker, CTRL_ALT_DEL, CTRL_HOLD, wheelBit, type KeyMessage } from './vncKeys';
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
-  import { releaseFocusInside } from './focus';
+  import { busyOutside, releaseFocusInside } from './focus';
 
   // A VNC session in the frames of an RDP one (`RdpView.svelte`): the same drawing, panel and
   // overlay, without key capture, clipboard and resolution changes (the server sets the desktop
@@ -256,7 +256,8 @@
   }
 
   $effect(() => {
-    if (active && status === 'connected') queueMicrotask(() => !modalOpen() && canvas?.focus());
+    void ui.sessionFocus;
+    if (active && status === 'connected') queueMicrotask(() => !modalOpen() && !busyOutside(wrap, document.activeElement) && canvas?.focus());
     if (!active) releaseAll();
     if (!active) untrack(() => !modalOpen() && releaseFocusInside(wrap, document.activeElement as HTMLElement | null));
   });
@@ -275,7 +276,7 @@
             resizeCanvas(c.width, c.height);
             status = 'connected';
             box = room();
-            if (active) queueMicrotask(() => !modalOpen() && canvas?.focus());
+            if (active) queueMicrotask(() => !modalOpen() && !busyOutside(wrap, document.activeElement) && canvas?.focus());
           } else if (c.t === 'pointer' || c.t === 'pointer_default') {
             applyPointer(c);
           } else if (c.t === 'closed') {
@@ -286,7 +287,8 @@
       ).catch(async (e) => {
         // No saved password, or the saved one was rejected: asked for this session.
         const reason = needsPassword(e);
-        if (reason === null || password !== null) throw e;
+        // A view closed in the meantime must not ask about anything.
+        if (disposed || reason === null || password !== null) throw e;
         const pw = await requestPassword(t('shell.session.subject_host', { name: hostById(hostId)?.name ?? '' }).trim(), reason, tabId);
         if (pw === null || disposed) throw t('shell.session.cancelled');
         return attempt(pw);

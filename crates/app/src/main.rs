@@ -15,6 +15,7 @@ mod keys;
 mod maintenance;
 mod mfa;
 mod picker;
+mod present;
 mod rdp_sessions;
 mod remote_files;
 mod session_log;
@@ -57,6 +58,9 @@ fn app_page(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
 }
 
 fn main() {
+    // Before anything else: on success it starts the program anew.
+    #[cfg(target_os = "linux")]
+    present::pass_activation_token();
     tauri::Builder::default()
         // Turns off the registration of raw mouse and keyboard input (Raw Input), which the window
         // library does by default on Windows. As long as the process has raw keyboard input
@@ -68,11 +72,7 @@ fn main() {
         // Must be first: another launch passes the link to the running window and exits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             use tauri::{Emitter, Manager};
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
+            present::show_main(app, present::token_in(&argv));
             // `try_state`: a second instance may report before `setup` registers the state.
             if let (Some(url), Some(state)) = (
                 link_in(argv.into_iter().skip(1)),
@@ -293,7 +293,7 @@ fn main() {
                     let link = link_in(urls.into_iter().map(String::from));
                     if let (Some(url), Some(state)) = (link, app.try_state::<state::AppState>()) {
                         *state.pending_link.lock().expect("pending") = Some(url);
-                        show_main(app);
+                        present::show_main(app, None);
                         let _ = app.emit("open-link", ());
                     }
                 }
@@ -302,20 +302,10 @@ fn main() {
                 RunEvent::Reopen {
                     has_visible_windows: false,
                     ..
-                } => show_main(app),
+                } => present::show_main(app, None),
                 _ => {}
             }
         });
-}
-
-#[cfg(target_os = "macos")]
-fn show_main(app: &tauri::AppHandle) {
-    use tauri::Manager;
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
 }
 
 #[cfg(test)]

@@ -58,6 +58,13 @@
 
   // The merge plan of a conflict; it disappears after every operation, like the differences.
   let merge = $state<MergePlan | null>(null);
+  /** Chosen versions by element; they outlive a failed merge and a folder that did not answer for a
+   *  moment, so that nothing has to be chosen again. */
+  let picks = $state<Record<string, MergePick>>({});
+  $effect(() => {
+    const status = ui.sync?.status;
+    if (status && status !== 'conflict') merge = null;
+  });
 
   async function run(action: () => Promise<unknown>) {
     busy = true;
@@ -88,14 +95,23 @@
       }
     });
   const planMerge = () => run(async () => { merge = await api.syncMergePlan(); });
-  function applyMerge(plan: MergePlan, choices: { key: MergeKey; pick: MergePick }[]) {
-    return run(async () => {
+  async function applyMerge(plan: MergePlan, choices: { key: MergeKey; pick: MergePick }[]) {
+    let done = false;
+    await run(async () => {
       await api.syncMerge(choices, plan.local, plan.remote);
+      done = true;
+      picks = {};
       // The merged document replaced the one in memory.
       await refresh();
       onmerged?.();
       notify(t('data.sync.merged'));
     });
+    if (done || ui.sync?.status !== 'conflict') return;
+    // A refused merge: the list comes back with the choices. One of the versions may have changed
+    // meanwhile, so the plan is read again when possible.
+    busy = true;
+    merge = await api.syncMergePlan().catch(() => plan);
+    busy = false;
   }
 </script>
 
@@ -108,7 +124,7 @@
     <div class="row">
       <input id="sy-folder" type="text" bind:value={folder} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void setFolder(); } }} placeholder={t(isWindows() ? 'data.sync.folder_placeholder_win' : 'data.sync.folder_placeholder')} class="mono" />
       <PathPickButton kind="folder" title={t('data.sync.folder')} current={folder} onpick={(p) => (folder = p)} disabled={busy} />
-      <button type="button" class="btn" onclick={setFolder} disabled={busy}>{folder.trim() ? t('data.sync.set') : t('data.sync.disable')}</button>
+      <button type="button" class="btn" onclick={setFolder} disabled={busy || (!folder.trim() && !ui.sync?.folder)}>{folder.trim() || !ui.sync?.folder ? t('data.sync.set') : t('data.sync.disable')}</button>
     </div>
   </div>
 
@@ -165,9 +181,9 @@
         {/if}
       </section>
     {/if}
-    {#if merge && ui.sync.status === 'conflict'}
+    {#if merge}
       {@const plan = merge}
-      <SyncMerge {plan} {busy} onapply={(choices) => applyMerge(plan, choices)} oncancel={() => (merge = null)} />
+      <SyncMerge {plan} {busy} bind:picks onapply={(choices) => applyMerge(plan, choices)} oncancel={() => (merge = null)} />
     {:else if ui.sync.status === 'conflict'}
       {#if !ui.sync.mergeable}<p class="diff-note">{t('data.sync.merge_other_key')}</p>{/if}
       <div class="actions">

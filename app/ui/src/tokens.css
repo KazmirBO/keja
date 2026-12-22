@@ -9,6 +9,8 @@
   --hover: #262626;
   --border: #2C2C2C;
   --border-strong: #3A3A3A;
+  /* Edges of fields: at least 3:1 with every background they stand on. */
+  --border-control: #6E6E6E;
   --text: #EDEDED;
   --text-muted: #A0A0A0;
   --terminal: #0A0A0A;
@@ -38,6 +40,7 @@
   --hover: #E4E4E4;
   --border: #DCDCDC;
   --border-strong: #C2C2C2;
+  --border-control: #868686;
   --text: #1A1A1A;
   --text-muted: #5E5E5E;
   --terminal: #FFFFFF;

@@ -104,7 +104,7 @@
 <div class="field">
   <label for="f-pw">{t('common.password')}</label>
   <input id="f-pw" type="password" bind:value={fields.password} autocomplete="new-password"
-    placeholder={fields.has_password ? t('hosts.fields.password_placeholder_saved') : t('hosts.fields.password_placeholder_empty')} disabled={fields.clear_password} />
+    placeholder={fields.has_password ? t('hosts.fields.password_placeholder_saved') : t(protocol === null || protocol === 'ssh' ? 'hosts.fields.password_placeholder_empty' : 'hosts.fields.password_placeholder_inherit')} disabled={fields.clear_password} />
   {#if fields.has_password}
     <span class="hint">
       <Icon name="key" size={12} />

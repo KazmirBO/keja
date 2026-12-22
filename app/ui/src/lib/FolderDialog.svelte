@@ -37,6 +37,11 @@
     if (target) tab = target;
   }
 
+  /** Everything the form holds; closing the window with changes asks first. */
+  const contents = () => JSON.stringify([name, parent, fields]);
+  const opened = contents();
+  const guard = () => (contents() === opened ? null : t('hosts.folder.discard'));
+
   const folders = $derived(ui.doc?.folders ?? []);
   const hosts = $derived(ui.doc?.hosts ?? []);
   const blocked = $derived(folder ? descendantIds(folders, folder.id) : new Set<Id>());
@@ -73,7 +78,7 @@
   }
 </script>
 
-<Modal title={folder ? t('hosts.folder.title_edit') : t('hosts.folder.title_new')} {onclose} width={600} height={620} flush>
+<Modal title={folder ? t('hosts.folder.title_edit') : t('hosts.folder.title_new')} {onclose} {guard} width={600} height={620} flush>
   <form id="folder-form" class="form-fill" novalidate onsubmit={save}>
     <Tabs label={t('hosts.folder.tabs_label')} idPrefix="folder" items={tabItems} bind:selected={tab}>
       {#snippet panel(id)}

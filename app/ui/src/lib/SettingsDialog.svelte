@@ -51,6 +51,8 @@
   let newPw2 = $state('');
   /** The snippets panel: it holds a snippet that may be typed and not saved yet. */
   let snippets = $state<ReturnType<typeof SnippetsPanel>>();
+  let mfa = $state<ReturnType<typeof MfaPanel>>();
+  let modal = $state<ReturnType<typeof Modal>>();
   let error = $state('');
   let invalid = $state<SettingsCategory | null>(null);
   let busy = $state(false);
@@ -114,6 +116,20 @@
       .catch(() => { /* outside Tauri there is no version number */ });
   });
 
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  /** What closing the window without saving would lose: backup codes shown once, or changes. */
+  function guard(): string | null {
+    if (mfa?.codesShown()) return t('settings.dialog.discard_codes');
+    const changed = !same(settings, opened) || (localLoaded && !same(local, localLoaded)) || oldPw || newPw || newPw2 || snippets?.hasDraft();
+    return changed ? t('settings.dialog.discard') : null;
+  }
+
+  /** Cancel drops the changes knowingly, and Save has kept them; the backup codes still ask. */
+  function close() {
+    if (mfa?.codesShown()) modal?.requestClose();
+    else onclose();
+  }
+
   function fail(category: SettingsCategory, message: string) {
     error = message;
     invalid = category;
@@ -158,7 +174,7 @@
       await refresh();
       applyTheme(settings);
       notify(t('settings.dialog.saved'));
-      onclose();
+      close();
     } catch (err) {
       error = String(err);
     } finally {
@@ -167,13 +183,13 @@
   }
 </script>
 
-<Modal title={t('settings.dialog.title')} {onclose} width={760} height={600} flush>
+<Modal bind:this={modal} title={t('settings.dialog.title')} {onclose} {guard} width={760} height={600} flush>
   <form id="settings-form" class="form-fill" novalidate onsubmit={save}>
     <Tabs orientation="vertical" label={t('settings.dialog.categories')} idPrefix="settings" {items} bind:selected {panel} />
   </form>
   {#snippet footer()}
     {#if error}<div class="form-error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
-    <button class="btn" type="button" onclick={onclose}>{t('common.cancel')}</button>
+    <button class="btn" type="button" onclick={close}>{t('common.cancel')}</button>
     <button class="btn primary" type="submit" form="settings-form" disabled={busy}>{t('common.save')}</button>
   {/snippet}
 </Modal>
@@ -335,7 +351,7 @@
       <button type="button" class="btn compact" onclick={() => (tool = 'trusted')}><Icon name="shield" size={14} /> {t('settings.security.trusted_show')}</button>
     </div>
     <KeysPanel />
-    <MfaPanel />
+    <MfaPanel bind:this={mfa} />
   {:else if id === 'sync'}
     <SyncPanel {onclose} onmerged={takeMergedSettings} />
   {:else if id === 'transfer'}

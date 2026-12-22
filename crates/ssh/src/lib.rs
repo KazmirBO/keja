@@ -1804,7 +1804,8 @@ impl Session {
             .await
             .map_err(|_| Error::Timeout(self.target.clone()))??;
         let (mut reader, writer) = channel.split();
-        let (tx, rx) = mpsc::channel(256);
+        // A short queue: what waits in it is still printed after the command is interrupted.
+        let (tx, rx) = mpsc::channel(32);
         let failed = Arc::new(std::sync::OnceLock::new());
         let closed = failed.clone();
         let stop = Arc::new(tokio::sync::Notify::new());

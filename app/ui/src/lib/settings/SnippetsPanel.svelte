@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { api, type Id, type Snippet } from '../api';
   import Icon from '../Icon.svelte';
-  import { t } from '../i18n/index.svelte';
+  import Modal from '../Modal.svelte';
+  import { pieces, t } from '../i18n/index.svelte';
   import { filterSnippets, previewText } from '../snippets';
   import { notify, refresh, ui } from '../store.svelte';
 
@@ -52,14 +54,18 @@
     edit(null);
   });
 
+  /** Whether a snippet is typed and not saved yet. */
+  export function hasDraft(): boolean {
+    const saved = ui.doc?.snippets.find((s) => s.id === editing);
+    return saved ? name !== saved.name || text !== saved.text || enter !== saved.enter : !!(name.trim() || text);
+  }
+
   /**
    * For the Save button of the Settings window, which closes it: saves a snippet typed and not saved
    * yet. Returns false when it cannot be saved; the panel then shows why.
    */
   export async function saveDraft(): Promise<boolean> {
-    const saved = ui.doc?.snippets.find((s) => s.id === editing);
-    const dirty = saved ? name !== saved.name || text !== saved.text || enter !== saved.enter : !!(name.trim() || text);
-    if (!dirty) return true;
+    if (!hasDraft()) return true;
     if (!name.trim() || !text) {
       error = t('settings.snippets.incomplete');
       return false;
@@ -76,11 +82,21 @@
     if (name.trim() && text) void save();
   }
 
+  /** The removal is saved at once and cannot be taken back, so it asks first. */
+  let removing = $state<Snippet | null>(null);
   const remove = (s: Snippet) => run(async () => {
+    const at = list.findIndex((x) => x.id === s.id);
+    removing = null;
     await api.deleteSnippet(s.id);
     await refresh();
     if (editing === s.id) edit(null);
     notify(t('settings.snippets.removed', { name: s.name }));
+    // Focus goes to the next snippet instead of getting lost with the removed row. The buttons are
+    // disabled until the end of the action, and a disabled one takes no focus.
+    busy = false;
+    await tick();
+    const next = list[Math.min(at, list.length - 1)];
+    (next ? document.getElementById(`snippet-remove-${next.id}`) : nameInput)?.focus();
   });
 </script>
 
@@ -93,7 +109,7 @@
         <span class="preview mono muted">{previewText(s.text)}</span>
       </div>
       <button type="button" class="btn compact" disabled={busy} onclick={() => open(s)}><Icon name="pencil" size={14} /> {t('settings.snippets.edit')}</button>
-      <button type="button" class="btn compact" disabled={busy} onclick={() => remove(s)}><Icon name="trash" size={14} /> {t('settings.snippets.remove')}</button>
+      <button type="button" id="snippet-remove-{s.id}" class="btn compact" disabled={busy} onclick={() => (removing = s)}><Icon name="trash" size={14} /> {t('settings.snippets.remove')}</button>
     </li>
   {:else}
     <li class="muted">{t('settings.snippets.none')}</li>
@@ -120,7 +136,19 @@
   {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
 </div>
 
+{#if removing}
+  {@const s = removing}
+  <Modal title={t('settings.snippets.remove_title')} onclose={() => (removing = null)} width={440}>
+    <p class="question">{#each pieces(t('settings.snippets.remove_text')) as part}{#if part === '{name}'}<b>{s.name}</b>{:else}{part}{/if}{/each}</p>
+    {#snippet footer()}
+      <button class="btn" type="button" onclick={() => (removing = null)}>{t('common.cancel')}</button>
+      <button class="btn danger" type="button" disabled={busy} onclick={() => remove(s)}><Icon name="trash" /> {t('settings.snippets.remove')}</button>
+    {/snippet}
+  </Modal>
+{/if}
+
 <style>
+  .question { margin: 0; overflow-wrap: anywhere; }
   .snippets { list-style: none; margin: 0 0 16px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
   .snippets li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-control); }
   .snippets li.sel { border-color: var(--text); }

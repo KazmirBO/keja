@@ -25,3 +25,26 @@ export function releaseFocusInside<T extends { blur(): void }>(
   focused.blur();
   return true;
 }
+
+/** Element as far as the choice below needs it (so that it can be checked without DOM). */
+interface Focusable {
+  matches(selector: string): boolean;
+}
+
+/**
+ * Focus is in a field or an open menu outside the session view, so a session that has just connected
+ * must not take it: the rest of the typed text would go to the server. The hidden field of a terminal
+ * does not count, because its session gives up focus by itself.
+ */
+export function busyOutside<T extends Focusable>(
+  container: { contains(node: NoInfer<T>): boolean } | null | undefined,
+  focused: T | null | undefined,
+): boolean {
+  if (!focused || container?.contains(focused)) return false;
+  return focused.matches('input, textarea, select, [contenteditable], [role^="menuitem"]') && !focused.matches('.xterm-helper-textarea');
+}
+
+/** Gives focus back to an element that may be gone by now (a removed row, a closed tab). */
+export function returnFocus(to: { isConnected: boolean; focus(options?: { preventScroll?: boolean }): void } | null | undefined): void {
+  if (to?.isConnected) to.focus({ preventScroll: true });
+}

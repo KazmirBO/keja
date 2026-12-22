@@ -35,6 +35,8 @@ export const ACTIONS: ActionDef[] = [
   { id: 'focus_search', get label() { return t('settings.action.focus_search'); }, default: '' },
   // Works only in an active SSH tab.
   { id: 'toggle_files', get label() { return t('settings.action.toggle_files'); }, default: '' },
+  // Works in every session: from the session to its tab and back.
+  { id: 'leave_session', get label() { return t('settings.action.leave_session'); }, default: '' },
   { id: 'find_terminal', get label() { return t('settings.action.find_terminal'); }, default: '' },
   { id: 'send_snippet', get label() { return t('settings.action.send_snippet'); }, default: '' },
   // Screen split (`split.ts`).
@@ -162,6 +164,6 @@ export function allowedWithModal(action: string): boolean {
 export function isReloadKey(e: KeyLike): boolean {
   const mods = e.altKey || e.metaKey;
   if (mods) return false;
-  if (e.code === 'F5') return !e.shiftKey || e.ctrlKey;
+  if (e.code === 'F5' || e.code === 'BrowserRefresh') return true;
   return e.code === 'KeyR' && e.ctrlKey;
 }

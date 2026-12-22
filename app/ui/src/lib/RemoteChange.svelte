@@ -9,8 +9,9 @@
   // Changes of files on the server started from the files panel: a new folder, a new name and
   // removal. The windows stand outside the panel (it has its own stacking context, see
   // `RemoteFiles.svelte`), so the view of the session renders this component and the panel only
-  // asks for a change through `onmanage`. `ondone` gets the directory whose list changed.
-  let { sessionId, ondone }: { sessionId: string | null; ondone: (dir: string) => void } = $props();
+  // asks for a change through `onmanage`. `ondone` gets the directory whose list changed
+  // and the path that is no longer there (removed or renamed).
+  let { sessionId, ondone }: { sessionId: string | null; ondone: (dir: string, gone?: string) => void } = $props();
 
   type Ask =
     | { t: 'mkdir'; dir: string; name: string; busy: boolean; error: string }
@@ -71,18 +72,18 @@
         ondone(a.dir);
       } else if (a.t === 'rename') {
         await api.remoteRename(id, a.path, a.name);
-        ondone(parentPath(a.path));
+        ondone(parentPath(a.path), a.path);
       } else if (a.plan) {
         await api.remoteRemove(id, a.path, a.plan.files, a.plan.dirs);
         notify(t('shell.manage.deleted', { name: displayName(a.plan.name) }));
-        ondone(parentPath(a.path));
+        ondone(parentPath(a.path), a.path);
       }
       ask = null;
     } catch (e) {
       if (a.t === 'remove') {
         // Something may have gone already: the panel shows what is left, and another attempt
         // needs a new count.
-        ondone(parentPath(a.path));
+        ondone(parentPath(a.path), a.path);
         ask = { ...a, plan: null, busy: false, error: String(e) };
       } else if (ask) {
         ask = { ...ask, busy: false, error: String(e) };
@@ -127,8 +128,11 @@
   </Modal>
 {:else if ask && ask.t === 'remove'}
   {@const a = ask}
-  <Modal title={t('shell.manage.delete_title', { name: displayName(lastName(a.path)) })} onclose={close} width={480}>
-    {#if a.plan}
+  {@const deleting = a.busy && a.plan !== null}
+  <Modal title={t('shell.manage.delete_title', { name: displayName(lastName(a.path)) })} onclose={close} width={480} dismissible={!deleting}>
+    {#if deleting}
+      <p class="question" role="status">{t('shell.manage.deleting')}</p>
+    {:else if a.plan}
       <p class="question">{removalText(a.plan)}</p>
     {:else if a.busy}
       <p class="question muted">{t('shell.manage.counting')}</p>
@@ -137,10 +141,16 @@
       {#if a.error}
         <div class="form-error" role="alert"><Icon name="alert" size={14} /> {a.error}</div>
       {/if}
-      <button class="btn" type="button" onclick={close}>{t('common.cancel')}</button>
-      <button class="btn primary" type="button" disabled={a.busy || !a.plan} onclick={() => void submit()}>
-        <Icon name="trash" /> {t('shell.manage.delete_do')}
-      </button>
+      <button class="btn" type="button" disabled={deleting} onclick={close}>{t('common.cancel')}</button>
+      {#if a.error}
+        <button class="btn primary" type="button" disabled={a.busy || !sessionId} onclick={() => remove(a.path)}>
+          <Icon name="refresh" /> {t('shell.manage.recount')}
+        </button>
+      {:else}
+        <button class="btn primary" type="button" disabled={a.busy || !a.plan} onclick={() => void submit()}>
+          <Icon name="trash" /> {t('shell.manage.delete_do')}
+        </button>
+      {/if}
     {/snippet}
   </Modal>
 {/if}

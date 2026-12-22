@@ -444,7 +444,7 @@ export async function connectSsh(
   files = false,
 ): Promise<string> {
   const channel = new Channel<ArrayBuffer | ShellControl>();
-  // Flow control: the backend pauses output after 4 MiB of unacknowledged bytes. `done` is called
+  // Flow control: the backend pauses output after 1 MiB of unacknowledged bytes. `done` is called
   // by the view once the terminal has processed a chunk (`term.write(data, done)`); in a hidden
   // document we acknowledge right away (see `sshAck.ts`). Data may arrive before the session
   // identifier; the counter then waits.
@@ -485,7 +485,7 @@ export async function connectSsh(
 }
 /**
  * Every this many processed bytes of SSH output the interface sends an acknowledgement (the backend
- * window is 4 MiB).
+ * window is 1 MiB).
  */
 const SSH_ACK_BYTES = 256 * 1024;
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { baseTop, buildTree, descendantIds, dropSpot, inherited, inheritsPassword, inheritsSshKey, matches, placeAmong, EDGE_SCROLL_MAX, edgeScrollSpeed } from './tree';
+import { baseTop, buildTree, descendantIds, dropSpot, inherited, inheritsPassword, inheritsSshKey, limitedMatches, matches, treeRows, placeAmong, EDGE_SCROLL_MAX, edgeScrollSpeed } from './tree';
 import { emptyFields, type FolderView, type HostView } from './api';
 
 const folder = (id: string, name: string, parent: string | null, patch: Partial<ReturnType<typeof emptyFields>> = {}): FolderView => ({
@@ -190,5 +190,28 @@ describe('edgeScrollSpeed', () => {
   it('in a short list each half scrolls its own way', () => {
     expect(edgeScrollSpeed(110, 100, 140)).toBeLessThan(0);
     expect(edgeScrollSpeed(130, 100, 140)).toBeGreaterThan(0);
+  });
+});
+
+describe('rows of the tree', () => {
+  const folders = [folder('a', 'Alfa', null), folder('b', 'Beta', null), folder('c', 'Sub', 'a'), folder('e', 'Empty', null)];
+  const hosts = [host('1', 'web1', 'a'), host('2', 'web2', 'c'), host('3', 'db', 'b'), host('4', 'web3', null)];
+  const tree = buildTree(folders, hosts);
+  const keys = (rows: { key: string }[]) => rows.map((r) => r.key);
+
+  it('gives visible rows in order, with the folder they lie in', () => {
+    const rows = treeRows([hosts[2]], tree, (id) => id === 'a', null);
+    expect(keys(rows)).toEqual(['fav-3', 'folder-a', 'folder-c', 'host-1', 'folder-b', 'folder-e', 'host-4']);
+    expect(rows.find((r) => r.key === 'folder-c')?.parent).toBe('folder-a');
+    expect(rows.find((r) => r.key === 'host-4')?.parent).toBeNull();
+  });
+  it('hides folders without a found host', () => {
+    const found = limitedMatches(tree, 'web', 10);
+    expect(keys(treeRows([], tree, () => true, (h) => found.ids.has(h.id)))).toEqual(['folder-a', 'folder-c', 'host-2', 'host-1', 'host-4']);
+  });
+  it('counts every match and keeps the first ones in tree order', () => {
+    const found = limitedMatches(tree, 'web', 2);
+    expect(found.total).toBe(3);
+    expect([...found.ids]).toEqual(['2', '1']);
   });
 });
