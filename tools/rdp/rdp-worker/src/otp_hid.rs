@@ -48,6 +48,9 @@ const TOUCH_WAIT: Duration = Duration::from_millis(100);
 /// The key ends waiting for a touch by itself; this limit only guards against a key that stops
 /// answering in the middle of a response.
 const RESPONSE_LIMIT: Duration = Duration::from_secs(30);
+/// A step on the way to the key that takes at least this long goes to the log. A whole key search
+/// of KeePassXC (7 commands) normally takes 2 to 3 seconds.
+pub(crate) const SLOW_STEP: Duration = Duration::from_secs(1);
 /// This many reads, `BUSY_WAIT` apart, for a report that is a status.
 const STATUS_TRIES: u32 = 10;
 
@@ -105,10 +108,19 @@ pub(crate) enum Lookup {
     Failed(String),
 }
 
+/// An opened interface with the times of getting it (a slow HID device goes to the log).
+pub(crate) struct Opened {
+    pub link: Box<dyn Link + Send>,
+    /// Looking for the keys among the HID devices of this computer.
+    pub search: Duration,
+    /// Opening the interface of the key found.
+    pub open: Duration,
+}
+
 /// The OTP HID interfaces of the keys connected to this computer.
 pub(crate) trait Keys: Send + Sync + 'static {
     /// Opens the interface of the only connected key.
-    fn open(&self) -> Result<Box<dyn Link + Send>, Lookup>;
+    fn open(&self) -> Result<Opened, Lookup>;
 }
 
 /// CRC-16 (CCITT, reflected) used by the OTP frames.
@@ -290,9 +302,16 @@ fn strip_crc(response: &[u8], expected_len: usize) -> Result<Vec<u8>, Fail> {
 /// The OTP HID interfaces found through `hidapi` (Windows). A YubiKey's keyboard interface can be
 /// opened without the right to read input; feature reports work without it, also without
 /// administrator rights.
+///
+/// Listing a device reads its name, maker and serial number from the device itself, and a device
+/// that does not answer may hold each of these reads for seconds. A card command that takes more
+/// than 5 seconds loses the card: Windows resets it when a transaction has no operation for that
+/// long.
+/// So only the devices of Yubico are listed for a command. `hidapi` lists all of them once, when it
+/// starts, and this happens at the start of the session on a thread of its own.
 #[cfg(windows)]
 pub(crate) struct HidKeys {
-    api: std::sync::Mutex<Option<hidapi::HidApi>>,
+    api: std::sync::Arc<std::sync::Mutex<Option<hidapi::HidApi>>>,
 }
 
 #[cfg(windows)]
@@ -303,33 +322,56 @@ impl HidKeys {
     const USAGE: u16 = 0x0006;
 
     pub(crate) fn new() -> Self {
-        Self {
-            api: std::sync::Mutex::new(None),
-        }
+        let api = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let first = std::sync::Arc::clone(&api);
+        // Without the thread the first command starts the library itself.
+        let _ = std::thread::Builder::new()
+            .name("otp-hid-start".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut api = first
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let result = Self::start(&mut api).map(|_| ());
+                let took = started.elapsed();
+                if let Err(error) = result {
+                    crate::log(format!(
+                        "cards: OTP bridge: the HID devices could not be listed: {error}"
+                    ));
+                } else if took >= SLOW_STEP {
+                    crate::log(format!(
+                        "cards: OTP bridge: the first list of all HID devices took {} ms; one of \
+                         them answers slowly",
+                        took.as_millis()
+                    ));
+                }
+            });
+        Self { api }
+    }
+
+    fn start(api: &mut Option<hidapi::HidApi>) -> Result<&mut hidapi::HidApi, hidapi::HidError> {
+        Ok(match api.take() {
+            Some(ready) => api.insert(ready),
+            None => api.insert(hidapi::HidApi::new()?),
+        })
     }
 }
 
 #[cfg(windows)]
 impl Keys for HidKeys {
-    fn open(&self) -> Result<Box<dyn Link + Send>, Lookup> {
+    fn open(&self) -> Result<Opened, Lookup> {
+        let failed = |error: hidapi::HidError| Lookup::Failed(error.to_string());
+        let started = Instant::now();
         let mut api = self
             .api
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // The device list is read again before every operation: the key can be pulled out and
-        // another one put in during the session.
-        match api.as_mut() {
-            Some(api) => api
-                .refresh_devices()
-                .map_err(|error| Lookup::Failed(error.to_string()))?,
-            None => {
-                *api =
-                    Some(hidapi::HidApi::new().map_err(|error| Lookup::Failed(error.to_string()))?);
-            }
-        }
-        let Some(api) = api.as_ref() else {
-            return Err(Lookup::NoKey);
-        };
+        let api = Self::start(&mut api).map_err(failed)?;
+        // The list is read again every time: the key can be pulled out and another one put in
+        // during the session.
+        api.reset_devices().map_err(failed)?;
+        api.add_devices(Self::YUBICO_VID, 0).map_err(failed)?;
+        let search = started.elapsed();
         let found: Vec<_> = api
             .device_list()
             .filter(|device| {
@@ -340,10 +382,15 @@ impl Keys for HidKeys {
             .collect();
         match found.as_slice() {
             [] => Err(Lookup::NoKey),
-            [device] => device
-                .open_device(api)
-                .map(|device| Box::new(HidLink(device)) as Box<dyn Link + Send>)
-                .map_err(|error| Lookup::Failed(error.to_string())),
+            [device] => {
+                let started = Instant::now();
+                let device = device.open_device(api).map_err(failed)?;
+                Ok(Opened {
+                    link: Box::new(HidLink(device)),
+                    search,
+                    open: started.elapsed(),
+                })
+            }
             several => Err(Lookup::SeveralKeys(several.len())),
         }
     }
@@ -410,6 +457,8 @@ pub(crate) mod tests {
         waiting: Option<(Touch, u32, Vec<u8>)>,
         pub resets: u32,
         pub frames: Vec<u8>,
+        /// This many next reads fail, as on an interface of a key that was pulled out.
+        pub failing_reads: u32,
     }
 
     impl FakeKey {
@@ -425,6 +474,7 @@ pub(crate) mod tests {
                 waiting: None,
                 resets: 0,
                 frames: Vec::new(),
+                failing_reads: 0,
             }
         }
 
@@ -485,6 +535,10 @@ pub(crate) mod tests {
 
     impl Link for FakeKey {
         fn receive(&mut self) -> Result<[u8; REPORT_SIZE], Fail> {
+            if self.failing_reads > 0 {
+                self.failing_reads -= 1;
+                return Err(Fail::Transport("the device is not connected".to_owned()));
+            }
             if let Some((touch, reads, payload)) = self.waiting.take() {
                 return Ok(match touch {
                     Touch::After(needed) if reads >= needed => {

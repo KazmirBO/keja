@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::focus::{Focus, Notice};
-use crate::otp_hid::{self, Fail, Keys, Lookup};
+use crate::otp_hid::{self, Fail, Keys, Link, Lookup, SLOW_STEP};
 use crate::scard::{CardOps, Code};
 
 /// Identifier of the OTP application of a YubiKey.
@@ -87,17 +87,61 @@ impl Bridge {
         }
     }
 
-    /// Runs an operation on the only connected key. The lock also holds the time of the last
-    /// missed touch.
+    /// A step that took suspiciously long goes to the log.
+    fn note_slow(&self, step: &str, took: Duration) {
+        if took >= SLOW_STEP {
+            self.log(format!("slow: {step} took {} ms", took.as_millis()));
+        }
+    }
+
+    /// Runs an operation on the only connected key. `link` is the interface kept from the previous
+    /// operation of the same card connection; without one it is opened, and after an error of the
+    /// interface it is not kept. The lock also holds the time of the last missed touch. `what`
+    /// names the operation for the log when it is slow; `None` for one that may wait for the user.
     fn with_key<T>(
         &self,
-        op: impl FnOnce(&mut dyn otp_hid::Link, &mut Option<Instant>) -> Result<T, Fail>,
+        link: &mut Option<OpenLink>,
+        what: Option<&str>,
+        op: impl FnOnce(&mut dyn Link, &mut Option<Instant>) -> Result<T, Fail>,
     ) -> Result<T, Miss> {
+        let started = Instant::now();
         let mut touch_missed = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut link = self.keys.open().map_err(Miss::Lookup)?;
-        op(link.as_mut(), &mut touch_missed).map_err(Miss::Key)
+        self.note_slow("waiting for another command on the key", started.elapsed());
+        let mut open = match link.take() {
+            Some(open) => open,
+            None => self.open()?,
+        };
+        let started = Instant::now();
+        let result = op(open.as_mut(), &mut touch_missed);
+        if let Some(what) = what {
+            self.note_slow(what, started.elapsed());
+        }
+        if !matches!(
+            result,
+            Err(Fail::Transport(_) | Fail::BadResponse(_) | Fail::Timeout)
+        ) {
+            *link = Some(open);
+        }
+        result.map_err(Miss::Key)
+    }
+
+    fn open(&self) -> Result<OpenLink, Miss> {
+        let started = Instant::now();
+        match self.keys.open() {
+            Ok(opened) => {
+                self.note_slow("looking for the key among the HID devices", opened.search);
+                self.note_slow("opening the HID interface of the key", opened.open);
+                Ok(opened.link)
+            }
+            Err(lookup) => {
+                self.note_slow("a failed opening of the HID interface", started.elapsed());
+                Err(Miss::Lookup(lookup))
+            }
+        }
     }
 }
+
+type OpenLink = Box<dyn Link + Send>;
 
 #[derive(Debug)]
 enum Miss {
@@ -159,6 +203,9 @@ pub(crate) struct CardBridge {
     selected: bool,
     /// The card is a YubiKey (by its ATR); checked at the first selection of the OTP application.
     yubikey: Option<bool>,
+    /// The HID interface of the key, kept open while the OTP application is selected: finding and
+    /// opening it again for every command could take longer than the card transaction lasts.
+    link: Option<OpenLink>,
 }
 
 impl CardBridge {
@@ -167,6 +214,7 @@ impl CardBridge {
             bridge,
             selected: false,
             yubikey: None,
+            link: None,
         }
     }
 
@@ -197,6 +245,9 @@ impl CardBridge {
                     .then(|| self.select(bridge))
                     .flatten();
             self.selected = response.is_some();
+            if !self.selected {
+                self.link = None;
+            }
             return response;
         }
         if !self.selected {
@@ -206,12 +257,13 @@ impl CardBridge {
             return Some(SW_CLA_NOT_SUPPORTED.to_vec());
         }
         Some(match (apdu.ins, apdu.p1) {
-            (INS_STATUS, _) => match bridge.with_key(|link, _| otp_hid::status(link)) {
+            (INS_STATUS, _) => match self.status(bridge) {
                 Ok(status) => with_sw(&status, SW_OK),
                 Err(miss) => fail_sw(bridge, "status", &miss),
             },
             (INS_API_REQ, otp_hid::CMD_DEVICE_SERIAL) => {
-                let serial = bridge.with_key(|link, _| {
+                let what = Some("reading the serial number of the key");
+                let serial = bridge.with_key(&mut self.link, what, |link, _| {
                     otp_hid::exchange(
                         link,
                         otp_hid::CMD_DEVICE_SERIAL,
@@ -226,7 +278,7 @@ impl CardBridge {
                 }
             }
             (INS_API_REQ, command @ (otp_hid::CMD_HMAC_1 | otp_hid::CMD_HMAC_2)) => {
-                hmac(bridge, command, apdu.data)
+                hmac(bridge, &mut self.link, command, apdu.data)
             }
             (ins, p1) => {
                 bridge.log(format!(
@@ -248,11 +300,24 @@ impl CardBridge {
         })
     }
 
+    /// The status of the key. A kept interface that no longer works (the key was pulled out and put
+    /// back) is opened again once: reading the status can be repeated without harm.
+    fn status(&mut self, bridge: &Bridge) -> Result<[u8; otp_hid::STATUS_SIZE], Miss> {
+        let kept = self.link.is_some();
+        let what = Some("reading the status of the key");
+        match bridge.with_key(&mut self.link, what, |link, _| otp_hid::status(link)) {
+            Err(Miss::Key(Fail::Transport(_))) if kept => {
+                bridge.with_key(&mut self.link, what, |link, _| otp_hid::status(link))
+            }
+            result => result,
+        }
+    }
+
     /// The response to selecting the OTP application: the status of the key, as the application
     /// on the card gives it. `None` when the bridge cannot serve (no key, several keys): the
     /// command then goes to the card.
-    fn select(&self, bridge: &Bridge) -> Option<Vec<u8>> {
-        match bridge.with_key(|link, _| otp_hid::status(link)) {
+    fn select(&mut self, bridge: &Bridge) -> Option<Vec<u8>> {
+        match self.status(bridge) {
             Ok(status) => {
                 if !bridge.announced.swap(true, Ordering::Relaxed) {
                     let [major, minor, patch, ..] = status;
@@ -271,7 +336,7 @@ impl CardBridge {
     }
 }
 
-fn hmac(bridge: &Bridge, command: u8, challenge: &[u8]) -> Vec<u8> {
+fn hmac(bridge: &Bridge, link: &mut Option<OpenLink>, command: u8, challenge: &[u8]) -> Vec<u8> {
     let slot = if command == otp_hid::CMD_HMAC_1 { 1 } else { 2 };
     if challenge.is_empty() || challenge.len() > otp_hid::SLOT_DATA_SIZE {
         return SW_WRONG_LENGTH.to_vec();
@@ -287,7 +352,9 @@ fn hmac(bridge: &Bridge, command: u8, challenge: &[u8]) -> Vec<u8> {
     }
     let started = Instant::now();
     let on_touch: &dyn Fn() = &|| bridge.focus.notify(Notice::Touch);
-    let result = bridge.with_key(|link, touch_missed| {
+    // A real challenge may wait for a touch and writes its time itself.
+    let what = probe.then_some("a test challenge");
+    let result = bridge.with_key(link, what, |link, touch_missed| {
         if !probe && touch_missed.is_some_and(|at| at.elapsed() < TOUCH_COOLDOWN) {
             return Err(Fail::TouchTimeout);
         }
@@ -375,6 +442,8 @@ pub(crate) mod tests {
         key: Arc<Mutex<FakeKey>>,
         lookup: Option<Lookup>,
         opened: Arc<AtomicU32>,
+        /// The reported time of looking for the key.
+        search: Duration,
     }
 
     struct SharedLink(Arc<Mutex<FakeKey>>);
@@ -395,16 +464,21 @@ pub(crate) mod tests {
                 key,
                 lookup: None,
                 opened: Arc::new(AtomicU32::new(0)),
+                search: Duration::ZERO,
             }
         }
     }
 
     impl Keys for FakeKeys {
-        fn open(&self) -> Result<Box<dyn otp_hid::Link + Send>, Lookup> {
+        fn open(&self) -> Result<otp_hid::Opened, Lookup> {
             self.opened.fetch_add(1, Ordering::Relaxed);
             match &self.lookup {
                 Some(lookup) => Err(lookup.clone()),
-                None => Ok(Box::new(SharedLink(Arc::clone(&self.key)))),
+                None => Ok(otp_hid::Opened {
+                    link: Box::new(SharedLink(Arc::clone(&self.key))),
+                    search: self.search,
+                    open: Duration::ZERO,
+                }),
             }
         }
     }
@@ -458,6 +532,7 @@ pub(crate) mod tests {
                 key: Arc::clone(&key),
                 lookup,
                 opened: Arc::clone(&opened),
+                search: Duration::ZERO,
             };
             Self {
                 card: FakeCard {
@@ -552,6 +627,67 @@ pub(crate) mod tests {
         assert_eq!(sw(&response), SW_OK);
         assert_eq!(rig.card_commands(), 0);
         assert_eq!(rig.key_frames(), [0x10, 0x30, 0x38, 0x38]);
+        assert_eq!(
+            rig.opened.load(Ordering::Relaxed),
+            1,
+            "the interface stays open for the whole card connection"
+        );
+    }
+
+    #[test]
+    fn a_kept_interface_that_fails_is_opened_again() {
+        let mut rig = Rig::new(FakeKey::new(None, Some(Touch::Never)));
+        rig.send(&select_otp());
+        // The key was pulled out and put back: the next selection works at once.
+        rig.key.lock().unwrap().failing_reads = 1;
+        assert_eq!(sw(&rig.send(&select_otp())), SW_OK);
+        assert_eq!(rig.opened.load(Ordering::Relaxed), 2);
+        // Another command is not repeated, but the next one gets a new interface.
+        rig.key.lock().unwrap().failing_reads = 1;
+        assert_eq!(rig.send(&keepassxc_challenge(0x38, &[1])), SW_UNKNOWN);
+        assert_eq!(sw(&rig.send(&keepassxc_challenge(0x38, &[1]))), SW_OK);
+        assert_eq!(rig.opened.load(Ordering::Relaxed), 3);
+        // A freshly opened interface that fails is not tried again.
+        rig.bridge.link = None;
+        rig.key.lock().unwrap().failing_reads = 1;
+        assert_eq!(rig.send(&select_otp()), SW_OK, "the card answers");
+        assert_eq!(rig.card_commands(), 1);
+        assert_eq!(rig.opened.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn another_application_closes_the_interface() {
+        let mut rig = Rig::new(FakeKey::new(None, Some(Touch::Never)));
+        rig.send(&select_otp());
+        assert!(rig.bridge.link.is_some());
+        rig.send(&[0x00, 0xA4, 0x04, 0x00, 5, 0xA0, 0x00, 0x00, 0x03, 0x08]);
+        assert!(rig.bridge.link.is_none());
+    }
+
+    #[test]
+    fn a_slow_search_for_the_key_goes_to_the_log() {
+        let slow_entries = |search| {
+            let key = Arc::new(Mutex::new(FakeKey::new(None, Some(Touch::Never))));
+            let mut keys = FakeKeys::new(key);
+            keys.search = search;
+            let bridge = Bridge::new(Box::new(keys), focused());
+            crate::EMITTED.with(|e| e.borrow_mut().clear());
+            assert!(bridge.open().is_ok());
+            crate::EMITTED.with(|e| {
+                std::mem::take(&mut *e.borrow_mut())
+                    .into_iter()
+                    .filter_map(|m| match m {
+                        rdp_proto::FromWorker::Log { message } => Some(message),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert!(slow_entries(Duration::from_millis(200)).is_empty());
+        assert_eq!(
+            slow_entries(Duration::from_secs(41)),
+            ["cards: OTP bridge: slow: looking for the key among the HID devices took 41000 ms"]
+        );
     }
 
     #[test]
