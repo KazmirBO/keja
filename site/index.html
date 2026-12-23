@@ -185,7 +185,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
 
 <section class="band alt" id="features"><div class="in">
   <h2>Everything for a day of remote work</h2>
-  <p class="lead">One window for the servers you log in to over SSH, the Windows machines you reach over RDP, VNC desktops and FTP servers, with the user, domain, password and bastion set once per folder instead of once per host.</p>
+  <p class="lead">One window for the servers you log in to over SSH, the Windows machines you reach over RDP, VNC desktops and FTP servers, with the user, domain, password and bastion set once per folder instead of once per host. VNC, FTP, port forwards, command snippets, RDP through a bastion and import from other programs come with 0.2.2, for now a pre-release.</p>
   <div class="feat" id="feat"></div>
 </div></section>
 
@@ -202,7 +202,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
 <section class="band alt sec" id="security"><div class="in">
   <div>
     <h2>Passwords never reach the interface</h2>
-    <p class="lead">The hosts file is encrypted as a whole and decrypted only in the Rust backend. Saves are atomic, with rotated backups you can restore from the program.</p>
+    <p class="lead">The hosts file is encrypted as a whole and decrypted only in the Rust backend. Saves are atomic, with rotated backups and the first version of each of the last 7 days with changes, which you can restore from the program.</p>
     <p class="lead">The only connection Keja makes on its own is a check for new releases on GitHub after start. It sends no data from the program, downloads nothing and can be turned off. The diagnostic log for bug reports leaves secrets out.</p>
   </div>
   <div class="facts" id="facts"></div>
@@ -240,12 +240,14 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
       <li>RDP with NLA, the desktop size following the window</li>
       <li>RDP clipboard in both directions</li>
       <li>RDP connections to Remote Desktop Services servers and long sessions on Windows</li>
+      <li>TLS fallback for older Windows servers, from Windows</li>
+      <li>YubiKey challenge-response for KeePassXC over RDP</li>
       <li>Custom tree order and pre-release notifications</li>
     </ul></div>
     <div><h3>Waiting for a real-world check</h3><ul>
       <li>FIDO2 and smart card redirection with a real key or reader</li>
-      <li>YubiKey challenge-response for KeePassXC over RDP</li>
       <li>H.264 decoding on a real graphics card and server</li>
+      <li>TLS fallback for older Windows servers on Linux and macOS</li>
       <li>FTP and VNC with real servers</li>
       <li>SSH and RDP sessions on macOS</li>
       <li>Kerberos with a real KDC</li>

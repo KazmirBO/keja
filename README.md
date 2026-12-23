@@ -8,9 +8,11 @@ Keja is a desktop session manager in the spirit of mRemoteNG: folders whose sett
 
 ![Keja with the host tree, an SSH terminal and the panel of files on the server](design/screenshots/ssh.webp)
 
-**[Download the latest release](https://github.com/KazmirBO/keja/releases/latest)** · [All releases and pre-releases](https://github.com/KazmirBO/keja/releases) · [Changelog](CHANGELOG.md)
+**[Download the latest release](https://github.com/KazmirBO/keja/releases/latest)** · [All releases and pre-releases](https://github.com/KazmirBO/keja/releases) · [Changelog](CHANGELOG.md) · [Website](https://kazmirbo.github.io/keja/)
 
 ## Features
+
+VNC and FTP hosts, the files tab, port forwards, command snippets, RDP through a bastion and import from other programs come with version 0.2.2, for now available as a [pre-release](https://github.com/KazmirBO/keja/releases).
 
 - **Host tree** with folders, favorites, search, drag and drop, order by name or a custom order, duplicating a host and a note preview. The port, user, domain, password, bastion and terminal scheme are inherited from the folder, and a host can override every field.
 - **SSH terminal** in a tab (xterm.js with WebGL): a private key from the hosts file or a path, the SSH agent or a password, bastion chains (like ProxyJump), one-time codes asked by the server at login, legacy algorithms for old devices (e.g. AIX), host keys remembered with a warning when one changes, a command after login, port forwards saved with the host (local, remote and a SOCKS5 proxy, like `ssh -L`, `-R` and `-D`) started with every terminal and listed with their state on the session bar (one that lets other computers in starts only after you allow it on this computer), an optional session log, search in the scrollback with every match highlighted and a match counter, and http(s) addresses in the output that Ctrl+click opens in the browser (Ctrl+Shift+click copies them).
@@ -75,9 +77,9 @@ The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/
 
 An early development version, built and used every day on Linux (Gentoo, KDE on Wayland). Each change goes out first as a pre-release, and a stable release gathers them once they hold up. On Windows the installer, RDP sessions and key capture were checked, but most features have no full check there. On macOS the program was built and started to the first run screen only; capturing system keys in RDP, the hardware key and H.264 decoding are not implemented there yet.
 
-Checked in everyday use: SSH sessions (also through a bastion), RDP with NLA and the desktop size following the window, the RDP clipboard in both directions, connections to Remote Desktop Services servers and long RDP sessions on Windows.
+Checked in everyday use: SSH sessions (also through a bastion), RDP with NLA and the desktop size following the window, the RDP clipboard in both directions, connections to Remote Desktop Services servers and long RDP sessions on Windows, the TLS fallback for older Windows servers (from Windows), YubiKey challenge-response for KeePassXC over RDP (with the card readers redirected under neutral names), the custom order of the tree and notifications about pre-releases.
 
-Waiting for a real-world check: FIDO2 and smart card redirection with a real key or reader, YubiKey challenge-response for KeePassXC, H.264 decoding on a real graphics card and server, the TLS fallback for Windows Server 2012 R2 and older, FTP and VNC with real servers, Kerberos with a real KDC, SSH and RDP sessions on macOS.
+Waiting for a real-world check: FIDO2 and smart card redirection with a real key or reader, H.264 decoding on a real graphics card and server, the TLS fallback for older Windows servers on Linux and macOS, FTP and VNC with real servers, Kerberos with a real KDC, SSH and RDP sessions on macOS.
 
 Out of scope: editing files on the server and changing their permissions, X11 and agent forwarding. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, automatic updates.
 
@@ -182,6 +184,7 @@ The interface alone runs in a browser without Tauri and without real connections
 | `app/ui` | interface (Svelte 5, xterm.js) |
 | `tools/rdp` | the RDP process on IronRDP and a diagnostic probe |
 | `design` | visual tokens, icons, design boards and screenshots |
+| `site` | the [website](https://kazmirbo.github.io/keja/) on GitHub Pages |
 
 Architecture and pitfalls are described in [CLAUDE.md](CLAUDE.md), written for a coding assistant but useful to people too.
 
