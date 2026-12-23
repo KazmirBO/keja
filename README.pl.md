@@ -8,9 +8,11 @@ Keja to desktopowy menedżer sesji w duchu mRemoteNG: katalogi, których ustawie
 
 ![Keja z drzewem hostów, terminalem SSH i panelem plików na serwerze](design/screenshots/ssh.webp)
 
-**[Pobierz najnowsze wydanie](https://github.com/KazmirBO/keja/releases/latest)** · [Wszystkie wydania i wydania wstępne](https://github.com/KazmirBO/keja/releases) · [Lista zmian](CHANGELOG.md)
+**[Pobierz najnowsze wydanie](https://github.com/KazmirBO/keja/releases/latest)** · [Wszystkie wydania i wydania wstępne](https://github.com/KazmirBO/keja/releases) · [Lista zmian](CHANGELOG.md) · [Strona programu](https://kazmirbo.github.io/keja/)
 
 ## Możliwości
+
+Hosty VNC i FTP, karta plików, przekierowania portów, fragmenty komend, RDP przez bastion i import z innych programów wchodzą z wersją 0.2.2, na razie dostępną jako [wydanie wstępne](https://github.com/KazmirBO/keja/releases).
 
 - **Drzewo hostów** z katalogami, ulubionymi, wyszukiwaniem, przeciąganiem, kolejnością według nazwy albo własną, duplikowaniem hosta i podglądem notatki. Port, użytkownik, domena, hasło, bastion i schemat terminala dziedziczą się z katalogu, a host może każde pole nadpisać.
 - **Terminal SSH** w karcie (xterm.js z WebGL): klucz prywatny z pliku hostów albo ze ścieżki, agent SSH albo hasło, łańcuchy bastionów (jak ProxyJump), kody jednorazowe, o które serwer pyta przy logowaniu, starsze algorytmy dla starych urządzeń (np. AIX), zapamiętane klucze hostów z ostrzeżeniem o zmianie, polecenie po zalogowaniu, przekierowania portów zapisane przy hoście (lokalne, zdalne i proxy SOCKS5, jak `ssh -L`, `-R` i `-D`) uruchamiane z każdym terminalem i wypisane ze stanem na pasku sesji (takie, które wpuszcza inne komputery, rusza dopiero, gdy zezwolisz na nie na tym komputerze), opcjonalny dziennik sesji, szukanie w buforze z podświetleniem wszystkich trafień i licznikiem oraz adresy http(s) w wyjściu, które Ctrl+klik otwiera w przeglądarce (Ctrl+Shift+klik je kopiuje).
@@ -77,9 +79,9 @@ Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/de
 
 Wczesna wersja rozwojowa, budowana i używana codziennie na Linuksie (Gentoo, KDE na Waylandzie). Każda zmiana wychodzi najpierw jako wydanie wstępne, a wydanie stabilne zbiera je, gdy się sprawdzą. Na Windows sprawdzono instalator, sesje RDP i przechwytywanie klawiszy, ale większość funkcji nie ma tam pełnego sprawdzenia. Na macOS program został tylko zbudowany i uruchomiony do ekranu pierwszego uruchomienia; przechwytywania klawiszy systemowych w RDP, klucza sprzętowego i dekodowania H.264 na macOS jeszcze nie ma.
 
-Sprawdzone w codziennym użyciu: sesje SSH (także przez bastion), RDP z NLA i rozmiarem pulpitu podążającym za oknem, schowek RDP w obie strony, połączenia z serwerami usług pulpitu zdalnego i długie sesje RDP na Windows.
+Sprawdzone w codziennym użyciu: sesje SSH (także przez bastion), RDP z NLA i rozmiarem pulpitu podążającym za oknem, schowek RDP w obie strony, połączenia z serwerami usług pulpitu zdalnego i długie sesje RDP na Windows, zapasowy TLS dla starszych serwerów Windows (z Windows), challenge-response YubiKeya dla KeePassXC przez RDP (z czytnikami przekierowanymi pod neutralnymi nazwami), własna kolejność drzewa i powiadomienia o wydaniach wstępnych.
 
-Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, challenge-response YubiKeya dla KeePassXC, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla Windows Server 2012 R2 i starszych, FTP i VNC z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
+Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla starszych serwerów Windows na Linuksie i macOS, FTP i VNC z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
 
 Poza zakresem: edycja plików na serwerze i zmiana ich uprawnień, przekierowanie X11 i agenta. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
 
@@ -184,6 +186,7 @@ Sam interfejs działa w przeglądarce bez Tauri i bez prawdziwych połączeń: `
 | `app/ui` | interfejs (Svelte 5, xterm.js) |
 | `tools/rdp` | proces RDP na IronRDP i sonda diagnostyczna |
 | `design` | tokeny wizualne, ikony, plansze projektowe i zrzuty ekranu |
+| `site` | [strona programu](https://kazmirbo.github.io/keja/) na GitHub Pages |
 
 Architektura i pułapki są opisane w [CLAUDE.md](CLAUDE.md), napisanym dla asystenta programistycznego, ale przydatnym także ludziom.
 
