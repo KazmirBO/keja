@@ -2,6 +2,23 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc12 - 2026-12-23
+
+A pre-release, the twelfth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc11 and a repair of the YubiKey for KeePassXC on the remote desktop. The change was checked by the tests; it was not yet checked with a real key.
+
+### Changes
+
+- RDP, card readers (Windows): KeePassXC could find the YubiKey but report that no slot is set up. For every command Keja asked all keyboards, mice and other input devices of the computer for their names; when one of them answered slowly, a command took longer than Windows lets a program hold the card, so Windows reset it. Now Keja asks only the devices of Yubico and keeps the key open as long as the remote program uses it. Which device was slow is not known yet; if it is the key itself, the repair helps only partly.
+- Diagnostic log: slow steps on the way to the key and to the card have their own entries, also a card that was still busy when the session ended.
+- The description of the card reader setting says what to do when KeePassXC does not see the key: close it completely on the remote desktop, also from the tray, and start it again during the connection.
+
+### Packages
+
+- `keja_0.2.2-rc12_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc12_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc12_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc11 - 2026-12-23
 
 A pre-release, the eleventh candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc10 and updated libraries; the program itself has no other changes. The changes were checked by the tests; they were not yet checked in the running program.
