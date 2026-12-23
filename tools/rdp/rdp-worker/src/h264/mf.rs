@@ -1,9 +1,9 @@
 //! H.264 decoding on Windows with the Media Foundation H.264 decoder of the system
 //! (`CLSID_MSH264DecoderMFT`). Given a Direct3D 11 device manager the decoder runs on the graphics
 //! card through DXVA, with any vendor whose driver offers the H.264 decoder profile (AMD, NVIDIA,
-//! Intel); without it the same decoder runs in software. This module and `memlimit` are the only
-//! modules of the process with `unsafe`: every call into COM, Media Foundation and Direct3D 11 is
-//! `unsafe` in the `windows` crate.
+//! Intel); without it the same decoder runs in software. This module, `memlimit` and
+//! `webauthn_win` are the only modules of the process with `unsafe`: every call into COM, Media
+//! Foundation and Direct3D 11 is `unsafe` in the `windows` crate.
 //!
 //! COM is initialized once per thread (multithreaded apartment, or the apartment the thread already
 //! has) and Media Foundation once per process; both stay initialized until the process ends, so
