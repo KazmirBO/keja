@@ -77,9 +77,9 @@ The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/
 
 An early development version, built and used every day on Linux (Gentoo, KDE on Wayland). Each change goes out first as a pre-release, and a stable release gathers them once they hold up. On Windows the installer, RDP sessions and key capture were checked, but most features have no full check there. On macOS the program was built and started to the first run screen only; capturing system keys in RDP, the hardware key and H.264 decoding are not implemented there yet.
 
-Checked in everyday use: SSH sessions (also through a bastion), RDP with NLA and the desktop size following the window, the RDP clipboard in both directions, connections to Remote Desktop Services servers and long RDP sessions on Windows, the TLS fallback for older Windows servers (from Windows), the custom order of the tree and notifications about pre-releases.
+Checked in everyday use: SSH sessions (also through a bastion), RDP with NLA and the desktop size following the window, the RDP clipboard in both directions, connections to Remote Desktop Services servers and long RDP sessions on Windows, the TLS fallback for older Windows servers (from Windows), YubiKey challenge-response for KeePassXC over RDP (with the card readers redirected under neutral names), the custom order of the tree and notifications about pre-releases.
 
-Waiting for a real-world check: FIDO2 and smart card redirection with a real key or reader, YubiKey challenge-response for KeePassXC, H.264 decoding on a real graphics card and server, the TLS fallback for older Windows servers on Linux and macOS, FTP and VNC with real servers, Kerberos with a real KDC, SSH and RDP sessions on macOS.
+Waiting for a real-world check: FIDO2 and smart card redirection with a real key or reader, H.264 decoding on a real graphics card and server, the TLS fallback for older Windows servers on Linux and macOS, FTP and VNC with real servers, Kerberos with a real KDC, SSH and RDP sessions on macOS.
 
 Out of scope: editing files on the server and changing their permissions, X11 and agent forwarding. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, automatic updates.
 

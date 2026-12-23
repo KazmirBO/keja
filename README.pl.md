@@ -79,9 +79,9 @@ Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/de
 
 Wczesna wersja rozwojowa, budowana i używana codziennie na Linuksie (Gentoo, KDE na Waylandzie). Każda zmiana wychodzi najpierw jako wydanie wstępne, a wydanie stabilne zbiera je, gdy się sprawdzą. Na Windows sprawdzono instalator, sesje RDP i przechwytywanie klawiszy, ale większość funkcji nie ma tam pełnego sprawdzenia. Na macOS program został tylko zbudowany i uruchomiony do ekranu pierwszego uruchomienia; przechwytywania klawiszy systemowych w RDP, klucza sprzętowego i dekodowania H.264 na macOS jeszcze nie ma.
 
-Sprawdzone w codziennym użyciu: sesje SSH (także przez bastion), RDP z NLA i rozmiarem pulpitu podążającym za oknem, schowek RDP w obie strony, połączenia z serwerami usług pulpitu zdalnego i długie sesje RDP na Windows, zapasowy TLS dla starszych serwerów Windows (z Windows), własna kolejność drzewa i powiadomienia o wydaniach wstępnych.
+Sprawdzone w codziennym użyciu: sesje SSH (także przez bastion), RDP z NLA i rozmiarem pulpitu podążającym za oknem, schowek RDP w obie strony, połączenia z serwerami usług pulpitu zdalnego i długie sesje RDP na Windows, zapasowy TLS dla starszych serwerów Windows (z Windows), challenge-response YubiKeya dla KeePassXC przez RDP (z czytnikami przekierowanymi pod neutralnymi nazwami), własna kolejność drzewa i powiadomienia o wydaniach wstępnych.
 
-Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, challenge-response YubiKeya dla KeePassXC, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla starszych serwerów Windows na Linuksie i macOS, FTP i VNC z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
+Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla starszych serwerów Windows na Linuksie i macOS, FTP i VNC z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
 
 Poza zakresem: edycja plików na serwerze i zmiana ich uprawnień, przekierowanie X11 i agenta. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
 
