@@ -3,11 +3,12 @@
 //! this computer (e.g. a YubiKey) and gets its result.
 //!
 //! The channel protocol and performing the operations through the Windows system API come from the
-//! `ironrdp-rdpewa` and `ironrdp-rdpewa-native` crates. This module wraps the channel client for
-//! two reasons: a request decoding error must not end the session, and a response ready after a
-//! while (the user confirms the operation in the system window) must come back through the session
-//! loop. The channel is registered only for hosts with the setting enabled; without it the session
-//! works exactly as before.
+//! `ironrdp-rdpewa` and `ironrdp-rdpewa-native` crates, except for a sign-in with the hmac-secret
+//! extension, which they do not carry (`webauthn_hmac`, `webauthn_win`). This module wraps the
+//! channel client for two reasons: a request decoding error must not end the session, and a response
+//! ready after a while (the user confirms the operation in the system window) must come back through
+//! the session loop. The channel is registered only for hosts with the setting enabled; without it
+//! the session works exactly as before.
 //!
 //! The server is untrusted: an invalid request is skipped with a log entry and does not end the
 //! session, and the user confirms every key operation in the system window. The window looks the
@@ -24,12 +25,13 @@ use ironrdp_dvc::{
 };
 use ironrdp_pdu::PduResult;
 use ironrdp_rdpewa::{
-    CHANNEL_NAME, RdpewaClient, RdpewaClientHandler, RdpewaRequest, RdpewaResponse,
+    CHANNEL_NAME, E_ABORT, RdpewaClient, RdpewaClientHandler, RdpewaRequest, RdpewaResponse,
     RdpewaResponseSender, RpcCommand, WebAuthnSubcommand,
 };
 use ironrdp_svc::{ChannelFlags, SvcMessage};
 
 use crate::focus::{Focus, Notice, Refusal};
+use crate::webauthn_hmac::SignIn;
 
 /// A response ready after a while: the user confirmed or rejected the operation in the system
 /// window. The session loop sends it through the channel with the given identifier
@@ -49,7 +51,46 @@ pub(crate) struct Listener {
     handler: HandlerFactory,
     /// The first query of the session went to the log (later ones do not: see `Channel::process`).
     query_logged: Arc<AtomicBool>,
+    running: Arc<Running>,
     focus: Arc<Focus>,
+}
+
+/// The key operation in progress, shared by all the openings of the channel: the server may cancel
+/// it through another one.
+#[derive(Default)]
+struct Running(Mutex<Cancellation>);
+
+#[derive(Default)]
+struct Cancellation {
+    /// The identifier the server gave the operation.
+    id: Option<Vec<u8>>,
+    by_server: bool,
+}
+
+impl Running {
+    fn with<R>(&self, f: impl FnOnce(&mut Cancellation) -> R) -> R {
+        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn start(&self, id: Option<Vec<u8>>) {
+        self.with(|c| {
+            *c = Cancellation {
+                id,
+                by_server: false,
+            };
+        });
+    }
+
+    /// The server cancels an operation; one with another identifier goes on.
+    fn cancel(&self, id: &[u8]) {
+        self.with(|c| c.by_server |= c.id.as_deref() == Some(id));
+    }
+
+    /// Whether a result means that the user closed the system window. A browser that cancels its
+    /// own operation usually starts the next one at once, so that must not count.
+    fn cancelled_by_user(&self, hresult: u32) -> bool {
+        is_cancelled(hresult) && !self.with(|c| c.by_server)
+    }
 }
 
 impl Listener {
@@ -59,6 +100,7 @@ impl Listener {
             handler,
             focus,
             query_logged: Arc::new(AtomicBool::new(false)),
+            running: Arc::default(),
         }
     }
 }
@@ -73,6 +115,7 @@ impl DvcChannelListener for Listener {
             (self.handler)(),
             self.replies.clone(),
             Arc::clone(&self.query_logged),
+            Arc::clone(&self.running),
             Arc::clone(&self.focus),
         )))
     }
@@ -86,6 +129,7 @@ struct Channel {
     query_logged: Arc<AtomicBool>,
     /// The key operation waiting for an answer, for the log entry with its result.
     pending: Arc<Mutex<Option<&'static str>>>,
+    running: Arc<Running>,
     focus: Arc<Focus>,
 }
 
@@ -94,19 +138,22 @@ impl Channel {
         handler: Box<dyn RdpewaClientHandler>,
         replies: Sender<Reply>,
         query_logged: Arc<AtomicBool>,
+        running: Arc<Running>,
         focus: Arc<Focus>,
     ) -> Self {
         let id = Arc::new(AtomicU32::new(0));
         let pending = Arc::new(Mutex::new(None));
         let (reply_id, reply_pending) = (Arc::clone(&id), Arc::clone(&pending));
-        let reply_focus = Arc::clone(&focus);
+        let (reply_running, reply_focus) = (Arc::clone(&running), Arc::clone(&focus));
         let client = RdpewaClient::new(handler).with_response_sender_factory(move || {
             let (id, replies) = (Arc::clone(&reply_id), replies.clone());
             let (pending, focus) = (Arc::clone(&reply_pending), Arc::clone(&reply_focus));
+            let running = Arc::clone(&reply_running);
             RdpewaResponseSender::new(move |data| {
                 log_result(&pending, &data);
                 focus.operation_ended(
-                    RdpewaResponse::decode(&data).is_ok_and(|r| is_cancelled(r.hresult)),
+                    RdpewaResponse::decode(&data)
+                        .is_ok_and(|r| running.cancelled_by_user(r.hresult)),
                 );
                 // The session may have ended before the user answered: the response is dropped.
                 let _ = replies.send(Reply {
@@ -120,6 +167,7 @@ impl Channel {
             id,
             query_logged,
             pending,
+            running,
             focus,
         }
     }
@@ -180,9 +228,20 @@ const CANCELLED: u32 = 0x8007_04C7;
 /// `NTE_USER_CANCELLED`.
 const USER_CANCELLED: u32 = 0x8009_0036;
 
-/// Whether the user closed the system window.
+/// Whether the operation was cancelled, by the user in the system window or by the server.
+/// `ironrdp-rdpewa-native` turns both codes of Windows into `E_ABORT`.
 fn is_cancelled(hresult: u32) -> bool {
-    matches!(hresult, CANCELLED | USER_CANCELLED)
+    matches!(hresult, CANCELLED | USER_CANCELLED | E_ABORT)
+}
+
+/// The identifier of the operation a request is about: a cancellation has it in the body, an
+/// operation in its parameters.
+fn cancellation_id(payload: &[u8]) -> Option<Vec<u8>> {
+    let request = RdpewaRequest::decode(payload).ok()?;
+    if request.command == RpcCommand::CancelCurOp && !request.request_body.is_empty() {
+        return Some(request.request_body);
+    }
+    request.webauthn_para?.cancellation_id
 }
 
 /// A readable result of a response (`HRESULT`).
@@ -225,11 +284,18 @@ impl DvcProcessor for Channel {
     fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
         match describe(payload) {
             Some((name, kind @ (Kind::Operation | Kind::Cancel))) => {
-                crate::log(format!("WebAuthn: the server asks for {name}"));
-                if kind == Kind::Operation
-                    && let Some(refusal) = self.refuse(name)
-                {
-                    return Ok(refusal);
+                let details = SignIn::parse(payload)
+                    .map(|sign_in| format!(", {}", sign_in.summary()))
+                    .unwrap_or_default();
+                crate::log(format!("WebAuthn: the server asks for {name}{details}"));
+                let id = cancellation_id(payload);
+                if kind == Kind::Operation {
+                    if let Some(refusal) = self.refuse(name) {
+                        return Ok(refusal);
+                    }
+                    self.running.start(id);
+                } else if let Some(id) = id {
+                    self.running.cancel(&id);
                 }
                 *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(name);
             }
@@ -307,7 +373,9 @@ impl DvcEncode for Raw {}
 mod tests {
     use std::sync::mpsc::channel;
 
-    use ironrdp_rdpewa::{RdpewaRequest, RdpewaResponse, RpcCommand, S_OK, StubRdpewaHandler};
+    use ironrdp_rdpewa::{
+        RdpewaResult, S_OK, StubRdpewaHandler, WebAuthnDispatch, WebAuthnOperationRequest,
+    };
 
     use super::*;
 
@@ -471,6 +539,82 @@ mod tests {
             ["WebAuthn: registering a key (MakeCredential): cancelled (code 0x80090036)"]
         );
         assert_eq!(outcome(0), "done");
+    }
+
+    /// Answers a key operation only when the test says so.
+    struct Late(Arc<Mutex<Option<RdpewaResponseSender>>>);
+
+    impl RdpewaClientHandler for Late {
+        fn api_version(&mut self) -> RdpewaResult<u32> {
+            Ok(7)
+        }
+
+        fn is_uvpaa(&mut self) -> RdpewaResult<bool> {
+            Ok(false)
+        }
+
+        fn cancel_current_operation(&mut self, _id: &[u8]) -> RdpewaResult<()> {
+            Ok(())
+        }
+
+        fn begin_webauthn(
+            &mut self,
+            _request: WebAuthnOperationRequest,
+            reply: RdpewaResponseSender,
+        ) -> RdpewaResult<WebAuthnDispatch> {
+            *self.0.lock().expect("sender") = Some(reply);
+            Ok(WebAuthnDispatch::Async)
+        }
+    }
+
+    #[test]
+    fn only_a_window_closed_by_the_user_pauses_further_operations() {
+        use crate::webauthn_hmac::tests::{global, request as sign_in};
+
+        for (cancelled, pause) in [
+            (None, Err(Refusal::JustCancelled)),
+            // The identifier of another operation does not count.
+            (Some(vec![9; 16]), Err(Refusal::JustCancelled)),
+            (Some(vec![1; 16]), Ok(())),
+        ] {
+            logs();
+            let focus = Arc::new(Focus::default());
+            focus.set(true);
+            let sender = Arc::new(Mutex::new(None));
+            let (tx, _rx) = channel();
+            let handler = Arc::clone(&sender);
+            let mut listener = Listener::new(
+                tx,
+                Box::new(move || Box::new(Late(Arc::clone(&handler)))),
+                Arc::clone(&focus),
+            );
+            let mut operation = listener.create(1).expect("channel");
+            operation.start(1).expect("start");
+            let payload = sign_in(Some(global(1, None)), Some(vec![1; 16]));
+            assert!(operation.process(1, &payload).expect("request").is_empty());
+            assert_eq!(
+                logs(),
+                [
+                    "WebAuthn: the server asks for signing in with a key (GetAssertion), credentials: 1, with hmac-secret"
+                ]
+            );
+            if let Some(id) = cancelled {
+                // Through another opening of the channel, like Windows does.
+                let mut other = listener.create(2).expect("channel");
+                other.start(2).expect("start");
+                other
+                    .process(2, &request(RpcCommand::CancelCurOp, id))
+                    .expect("cancellation");
+                logs();
+            }
+            let mut reply = sender.lock().expect("sender").take().expect("operation");
+            reply.send(RdpewaResponse::from_hresult(E_ABORT));
+            assert_eq!(
+                logs(),
+                ["WebAuthn: signing in with a key (GetAssertion): cancelled (code 0x80004004)"]
+            );
+            assert_eq!(focus.check(), pause);
+        }
     }
 
     #[test]

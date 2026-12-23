@@ -47,6 +47,9 @@ const TIMEOUT_MS: u32 = 120_000;
 /// `HRESULT_FROM_WIN32(ERROR_CANCELLED)` and `HRESULT_FROM_WIN32(ERROR_TIMEOUT)`.
 const E_CANCELLED: HRESULT = 0x800704C7_u32 as HRESULT;
 const E_TIMEOUT: HRESULT = 0x800705B4_u32 as HRESULT;
+/// `E_ABORT`: a cancelled window in a remote desktop session whose client redirects the key with
+/// the IronRDP library (Keja up to 0.2.2-rc12 among them).
+const E_ABORT: HRESULT = 0x80004004_u32 as HRESULT;
 /// The "user verified" bit in the authenticator data (the flags byte after the RP ID hash).
 const FLAG_UV: u8 = 0x04;
 
@@ -84,7 +87,7 @@ fn client_data(kind: &str) -> Result<Vec<u8>, Error> {
 
 fn map_hr(hr: HRESULT) -> Error {
     match hr {
-        NTE_USER_CANCELLED | E_CANCELLED => Error::Cancelled,
+        NTE_USER_CANCELLED | E_CANCELLED | E_ABORT => Error::Cancelled,
         E_TIMEOUT => Error::Timeout,
         NTE_NOT_FOUND => Error::NotRegistered,
         NTE_EXISTS => Error::AlreadyRegistered,

@@ -1,8 +1,8 @@
 //! RDP helper process. The stdio protocol is described by the `rdp-proto` crate; stdout serves only
 //! the protocol, diagnostics go to stderr and never contain the password.
 
-// `unsafe` only where it cannot be avoided: the counting allocator (`memlimit`) and Media Foundation
-// on Windows (`h264::mf`) allow it for themselves.
+// `unsafe` only where it cannot be avoided: the counting allocator (`memlimit`) and, on Windows,
+// Media Foundation (`h264::mf`) and WebAuthn (`webauthn_win`) allow it for themselves.
 #![deny(unsafe_code)]
 
 use std::io::{self, Write as _};
@@ -69,6 +69,12 @@ mod sock;
 mod sound;
 mod tls;
 mod webauthn;
+// Outside Windows there is no executor of the operations: only the summary for the log is used.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod webauthn_hmac;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod webauthn_win;
 
 use focus::Focus;
 use link::Link;
@@ -1759,15 +1765,12 @@ fn build_config(p: &ConnectParams) -> ironrdp_connector::Config {
 #[cfg(windows)]
 fn webauthn_handlers(window: Option<i64>) -> Option<webauthn::HandlerFactory> {
     use ironrdp_rdpewa::RdpewaClientHandler;
-    use ironrdp_rdpewa_native::{WindowsRdpewaBackend, WindowsRdpewaSessionState};
 
-    let state = Arc::new(WindowsRdpewaSessionState::default());
+    let state = Arc::new(webauthn_win::State::default());
     let window = window.and_then(|w| isize::try_from(w).ok()).unwrap_or(0);
     Some(Box::new(move || {
-        Box::new(WindowsRdpewaBackend::new_with_session_state(
-            window,
-            Arc::clone(&state),
-        )) as Box<dyn RdpewaClientHandler>
+        Box::new(webauthn_win::Backend::new(window, Arc::clone(&state)))
+            as Box<dyn RdpewaClientHandler>
     }))
 }
 
