@@ -28,7 +28,7 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -103,6 +103,11 @@ const MAX_READER_NAME: usize = 256;
 /// This many times a call the library does not support goes to the log (the server can be
 /// insistent).
 const MAX_UNSUPPORTED_LOGGED: u32 = 20;
+/// A step of a card (waiting for its transaction, one command) that takes at least this long goes
+/// to the log, at most this many times in a session. Windows resets a card whose transaction has no
+/// operation for 5 seconds.
+const SLOW_CARD_STEP: Duration = Duration::from_secs(2);
+const MAX_SLOW_LOGGED: u32 = 40;
 /// Waiting for a reader state change goes in slices of this length, so that the thread notices the
 /// release of the context also when the cancellation missed the start of the wait.
 const WAIT_SLICE_MS: u32 = 1000;
@@ -183,6 +188,8 @@ pub(crate) struct Names {
     real: Mutex<Vec<String>>,
     /// The last list written to the log, so that polling in a loop does not flood it.
     logged: Mutex<Option<String>>,
+    /// Entries about slow steps written so far.
+    slow_logged: AtomicU32,
 }
 
 impl Names {
@@ -191,6 +198,7 @@ impl Names {
             neutral,
             real: Mutex::new(Vec::new()),
             logged: Mutex::new(None),
+            slow_logged: AtomicU32::new(0),
         }
     }
 
@@ -233,6 +241,56 @@ impl Names {
             crate::log(format!("cards: reader list for the server: {listing}"));
             *logged = Some(listing);
         }
+    }
+
+    /// Writes a step of a card that took long to the log.
+    fn log_slow(&self, step: &str, took: Duration) {
+        if took >= SLOW_CARD_STEP
+            && self.slow_logged.fetch_add(1, Ordering::Relaxed) < MAX_SLOW_LOGGED
+        {
+            crate::log(format!("cards: slow: {step} took {} ms", took.as_millis()));
+        }
+    }
+}
+
+/// What the thread of a card does now; the engine reads it, because a thread stuck in a call to the
+/// card service or to the key writes nothing itself.
+struct CardThread {
+    /// The thread still works (connected or finishing a call).
+    alive: AtomicBool,
+    step: Mutex<Option<(&'static str, Instant)>>,
+}
+
+impl CardThread {
+    fn new() -> Self {
+        Self {
+            alive: AtomicBool::new(true),
+            step: Mutex::new(None),
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    fn end(&self) {
+        self.alive.store(false, Ordering::Release);
+    }
+
+    /// Runs a step that may take long and gives its time.
+    fn during<T>(&self, step: &'static str, op: impl FnOnce() -> T) -> (T, Duration) {
+        let started = Instant::now();
+        *lock(&self.step) = Some((step, started));
+        let result = op();
+        *lock(&self.step) = None;
+        (result, started.elapsed())
+    }
+
+    /// The step in progress, if it already takes long.
+    fn stuck(&self) -> Option<(&'static str, Duration)> {
+        let (step, started) = (*lock(&self.step))?;
+        let took = started.elapsed();
+        (took >= SLOW_CARD_STEP).then_some((step, took))
     }
 }
 
@@ -492,7 +550,7 @@ enum CtxJob {
         context: u32,
         handle: u32,
         jobs: Receiver<CardJob>,
-        alive: Arc<AtomicBool>,
+        thread: Arc<CardThread>,
         /// Cards connected in the session together with this one, for the log: a number that keeps
         /// growing shows a program on the remote desktop that does not disconnect.
         open: usize,
@@ -514,10 +572,10 @@ impl CtxJob {
             CtxJob::Connect {
                 req,
                 context,
-                alive,
+                thread,
                 ..
             } => {
-                alive.store(false, Ordering::Release);
+                thread.end();
                 Reply {
                     req,
                     body: Body::Connected(code, context, 0, 0),
@@ -638,18 +696,18 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                 context,
                 handle,
                 jobs,
-                alive,
+                thread,
                 open,
             } => {
                 let local = shared.names.local(&reader);
                 match guard(|| shared.ctx.connect(&local, share_mode, protocols)) {
                     Ok((card, protocol)) => {
-                        let (card_out, card_alive) = (out.clone(), Arc::clone(&alive));
+                        let (card_out, card_thread) = (out.clone(), Arc::clone(&thread));
                         let names = Arc::clone(&shared.names);
                         let otp = CardBridge::new(shared.otp.clone());
                         let spawned = std::thread::Builder::new().name("scard-card".into()).spawn(
                             move || {
-                                card_loop(card, &jobs, &card_out, &names, &card_alive, otp);
+                                card_loop(card, &jobs, &card_out, &names, &card_thread, otp);
                             },
                         );
                         if spawned.is_ok() {
@@ -661,7 +719,7 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                                 body: Body::Connected(OK, context, handle, protocol),
                             }
                         } else {
-                            alive.store(false, Ordering::Release);
+                            thread.end();
                             Reply {
                                 req,
                                 body: Body::Connected(E_INTERNAL, context, 0, 0),
@@ -669,7 +727,7 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                         }
                     }
                     Err(code) => {
-                        alive.store(false, Ordering::Release);
+                        thread.end();
                         crate::log(format!(
                             "cards: no connection to the card in reader {reader} (code {code:#010x})"
                         ));
@@ -700,15 +758,28 @@ fn spawn_context<X: Ctx>(shared: &Arc<Shared<X>>, out: &Sender<Reply>) -> Option
 fn transmit_reply(
     card: &impl CardOps,
     otp: &mut CardBridge,
+    (names, thread): (&Names, &CardThread),
     req: Req,
     send: &[u8],
     max_recv: usize,
 ) -> Reply {
-    // A command for the OTP application of a YubiKey may be answered by the bridge.
-    let result = guard(|| match otp.transmit(card, send, max_recv) {
-        Some(result) => result,
-        None => card.transmit(send, max_recv),
-    });
+    // A command for the OTP application of a YubiKey may be answered by the bridge, which writes
+    // its slow steps itself.
+    let bridged = thread
+        .during(STEP_BRIDGE, || {
+            guard(|| Ok(otp.transmit(card, send, max_recv)))
+        })
+        .0;
+    let result = match bridged {
+        Ok(Some(result)) => result,
+        Ok(None) => {
+            let (result, took) =
+                thread.during(STEP_COMMAND, || guard(|| card.transmit(send, max_recv)));
+            names.log_slow(STEP_COMMAND, took);
+            result
+        }
+        Err(code) => Err(code),
+    };
     match result {
         Ok(data) => Reply {
             req,
@@ -740,6 +811,11 @@ fn status_reply(card: &impl CardOps, req: Req, names: &Names) -> Reply {
     }
 }
 
+/// Names of the steps of a card for the log.
+const STEP_TRANSACTION: &str = "waiting for the transaction of the card";
+const STEP_COMMAND: &str = "a command of the card";
+const STEP_BRIDGE: &str = "a command of the OTP bridge";
+
 /// How the transaction ended.
 enum TxEnd {
     Ended,
@@ -755,7 +831,7 @@ fn in_transaction<C: CardDev>(
     tx: C::Tx<'_>,
     jobs: &Receiver<CardJob>,
     out: &Sender<Reply>,
-    names: &Names,
+    (names, thread): (&Names, &CardThread),
     commands: &mut u64,
     otp: &mut CardBridge,
 ) -> TxEnd {
@@ -792,7 +868,7 @@ fn in_transaction<C: CardDev>(
             }
             CardJob::Transmit(req, send, max_recv) => {
                 *commands += 1;
-                transmit_reply(&tx, otp, req, &send, max_recv)
+                transmit_reply(&tx, otp, (names, thread), req, &send, max_recv)
             }
             CardJob::Status(req) => status_reply(&tx, req, names),
             CardJob::Disconnect(req, disposition) => {
@@ -813,7 +889,7 @@ fn card_loop<C: CardDev>(
     jobs: &Receiver<CardJob>,
     out: &Sender<Reply>,
     names: &Names,
-    alive: &AtomicBool,
+    thread: &CardThread,
     mut otp: CardBridge,
 ) {
     // The number of commands goes to the log on disconnect: it shows whether the program talked to
@@ -826,7 +902,10 @@ fn card_loop<C: CardDev>(
         let reply = match job {
             CardJob::Begin(req) => {
                 let borrowed = &mut card;
-                match guard(move || borrowed.begin()) {
+                let (begun, took) =
+                    thread.during(STEP_TRANSACTION, || guard(move || borrowed.begin()));
+                names.log_slow(STEP_TRANSACTION, took);
+                match begun {
                     Ok(tx) => {
                         if out
                             .send(Reply {
@@ -838,7 +917,14 @@ fn card_loop<C: CardDev>(
                             let _ = guard(move || C::end(tx, LEAVE_CARD));
                             break None;
                         }
-                        match in_transaction::<C>(tx, jobs, out, names, &mut commands, &mut otp) {
+                        match in_transaction::<C>(
+                            tx,
+                            jobs,
+                            out,
+                            (names, thread),
+                            &mut commands,
+                            &mut otp,
+                        ) {
                             TxEnd::Ended => continue,
                             TxEnd::Disconnect(req, disposition) => break Some((req, disposition)),
                             TxEnd::Closed => break None,
@@ -856,7 +942,7 @@ fn card_loop<C: CardDev>(
             },
             CardJob::Transmit(req, send, max_recv) => {
                 commands += 1;
-                transmit_reply(&card, &mut otp, req, &send, max_recv)
+                transmit_reply(&card, &mut otp, (names, thread), req, &send, max_recv)
             }
             CardJob::Status(req) => status_reply(&card, req, names),
             CardJob::Disconnect(req, disposition) => break Some((req, disposition)),
@@ -865,7 +951,7 @@ fn card_loop<C: CardDev>(
             break None;
         }
     };
-    alive.store(false, Ordering::Release);
+    thread.end();
     crate::log(if disconnect.is_some() {
         format!("cards: card disconnected by the server, commands: {commands}")
     } else {
@@ -901,7 +987,7 @@ struct ContextEntry<X> {
 struct CardEntry {
     jobs: Sender<CardJob>,
     context: u32,
-    alive: Arc<AtomicBool>,
+    thread: Arc<CardThread>,
 }
 
 /// Distributes the server's calls among the threads and guards the identifier tables. It runs in
@@ -1193,6 +1279,7 @@ impl<S: Service> Engine<S> {
                     // Interrupts waiting for a state change, so that the context's threads can end.
                     entry.shared.released.store(true, Ordering::Release);
                     let _ = guard(|| entry.shared.ctx.cancel());
+                    log_stuck(self.cards.values().filter(|card| card.context == context));
                     let before = self.live_cards();
                     self.cards.retain(|_, card| card.context != context);
                     let left = before - self.live_cards();
@@ -1220,8 +1307,7 @@ impl<S: Service> Engine<S> {
 
     fn connect(&mut self, req: Req, context: u32, reader: String, share_mode: u32, protocols: u32) {
         // Card handles whose thread has already ended free their slots.
-        self.cards
-            .retain(|_, card| card.alive.load(Ordering::Acquire));
+        self.cards.retain(|_, card| card.thread.is_alive());
         if !self.contexts.contains_key(&context) {
             self.reply(req, Body::Connected(E_INVALID_HANDLE, context, 0, 0));
             return;
@@ -1243,13 +1329,13 @@ impl<S: Service> Engine<S> {
         }
         let handle = self.allocate();
         let (jobs, jobs_rx) = channel();
-        let alive = Arc::new(AtomicBool::new(true));
+        let thread = Arc::new(CardThread::new());
         self.cards.insert(
             handle,
             CardEntry {
                 jobs,
                 context,
-                alive: Arc::clone(&alive),
+                thread: Arc::clone(&thread),
             },
         );
         self.send_to_context(
@@ -1262,7 +1348,7 @@ impl<S: Service> Engine<S> {
                 context,
                 handle,
                 jobs: jobs_rx,
-                alive,
+                thread,
                 open: self.cards.len(),
             },
         );
@@ -1272,8 +1358,19 @@ impl<S: Service> Engine<S> {
     fn live_cards(&self) -> usize {
         self.cards
             .values()
-            .filter(|card| card.alive.load(Ordering::Acquire))
+            .filter(|card| card.thread.is_alive())
             .count()
+    }
+}
+
+/// Writes to the log the cards whose thread is still stuck in a step: they show only a number of
+/// commands, or nothing, when the session ends first.
+fn log_stuck<'a>(cards: impl Iterator<Item = &'a CardEntry>) {
+    for (step, took) in cards.filter_map(|card| card.thread.stuck()) {
+        crate::log(format!(
+            "cards: a card left by the server is still busy: {step}, for {} ms so far",
+            took.as_millis()
+        ));
     }
 }
 
@@ -1286,6 +1383,7 @@ impl<S: Service> Drop for Engine<S> {
             crate::log(format!(
                 "cards: the session ends with cards the server did not disconnect: {left}"
             ));
+            log_stuck(self.cards.values());
         }
     }
 }
@@ -2118,6 +2216,38 @@ mod tests {
         assert!(logs().contains(
             &"cards: the session ends with cards the server did not disconnect: 1".to_owned()
         ));
+    }
+
+    #[test]
+    fn a_card_stuck_in_a_step_goes_to_the_log_at_the_end() {
+        let mut rig = Rig::with_key(false);
+        let context = rig.establish();
+        let handle = rig.connected(context, YUBI);
+        let ago = Instant::now().checked_sub(SLOW_CARD_STEP).unwrap();
+        *lock(&rig.engine.cards[&handle].thread.step) = Some((STEP_TRANSACTION, ago));
+        logs();
+        drop(rig);
+        assert!(logs().iter().any(|entry| entry.starts_with(
+            "cards: a card left by the server is still busy: waiting for the transaction of the \
+             card, for 2"
+        )));
+    }
+
+    #[test]
+    fn slow_steps_are_logged_up_to_a_limit() {
+        let names = Names::new(true);
+        logs();
+        names.log_slow(STEP_COMMAND, Duration::from_millis(500));
+        assert!(logs().is_empty());
+        for _ in 0..MAX_SLOW_LOGGED + 5 {
+            names.log_slow(STEP_COMMAND, Duration::from_millis(2500));
+        }
+        let entries = logs();
+        assert_eq!(entries.len(), MAX_SLOW_LOGGED as usize);
+        assert_eq!(
+            entries[0],
+            "cards: slow: a command of the card took 2500 ms"
+        );
     }
 
     #[test]
