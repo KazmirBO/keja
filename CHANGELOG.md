@@ -2,6 +2,25 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc13 - 2026-12-23
+
+A pre-release, the thirteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc12 and the opening of a hosts file with a security key inside an RDP session. The change was checked by the tests; it was not yet checked with a real key and server.
+
+### Changes
+
+- RDP, security keys (WebAuthn, Windows): Keja started on the remote desktop can open a hosts file protected by a FIDO2 key that is plugged into your computer. Until now the redirection dropped the part of the request that such a file needs (hmac-secret), so it failed even with the right key. The computer you connect from needs this version. A key still has to be added to a hosts file on the computer it is plugged into: adding it through RDP does not work yet.
+- Closing the system window of the key counts as a cancellation, not as the error 0x80004004, in the diagnostic log and in the window that opens the hosts file.
+- Diagnostic log: a sign-in with a key has the number of credentials and whether it asks for hmac-secret, without their content.
+
+If Windows says right after the PIN that the security key does not look familiar, the key most likely is not one of those added to that hosts file.
+
+### Packages
+
+- `keja_0.2.2-rc13_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc13_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc13_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc12 - 2026-12-23
 
 A pre-release, the twelfth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc11 and a repair of the YubiKey for KeePassXC on the remote desktop. The change was checked by the tests; it was not yet checked with a real key.
