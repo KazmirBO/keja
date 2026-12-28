@@ -1,4 +1,5 @@
 // Generates src/lib/icons.generated.ts from design/icons/*.svg (graphic elements only, no metadata).
+// The application and tray icons are not used by the interface, so they stay out of the bundle.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,7 @@ const dir = join(here, '../../../design/icons');
 const out = join(here, '../src/lib/icons.generated.ts');
 
 const icons = {};
-for (const file of readdirSync(dir).filter((f) => f.endsWith('.svg')).sort()) {
+for (const file of readdirSync(dir).filter((f) => f.endsWith('.svg') && !/^(app-icon|tray)-?/.test(f)).sort()) {
   const svg = readFileSync(join(dir, file), 'utf8');
   const m = svg.match(/<\/metadata>([\s\S]*?)<\/svg>/) ?? svg.match(/<svg[^>]*>([\s\S]*?)<\/svg>/);
   icons[file.replace(/\.svg$/, '')] = (m?.[1] ?? '').trim();

@@ -4,10 +4,8 @@
  * transitions do not see that rule, so they take their duration from here.
  */
 
-/** Durations in milliseconds, the same values as `--dur-fast`, `--dur` and `--dur-slow`. */
-export const DUR_FAST = 120;
+/** Duration in milliseconds, the same value as `--dur`. */
 export const DUR = 180;
-export const DUR_SLOW = 260;
 
 const QUERY = '(prefers-reduced-motion: reduce)';
 

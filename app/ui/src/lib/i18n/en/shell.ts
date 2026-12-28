@@ -288,7 +288,6 @@ export const shell = {
   'shell.files.new_folder': 'New folder...',
   'shell.files.rename': 'Rename...',
   'shell.files.delete': 'Delete...',
-  'shell.files.tab': 'Files',
 
   // Changes of files on the server (new folder, rename, delete)
   'shell.manage.new_folder_title': 'New folder in {dir}',

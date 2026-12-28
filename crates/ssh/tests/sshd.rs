@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ssh::{
-    Auth, AuthUsed, Error, Hop, HostKeyInfo, HostKeyVerifier, KeyInfo, KeyOrigin, SecretKey,
-    Session, ShellEvent,
+    Auth, AuthUsed, Error, FetchSource, Hop, HostKeyInfo, HostKeyVerifier, KeyInfo, KeyOrigin,
+    SecretKey, Session, ShellEvent,
 };
 
 /// Passphrase of the encrypted test keys.
@@ -1390,7 +1390,7 @@ async fn sftp_scans_trees_and_reads_files() {
 
     // Reading a file in chunks.
     let item = &tree.items[pos(&["sub", "b.bin"])];
-    let mut f = sftp.open_read(&tree.remote_path(item)).await.unwrap();
+    let mut f = sftp.open_file(&tree.remote_path(item)).await.unwrap();
     let mut got = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
