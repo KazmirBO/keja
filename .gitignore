@@ -6,4 +6,5 @@ dist/
 .env
 tools/rdp/target/
 crates/app/binaries/
+crates/app/gen/schemas/linux-schema.json
 /_site/

@@ -214,6 +214,8 @@ jobs:
           name: package-${{ matrix.bundle }}
           path: dist/*
           if-no-files-found: error
+          # The release keeps the packages; the copy is only for the release job and its re-runs.
+          retention-days: 14
   release:
     # The tag and the release are created only on a manual run from the main branch. The job also
     # runs when a build failed or never started (the macOS one): the step "Required files" decides

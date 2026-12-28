@@ -322,18 +322,6 @@ impl Sftp {
         }
         Ok(tree)
     }
-
-    /// Opens a file for reading.
-    pub async fn open_read(&self, path: &str) -> Result<RemoteFile> {
-        let file = self.inner.open(path).await.map_err(|e| {
-            Error::Sftp(lang::tr!(
-                "opening the file: {}",
-                "otwarcie pliku: {}",
-                describe(&e)
-            ))
-        })?;
-        Ok(RemoteFile { file })
-    }
 }
 
 /// Size of one read from the server while copying.
