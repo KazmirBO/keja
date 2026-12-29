@@ -29,11 +29,12 @@
   import { allowedWithModal, binding, isReloadKey, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
   import { edgeScrollSpeed } from './lib/tree';
+  import { sessionsClosed } from './lib/store.svelte';
   import SplitOverlay from './lib/SplitOverlay.svelte';
   import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
   import { displayName } from './lib/remoteTree';
-  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, startUpdate, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, sessionsClosed, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
+  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, startUpdate, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
