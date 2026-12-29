@@ -61,6 +61,11 @@ struct Behavior {
     refuse_login_at: Option<&'static str>,
     /// `MLSD` without the sizes.
     no_sizes: bool,
+    /// This many first `STOR` are refused with 425.
+    busy_stor: usize,
+    /// Like IIS: `LIST` in the DOS format without an answer to `-a`, names without letter case, and
+    /// no rename to a taken name.
+    iis: bool,
 }
 
 struct Server {
@@ -85,7 +90,14 @@ impl Server {
         } else {
             format!("{cwd}/{arg}")
         };
-        self.root.join(path.trim_start_matches('/'))
+        let path = path.trim_start_matches('/');
+        if !self.behavior.iis {
+            return self.root.join(path);
+        }
+        path.split('/').fold(self.root.clone(), |dir, part| {
+            let same = |n: &String| n.to_lowercase() == part.to_lowercase();
+            dir.join(names(&dir).into_iter().find(same).unwrap_or(part.into()))
+        })
     }
 
     fn count(&self, command: &str) -> usize {
@@ -119,7 +131,14 @@ impl Server {
         }
         for name in names(&self.real(cwd, "")) {
             let meta = std::fs::metadata(self.real(cwd, &name)).unwrap();
-            if self.behavior.mlsd {
+            if self.behavior.iis {
+                let kind = if meta.is_dir() {
+                    format!("{:<15}", "<DIR>")
+                } else {
+                    format!("{:>14} ", meta.len())
+                };
+                out += &format!("12-22-26  10:00AM       {kind}{name}\r\n");
+            } else if self.behavior.mlsd {
                 let kind = if meta.is_dir() { "dir" } else { "file" };
                 let size = if self.behavior.no_sizes {
                     String::new()
@@ -240,6 +259,10 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                     w.write_all(b"553 Prohibited file name.\r\n").await?;
                     continue;
                 }
+                if cmd == "STOR" && s.count("STOR") <= b.busy_stor {
+                    w.write_all(b"425 Cannot open data connection.\r\n").await?;
+                    continue;
+                }
                 w.write_all(b"150 Ok to send data.\r\n").await?;
                 match cmd {
                     "STOR" if b.quota > 0 => {
@@ -287,6 +310,12 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                     return Ok(());
                 }
                 let from = from.take().expect("RNFR first");
+                if b.iis {
+                    let new = s.root.join(arg.trim_start_matches('/'));
+                    let ok = (!path.exists() || path == from) && std::fs::rename(from, new).is_ok();
+                    w.write_all(format!("{}\r\n", done(ok)).as_bytes()).await?;
+                    continue;
+                }
                 done(!b.refuse_rnto.contains(&n) && std::fs::rename(from, &path).is_ok())
             }
             _ => "550 Failed.".into(),
@@ -947,4 +976,71 @@ async fn a_refused_password_differs_from_a_refused_user() {
     assert_eq!(e.log(), "login failed (the server answered 530)");
     let e = refused("USER").await;
     assert!(matches!(e, Error::AuthFailed(_, _, Some(530))), "{e:?}");
+}
+
+/// A rename refused once (an antivirus holding the new file) or a busy moment of the server must not
+/// take the right to replace files away until the end of the session.
+#[tokio::test]
+async fn a_passing_refusal_does_not_stop_later_replacements() {
+    let (s, c) = start(Behavior {
+        refuse_rnto: vec![1],
+        ..Default::default()
+    })
+    .await;
+    s.put("taken.txt", "OLD");
+    let e = upload(&c, "/", "a.txt", false).await.unwrap_err();
+    assert!(matches!(e, Error::NoRename(_, _, false)), "{e:?}");
+    upload(&c, "/", "a.txt", false).await.unwrap();
+    upload(&c, "/", "taken.txt", true).await.unwrap();
+    assert_eq!(
+        (s.read("a.txt"), s.read("taken.txt")),
+        ("NEW".into(), "NEW".into())
+    );
+
+    let (s, c) = start(Behavior {
+        busy_stor: 1,
+        ..Default::default()
+    })
+    .await;
+    s.put("taken.txt", "OLD");
+    upload(&c, "/", "a.txt", false).await.unwrap();
+    upload(&c, "/", "b.txt", false).await.unwrap();
+    assert_eq!(s.count("STOR /.keja-"), 2, "temporary names stay in use");
+    upload(&c, "/", "taken.txt", true).await.unwrap();
+    assert_eq!(s.names(""), ["a.txt", "b.txt", "taken.txt"]);
+    assert_eq!(s.read("taken.txt"), "NEW");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn everyday_work_on_a_server_like_iis() {
+    let (s, c) = start(Behavior {
+        iis: true,
+        ..Default::default()
+    })
+    .await;
+    s.put("Strona WWW/Zdjęcia z łąki/ż ó ł w.jpg", "x");
+    s.put("Strona WWW/index.html", "OLD");
+    s.put("other/keep", "x");
+    let shown = c.list("/Strona WWW").await.unwrap();
+    assert_eq!((shown.entries.len(), shown.more), (2, 0));
+    // The same file in another letter case is asked about and replaced, never doubled.
+    let e = upload(&c, "/Strona WWW", "INDEX.HTML", false)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::FileExists(_)), "{e}");
+    upload(&c, "/Strona WWW", "index.html", true).await.unwrap();
+    assert_eq!(s.read("Strona WWW/index.html"), "NEW");
+    assert_eq!(s.names("Strona WWW").len(), 2);
+    c.rename_entry("/Strona WWW/index.html", "Index.html")
+        .await
+        .unwrap();
+    // The directory was entered by hand in another letter case.
+    for dir in ["/strona www/Zdjęcia z łąki", "/Strona WWW"] {
+        let plan = c.plan_removal(dir, &NEVER).await.unwrap();
+        c.remove(dir, plan.files, plan.dirs).await.unwrap();
+    }
+    assert_eq!(
+        (s.names(""), s.names("other")),
+        (vec!["other".into()], vec!["keep".into()])
+    );
 }

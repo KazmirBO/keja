@@ -1003,7 +1003,7 @@ impl Client {
             let refused = |e: FtpError| op_err(&target, lang::pick("upload", "wysyłka"), &e);
             // The whole file would travel only to be refused its name at the end, and the account
             // may also have no right to remove it afterwards.
-            if !free && self.no_rename() {
+            if !free && self.no_replace() {
                 return Err(Error::Server(lang::tr!(
                     "this server does not let the account rename files, so {name} cannot be replaced; the old file is untouched",
                     "ten serwer nie pozwala temu kontu zmieniać nazw plików, więc nie da się zastąpić {name}; stary plik zostaje bez zmian"
@@ -1022,10 +1022,14 @@ impl Client {
                 Ok(stream) => Ok((dir, temp, stream, mode)),
                 // Some servers refuse names that start with a dot.
                 Err(e) if free && !is_broken(&e) => {
+                    let permanent = code(&e).is_some_and(|c| c >= 500);
                     let stream = timed(&target, conn.put_with_stream(&direct))
                         .await?
                         .map_err(refused)?;
-                    self.set_no_rename();
+                    // A temporary problem (425, 45x) says nothing about the names.
+                    if permanent {
+                        self.set_no_rename();
+                    }
                     Ok((dir, direct, stream, mode))
                 }
                 Err(e) => Err(refused(e)),
@@ -1337,12 +1341,33 @@ impl Upload {
             // The transfer has had its reply, and the library would wait for another one before the
             // next command, so the temporary file needs a new connection.
             self.stream = None;
+            // Closed first: the server may count the connections of one address.
+            self.conn = None;
             self.conn = self.client.take_conn().await.ok();
             if let Some(e) = reason {
                 return op_err(&target, lang::pick("upload", "wysyłka"), &e);
             }
         }
         Error::Lost(target, e.to_string())
+    }
+
+    /// After a refused rename: when the server refuses even to begin with the file that was just
+    /// sent, this account may not rename anything, and the next replacement is refused before the
+    /// file is sent. A refusal of the new name alone may concern this one file (e.g. held by an
+    /// antivirus on the server).
+    async fn check_replace(&self, conn: &mut Stream) -> Result<()> {
+        let target = self.client.target();
+        let begin = format!("RNFR {}", self.temp);
+        let begin = conn.custom_command(begin, &[Status::RequestFilePending]);
+        match timed(target, begin).await? {
+            Err(e) if is_broken(&e) => return Err(op_err(target, "RNFR", &e)),
+            Err(_) => {
+                self.client.set_no_rename();
+                self.client.set_no_replace();
+            }
+            Ok(_) => {}
+        }
+        Ok(())
     }
 
     /// Sends the next chunk.
@@ -1378,7 +1403,8 @@ impl Upload {
                 Err(_) => return Err(Error::Timeout(target)),
                 Ok(Err(e)) => {
                     let err = self.stopped(&e).await;
-                    if !err.breaks_connection() {
+                    // Without the transfer there is a connection for removing the file.
+                    if self.stream.is_none() {
                         self.abort().await;
                     }
                     return Err(err);
@@ -1422,19 +1448,18 @@ impl Upload {
             }
             let existing = find_fast(&mut conn, &self.client, &self.dir, &self.name).await?;
             let Some(item) = existing else {
-                timed(
-                    &target,
-                    conn.rename(self.temp.as_str(), self.target.as_str()),
-                )
-                .await?
-                .map_err(|e| {
-                    if is_broken(&e) {
-                        return op_err(&target, lang::pick("rename", "zmiana nazwy"), &e);
+                let renamed = conn.rename(self.temp.as_str(), self.target.as_str());
+                return match timed(&target, renamed).await? {
+                    Ok(()) => Ok(()),
+                    Err(e) if is_broken(&e) => {
+                        Err(op_err(&target, lang::pick("rename", "zmiana nazwy"), &e))
                     }
-                    self.client.set_no_rename();
-                    Error::NoRename(describe(&e), self.temp.clone(), false)
-                })?;
-                return Ok(());
+                    Err(e) => {
+                        self.client.set_no_rename();
+                        self.check_replace(&mut conn).await?;
+                        Err(Error::NoRename(describe(&e), self.temp.clone(), false))
+                    }
+                };
             };
             if item.kind == Kind::Dir {
                 return Err(dir_named(&self.name));
@@ -1466,16 +1491,7 @@ impl Upload {
                     if err.breaks_connection() {
                         return Err(lost(err));
                     }
-                    // Neither rename worked. When the server refuses even to begin with the file
-                    // that was just sent, this account may not rename anything, and the next
-                    // replacement is refused before the file is sent.
-                    let begin = format!("RNFR {}", self.temp);
-                    let begin = conn.custom_command(begin, &[Status::RequestFilePending]);
-                    match timed(&target, begin).await? {
-                        Err(e) if is_broken(&e) => return Err(op_err(&target, "RNFR", &e)),
-                        Err(_) => self.client.set_no_rename(),
-                        Ok(_) => {}
-                    }
+                    self.check_replace(&mut conn).await?;
                     return Err(err);
                 }
                 Err(e) => return Err(lost(e)),
