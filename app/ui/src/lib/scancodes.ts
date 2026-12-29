@@ -1,4 +1,5 @@
-// Mapping of KeyboardEvent.code to the set 1 (PS/2) scancode used by RDP: [code, extended].
+// Mapping of KeyboardEvent.code to the set 1 (PS/2) scancode used by RDP: [code, extended]. Pause is
+// left out: it is a sequence of its own (E1 1D 45), which one scancode does not carry.
 export const SCANCODES: Record<string, [number, boolean]> = {
   Escape: [0x01, false], Digit1: [0x02, false], Digit2: [0x03, false], Digit3: [0x04, false],
   Digit4: [0x05, false], Digit5: [0x06, false], Digit6: [0x07, false], Digit7: [0x08, false],
@@ -21,13 +22,18 @@ export const SCANCODES: Record<string, [number, boolean]> = {
   Numpad9: [0x49, false], NumpadSubtract: [0x4a, false], Numpad4: [0x4b, false], Numpad5: [0x4c, false],
   Numpad6: [0x4d, false], NumpadAdd: [0x4e, false], Numpad1: [0x4f, false], Numpad2: [0x50, false],
   Numpad3: [0x51, false], Numpad0: [0x52, false], NumpadDecimal: [0x53, false], IntlBackslash: [0x56, false],
-  F11: [0x57, false], F12: [0x58, false],
+  F11: [0x57, false], F12: [0x58, false], F13: [0x64, false], F14: [0x65, false],
+  F15: [0x66, false], F16: [0x67, false], F17: [0x68, false], F18: [0x69, false],
+  F19: [0x6a, false], F20: [0x6b, false], F21: [0x6c, false], F22: [0x6d, false],
+  F23: [0x6e, false], F24: [0x76, false], NumpadEqual: [0x59, false], NumpadComma: [0x7e, false],
+  // Keys of the Japanese and Brazilian keyboards.
+  IntlRo: [0x73, false], IntlYen: [0x7d, false], KanaMode: [0x70, false], Convert: [0x79, false], NonConvert: [0x7b, false],
   // Extended keys (E0 prefix).
   NumpadEnter: [0x1c, true], ControlRight: [0x1d, true], NumpadDivide: [0x35, true], AltRight: [0x38, true],
   Home: [0x47, true], ArrowUp: [0x48, true], PageUp: [0x49, true], ArrowLeft: [0x4b, true],
   ArrowRight: [0x4d, true], End: [0x4f, true], ArrowDown: [0x50, true], PageDown: [0x51, true],
   Insert: [0x52, true], Delete: [0x53, true], MetaLeft: [0x5b, true], MetaRight: [0x5c, true],
-  ContextMenu: [0x5d, true],
+  ContextMenu: [0x5d, true], PrintScreen: [0x37, true],
 };
 
 export function scancodeFor(code: string): { scancode: number; extended: boolean } | null {

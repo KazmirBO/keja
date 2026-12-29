@@ -624,7 +624,7 @@ async function connectImage<C>(
 }
 /**
  * Every this many received image bytes the interface sends an acknowledgement (the backend window
- * is 64 MiB).
+ * is 4 to 64 MiB, depending on the size of the desktop).
  */
 const RDP_ACK_BYTES = 1024 * 1024;
 

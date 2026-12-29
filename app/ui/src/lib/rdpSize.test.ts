@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { desktopFor, fittedSize } from './rdpSize';
+import { desktopFor, fittedSize, pixelAt, shownSize } from './rdpSize';
 
 describe('desktopFor', () => {
   it('rounds down to a multiple of 4, so that the desktop fits in the window without scaling', () => {
@@ -45,5 +45,38 @@ describe('fittedSize', () => {
     expect(f.height).toBeLessThanOrEqual(333);
     expect(fittedSize({ width: 1366, height: 768 }, { width: 0, height: 333 })).toBeNull();
     expect(fittedSize({ width: 0, height: 0 }, { width: 10, height: 10 })).toBeNull();
+  });
+});
+
+describe('shownSize', () => {
+  const desk = { width: 1920, height: 1080 };
+  it('gives a pixel of the desktop one physical pixel in the actual size', () => {
+    expect(shownSize(desk, { width: 500, height: 500 }, false, 1.5)).toEqual({ width: 1280, height: 720 });
+    expect(shownSize(desk, { width: 500, height: 500 }, false, 1)).toBeNull();
+    expect(shownSize({ width: 0, height: 0 }, { width: 500, height: 500 }, false, 2)).toBeNull();
+  });
+  it('fits the image to the room whatever the scale of the screen', () => {
+    expect(shownSize(desk, { width: 960, height: 1000 }, true, 1.5)).toEqual({ width: 960, height: 540 });
+  });
+});
+
+describe('pixelAt', () => {
+  const row = (start: number, length: number, side: number, n: number) => Array.from({ length: n }, (_, x) => pixelAt(x, start, length, side));
+  it('covers every pixel of an enlarged image evenly', () => {
+    expect(row(0, 200, 100, 6)).toEqual([0, 0, 1, 1, 2, 2]);
+    expect(row(0, 300, 100, 6)).toEqual([0, 0, 0, 1, 1, 1]);
+    // A position with a fraction is taken as it is.
+    expect(pixelAt(1.7, 0, 200, 100)).toBe(0);
+    expect(pixelAt(2.2, 0, 200, 100)).toBe(1);
+  });
+  it('takes the nearest pixel of a desktop shown 1:1 or reduced', () => {
+    expect(row(0, 100, 100, 3)).toEqual([0, 1, 2]);
+    // 1:1 on a screen with the scale of 125%.
+    expect(row(0, 80, 100, 5)).toEqual([0, 1, 3, 4, 5]);
+    expect(row(0, 50, 100, 3)).toEqual([0, 2, 4]);
+  });
+  it('stays on the desktop', () => {
+    expect(pixelAt(5, 10, 200, 100)).toBe(0);
+    expect(pixelAt(900, 10, 200, 100)).toBe(99);
   });
 });

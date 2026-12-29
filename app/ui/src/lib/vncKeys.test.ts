@@ -77,7 +77,7 @@ describe('createKeyTracker', () => {
 
 describe('AltGr on Windows', () => {
   it('drops the left Ctrl that comes with AltGr, also when the key repeats', () => {
-    const keys = createKeyTracker(true);
+    const keys = createKeyTracker('windows');
     expect(keys.event('ControlLeft', 'Control', true, 1000)).toEqual([]);
     expect(keys.holding()).toBe(true);
     expect(keys.event('AltRight', 'AltGraph', true, 1000)).toEqual([press(0xfe03)]);
@@ -92,7 +92,7 @@ describe('AltGr on Windows', () => {
   });
 
   it('sends a real left Ctrl before the next key, when it is released or after the wait', () => {
-    const keys = createKeyTracker(true);
+    const keys = createKeyTracker('windows');
     keys.event('ControlLeft', 'Control', true, 0);
     expect(keys.event('KeyC', 'c', true, 20)).toEqual([press(0xffe3), press(0x63)]);
     keys.event('KeyC', 'c', false, 30);
@@ -110,7 +110,7 @@ describe('AltGr on Windows', () => {
   });
 
   it('forgets a held Ctrl when the focus is lost', () => {
-    const keys = createKeyTracker(true);
+    const keys = createKeyTracker('windows');
     keys.event('ControlLeft', 'Control', true, 0);
     expect(keys.releaseAll()).toEqual([]);
     expect(keys.holding()).toBe(false);
@@ -118,6 +118,150 @@ describe('AltGr on Windows', () => {
 
   it('sends the left Ctrl at once on other systems', () => {
     expect(createKeyTracker().event('ControlLeft', 'Control', true, 0)).toEqual([press(0xffe3)]);
+  });
+});
+
+describe('dead keys on Windows', () => {
+  const tilde = [press(0x7e), release(0x7e)];
+  const shift = { shiftKey: true };
+
+  /** Shift and the key left of 1 in the Polish programmer's layout. */
+  function deadTilde() {
+    const keys = createKeyTracker('windows');
+    keys.event('ShiftLeft', 'Shift', true, 0, shift);
+    expect(keys.event('Backquote', 'Dead', true, 10, shift)).toEqual([]);
+    expect(keys.event('Backquote', 'Dead', false, 20, shift)).toEqual([]);
+    keys.event('ShiftLeft', 'Shift', false, 30, {});
+    return keys;
+  }
+
+  it('gives the character for a space, and no space', () => {
+    const keys = deadTilde();
+    expect(keys.event('Space', ' ', true)).toEqual(tilde);
+    expect(keys.event('Space', ' ', false)).toEqual([]);
+    expect(keys.releaseAll()).toEqual([]);
+    // The next space is an ordinary one.
+    expect(keys.event('Space', ' ', true)).toEqual([press(0x20)]);
+    expect(keys.event('Space', ' ', false)).toEqual([release(0x20)]);
+  });
+
+  it('goes before another key and before a letter typed with AltGr', () => {
+    let keys = deadTilde();
+    expect(keys.event('Slash', '/', true)).toEqual([...tilde, press(0x2f)]);
+    expect(keys.event('Slash', '/', false)).toEqual([release(0x2f)]);
+    keys = deadTilde();
+    keys.event('ControlLeft', 'Control', true, 100);
+    expect(keys.event('AltRight', 'AltGraph', true, 100)).toEqual([press(0xfe03)]);
+    expect(keys.event('KeyA', 'ą', true, 120)).toEqual([...tilde, press(0x1b1)]);
+  });
+
+  it('comes once when the engine composes it itself', () => {
+    let keys = deadTilde();
+    expect(keys.event('Space', '~', true)).toEqual([press(0x7e)]);
+    expect(keys.event('Space', '~', false)).toEqual([release(0x7e)]);
+    keys = deadTilde();
+    expect(keys.event('KeyA', 'ą', true)).toEqual([press(0x1b1)]);
+  });
+
+  it('typed twice gives both, and nothing waits any more', () => {
+    const keys = deadTilde();
+    expect(keys.event('Backquote', 'Dead', true, 40, shift)).toEqual([...tilde, ...tilde]);
+    expect(keys.event('Space', ' ', true)).toEqual([press(0x20)]);
+  });
+
+  it('is forgotten with a shortcut and when the focus is lost', () => {
+    let keys = deadTilde();
+    keys.event('ControlRight', 'Control', true);
+    expect(keys.event('KeyC', 'c', true)).toEqual([press(0x63)]);
+    keys = deadTilde();
+    keys.releaseAll();
+    expect(keys.event('Space', ' ', true)).toEqual([press(0x20)]);
+  });
+
+  it('stays unknown in other places and on other systems', () => {
+    expect(createKeyTracker('windows').event('Quote', 'Dead', true)).toBeNull();
+    expect(createKeyTracker('windows').event('Backquote', 'Dead', true)).toBeNull();
+    expect(createKeyTracker().event('Backquote', 'Dead', true, 0, shift)).toBeNull();
+  });
+});
+
+describe('keys reported incompletely', () => {
+  it('releases both Shifts with the last one on Windows', () => {
+    const both = (keys: ReturnType<typeof createKeyTracker>) => {
+      keys.event('ShiftLeft', 'Shift', true, 0, { shiftKey: true });
+      keys.event('ShiftRight', 'Shift', true, 0, { shiftKey: true });
+    };
+    let keys = createKeyTracker('windows');
+    both(keys);
+    expect(keys.event('ShiftRight', 'Shift', false, 0, { shiftKey: false })).toEqual([release(0xffe1), release(0xffe2)]);
+    expect(keys.releaseAll()).toEqual([]);
+    both(keys);
+    expect(keys.event('ShiftRight', 'Shift', false, 0, { shiftKey: true })).toEqual([release(0xffe2)]);
+    keys = createKeyTracker();
+    both(keys);
+    expect(keys.event('ShiftRight', 'Shift', false, 0, { shiftKey: false })).toEqual([release(0xffe2)]);
+  });
+
+  it('reads the modifiers of a DOM event, whose fields are getters', () => {
+    class DomEvent {
+      get shiftKey() { return false; }
+      get metaKey() { return true; }
+    }
+    const windows = createKeyTracker('windows');
+    windows.event('ShiftLeft', 'Shift', true);
+    windows.event('ShiftRight', 'Shift', true);
+    expect(windows.event('ShiftRight', 'Shift', false, 0, new DomEvent())).toEqual([release(0xffe1), release(0xffe2)]);
+    expect(createKeyTracker('mac').event('KeyC', 'c', true, 0, new DomEvent())).toEqual([press(0x63), release(0x63)]);
+  });
+
+  it('presses PrintScreen on its release on Windows, unless the press came', () => {
+    const keys = createKeyTracker('windows');
+    expect(keys.event('PrintScreen', 'PrintScreen', false)).toEqual([press(0xff61), release(0xff61)]);
+    expect(keys.event('PrintScreen', 'PrintScreen', true)).toEqual([press(0xff61)]);
+    expect(keys.event('PrintScreen', 'PrintScreen', false)).toEqual([release(0xff61)]);
+  });
+
+  it('leaves no key pressed with Cmd on macOS', () => {
+    const keys = createKeyTracker('mac');
+    const cmd = { metaKey: true };
+    keys.event('KeyX', 'x', true);
+    expect(keys.event('MetaLeft', 'Meta', true, 0, cmd)).toEqual([press(0xffeb)]);
+    expect(keys.event('KeyC', 'c', true, 0, cmd)).toEqual([press(0x63), release(0x63)]);
+    // The release of the letter pressed before Cmd did not come either.
+    expect(keys.event('MetaLeft', 'Meta', false)).toEqual([release(0x78), release(0xffeb)]);
+    expect(keys.releaseAll()).toEqual([]);
+    // Elsewhere the release comes.
+    expect(createKeyTracker().event('KeyC', 'c', true, 0, cmd)).toEqual([press(0x63)]);
+  });
+
+  it('switches Caps Lock with each of its events on macOS', () => {
+    const keys = createKeyTracker('mac');
+    const tap = [press(0xffe5), release(0xffe5)];
+    expect(keys.event('CapsLock', 'CapsLock', true)).toEqual(tap);
+    expect(keys.event('CapsLock', 'CapsLock', false)).toEqual(tap);
+  });
+
+  it('sends Option on macOS only when it does not type', () => {
+    const keys = createKeyTracker('mac');
+    expect(keys.event('AltLeft', 'Alt', true)).toEqual([]);
+    expect(keys.holding()).toBe(false);
+    expect(keys.event('KeyA', 'ą', true)).toEqual([press(0x1b1)]);
+    expect(keys.event('KeyA', 'ą', false)).toEqual([release(0x1b1)]);
+    expect(keys.event('AltLeft', 'Alt', false)).toEqual([]);
+    keys.event('AltLeft', 'Alt', true);
+    expect(keys.event('Tab', 'Tab', true)).toEqual([press(0xffe9), press(0xff09)]);
+    expect(keys.event('Tab', 'Tab', false)).toEqual([release(0xff09)]);
+    expect(keys.event('AltLeft', 'Alt', false)).toEqual([release(0xffe9)]);
+    keys.event('AltRight', 'Alt', true);
+    expect(keys.flush()).toEqual([press(0xffea)]);
+  });
+
+  it('knows which keys the server sees as pressed', () => {
+    const keys = createKeyTracker();
+    keys.event('KeyK', 'k', true);
+    expect(keys.has('KeyK')).toBe(true);
+    keys.event('KeyK', 'K', false);
+    expect(keys.has('KeyK')).toBe(false);
   });
 });
 

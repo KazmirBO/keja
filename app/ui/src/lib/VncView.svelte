@@ -4,10 +4,11 @@
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
-  import { fittedSize } from './rdpSize';
-  import { validPointer } from './rdpPointer';
+  import { pixelAt, shownSize } from './rdpSize';
+  import { followDensity } from './density';
+  import { pointerCursor, validPointer, type PointerShape } from './rdpPointer';
   import { createRenderer, type RdpRenderer } from './rdpCanvas';
-  import { isWindows } from './platform';
+  import { system } from './platform';
   import { matchAppAction } from './shortcuts';
   import { buttonMask, createKeyTracker, CTRL_ALT_DEL, CTRL_HOLD, wheelBit, type KeyMessage } from './vncKeys';
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
@@ -30,12 +31,15 @@
   /** The desktop size is the server's, so the image starts fitted to the window; the panel button
    *  shows it 1:1 (a larger desktop scrolls). */
   let scaled = $state(true);
-  const fit = $derived(scaled ? fittedSize(desk, box) : null);
-  let cursor = $state('');
+  /** Physical pixels in one CSS pixel, as in `RdpView`. */
+  let ratio = $state(window.devicePixelRatio);
+  const shown = $derived(shownSize(desk, box, scaled, ratio));
+  let shape = $state.raw<PointerShape | null>(null);
+  const cursor = $derived(shape ? pointerCursor(shape, ratio) : '');
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
   let sessionId = $state<string | null>(null);
-  const keys = createKeyTracker(isWindows());
+  const keys = createKeyTracker(system());
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
   /** Pressed mouse buttons as the RFB mask, and the last pointer position. */
   let mask = 0;
@@ -46,14 +50,12 @@
   const send = (input: VncInput) => sessionId && void vncSend(sessionId, input);
   const pointer = (buttons: number) => send({ t: 'pointer', ...at, buttons });
   const sendKeys = (messages: KeyMessage[]) => messages.forEach((m) => send({ t: 'key', ...m }));
-  /** A left Ctrl held back for AltGr (`vncKeys.ts`) goes out before the mouse is used with it. */
+  /** A modifier held back (`vncKeys.ts`: the left Ctrl of AltGr, Option) goes out before the mouse is used with it. */
   const flushKeys = () => sendKeys(keys.flush());
 
   function toRemote(e: MouseEvent) {
     const r = canvas.getBoundingClientRect();
-    const x = Math.round(((e.clientX - r.left) * canvas.width) / r.width);
-    const y = Math.round(((e.clientY - r.top) * canvas.height) / r.height);
-    return { x: Math.max(0, Math.min(canvas.width - 1, x)), y: Math.max(0, Math.min(canvas.height - 1, y)) };
+    return { x: pixelAt(e.clientX, r.left, r.width, canvas.width), y: pixelAt(e.clientY, r.top, r.height, canvas.height) };
   }
 
   function onMove(e: MouseEvent) {
@@ -109,9 +111,12 @@
   }
 
   function onKey(e: KeyboardEvent, down: boolean) {
-    // Application shortcuts stay local, like in an RDP session without key capture.
-    if (matchAppAction(ui.doc?.settings, e)) return;
-    const messages = keys.event(e.code, e.key, down, e.timeStamp);
+    // Without a session the keys stay with the interface: Tab goes to the buttons over the image.
+    if (status !== 'connected') return;
+    // Application shortcuts stay local, like in an RDP session without key capture. The release of
+    // a key whose press went to the session goes there too, as in `RdpView`.
+    if ((down || !keys.has(e.code)) && matchAppAction(ui.doc?.settings, e)) return;
+    const messages = keys.event(e.code, e.key, down, e.timeStamp, e);
     if (messages === null) return;
     e.preventDefault();
     e.stopPropagation();
@@ -225,19 +230,7 @@
   });
 
   function applyPointer(c: VncControl) {
-    cursor = '';
-    if (c.t !== 'pointer') return;
-    const p = validPointer(c);
-    if (!p) return;
-    try {
-      const tmp = document.createElement('canvas');
-      tmp.width = p.width;
-      tmp.height = p.height;
-      tmp.getContext('2d')!.putImageData(new ImageData(Uint8ClampedArray.from(p.rgba), p.width, p.height), 0, 0);
-      cursor = `url(${tmp.toDataURL()}) ${p.hot_x} ${p.hot_y}, default`;
-    } catch {
-      cursor = '';
-    }
+    shape = c.t === 'pointer' ? validPointer(c) : null;
   }
 
   async function toggleFullscreen() {
@@ -311,6 +304,10 @@
 
     const observer = new ResizeObserver(() => (box = room()));
     observer.observe(stage);
+    const endDensity = followDensity(() => {
+      ratio = window.devicePixelRatio;
+      box = room();
+    });
 
     return () => {
       disposed = true;
@@ -320,6 +317,7 @@
       renderer = null;
       cancelPasswordPrompts(tabId);
       observer.disconnect();
+      endDensity();
       if (fullscreen) void import('@tauri-apps/api/window').then((m) => m.getCurrentWindow().setFullscreen(false)).catch(() => {});
       if (zoomedForFullscreen) endFullscreenZoom();
       if (sessionId) void vncClose(sessionId);
@@ -337,8 +335,8 @@
     <canvas
       bind:this={canvas}
       style:cursor={cursor || null}
-      style:width={fit ? `${fit.width}px` : null}
-      style:height={fit ? `${fit.height}px` : null}
+      style:width={shown ? `${shown.width}px` : null}
+      style:height={shown ? `${shown.height}px` : null}
       tabindex="0"
       aria-label={t('shell.rdp.desktop')}
       onmousemove={onMove}
