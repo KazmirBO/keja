@@ -10,36 +10,43 @@
 //! the session loop. The channel is registered only for hosts with the setting enabled; without it
 //! the session works exactly as before.
 //!
-//! The server is untrusted: an invalid request is skipped with a log entry and does not end the
-//! session, and the user confirms every key operation in the system window. The window looks the
+//! The server is untrusted: an invalid request gets an error answer and a log entry and does not
+//! end the session, and the user confirms every key operation in the system window. The window looks the
 //! same as for a program of this computer, so an operation starts only while the session has the
 //! focus (`focus`).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use ironrdp_core::{Encode, EncodeResult, WriteCursor};
 use ironrdp_dvc::{
     DvcChannelListener, DvcClientProcessor, DvcEncode, DvcMessage, DvcProcessor, DynamicChannelId,
 };
 use ironrdp_pdu::PduResult;
+use ironrdp_rdpewa::pdu::{CborKey, decode_all};
 use ironrdp_rdpewa::{
-    CHANNEL_NAME, E_ABORT, RdpewaClient, RdpewaClientHandler, RdpewaRequest, RdpewaResponse,
-    RdpewaResponseSender, RpcCommand, WebAuthnSubcommand,
+    CHANNEL_NAME, E_ABORT, E_INVALIDARG, E_NOTIMPL, RdpewaClient, RdpewaClientHandler,
+    RdpewaRequest, RdpewaResponse, RdpewaResponseSender, RpcCommand, WebAuthnSubcommand,
 };
 use ironrdp_svc::{ChannelFlags, SvcMessage};
 
 use crate::focus::{Focus, Notice, Refusal};
+use crate::log_cap::LogCap;
 use crate::webauthn_hmac::{Registration, SignIn};
 
 /// A response ready after a while: the user confirmed or rejected the operation in the system
 /// window. The session loop sends it through the channel with the given identifier
 /// (`encode_reply`).
 pub(crate) struct Reply {
-    pub channel_id: u32,
-    pub data: Vec<u8>,
+    channel_id: u32,
+    data: Vec<u8>,
+    /// The channel that got the request is gone. Its identifier may already belong to another one.
+    closed: Arc<AtomicBool>,
 }
+
+/// This many entries go to the log in one window of `LogCap`. A key operation writes two.
+const MAX_LOGGED: u32 = 60;
 
 /// Creates the executor of operations for a newly opened channel.
 pub(crate) type HandlerFactory = Box<dyn FnMut() -> Box<dyn RdpewaClientHandler> + Send>;
@@ -53,43 +60,56 @@ pub(crate) struct Listener {
     query_logged: Arc<AtomicBool>,
     running: Arc<Running>,
     focus: Arc<Focus>,
+    log: Arc<LogCap>,
 }
 
-/// The key operation in progress, shared by all the openings of the channel: the server may cancel
-/// it through another one.
-#[derive(Default)]
-struct Running(Mutex<Cancellation>);
-
-#[derive(Default)]
-struct Cancellation {
+/// A key operation from its request to the answer. The sender of the answer holds it, so an
+/// operation the handler rejected or answered is gone by itself.
+struct Operation {
+    /// The name for the log.
+    name: &'static str,
     /// The identifier the server gave the operation.
     id: Option<Vec<u8>>,
-    by_server: bool,
+    /// Whether it leaves a grace for the focus after it (`Focus::begin_operation`).
+    grace: bool,
+    cancelled_by_server: AtomicBool,
+    answered: AtomicBool,
 }
 
+impl Operation {
+    /// Whether a result means that the user closed the system window. A browser that cancels its
+    /// own operation usually starts the next one at once, so that must not count.
+    fn cancelled_by_user(&self, hresult: u32) -> bool {
+        is_cancelled(hresult) && !self.cancelled_by_server.load(Ordering::Acquire)
+    }
+}
+
+/// The key operations in progress, shared by all the openings of the channel: the server may cancel
+/// one through another opening, and start the next one before the cancelled one answers.
+#[derive(Default)]
+struct Running(Mutex<Vec<Weak<Operation>>>);
+
 impl Running {
-    fn with<R>(&self, f: impl FnOnce(&mut Cancellation) -> R) -> R {
+    fn with<R>(&self, f: impl FnOnce(&mut Vec<Weak<Operation>>) -> R) -> R {
         f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn start(&self, id: Option<Vec<u8>>) {
-        self.with(|c| {
-            *c = Cancellation {
-                id,
-                by_server: false,
-            };
+    fn add(&self, operation: Weak<Operation>) {
+        self.with(|running| {
+            running.retain(|other| other.strong_count() > 0);
+            running.push(operation);
         });
     }
 
     /// The server cancels an operation; one with another identifier goes on.
     fn cancel(&self, id: &[u8]) {
-        self.with(|c| c.by_server |= c.id.as_deref() == Some(id));
-    }
-
-    /// Whether a result means that the user closed the system window. A browser that cancels its
-    /// own operation usually starts the next one at once, so that must not count.
-    fn cancelled_by_user(&self, hresult: u32) -> bool {
-        is_cancelled(hresult) && !self.with(|c| c.by_server)
+        self.with(|running| {
+            for operation in running.iter().filter_map(Weak::upgrade) {
+                if operation.id.as_deref() == Some(id) {
+                    operation.cancelled_by_server.store(true, Ordering::Release);
+                }
+            }
+        });
     }
 }
 
@@ -101,6 +121,7 @@ impl Listener {
             focus,
             query_logged: Arc::new(AtomicBool::new(false)),
             running: Arc::default(),
+            log: Arc::new(LogCap::new("WebAuthn", MAX_LOGGED)),
         }
     }
 }
@@ -117,6 +138,7 @@ impl DvcChannelListener for Listener {
             Arc::clone(&self.query_logged),
             Arc::clone(&self.running),
             Arc::clone(&self.focus),
+            Arc::clone(&self.log),
         )))
     }
 }
@@ -127,10 +149,14 @@ struct Channel {
     /// Channel identifier, known since `start`; needed by responses sent after a while.
     id: Arc<AtomicU32>,
     query_logged: Arc<AtomicBool>,
-    /// The key operation waiting for an answer, for the log entry with its result.
-    pending: Arc<Mutex<Option<&'static str>>>,
+    /// The operation the handler is about to get; the sender of its answer takes it from here.
+    starting: Arc<Mutex<Option<Arc<Operation>>>>,
+    /// The last operation of this channel the handler took, for the log entry at closing.
+    pending: Weak<Operation>,
+    closed: Arc<AtomicBool>,
     running: Arc<Running>,
     focus: Arc<Focus>,
+    log: Arc<LogCap>,
 }
 
 impl Channel {
@@ -140,25 +166,35 @@ impl Channel {
         query_logged: Arc<AtomicBool>,
         running: Arc<Running>,
         focus: Arc<Focus>,
+        log: Arc<LogCap>,
     ) -> Self {
         let id = Arc::new(AtomicU32::new(0));
-        let pending = Arc::new(Mutex::new(None));
-        let (reply_id, reply_pending) = (Arc::clone(&id), Arc::clone(&pending));
-        let (reply_running, reply_focus) = (Arc::clone(&running), Arc::clone(&focus));
+        let starting = Arc::new(Mutex::new(None));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (reply_id, reply_starting) = (Arc::clone(&id), Arc::clone(&starting));
+        let (reply_closed, reply_focus) = (Arc::clone(&closed), Arc::clone(&focus));
+        let reply_log = Arc::clone(&log);
         let client = RdpewaClient::new(handler).with_response_sender_factory(move || {
             let (id, replies) = (Arc::clone(&reply_id), replies.clone());
-            let (pending, focus) = (Arc::clone(&reply_pending), Arc::clone(&reply_focus));
-            let running = Arc::clone(&reply_running);
+            let (closed, focus) = (Arc::clone(&reply_closed), Arc::clone(&reply_focus));
+            let log = Arc::clone(&reply_log);
+            let operation = take_starting(&reply_starting);
             RdpewaResponseSender::new(move |data| {
-                log_result(&pending, &data);
-                focus.operation_ended(
-                    RdpewaResponse::decode(&data)
-                        .is_ok_and(|r| running.cancelled_by_user(r.hresult)),
-                );
+                if let Some(operation) = &operation
+                    && !operation.answered.swap(true, Ordering::AcqRel)
+                {
+                    log_result(&log, operation.name, &data);
+                    focus.operation_ended(
+                        operation.grace,
+                        RdpewaResponse::decode(&data)
+                            .is_ok_and(|r| operation.cancelled_by_user(r.hresult)),
+                    );
+                }
                 // The session may have ended before the user answered: the response is dropped.
                 let _ = replies.send(Reply {
                     channel_id: id.load(Ordering::Acquire),
                     data,
+                    closed: Arc::clone(&closed),
                 });
             })
         });
@@ -166,27 +202,65 @@ impl Channel {
             client,
             id,
             query_logged,
-            pending,
+            starting,
+            pending: Weak::new(),
+            closed,
             running,
             focus,
+            log,
         }
     }
 
     /// The answer to a key operation the user could take for one of another program, or that comes
     /// right after a cancelled one: refused, like an operation cancelled in the system window.
-    fn refuse(&self, name: &str) -> Option<Vec<DvcMessage>> {
-        let why = match self.focus.check() {
-            Ok(()) => return None,
+    /// One that may start says whether it leaves a grace for the focus.
+    fn begin(&self, name: &str) -> Result<bool, Vec<DvcMessage>> {
+        let why = match self.focus.begin_operation() {
+            Ok(grace) => return Ok(grace),
             Err(Refusal::NoFocus) => {
                 self.focus.notify(Notice::Refused);
                 "the session has no focus"
             }
             Err(Refusal::JustCancelled) => "the previous operation was cancelled a moment ago",
         };
-        crate::log(format!("WebAuthn: {name}: refused, {why}"));
-        let answer = RdpewaResponse::from_hresult(CANCELLED).to_bytes();
-        Some(vec![Box::new(Raw(answer))])
+        self.log.log(format!("{name}: refused, {why}"));
+        Err(answer(CANCELLED))
     }
+
+    /// The server closed the channel, or the session ended: an answer that comes now has nowhere to
+    /// go. The operation itself goes on until the user ends it.
+    fn closed(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel)
+            && let Some(operation) = self.pending.upgrade()
+            && !operation.answered.load(Ordering::Acquire)
+        {
+            self.log.log(format!(
+                "the channel closed before the answer to {}",
+                operation.name
+            ));
+        }
+    }
+}
+
+/// The listener of dynamic channels drops a channel closed by the server without calling `close`.
+impl Drop for Channel {
+    fn drop(&mut self) {
+        self.closed();
+    }
+}
+
+fn take_starting(starting: &Mutex<Option<Arc<Operation>>>) -> Option<Arc<Operation>> {
+    starting
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+/// An answer made only of a result code.
+fn answer(hresult: u32) -> Vec<DvcMessage> {
+    vec![Box::new(Raw(
+        RdpewaResponse::from_hresult(hresult).to_bytes()
+    ))]
 }
 
 /// What a request means for the user.
@@ -253,20 +327,26 @@ fn outcome(hresult: u32) -> String {
     }
 }
 
-/// Writes the result of the pending key operation to the log, if there is one.
-fn log_result(pending: &Mutex<Option<&'static str>>, response: &[u8]) {
-    let Some(name) = pending
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    else {
-        return;
-    };
+/// Writes the result of a key operation or of its cancellation to the log.
+fn log_result(log: &LogCap, name: &str, response: &[u8]) {
     let result = RdpewaResponse::decode(response).map_or_else(
         |_| "an answer the log cannot read".to_owned(),
         |r| outcome(r.hresult),
     );
-    crate::log(format!("WebAuthn: {name}: {result}"));
+    log.log(format!("{name}: {result}"));
+}
+
+/// The result code for a request the library could not decode: a command newer than the library is
+/// told from a damaged request. Without any answer the remote system would wait for its time limit.
+fn undecoded(payload: &[u8]) -> u32 {
+    let command = decode_all(payload)
+        .ok()
+        .and_then(|request| request.into_map().ok())
+        .and_then(|map| map.get(&CborKey::text("command"))?.as_u32().ok());
+    match command {
+        Some(command) if RpcCommand::from_u32(command).is_none() => E_NOTIMPL,
+        _ => E_INVALIDARG,
+    }
 }
 
 ironrdp_core::impl_as_any!(Channel);
@@ -278,10 +358,12 @@ impl DvcProcessor for Channel {
 
     fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
         self.id.store(channel_id, Ordering::Release);
-        Ok(convert(self.client.start(channel_id)))
+        Ok(self.client.start(channel_id).unwrap_or_default())
     }
 
     fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
+        // The name of a request whose result goes to the log.
+        let mut logged = None;
         match describe(payload) {
             Some((name, kind @ (Kind::Operation | Kind::Cancel))) => {
                 let details = SignIn::parse(payload)
@@ -289,17 +371,28 @@ impl DvcProcessor for Channel {
                     .or_else(|| Registration::parse(payload).map(|r| r.summary().to_owned()))
                     .map(|summary| format!(", {summary}"))
                     .unwrap_or_default();
-                crate::log(format!("WebAuthn: the server asks for {name}{details}"));
+                self.log.log(format!("the server asks for {name}{details}"));
+                logged = Some(name);
                 let id = cancellation_id(payload);
                 if kind == Kind::Operation {
-                    if let Some(refusal) = self.refuse(name) {
-                        return Ok(refusal);
-                    }
-                    self.running.start(id);
+                    let grace = match self.begin(name) {
+                        Ok(grace) => grace,
+                        Err(refusal) => return Ok(refusal),
+                    };
+                    let operation = Arc::new(Operation {
+                        name,
+                        id,
+                        grace,
+                        cancelled_by_server: AtomicBool::new(false),
+                        answered: AtomicBool::new(false),
+                    });
+                    let weak = Arc::downgrade(&operation);
+                    *self.starting.lock().unwrap_or_else(PoisonError::into_inner) = Some(operation);
+                    self.running.add(Weak::clone(&weak));
+                    self.pending = weak;
                 } else if let Some(id) = id {
                     self.running.cancel(&id);
                 }
-                *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(name);
             }
             // Windows opens the channel for every query, so only the first one in the session
             // goes to the log: it shows that the remote system uses the redirection at all.
@@ -310,44 +403,48 @@ impl DvcProcessor for Channel {
             }
             Some(_) | None => {}
         }
-        let out = convert(self.client.process(channel_id, payload));
+        // A client error (a server request that could not be decoded) does not end the session: it
+        // goes to the log, without the request content.
+        let out = self
+            .client
+            .process(channel_id, payload)
+            .unwrap_or_else(|e| {
+                self.log
+                    .log(format!("a server request could not be read: {e}"));
+                answer(undecoded(payload))
+            });
+        // An operation answered before it needed a sender.
+        drop(take_starting(&self.starting));
         // An answer right away (usually an error); otherwise it comes later through the sender.
-        if let Some(first) = out.first()
+        if let Some(name) = logged
+            && let Some(first) = out.first()
             && let Ok(bytes) = ironrdp_core::encode_vec(first.as_ref())
         {
-            log_result(&self.pending, &bytes);
+            log_result(&self.log, name, &bytes);
         }
         Ok(out)
     }
 
     fn close(&mut self, channel_id: u32) {
-        if let Some(name) = *self.pending.lock().unwrap_or_else(PoisonError::into_inner) {
-            crate::log(format!(
-                "WebAuthn: the server closed the channel before the answer to {name}"
-            ));
-        }
+        self.closed();
         self.client.close(channel_id);
     }
 }
 
 impl DvcClientProcessor for Channel {}
 
-/// A client error (a server request that could not be decoded) does not end the session: it goes to
-/// the log, without the request content.
-fn convert<E: std::fmt::Display>(result: Result<Vec<DvcMessage>, E>) -> Vec<DvcMessage> {
-    result.unwrap_or_else(|e| {
-        crate::log(format!("WebAuthn: skipped a server request: {e}"));
-        Vec::new()
-    })
-}
-
-/// A response sent after a while as dynamic channel messages.
-pub(crate) fn encode_reply(reply: Reply) -> EncodeResult<Vec<SvcMessage>> {
+/// A response sent after a while as dynamic channel messages. `None` when its channel is closed:
+/// another channel with the same identifier would take the response for its own.
+pub(crate) fn encode_reply(reply: Reply) -> EncodeResult<Option<Vec<SvcMessage>>> {
+    if reply.closed.load(Ordering::Acquire) {
+        return Ok(None);
+    }
     ironrdp_dvc::encode_dvc_messages(
         reply.channel_id,
         vec![Box::new(Raw(reply.data))],
         ChannelFlags::empty(),
     )
+    .map(Some)
 }
 
 /// Ready bytes of a channel message.
@@ -524,23 +621,47 @@ mod tests {
         focus.set(true);
         assert_ne!(answer(&sign), CANCELLED);
         // The user closed the window: the server does not open it again at once.
-        focus.operation_ended(true);
+        focus.operation_ended(true, true);
         assert_eq!(answer(&sign), CANCELLED);
     }
 
     #[test]
     fn late_answer_and_closing_without_an_answer_are_logged() {
-        let pending = Mutex::new(Some("registering a key (MakeCredential)"));
-        log_result(
-            &pending,
-            &RdpewaResponse::from_hresult(0x8009_0036).to_bytes(),
-        );
-        log_result(&pending, &[0, 0, 0, 0]);
+        logs();
+        let (mut listener, sender, _replies) = late(&focus_now());
+        const ASKED: &str =
+            "WebAuthn: the server asks for signing in with a key (GetAssertion), credentials: 1";
+        let mut channel = operation(&mut listener, 1, 1);
+        let mut reply = sender.lock().expect("sender").take().expect("operation");
+        // A query on the same channel does not take the place of the result.
+        channel
+            .process(1, &request(RpcCommand::ApiVersion, Vec::new()))
+            .expect("response");
+        reply.send(RdpewaResponse::from_hresult(USER_CANCELLED));
         assert_eq!(
             logs(),
-            ["WebAuthn: registering a key (MakeCredential): cancelled (code 0x80090036)"]
+            [
+                ASKED,
+                "WebAuthn: the server uses the channel (first query: the API version)",
+                "WebAuthn: signing in with a key (GetAssertion): cancelled (code 0x80090036)"
+            ]
         );
+        // The answer was given, so closing the channel adds nothing.
+        drop(channel);
+        assert!(logs().is_empty());
         assert_eq!(outcome(0), "done");
+
+        // The library drops a closed channel without calling `close`.
+        let (mut listener, _sender, _replies) = late(&focus_now());
+        drop(operation(&mut listener, 2, 1));
+        assert_eq!(
+            logs(),
+            [
+                ASKED,
+                "WebAuthn: the channel closed before the answer to signing in with a key \
+                 (GetAssertion)"
+            ]
+        );
     }
 
     /// Answers a key operation only when the test says so.
@@ -567,6 +688,175 @@ mod tests {
             *self.0.lock().expect("sender") = Some(reply);
             Ok(WebAuthnDispatch::Async)
         }
+    }
+
+    type Slot = Arc<Mutex<Option<RdpewaResponseSender>>>;
+
+    /// A listener whose operations wait in the slot for their answer.
+    fn late(focus: &Arc<Focus>) -> (Listener, Slot, std::sync::mpsc::Receiver<Reply>) {
+        let sender: Slot = Arc::default();
+        let (tx, rx) = channel();
+        let handler = Arc::clone(&sender);
+        let listener = Listener::new(
+            tx,
+            Box::new(move || Box::new(Late(Arc::clone(&handler)))),
+            Arc::clone(focus),
+        );
+        (listener, sender, rx)
+    }
+
+    fn focus_now() -> Arc<Focus> {
+        let focus = Focus::default();
+        focus.set(true);
+        Arc::new(focus)
+    }
+
+    /// A channel with a sign-in; `op` is the identifier the server gave it.
+    fn operation(listener: &mut Listener, id: u32, op: u8) -> Box<dyn DvcClientProcessor> {
+        use crate::webauthn_hmac::tests::request as sign_in;
+        let mut channel = listener.create(id).expect("channel");
+        channel.start(id).expect("start");
+        channel
+            .process(id, &sign_in(None, Some(vec![op; 16])))
+            .expect("request");
+        channel
+    }
+
+    fn cancel(listener: &mut Listener, id: u32, op: u8) {
+        let mut channel = listener.create(id).expect("channel");
+        channel.start(id).expect("start");
+        channel
+            .process(id, &request(RpcCommand::CancelCurOp, vec![op; 16]))
+            .expect("cancellation");
+    }
+
+    #[test]
+    fn a_cancelled_operation_is_told_from_the_next_one() {
+        let focus = focus_now();
+        let (mut listener, sender, _replies) = late(&focus);
+        let _first = operation(&mut listener, 1, 1);
+        let mut reply = sender.lock().expect("sender").take().expect("operation");
+        cancel(&mut listener, 2, 1);
+        // The browser starts the next operation before the cancelled one answers.
+        let _second = operation(&mut listener, 3, 2);
+        let mut next = sender.lock().expect("sender").take().expect("operation");
+        reply.send(RdpewaResponse::from_hresult(E_ABORT));
+        assert_eq!(focus.check(), Ok(()));
+        // The user closes the window of the second one.
+        next.send(RdpewaResponse::from_hresult(E_ABORT));
+        assert_eq!(focus.check(), Err(Refusal::JustCancelled));
+    }
+
+    /// Takes one operation at a time, like the handlers of Windows.
+    struct OneAtATime(Slot);
+
+    impl RdpewaClientHandler for OneAtATime {
+        fn api_version(&mut self) -> RdpewaResult<u32> {
+            Ok(7)
+        }
+
+        fn is_uvpaa(&mut self) -> RdpewaResult<bool> {
+            Ok(false)
+        }
+
+        fn cancel_current_operation(&mut self, _id: &[u8]) -> RdpewaResult<()> {
+            Ok(())
+        }
+
+        fn begin_webauthn(
+            &mut self,
+            _request: WebAuthnOperationRequest,
+            reply: RdpewaResponseSender,
+        ) -> RdpewaResult<WebAuthnDispatch> {
+            let mut slot = self.0.lock().expect("sender");
+            if slot.is_some() {
+                return Err(ironrdp_rdpewa::RdpewaHandlerError::new(
+                    ironrdp_rdpewa::E_BUSY,
+                    "busy",
+                ));
+            }
+            *slot = Some(reply);
+            Ok(WebAuthnDispatch::Async)
+        }
+    }
+
+    #[test]
+    fn a_rejected_operation_does_not_hide_the_one_in_progress() {
+        let focus = focus_now();
+        let sender: Slot = Arc::default();
+        let (tx, _rx) = channel();
+        let handler = Arc::clone(&sender);
+        let mut listener = Listener::new(
+            tx,
+            Box::new(move || Box::new(OneAtATime(Arc::clone(&handler)))),
+            Arc::clone(&focus),
+        );
+        let _first = operation(&mut listener, 1, 1);
+        logs();
+        let rejected = operation(&mut listener, 2, 2);
+        assert!(
+            logs()
+                .iter()
+                .any(|line| line.contains("error (code 0x800700aa)"))
+        );
+        drop(rejected);
+        assert!(logs().is_empty(), "the rejected operation has its answer");
+        cancel(&mut listener, 3, 1);
+        let mut reply = sender.lock().expect("sender").take().expect("operation");
+        reply.send(RdpewaResponse::from_hresult(E_ABORT));
+        assert_eq!(focus.check(), Ok(()));
+    }
+
+    #[test]
+    fn the_answer_of_a_closed_channel_does_not_go_to_the_next_one() {
+        let focus = focus_now();
+        let (mut listener, sender, replies) = late(&focus);
+        let first = operation(&mut listener, 5, 1);
+        let mut reply = sender.lock().expect("sender").take().expect("operation");
+        drop(first);
+        // The server gives the same identifier to the next channel.
+        let _second = operation(&mut listener, 5, 2);
+        logs();
+        reply.send(RdpewaResponse::from_hresult(0));
+        let late = replies.try_recv().expect("reply");
+        assert!(encode_reply(late).expect("encoding").is_none());
+        // The result still goes to the log.
+        assert_eq!(
+            logs(),
+            ["WebAuthn: signing in with a key (GetAssertion): done"]
+        );
+        let mut reply = sender.lock().expect("sender").take().expect("operation");
+        reply.send(RdpewaResponse::from_hresult(0));
+        let current = replies.try_recv().expect("reply");
+        assert!(encode_reply(current).expect("encoding").is_some());
+    }
+
+    #[test]
+    fn requests_that_fail_do_not_keep_the_key_open_without_focus() {
+        let focus = focus_now();
+        let (mut listener, sender, _replies) = late(&focus);
+        focus.set(false);
+        // The first two leave a grace of their own; a longer series of steps needs the focus.
+        for id in 1..=2 {
+            let _channel = operation(&mut listener, id, 1);
+            let mut reply = sender.lock().expect("sender").take().expect("operation");
+            reply.send(RdpewaResponse::from_hresult(E_INVALIDARG));
+        }
+        let _channel = operation(&mut listener, 3, 1);
+        let mut reply = sender.lock().expect("sender").take().expect("operation");
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        reply.send(RdpewaResponse::from_hresult(E_INVALIDARG));
+        assert_eq!(focus.check(), Err(Refusal::NoFocus));
+    }
+
+    #[test]
+    fn a_flood_of_operations_does_not_fill_the_log() {
+        logs();
+        let mut listener = listener_with(Arc::new(Focus::default()));
+        for id in 1..=2 * MAX_LOGGED {
+            drop(operation(&mut listener, id, 1));
+        }
+        assert_eq!(logs().len(), MAX_LOGGED as usize + 1);
     }
 
     #[test]
@@ -620,13 +910,22 @@ mod tests {
     }
 
     #[test]
-    fn malformed_request_is_skipped_without_ending_the_session() {
+    fn a_request_that_cannot_be_read_gets_an_error_without_ending_the_session() {
         let mut listener = listener();
         let mut channel = listener.create(1).expect("channel");
-        let out = channel
-            .process(1, &[0xFF, 0x00, 0x13])
-            .expect("without a session error");
-        assert!(out.is_empty());
+        let mut answer = |payload: &[u8]| {
+            let out = channel
+                .process(1, payload)
+                .expect("without a session error");
+            assert_eq!(out.len(), 1);
+            let response = RdpewaResponse::decode(&bytes(&out[0])).expect("decoding");
+            response.hresult
+        };
+        assert_eq!(answer(&[0xFF, 0x00, 0x13]), E_INVALIDARG);
+        // {"command": 200}, a command the library does not know.
+        assert_eq!(answer(b"\xa1\x67command\x18\xc8"), E_NOTIMPL);
+        // {"command": "x"}
+        assert_eq!(answer(b"\xa1\x67command\x61x"), E_INVALIDARG);
     }
 
     #[test]
@@ -634,8 +933,10 @@ mod tests {
         let messages = encode_reply(Reply {
             channel_id: 9,
             data: vec![1, 2, 3],
+            closed: Arc::default(),
         })
-        .expect("encoding");
+        .expect("encoding")
+        .expect("an open channel");
         assert_eq!(messages.len(), 1);
     }
 }

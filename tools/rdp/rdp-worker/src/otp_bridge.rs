@@ -18,14 +18,15 @@
 //! answer "conditions not satisfied" (`69 85`) instead of waiting. Over HID the bridge does the same
 //! for such a short challenge: when the key starts waiting for a touch, it cancels the command.
 //! A real challenge waits for the touch and the user is told about it. It is carried out only while
-//! the session has the focus (`focus`): the user could otherwise touch the key for another program
-//! and answer a challenge of the server.
+//! the session has the focus (`focus`), and waits for the key only that long: the user could
+//! otherwise touch the key for another program and answer a challenge of the server.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::focus::{Focus, Notice};
+use crate::focus::{Focus, Notice, Refusal};
 use crate::otp_hid::{self, Fail, Keys, Link, Lookup, SLOW_STEP};
 use crate::scard::{CardOps, Code};
 
@@ -269,7 +270,7 @@ impl CardBridge {
                         otp_hid::CMD_DEVICE_SERIAL,
                         &[],
                         otp_hid::SERIAL_SIZE,
-                        Some(&|| ()),
+                        Some(&|| true),
                     )
                 });
                 match serial {
@@ -343,20 +344,31 @@ fn hmac(bridge: &Bridge, link: &mut Option<OpenLink>, command: u8, challenge: &[
     }
     // The test challenge of KeePassXC: 1 byte plus padding.
     let probe = challenge_len(challenge) <= 1;
-    if !probe && bridge.focus.check().is_err() {
-        bridge.focus.notify(Notice::Refused);
-        bridge.log(format!(
-            "challenge-response slot {slot}: refused, the session has no focus"
-        ));
-        return SW_CONDITIONS.to_vec();
+    if !probe && let Err(refusal) = bridge.focus.check() {
+        return refuse(bridge, slot, refusal);
     }
     let started = Instant::now();
-    let on_touch: &dyn Fn() = &|| bridge.focus.notify(Notice::Touch);
+    // The session lost the focus while the challenge waited: for another command on the key or for
+    // the touch.
+    let unfocused = || bridge.focus.check() == Err(Refusal::NoFocus);
+    let announced = Cell::new(false);
+    let on_touch: &dyn Fn() -> bool = &|| {
+        if unfocused() {
+            return false;
+        }
+        if !announced.replace(true) {
+            bridge.focus.notify(Notice::Touch);
+        }
+        true
+    };
     // A real challenge may wait for a touch and writes its time itself.
     let what = probe.then_some("a test challenge");
     let result = bridge.with_key(link, what, |link, touch_missed| {
         if !probe && touch_missed.is_some_and(|at| at.elapsed() < TOUCH_COOLDOWN) {
             return Err(Fail::TouchTimeout);
+        }
+        if !probe && unfocused() {
+            return Err(Fail::Abandoned);
         }
         let result = otp_hid::exchange(
             link,
@@ -385,6 +397,7 @@ fn hmac(bridge: &Bridge, link: &mut Option<OpenLink>, command: u8, challenge: &[
             answer
         }
         Err(Miss::Key(Fail::WouldBlock)) => SW_CONDITIONS.to_vec(),
+        Err(Miss::Key(Fail::Abandoned)) => refuse(bridge, slot, Refusal::NoFocus),
         Err(Miss::Key(Fail::NoData)) => {
             if !probe {
                 bridge.log(format!(
@@ -401,6 +414,20 @@ fn hmac(bridge: &Bridge, link: &mut Option<OpenLink>, command: u8, challenge: &[
         }
         Err(miss) => fail_sw(bridge, &format!("challenge-response slot {slot}"), &miss),
     }
+}
+
+/// The answer to a real challenge that must not use the key now. Only the missing focus is news for
+/// the user: after a cancelled operation they know what they did.
+fn refuse(bridge: &Bridge, slot: u8, refusal: Refusal) -> Vec<u8> {
+    let why = match refusal {
+        Refusal::NoFocus => {
+            bridge.focus.notify(Notice::Refused);
+            "the session has no focus"
+        }
+        Refusal::JustCancelled => "the previous operation was cancelled a moment ago",
+    };
+    bridge.log(format!("challenge-response slot {slot}: refused, {why}"));
+    SW_CONDITIONS.to_vec()
 }
 
 fn describe(miss: &Miss) -> String {
@@ -736,19 +763,72 @@ pub(crate) mod tests {
         crate::EMITTED.with(|e| e.borrow_mut().clear());
         assert_eq!(rig.send(&challenge), SW_CONDITIONS.to_vec());
         assert!(rig.key_frames().is_empty());
-        let notices = || {
-            crate::EMITTED.with(|e| {
-                std::mem::take(&mut *e.borrow_mut())
-                    .into_iter()
-                    .filter(|m| matches!(m, rdp_proto::FromWorker::Notice { .. }))
-                    .count()
-            })
-        };
         assert_eq!(notices(), 1);
         // With the focus it waits for the touch and says so, once.
         rig.focus.set(true);
         assert_eq!(rig.send(&challenge).len(), 22);
         assert_eq!(notices(), 1);
+    }
+
+    fn notices() -> usize {
+        crate::EMITTED.with(|e| {
+            std::mem::take(&mut *e.borrow_mut())
+                .into_iter()
+                .filter(|m| matches!(m, rdp_proto::FromWorker::Notice { .. }))
+                .count()
+        })
+    }
+
+    #[test]
+    fn a_challenge_that_waited_for_the_key_needs_the_focus_again() {
+        let mut rig = Rig::new(FakeKey::new(None, Some(Touch::After(3))));
+        rig.send(&select_otp());
+        let bridge = Arc::clone(rig.bridge.bridge.as_ref().unwrap());
+        let focus = Arc::clone(&rig.focus);
+        // Another command holds the key until the grace after the lost focus is over.
+        let busy = bridge.busy.lock().unwrap();
+        let challenge = std::thread::spawn(move || {
+            let response = rig.send(&keepassxc_challenge(0x38, &[0x33; 32]));
+            (response, rig.key_frames())
+        });
+        focus.set(false);
+        while focus.check().is_ok() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(busy);
+        let (response, frames) = challenge.join().unwrap();
+        assert_eq!(response, SW_CONDITIONS.to_vec());
+        assert!(frames.is_empty(), "the challenge does not reach the key");
+    }
+
+    #[test]
+    fn waiting_for_a_touch_ends_with_the_focus() {
+        let mut rig = Rig::new(FakeKey::new(None, Some(Touch::After(u32::MAX))));
+        rig.send(&select_otp());
+        notices();
+        // A short loss of the focus does not end the waiting, a longer one does.
+        rig.focus.set(false);
+        let challenge = keepassxc_challenge(0x38, &[0x33; 32]);
+        assert_eq!(rig.send(&challenge), SW_CONDITIONS.to_vec());
+        assert_eq!(rig.key_frames(), [0x38]);
+        assert_eq!(rig.key.lock().unwrap().resets, 1, "cancelled in the key");
+        assert_eq!(notices(), 2, "to touch the key and that it was refused");
+        // It is no missed touch: with the focus the next challenge goes to the key at once.
+        rig.focus.set(true);
+        rig.key.lock().unwrap().slot2 = Some(Touch::After(3));
+        assert_eq!(rig.send(&challenge).len(), 22);
+    }
+
+    #[test]
+    fn a_challenge_after_a_cancelled_operation_is_refused_without_a_notice() {
+        let mut rig = Rig::new(FakeKey::new(None, Some(Touch::Never)));
+        rig.send(&select_otp());
+        rig.focus.operation_ended(true, true);
+        notices();
+        let challenge = keepassxc_challenge(0x38, &[0x33; 32]);
+        assert_eq!(rig.send(&challenge), SW_CONDITIONS.to_vec());
+        assert!(rig.key_frames().is_empty());
+        assert_eq!(notices(), 0);
     }
 
     #[test]

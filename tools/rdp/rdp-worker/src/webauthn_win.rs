@@ -59,8 +59,16 @@ impl State {
         *self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_running(&self, id: Option<GUID>) {
-        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = id;
+    fn start(&self, id: GUID) {
+        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+    }
+
+    /// The operation is over. After a cancellation the next one may already be in its place.
+    fn finish(&self, id: GUID) {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if *running == Some(id) {
+            *running = None;
+        }
     }
 }
 
@@ -120,7 +128,11 @@ impl RdpewaClientHandler for Backend {
                 // SAFETY: the pointer is to a local variable that lives until the end of the call.
                 unsafe { WebAuthNCancelCurrentOperation(&raw const id) }.map_err(|e| {
                     RdpewaHandlerError::new(code(&e), "WebAuthNCancelCurrentOperation failed")
-                })
+                })?;
+                // Like in the other crate: the server starts the next operation at once, before
+                // the thread of this one is back from the system.
+                self.state.finish(id);
+                Ok(())
             }
             _ => self.native.cancel_current_operation(cancellation_id),
         }
@@ -150,7 +162,7 @@ impl RdpewaClientHandler for Backend {
             })?,
         };
         let (window, state) = (self.window, Arc::clone(&self.state));
-        state.set_running(Some(id));
+        state.start(id);
         let started = thread::Builder::new()
             .name("webauthn-hmac".to_owned())
             .spawn(move || {
@@ -162,14 +174,14 @@ impl RdpewaClientHandler for Backend {
                         register_with(window, &request, registration, id)
                     }
                 };
-                state.set_running(None);
+                state.finish(id);
                 reply.send(match answer {
                     Ok(payload) => RdpewaResponse::with_payload(S_OK, payload),
                     Err(hresult) => RdpewaResponse::from_hresult(hresult),
                 });
             });
         if started.is_err() {
-            self.state.set_running(None);
+            self.state.finish(id);
             return Err(RdpewaHandlerError::fail(
                 "failed to start the WebAuthn thread",
             ));

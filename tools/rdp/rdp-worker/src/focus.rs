@@ -15,6 +15,10 @@ use rdp_proto::FromWorker;
 /// window of a key operation takes the focus, and the next operation of the same sign-in may come
 /// before the focus is back.
 const GRACE: Duration = Duration::from_secs(2);
+/// This many operations in a row may start in the grace alone and still leave a grace after them.
+/// The steps of one sign-in can follow each other faster than the focus comes back; without the
+/// limit a server could renew the grace for as long as it likes, with requests that fail at once.
+const MAX_GRACE_STEPS: u32 = 2;
 /// After the user cancelled a key operation, further requests are refused for this long, so that
 /// the server cannot open the window again and again.
 const CANCEL_PAUSE: Duration = Duration::from_secs(5);
@@ -43,6 +47,8 @@ struct State {
     focused: bool,
     /// The end of the last moment that counts as focus.
     until: Option<Instant>,
+    /// Operations started in the grace since the session last had the focus.
+    grace_steps: u32,
     cancelled: Option<Instant>,
     refused_notice: Option<Instant>,
     touch_notice: Option<Instant>,
@@ -68,6 +74,9 @@ impl Focus {
             if s.focused && !focused {
                 s.until = Some(Instant::now() + GRACE);
             }
+            if focused {
+                s.grace_steps = 0;
+            }
             s.focused = focused;
         });
     }
@@ -89,11 +98,34 @@ impl Focus {
         })
     }
 
-    /// A key operation ended: its system window closes and gives the focus back.
-    pub(crate) fn operation_ended(&self, cancelled: bool) {
+    /// Starts a key operation that takes the focus with its system window. The result goes to
+    /// `operation_ended`: whether the operation leaves a grace after it (see `MAX_GRACE_STEPS`).
+    pub(crate) fn begin_operation(&self) -> Result<bool, Refusal> {
+        self.begin_operation_at(Instant::now())
+    }
+
+    fn begin_operation_at(&self, now: Instant) -> Result<bool, Refusal> {
+        self.check_at(now)?;
+        Ok(self.with(|s| {
+            if s.focused {
+                return true;
+            }
+            s.grace_steps = s.grace_steps.saturating_add(1);
+            s.grace_steps <= MAX_GRACE_STEPS
+        }))
+    }
+
+    /// A key operation ended: its system window closes and gives the focus back. `grace` is the
+    /// result of `begin_operation`.
+    pub(crate) fn operation_ended(&self, grace: bool, cancelled: bool) {
+        self.operation_ended_at(Instant::now(), grace, cancelled);
+    }
+
+    fn operation_ended_at(&self, now: Instant, grace: bool, cancelled: bool) {
         self.with(|s| {
-            let now = Instant::now();
-            s.until = Some(now + GRACE);
+            if grace {
+                s.until = Some(now + GRACE);
+            }
             if cancelled {
                 s.cancelled = Some(now);
             }
@@ -151,12 +183,54 @@ mod tests {
     fn a_cancelled_operation_pauses_further_ones() {
         let focus = Focus::default();
         focus.set(true);
-        focus.operation_ended(false);
+        focus.operation_ended(true, false);
         assert_eq!(focus.check(), Ok(()));
-        focus.operation_ended(true);
+        focus.operation_ended(true, true);
         let now = Instant::now();
         assert_eq!(focus.check_at(now), Err(Refusal::JustCancelled));
         assert_eq!(focus.check_at(now + CANCEL_PAUSE), Ok(()));
+    }
+
+    #[test]
+    fn steps_of_a_sign_in_pass_before_the_focus_is_back_but_not_without_end() {
+        let focus = Focus::default();
+        focus.set(true);
+        let mut now = Instant::now();
+        // The first operation starts with the focus and its window takes the focus for a while.
+        assert_eq!(focus.begin_operation_at(now), Ok(true));
+        focus.set(false);
+        now += Duration::from_secs(30);
+        assert_eq!(focus.check_at(now), Err(Refusal::NoFocus));
+        focus.operation_ended_at(now, true, false);
+        // The next ones come at once, each time before the focus is back.
+        for grace in [true, true, false] {
+            now += GRACE / 2;
+            assert_eq!(focus.begin_operation_at(now), Ok(grace));
+            now += Duration::from_secs(10);
+            focus.operation_ended_at(now, grace, false);
+        }
+        assert_eq!(focus.begin_operation_at(now), Err(Refusal::NoFocus));
+        // The focus starts the count anew.
+        focus.set(true);
+        assert_eq!(focus.begin_operation_at(now), Ok(true));
+        focus.set(false);
+        focus.operation_ended_at(now, true, false);
+        assert_eq!(focus.begin_operation_at(now), Ok(true));
+    }
+
+    #[test]
+    fn requests_that_fail_at_once_do_not_keep_the_key_open() {
+        let focus = Focus::default();
+        focus.set(true);
+        focus.set(false);
+        let lost = Instant::now();
+        let mut now = lost;
+        while let Ok(grace) = focus.begin_operation_at(now) {
+            focus.operation_ended_at(now, grace, false);
+            now += GRACE * 3 / 4;
+            assert!(now < lost + GRACE * 10, "the grace never ends");
+        }
+        assert_eq!(focus.check_at(now), Err(Refusal::NoFocus));
     }
 
     #[test]

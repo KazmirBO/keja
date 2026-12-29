@@ -54,6 +54,7 @@ mod finalize;
 mod focus;
 mod h264;
 mod link;
+mod log_cap;
 #[allow(unsafe_code)]
 mod memlimit;
 // Outside Windows there is no card service, so there these modules work only in tests.
@@ -546,13 +547,14 @@ fn run(
         // WebAuthn responses ready after a while: the user answered in the system window.
         while let Ok(reply) = webauthn_rx.try_recv() {
             match webauthn::encode_reply(reply) {
-                Ok(messages) => match stage.encode_dvc_messages(messages) {
+                Ok(Some(messages)) => match stage.encode_dvc_messages(messages) {
                     Ok(frame) => link.send(&frame).context(lang::pick(
                         "sending the WebAuthn response",
                         "wysyłka odpowiedzi WebAuthn",
                     ))?,
                     Err(e) => log(format!("WebAuthn: could not encode the response: {e}")),
                 },
+                Ok(None) => {}
                 Err(e) => log(format!("WebAuthn: could not encode the response: {e}")),
             }
         }
