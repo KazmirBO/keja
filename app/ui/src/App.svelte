@@ -104,6 +104,10 @@
     const unlistenExpired = listen<string>('trust-expired', (e) => {
       trustQueue = trustQueue.filter((r) => r.id !== e.payload);
     });
+    // An accepted key that could not be saved; the text comes ready from the backend.
+    const unlistenNotSaved = listen<string>('trust-not-saved', (e) => {
+      if (ui.phase === 'unlocked') notify(e.payload, true);
+    });
     const unlistenPrompt = listen<ServerPromptRequest>('ssh-prompt-request', (e) => promptQueue.push(e.payload));
     // The server's question expired on the backend side: the window disappears, the login was
     // aborted anyway.
@@ -127,6 +131,7 @@
       void unlisten.then((f) => f());
       void unlistenLock.then((f) => f());
       void unlistenExpired.then((f) => f());
+      void unlistenNotSaved.then((f) => f());
       void unlistenPrompt.then((f) => f());
       void unlistenPromptExpired.then((f) => f());
       void unlistenLink.then((f) => f());

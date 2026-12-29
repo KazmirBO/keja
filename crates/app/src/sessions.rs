@@ -23,7 +23,7 @@ use crate::attempt::Attempt;
 use crate::dto::ForwardStatus;
 use crate::flow::{Flow, SSH_WINDOW};
 use crate::session_log;
-use crate::state::{AppState, Live, PromptAnswer, TrustAnswer};
+use crate::state::{AppState, Live, PromptAnswer, TrustAnswer, TrustQuestion};
 
 #[derive(Serialize, Clone)]
 struct TrustRequest {
@@ -121,23 +121,21 @@ pub async fn ask_trust(
     fingerprint: String,
     cancel: impl std::future::Future<Output = ()>,
 ) -> bool {
-    let info = TrustSubject {
+    let info = TrustedKey {
+        protocol,
         host: peer.host,
         port: peer.port,
         algorithm,
         fingerprint,
+        via: peer.via.as_ref().map(|(_, route)| route.clone()),
     };
-    let route = peer.via.as_ref().map(|(_, route)| route.clone());
     let state = app.state::<AppState>();
     let previous = {
         let guard = state.inner.lock().await;
         let Some(u) = guard.as_ref() else {
             return false;
         };
-        let known = u
-            .doc
-            .trusted(protocol, &info.host, info.port, route.as_deref());
-        match previous_key(&known, &info.algorithm, &info.fingerprint) {
+        match previous_key(&u.doc, &info) {
             None => return true,
             Some(previous) => previous,
         }
@@ -157,7 +155,7 @@ pub async fn ask_trust(
             info.host, info.port
         ),
     };
-    let subject = match &route {
+    let subject = match &info.via {
         Some(r) => format!("{subject} (through {r})"),
         None => subject,
     };
@@ -170,18 +168,35 @@ pub async fn ask_trust(
         },
         info.algorithm
     ));
+    let subject_name = format!("{} ({}:{})", peer.name, info.host, info.port);
     let id = Uuid::new_v4();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    state.trust.lock().expect("trust").insert(id, tx);
+    let (answer, rx) = tokio::sync::oneshot::channel();
+    let question = TrustQuestion {
+        key: info.clone(),
+        changed,
+        answer,
+    };
+    state.trust.lock().expect("trust").insert(id, question);
     // A file lock may have passed between the check and inserting the question into the map
     // (`cancel_trust` did not see it then): without checking again the question would reach a
-    // locked interface.
-    if state.inner.lock().await.is_none() {
+    // locked interface. In the same way another question may have just remembered this key.
+    let trusted = {
+        let guard = state.inner.lock().await;
+        guard
+            .as_ref()
+            .map(|u| previous_key(&u.doc, &info).is_none())
+    };
+    if trusted != Some(false) {
         state.trust.lock().expect("trust").remove(&id);
         state.log(format!(
-            "{subject}: question interrupted (the hosts file was locked)"
+            "{subject}: {}",
+            if trusted.is_some() {
+                "remembered in the meantime"
+            } else {
+                "question interrupted (the hosts file was locked)"
+            }
         ));
-        return false;
+        return trusted.is_some();
     }
     let req = TrustRequest {
         id,
@@ -218,9 +233,10 @@ pub async fn ask_trust(
     state.log(format!(
         "{subject}: {}",
         match &asked {
-            Asked::Answer(a) if a.accept && a.remember => "trusted and remembered",
-            Asked::Answer(a) if a.accept => "trusted for this connection only",
-            Asked::Answer(_) => "rejected in the question window",
+            Asked::Answer(TrustAnswer::Remember) => "trusted and remembered",
+            Asked::Answer(TrustAnswer::Remembered) => "trusted, the same key was just remembered",
+            Asked::Answer(TrustAnswer::Once) => "trusted for this connection only",
+            Asked::Answer(TrustAnswer::Reject) => "rejected in the question window",
             Asked::Timeout => "no answer to the question within 120 s",
             Asked::Interrupted => {
                 "question interrupted (session closed, file locked or interface reloaded)"
@@ -228,34 +244,74 @@ pub async fn ask_trust(
         }
     ));
     match asked {
-        Asked::Answer(a) if a.accept => {
-            if a.remember {
-                let key = TrustedKey {
-                    protocol,
-                    host: info.host,
-                    port: info.port,
-                    algorithm: info.algorithm,
-                    fingerprint: info.fingerprint,
-                    via: route,
-                };
-                if let Err(e) = state
-                    .mutate(|doc| {
-                        if changed {
-                            doc.trust_only(key);
-                        } else {
-                            doc.trust(key);
-                        }
-                        Ok(())
-                    })
-                    .await
-                {
+        Asked::Answer(TrustAnswer::Remember) => {
+            match remember_key(&state, info, changed).await {
+                Ok(same) => {
+                    for id in same {
+                        let _ = app.emit("trust-expired", id);
+                    }
+                }
+                Err(e) => {
                     state.log(format!("could not remember the trusted key: {e}"));
+                    // The next connection will ask again, which looks like a changed key.
+                    let _ = app.emit(
+                        "trust-not-saved",
+                        lang::tr!(
+                            "The key of {subject_name} was not saved, so the next connection will ask about it again: {e}",
+                            "Klucz {subject_name} nie został zapisany, więc przy następnym połączeniu pytanie pojawi się znowu: {e}"
+                        ),
+                    );
                 }
             }
             true
         }
+        Asked::Answer(TrustAnswer::Once | TrustAnswer::Remembered) => true,
         _ => false,
     }
+}
+
+/// Remembers the key of an accepted question. The other open questions about the very same key (e.g.
+/// several hosts behind one new bastion) are answered with it; returns their identifiers. A question
+/// about a changed key always waits for its own answer. When the key cannot be saved, nothing else
+/// is answered.
+async fn remember_key(
+    state: &AppState,
+    key: TrustedKey,
+    changed: bool,
+) -> Result<Vec<Uuid>, String> {
+    let saved = key.clone();
+    state
+        .mutate(|doc| {
+            if changed {
+                doc.trust_only(saved);
+            } else {
+                doc.trust(saved);
+            }
+            Ok(())
+        })
+        .await?;
+    let mut open = state.trust.lock().expect("trust");
+    let same: Vec<Uuid> = open
+        .iter()
+        .filter(|(_, q)| !q.changed && same_key(&q.key, &key))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in &same {
+        if let Some(q) = open.remove(id) {
+            let _ = q.answer.send(TrustAnswer::Remembered);
+        }
+    }
+    Ok(same)
+}
+
+/// The same server reached the same way with the same key.
+fn same_key(a: &TrustedKey, b: &TrustedKey) -> bool {
+    a.protocol == b.protocol
+        && a.host.eq_ignore_ascii_case(&b.host)
+        && a.port == b.port
+        && a.via == b.via
+        && a.algorithm == b.algorithm
+        && a.fingerprint == b.fingerprint
 }
 
 /// How the trust question ended.
@@ -268,21 +324,18 @@ enum Asked {
 /// `None`: the key is trusted. `Some(previous)`: we have to ask; `previous` is the remembered
 /// fingerprint that does not match (for another algorithm with its name), or `None` on the first
 /// connection.
-fn previous_key(
-    known: &[&TrustedKey],
-    algorithm: &str,
-    fingerprint: &str,
-) -> Option<Option<String>> {
+fn previous_key(doc: &model::Document, key: &TrustedKey) -> Option<Option<String>> {
+    let known = doc.trusted(key.protocol, &key.host, key.port, key.via.as_deref());
     if known
         .iter()
-        .any(|k| k.algorithm == algorithm && k.fingerprint == fingerprint)
+        .any(|k| k.algorithm == key.algorithm && k.fingerprint == key.fingerprint)
     {
         return None;
     }
     Some(
         known
             .iter()
-            .find(|k| k.algorithm == algorithm)
+            .find(|k| k.algorithm == key.algorithm)
             .map(|k| k.fingerprint.clone())
             .or_else(|| {
                 known
@@ -292,13 +345,6 @@ fn previous_key(
     )
 }
 
-struct TrustSubject {
-    host: String,
-    port: u16,
-    algorithm: String,
-    fingerprint: String,
-}
-
 #[tauri::command]
 pub async fn answer_trust(
     state: State<'_, AppState>,
@@ -306,7 +352,7 @@ pub async fn answer_trust(
     accept: bool,
     remember: bool,
 ) -> Result<(), String> {
-    let tx = state
+    let question = state
         .trust
         .lock()
         .expect("trust")
@@ -315,7 +361,11 @@ pub async fn answer_trust(
             "The question expired and the connection was aborted. Connect again.",
             "Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.",
         ))?;
-    let _ = tx.send(TrustAnswer { accept, remember });
+    let _ = question.answer.send(match (accept, remember) {
+        (false, _) => TrustAnswer::Reject,
+        (true, false) => TrustAnswer::Once,
+        (true, true) => TrustAnswer::Remember,
+    });
     Ok(())
 }
 
@@ -1875,19 +1925,112 @@ mod tests {
 
     #[test]
     fn changed_algorithm_is_reported_as_a_change() {
-        let ed = key("ssh-ed25519", "AAA");
-        let known = [&ed];
-        assert_eq!(previous_key(&known, "ssh-ed25519", "AAA"), None);
+        let mut doc = model::Document::default();
+        assert_eq!(previous_key(&doc, &key("ssh-ed25519", "AAA")), Some(None));
+        doc.trust(key("ssh-ed25519", "AAA"));
+        assert_eq!(previous_key(&doc, &key("ssh-ed25519", "AAA")), None);
         assert_eq!(
-            previous_key(&known, "ssh-ed25519", "BBB"),
+            previous_key(&doc, &key("ssh-ed25519", "BBB")),
             Some(Some("AAA".into()))
         );
         // Another algorithm with a remembered key is also a change, not a first connection.
         assert_eq!(
-            previous_key(&known, "ecdsa-sha2-nistp256", "CCC"),
+            previous_key(&doc, &key("ecdsa-sha2-nistp256", "CCC")),
             Some(Some("ssh-ed25519 AAA".into()))
         );
-        assert_eq!(previous_key(&[], "ssh-ed25519", "AAA"), Some(None));
+    }
+
+    /// An unlocked state with an empty document in a directory of its own.
+    async fn unlocked(tag: &str) -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mrm-sess-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        let doc = model::Document::default();
+        let master = format!("main-{tag}");
+        let params = vault::KdfParams::FAST_FOR_TESTS;
+        let vault = vault::Vault::create(&path, &master, params, &doc).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(crate::state::Unlocked { vault, doc });
+        (state, dir)
+    }
+
+    fn ask(
+        state: &AppState,
+        key: TrustedKey,
+        changed: bool,
+    ) -> tokio::sync::oneshot::Receiver<TrustAnswer> {
+        let (answer, rx) = tokio::sync::oneshot::channel();
+        let question = TrustQuestion {
+            key,
+            changed,
+            answer,
+        };
+        state.trust.lock().unwrap().insert(Uuid::new_v4(), question);
+        rx
+    }
+
+    #[tokio::test]
+    async fn a_remembered_key_answers_only_the_same_questions() {
+        let (state, dir) = unlocked("same").await;
+        let base = || key("ssh-ed25519", "AAA");
+        let mut same = ask(
+            &state,
+            TrustedKey {
+                host: "H".into(),
+                ..base()
+            },
+            false,
+        );
+        let others = [
+            TrustedKey {
+                fingerprint: "BBB".into(),
+                ..base()
+            },
+            TrustedKey {
+                algorithm: "ssh-rsa".into(),
+                ..base()
+            },
+            TrustedKey {
+                via: Some("gw:22".into()),
+                ..base()
+            },
+            TrustedKey { port: 23, ..base() },
+            TrustedKey {
+                host: "other".into(),
+                ..base()
+            },
+            TrustedKey {
+                protocol: Protocol::Ftp,
+                ..base()
+            },
+        ];
+        let mut waiting: Vec<_> = others.into_iter().map(|k| ask(&state, k, false)).collect();
+        waiting.push(ask(&state, base(), true));
+
+        let answered = remember_key(&state, base(), false).await.unwrap();
+        assert_eq!(answered.len(), 1);
+        assert!(matches!(same.try_recv(), Ok(TrustAnswer::Remembered)));
+        assert_eq!(state.trust.lock().unwrap().len(), waiting.len());
+        for rx in &mut waiting {
+            assert!(rx.try_recv().is_err());
+        }
+        assert_eq!(
+            state.read(|d| Ok(previous_key(d, &base()))).await.unwrap(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_key_that_was_not_saved_answers_nothing() {
+        let (state, dir) = unlocked("unsaved").await;
+        let k = key("ssh-ed25519", "AAA");
+        let mut same = ask(&state, k.clone(), false);
+        // The file cannot be saved without its folder.
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(remember_key(&state, k, false).await.is_err());
+        assert!(same.try_recv().is_err());
+        assert_eq!(state.trust.lock().unwrap().len(), 1);
     }
 
     fn plan() -> HopPlan {

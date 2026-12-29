@@ -1357,7 +1357,6 @@ mod tests {
     }
 
     use tokio::sync::oneshot;
-    use uuid::Uuid;
     use vault::{KdfParams, Vault};
 
     fn dirs(name: &str) -> (PathBuf, PathBuf) {
@@ -1380,8 +1379,7 @@ mod tests {
         let vault = Vault::create(&path, "main-pass", KdfParams::FAST_FOR_TESTS, &doc).unwrap();
         let state = AppState::new(path);
         *state.inner.lock().await = Some(Unlocked { vault, doc });
-        let (tx, rx) = oneshot::channel();
-        state.trust.lock().unwrap().insert(Uuid::new_v4(), tx);
+        let rx = state.open_trust_question();
         (state, rx)
     }
 
