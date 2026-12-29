@@ -44,6 +44,9 @@ struct TrustRequest {
     previous: Option<String>,
 }
 
+/// The address and port of a server, and the route to the last bastion before it.
+pub(crate) type Address = (String, u16, Option<String>);
+
 /// A server whose identity is checked: its host on the list, its address and the way to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Peer {
@@ -65,6 +68,13 @@ impl Peer {
                 .last()
                 .map(|b| (b.name.clone(), model::route(&b.host, b.port))),
         }
+    }
+
+    /// The address of the server together with the way to it: networks behind two bastions may use
+    /// the same private addresses.
+    pub(crate) fn address(&self) -> Address {
+        let via = self.via.as_ref().map(|(_, route)| route.clone());
+        (self.host.to_lowercase(), self.port, via)
     }
 
     /// The hops of an SSH connection, each one reached through the one before it.
@@ -1809,6 +1819,33 @@ mod tests {
                 Some(("inner".into(), "10.0.0.1:2222".into())),
             ]
         );
+    }
+
+    #[test]
+    fn one_address_behind_two_bastions_is_two_servers() {
+        let address = |bastion: Option<&str>| {
+            let bastions: Vec<_> = bastion
+                .map(|host| HopPlan {
+                    name: "gw".into(),
+                    host: host.into(),
+                    port: 22,
+                    username: String::new(),
+                    stored_key: None,
+                    key_path: None,
+                    password: None,
+                    legacy: false,
+                    term: None,
+                    login_command: None,
+                    command: None,
+                })
+                .into_iter()
+                .collect();
+            Peer::new("host".into(), "SRV.example".into(), 3389, &bastions).address()
+        };
+        assert_eq!(address(None), ("srv.example".into(), 3389, None));
+        assert_eq!(address(Some("GW-A")), address(Some("gw-a")));
+        assert_ne!(address(Some("gw-a")), address(Some("gw-b")));
+        assert_ne!(address(Some("gw-a")), address(None));
     }
 
     fn data(b: &[u8]) -> ShellEvent {

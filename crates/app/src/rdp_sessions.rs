@@ -118,8 +118,11 @@ pub async fn connect_rdp(
         .await?;
     let (host, port) = (params.host.clone(), params.port);
     params.window = crate::hwkey::window_handle(&app).and_then(|w| i64::try_from(w).ok());
-    let tls_key = (host.to_lowercase(), port);
-    params.modern_tls = state.rdp_modern_tls.lock().expect("tls").contains(&tls_key);
+    params.modern_tls = state
+        .rdp_modern_tls
+        .lock()
+        .expect("tls")
+        .contains(&peer.address());
     // The identifier from the start: every entry of the session carries its tag, so that entries of
     // two sessions to one host (e.g. a reconnection while the old one is still closing) can be told
     // apart.
@@ -230,6 +233,9 @@ pub async fn connect_rdp(
     tokio::spawn(async move {
         // Why the loop ended, for the log; `None` when the entry was already written.
         let mut end_reason = Some("the events of the RDP process ended");
+        // The handshake used modern ciphers. It counts for the next connections only when the
+        // certificate is accepted (`rdp_modern_tls`): a stranger's server says nothing about ours.
+        let mut modern_tls = false;
         while let Some(ev) = rx.recv().await {
             match ev {
                 Event::Image(img) => {
@@ -276,8 +282,9 @@ pub async fn connect_rdp(
                     let (app, peer, client) = (app.clone(), peer.clone(), client.clone());
                     let mut ended = session_end.subscribe();
                     tokio::spawn(async move {
+                        let address = peer.address();
                         let accept = ask_trust(
-                            app,
+                            app.clone(),
                             Protocol::Rdp,
                             peer,
                             model::RDP_CERT_ALGORITHM.into(),
@@ -287,6 +294,13 @@ pub async fn connect_rdp(
                             },
                         )
                         .await;
+                        if accept && modern_tls {
+                            app.state::<AppState>()
+                                .rdp_modern_tls
+                                .lock()
+                                .expect("tls")
+                                .insert(address);
+                        }
                         let _ = client.send(&ToWorker::Trust { accept });
                     });
                 }
@@ -323,12 +337,7 @@ pub async fn connect_rdp(
                             "with the system library, because the server has no modern ciphers"
                         }
                     ));
-                    if modern {
-                        st.rdp_modern_tls
-                            .lock()
-                            .expect("tls")
-                            .insert(tls_key.clone());
-                    }
+                    modern_tls = modern;
                     let json = serde_json::to_string(&FromWorker::Tls { modern, summary })
                         .unwrap_or_default();
                     if on_event.send(InvokeResponseBody::Json(json)).is_err() {
