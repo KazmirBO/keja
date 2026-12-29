@@ -1,29 +1,32 @@
 //! FIDO2 hardware key when opening the hosts file: the unlock step with a key and adding, removing
-//! and checking keys.
+//! and checking keys, and the recovery code that stands in for a key.
 //!
 //! Unlike a TOTP code (a gate in the program, see `mfa.rs`) the key is a part of the encryption: a
 //! file with a key can be decrypted only with the master password together with the secret that the
 //! key returns (`vault::KeyChallenge`). So after the password is given, `AppState::pending_key`
-//! still holds the encrypted file, not its content. Every registered key opens the file on its own;
-//! a second key is the only way to regain access after losing the first one.
+//! still holds the encrypted file, not its content. Every registered key opens the file on its own.
+//! After losing the only key, access is regained with a second key or with the recovery code
+//! (`vault::RecoveryCode`), which replaces the key but not the password. The code is shown once and
+//! saved in the file only after the user typed its last group.
 //!
 //! Key operations block until the touch, so they run in a blocking thread, without holding the
-//! document lock. The PIN and the secrets must not be written to the log.
+//! document lock. The PIN, the secrets and the recovery code must not be written to the log.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fido::{Authenticator, PinEntry};
-use model::Document;
+use model::{Document, Secret};
 use serde::Serialize;
 use tauri::State;
-use vault::{KeyChallenge, Vault};
+use vault::{KeyChallenge, RecoveryCode, Vault};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::state::{AppState, Unlocked};
 
 /// `unlock` error after which the interface asks for the key; after the colon the PIN mode (`app`,
-/// `system`).
+/// `system`, or `none` when the system does not support keys) and `,recovery` when the file can
+/// also be opened with a recovery code.
 pub const NEEDS_KEY: &str = "NEEDS_KEY:";
 fn locked() -> &'static str {
     lang::pick(
@@ -41,6 +44,8 @@ fn unsupported() -> &'static str {
 const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
 /// This much time there is to touch all the keys that stay after another one is removed.
 const REMOVAL_TTL: Duration = Duration::from_secs(10 * 60);
+/// This much time there is to write down a new recovery code.
+const NEW_CODE_TTL: Duration = Duration::from_secs(15 * 60);
 
 pub type Key = Arc<dyn Authenticator>;
 /// Tells the interface that the key has to be touched in a moment: the number of the touch and
@@ -54,10 +59,49 @@ pub struct PendingKey {
     since: Instant,
 }
 
-/// A started key removal when others stay: the file will get a new salt, so every remaining key
-/// must give the secret for it. The secrets wait here until all are collected.
+/// What a removal takes out of the file: the key with the given credential or the recovery code.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Target {
+    Key(Vec<u8>),
+    Code,
+}
+
+/// Identifier of the recovery code in the place of a key (keys have hex identifiers).
+const CODE_ID: &str = "recovery";
+
+impl Target {
+    fn parse(id: &str) -> Option<Self> {
+        if id == CODE_ID {
+            return Some(Self::Code);
+        }
+        unhex(id).map(Self::Key)
+    }
+
+    fn id(&self) -> String {
+        match self {
+            Self::Key(credential) => hex(credential),
+            Self::Code => CODE_ID.into(),
+        }
+    }
+
+    /// Whether this key goes away with the removal.
+    fn is_key(&self, credential: &[u8]) -> bool {
+        matches!(self, Self::Key(c) if c == credential)
+    }
+}
+
+/// A new recovery code shown to the user. It is saved only after the last group is typed, so that a
+/// closed window does not leave a code in the file that nobody has.
+pub struct NewCode {
+    code: Arc<RecoveryCode>,
+    since: Instant,
+}
+
+/// A started removal of a key when others stay, or of the recovery code: the file will get a new
+/// salt, so every remaining key must give the secret for it. The secrets wait here until all are
+/// collected.
 pub struct Removal {
-    target: Vec<u8>,
+    target: Target,
     /// The file's salt from the moment of starting: a change of the key list in the meantime
     /// invalidates the removal.
     base_salt: [u8; vault::KEY_SECRET_LEN],
@@ -74,9 +118,11 @@ pub fn begin(state: &AppState, challenge: KeyChallenge) {
     });
 }
 
-/// Drops the file waiting for the key and the unfinished removal (file lock, interface reload).
+/// Drops the file waiting for the key, the unfinished removal and the unsaved recovery code (file
+/// lock, interface reload).
 pub fn clear(state: &AppState) {
     *state.pending_key.lock().expect("pending_key") = None;
+    *state.recovery_new.lock().expect("recovery_new") = None;
     *state.key_removal.lock().expect("key_removal") = None;
 }
 
@@ -88,9 +134,10 @@ fn pin_mode(key: &dyn Authenticator) -> &'static str {
     }
 }
 
-/// `unlock` error for a file with a key.
-pub fn needs_key(key: &dyn Authenticator) -> String {
-    format!("{NEEDS_KEY}{}", pin_mode(key))
+/// `unlock` error for a file with a key; `recovery` when the file also has a recovery code.
+pub fn needs_key(key: Option<&dyn Authenticator>, recovery: bool) -> String {
+    let code = if recovery { ",recovery" } else { "" };
+    format!("{NEEDS_KEY}{}{code}", key.map_or("none", pin_mode))
 }
 
 /// The hardware key of this system. Created on first use, because on Windows it needs the handle of
@@ -232,8 +279,8 @@ fn read_twice(
     Ok(first)
 }
 
-/// Drops the challenge set aside and the started key removal after their time is up. Both keep
-/// waiting while a key operation is in progress (`key_op`), so as not to interrupt a touch.
+/// Drops the challenge set aside, the unsaved recovery code and the started removal after their time
+/// is up. They keep waiting while a key operation is in progress (`key_op`), so as not to interrupt a touch.
 pub fn expire(state: &AppState) {
     let Ok(_op) = state.key_op.try_lock() else {
         return;
@@ -247,6 +294,15 @@ pub fn expire(state: &AppState) {
             *slot = None;
         }
     }
+    {
+        let mut slot = state.recovery_new.lock().expect("recovery_new");
+        if slot
+            .as_ref()
+            .is_some_and(|c| c.since.elapsed() > NEW_CODE_TTL)
+        {
+            *slot = None;
+        }
+    }
     let mut slot = state.key_removal.lock().expect("key_removal");
     if slot
         .as_ref()
@@ -256,42 +312,78 @@ pub fn expire(state: &AppState) {
     }
 }
 
+/// The file waiting for the key or the recovery code. `KEY_EXPIRED:` when there is none.
+fn waiting(state: &AppState) -> Result<Arc<KeyChallenge>, String> {
+    let mut slot = state.pending_key.lock().expect("pending_key");
+    match slot.as_ref() {
+        Some(p) if p.since.elapsed() <= PENDING_TTL => Ok(p.challenge.clone()),
+        Some(_) => {
+            *slot = None;
+            Err(
+                lang::pick("KEY_EXPIRED:The time to use the key has passed. Enter the master password again.", "KEY_EXPIRED:Minął czas na użycie klucza. Podaj hasło główne ponownie.").into(),
+            )
+        }
+        None => {
+            Err(
+                lang::pick("KEY_EXPIRED:Enter the master password first. The key step expired or unlocking was interrupted.", "KEY_EXPIRED:Najpierw podaj hasło główne. Krok klucza wygasł albo odblokowanie przerwano.")
+                    .into(),
+            )
+        }
+    }
+}
+
 /// The second step of unlocking a file with a hardware key. The `KEY_BAD:` error allows another try
 /// (another key, the PIN), `KEY_EXPIRED:` goes back to the master password.
 pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Result<(), String> {
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
     let _op = state.key_op.lock().await;
-    let challenge = {
-        let mut slot = state.pending_key.lock().expect("pending_key");
-        match slot.as_ref() {
-            Some(p) if p.since.elapsed() <= PENDING_TTL => p.challenge.clone(),
-            Some(_) => {
-                *slot = None;
-                return Err(
-                    lang::pick("KEY_EXPIRED:The time to use the key has passed. Enter the master password again.", "KEY_EXPIRED:Minął czas na użycie klucza. Podaj hasło główne ponownie.").into(),
-                );
-            }
-            None => {
-                return Err(
-                    lang::pick("KEY_EXPIRED:Enter the master password first. The key step expired or unlocking was interrupted.", "KEY_EXPIRED:Najpierw podaj hasło główne. Krok klucza wygasł albo odblokowanie przerwano.")
-                        .into(),
-                );
-            }
-        }
-    };
+    let challenge = waiting(state)?;
     let credentials: Vec<Vec<u8>> = challenge.keys().into_iter().map(|k| k.credential).collect();
     let salt = challenge.salt();
     let answer = read_secret(state, &key, credentials, salt, pin)
         .await
         .map_err(|e| format!("KEY_BAD:{e}"))?;
     let opened = challenge.finish::<Document>(&answer.credential, &answer.secret);
+    complete_unlock(state, locks, &challenge, opened, "security key").await
+}
+
+/// The second step of unlocking with the recovery code in place of a key. The errors as in
+/// `finish_unlock`: a mistyped or unknown code is `KEY_BAD:`.
+pub(crate) async fn finish_recovery(state: &AppState, code: &str) -> Result<(), String> {
+    let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
+    let _op = state.key_op.lock().await;
+    let challenge = waiting(state)?;
+    let code = parse_code(code).map_err(|e| format!("KEY_BAD:{e}"))?;
+    let opened = challenge.finish_recovery::<Document>(&code);
+    complete_unlock(state, locks, &challenge, opened, "recovery code").await
+}
+
+fn parse_code(text: &str) -> Result<RecoveryCode, String> {
+    RecoveryCode::parse(text).ok_or_else(|| {
+        lang::pick(
+            "The recovery code is incomplete or has a typo. It has 28 characters in seven groups.",
+            "Kod odzyskiwania jest niepełny albo ma literówkę. Ma 28 znaków w siedmiu grupach.",
+        )
+        .into()
+    })
+}
+
+/// Opens the file with the result of the challenge. `factor` names in the log what was used next to
+/// the password.
+async fn complete_unlock(
+    state: &AppState,
+    locks: u64,
+    challenge: &Arc<KeyChallenge>,
+    opened: vault::Result<(Vault, Document)>,
+    factor: &str,
+) -> Result<(), String> {
     // A file lock or an interface reload while waiting for the touch abandons the unlock: the
     // result must not open the file then. The block releases the lock before the `await` below.
     let (mut vault, doc) = {
         let mut slot = state.pending_key.lock().expect("pending_key");
         if !slot
             .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(&p.challenge, &challenge))
+            .is_some_and(|p| Arc::ptr_eq(&p.challenge, challenge))
         {
             return Err(lang::pick(
                 "KEY_EXPIRED:Unlocking was interrupted. Enter the master password again.",
@@ -309,6 +401,14 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
                 return Err(lang::pick(
                     "KEY_BAD:This key answered, but its secret does not match the file.",
                     "KEY_BAD:Ten klucz odpowiedział, ale jego sekret nie pasuje do pliku.",
+                )
+                .into());
+            }
+            Err(vault::Error::CodeRejected) => {
+                state.log("unlock: the recovery code does not match the file");
+                return Err(lang::pick(
+                    "KEY_BAD:This recovery code does not match the file. A code stops working when it is removed or when a security key is removed.",
+                    "KEY_BAD:Ten kod odzyskiwania nie pasuje do pliku. Kod przestaje działać po jego usunięciu albo po usunięciu klucza sprzętowego.",
                 )
                 .into());
             }
@@ -339,7 +439,7 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
     *inner = Some(Unlocked { vault, doc });
     drop(inner);
     state.touch_activity();
-    state.log("hosts file unlocked (password and security key)");
+    state.log(format!("hosts file unlocked (password and {factor})"));
     Ok(())
 }
 
@@ -352,6 +452,7 @@ pub struct KeyView {
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct RemovalView {
+    /// The identifier of the key, or `recovery` for the recovery code.
     pub id: String,
     /// Names of the keys that still have to be touched to finish the removal.
     pub waiting: Vec<String>,
@@ -365,6 +466,8 @@ pub struct KeyStatus {
     pub pin: Option<&'static str>,
     pub max: usize,
     pub keys: Vec<KeyView>,
+    /// Whether the file has a recovery code.
+    pub recovery: bool,
     pub removal: Option<RemovalView>,
 }
 
@@ -393,11 +496,12 @@ pub(crate) async fn status(state: &AppState, key: Option<&Key>) -> Result<KeySta
         .as_ref()
         .filter(|r| r.since.elapsed() <= REMOVAL_TTL && u.vault.key_salt() == Some(r.base_salt))
         .map(|r| RemovalView {
-            id: hex(&r.target),
+            id: r.target.id(),
             waiting: keys
                 .iter()
                 .filter(|k| {
-                    k.credential != r.target && !r.collected.iter().any(|(c, _)| *c == k.credential)
+                    !r.target.is_key(&k.credential)
+                        && !r.collected.iter().any(|(c, _)| *c == k.credential)
                 })
                 .map(|k| k.name.clone())
                 .collect(),
@@ -406,6 +510,7 @@ pub(crate) async fn status(state: &AppState, key: Option<&Key>) -> Result<KeySta
         available: key.is_some(),
         pin: key.map(|k| pin_mode(k.as_ref())),
         max: vault::MAX_KEYS,
+        recovery: u.vault.has_recovery(),
         keys: keys
             .into_iter()
             .map(|k| KeyView {
@@ -500,21 +605,19 @@ pub(crate) async fn add(
     status(state, Some(&key)).await
 }
 
-/// Saves the file without the key `target`. The format version goes back to the ordinary one when,
-/// after the last key is removed, the document no longer requires any additional factor. The caller
-/// checks the sync state before saving (`sync_pre`) and uploads the file after releasing the
-/// document lock.
+/// Saves the file after `change` took a key or the recovery code out of it. The format version goes
+/// back to the ordinary one when, after the last key is removed, the document no longer requires any
+/// additional factor. The caller checks the sync state before saving (`sync_pre`) and uploads the
+/// file after releasing the document lock.
 fn write_removal(
     state: &AppState,
     u: &mut Unlocked,
-    target: &[u8],
-    new_salt: &[u8; vault::KEY_SECRET_LEN],
-    remaining: &[(Vec<u8>, [u8; vault::KEY_SECRET_LEN])],
+    change: impl FnOnce(&mut Vault, &Document) -> vault::Result<()>,
 ) -> Result<(), String> {
     let was_protected = u.vault.protected();
     u.vault.set_protected(!u.doc.mfa.is_empty());
     state.extend_lineage(&mut u.doc);
-    if let Err(e) = u.vault.remove_key(&u.doc, target, new_salt, remaining) {
+    if let Err(e) = change(&mut u.vault, &u.doc) {
         u.vault.set_protected(was_protected);
         return Err(save_err(e));
     }
@@ -522,10 +625,11 @@ fn write_removal(
     Ok(())
 }
 
-/// Removes a key. The last key has to be touched for that (turning the factor off requires having
-/// it). When other keys stay, each of them has to be touched twice: the file gets a new data key
-/// and a new salt, and a call collects the secret of one key at a time. A result with `removal`
-/// means that the command has to be called again with the next key.
+/// Removes a key or the recovery code. The last key has to be touched for that (turning the factor
+/// off requires having it). When other keys stay, each of them has to be touched twice: the file
+/// gets a new data key and a new salt, and a call collects the secret of one key at a time. A result
+/// with `removal` means that the command has to be called again with the next key. Removing a key
+/// also ends the recovery code, because the new data key cannot be wrapped with it.
 pub(crate) async fn remove(
     state: &AppState,
     key: Key,
@@ -534,30 +638,35 @@ pub(crate) async fn remove(
     progress: Progress,
 ) -> Result<KeyStatus, String> {
     let _op = state.key_op.lock().await;
-    let target = unhex(id).ok_or(lang::pick(
+    let target = Target::parse(id).ok_or(lang::pick(
         "Invalid key identifier.",
         "Nieprawidłowy identyfikator klucza.",
     ))?;
-    let (keys, salt) = {
+    let (keys, salt, has_code) = {
         let guard = state.inner.lock().await;
         let u = guard.as_ref().ok_or(locked())?;
-        (u.vault.keys(), u.vault.key_salt())
+        (u.vault.keys(), u.vault.key_salt(), u.vault.has_recovery())
     };
     let salt = salt.ok_or(lang::pick(
         "The file has no security keys.",
         "Plik nie ma kluczy sprzętowych.",
     ))?;
-    if !keys.iter().any(|k| k.credential == target) {
-        return Err(lang::pick("No such key.", "Nie ma takiego klucza.").into());
+    match &target {
+        Target::Key(c) if !keys.iter().any(|k| k.credential == *c) => {
+            return Err(lang::pick("No such key.", "Nie ma takiego klucza.").into());
+        }
+        Target::Code if !has_code => return Err(no_code().into()),
+        _ => {}
     }
     let remaining: Vec<Vec<u8>> = keys
         .iter()
-        .filter(|k| k.credential != target)
+        .filter(|k| !target.is_key(&k.credential))
         .map(|k| k.credential.clone())
         .collect();
 
+    // Only the removal of the last key leaves none.
     if remaining.is_empty() {
-        let wanted = target.clone();
+        let wanted = keys[0].credential.clone();
         let answer = with_key(&key, move |k| {
             progress(1, 1);
             k.secret(&[wanted], &salt, pin_str(&pin))
@@ -572,9 +681,8 @@ pub(crate) async fn remove(
             )
             .into());
         }
-        let unused = Vault::new_key_salt().map_err(|e| e.to_string())?;
         let pre = state.sync_pre().await;
-        write_removal(state, u, &target, &unused, &[])?;
+        write_removal(state, u, |vault, doc| vault.remove_all_keys(doc))?;
         drop(guard);
         state.upload_saved(pre).await;
         *state.key_removal.lock().expect("key_removal") = None;
@@ -646,16 +754,139 @@ pub(crate) async fn remove(
                 .to_string());
             }
             let pre = state.sync_pre().await;
-            write_removal(state, u, &target, &new_salt, &secrets).map(|()| pre)
+            write_removal(state, u, |vault, doc| match &target {
+                Target::Key(c) => vault.remove_key(doc, c, &new_salt, &secrets),
+                Target::Code => vault.remove_recovery(doc, &new_salt, &secrets),
+            })
+            .map(|()| pre)
         }
         .await;
         for (_, s) in &mut secrets {
             s.zeroize();
         }
         state.upload_saved(written?).await;
-        state.log("security key removed from the hosts file");
+        state.log(match target {
+            Target::Key(_) => "security key removed from the hosts file",
+            Target::Code => "recovery code removed from the hosts file",
+        });
     }
     status(state, Some(&key)).await
+}
+
+fn no_code() -> &'static str {
+    lang::pick(
+        "The file has no recovery code.",
+        "Plik nie ma kodu odzyskiwania.",
+    )
+}
+
+/// Draws a recovery code and returns it to be shown once. It starts to work only after
+/// `confirm_code`; a code shown earlier and not confirmed is dropped.
+pub(crate) async fn begin_code(state: &AppState) -> Result<String, String> {
+    {
+        let guard = state.inner.lock().await;
+        let u = guard.as_ref().ok_or(locked())?;
+        if u.vault.keys().is_empty() {
+            return Err(lang::pick(
+                "Add a security key first: the recovery code stands in for a key.",
+                "Najpierw dodaj klucz sprzętowy: kod odzyskiwania zastępuje klucz.",
+            )
+            .into());
+        }
+        if u.vault.has_recovery() {
+            return Err(lang::pick(
+                "The file already has a recovery code. Remove it to create a new one.",
+                "Plik ma już kod odzyskiwania. Usuń go, żeby utworzyć nowy.",
+            )
+            .into());
+        }
+    }
+    let code = RecoveryCode::generate().map_err(|e| e.to_string())?;
+    let text = code.text().to_string();
+    *state.recovery_new.lock().expect("recovery_new") = Some(NewCode {
+        code: Arc::new(code),
+        since: Instant::now(),
+    });
+    Ok(text)
+}
+
+/// Saves the shown recovery code in the file when `last_group` is its last group.
+pub(crate) async fn confirm_code(
+    state: &AppState,
+    key: Option<&Key>,
+    last_group: &str,
+) -> Result<KeyStatus, String> {
+    let _op = state.key_op.lock().await;
+    let code = {
+        let mut slot = state.recovery_new.lock().expect("recovery_new");
+        match slot.as_ref() {
+            Some(c) if c.since.elapsed() <= NEW_CODE_TTL => c.code.clone(),
+            _ => {
+                *slot = None;
+                return Err(lang::pick(
+                    "The code has expired and was not saved. Create a new one.",
+                    "Kod wygasł i nie został zapisany. Utwórz nowy.",
+                )
+                .into());
+            }
+        }
+    };
+    if !code.ends_with(last_group) {
+        return Err(lang::pick(
+            "This is not the last group of the code. Check what you wrote down.",
+            "To nie jest ostatnia grupa kodu. Sprawdź, co masz zapisane.",
+        )
+        .into());
+    }
+    let pre = {
+        let mut guard = state.inner.lock().await;
+        let u = guard.as_mut().ok_or(locked())?;
+        let pre = state.sync_pre().await;
+        state.extend_lineage(&mut u.doc);
+        u.vault.add_recovery(&u.doc, &code).map_err(save_err)?;
+        pre
+    };
+    *state.recovery_new.lock().expect("recovery_new") = None;
+    // The base copies stay: the code does not change the data key, so they can still be read.
+    state.upload_saved(pre).await;
+    // An abandoned removal would drop the new code without a word.
+    *state.key_removal.lock().expect("key_removal") = None;
+    state.log("recovery code added to the hosts file");
+    status(state, key).await
+}
+
+/// Removes all the keys, confirmed with the recovery code instead of a touch: for lost keys, which
+/// can no longer confirm anything. The master password alone opens the file then.
+pub(crate) async fn reset_keys(
+    state: &AppState,
+    key: Option<&Key>,
+    code: &str,
+) -> Result<KeyStatus, String> {
+    let _op = state.key_op.lock().await;
+    let code = parse_code(code)?;
+    let pre = {
+        let mut guard = state.inner.lock().await;
+        let u = guard.as_mut().ok_or(locked())?;
+        if !u.vault.has_recovery() {
+            return Err(no_code().into());
+        }
+        if !u.vault.recovery_matches(&code) {
+            return Err(lang::pick(
+                "This recovery code does not match the file.",
+                "Ten kod odzyskiwania nie pasuje do pliku.",
+            )
+            .into());
+        }
+        let pre = state.sync_pre().await;
+        write_removal(state, u, |vault, doc| vault.remove_all_keys(doc))?;
+        pre
+    };
+    state.upload_saved(pre).await;
+    *state.key_removal.lock().expect("key_removal") = None;
+    state.log(
+        "all security keys removed with the recovery code: the master password opens the file",
+    );
+    status(state, key).await
 }
 
 /// Checks whether the connected key opens this file, without changing anything. Used to confirm
@@ -754,6 +985,38 @@ pub async fn key_remove(
 pub async fn key_remove_cancel(state: State<'_, AppState>) -> Result<(), String> {
     *state.key_removal.lock().expect("key_removal") = None;
     Ok(())
+}
+
+/// The second step of unlocking with the recovery code instead of a hardware key.
+#[tauri::command]
+pub async fn unlock_recovery(state: State<'_, AppState>, code: Secret) -> Result<(), String> {
+    finish_recovery(&state, &code).await
+}
+
+#[tauri::command]
+pub async fn recovery_begin(state: State<'_, AppState>) -> Result<String, String> {
+    begin_code(&state).await
+}
+
+#[tauri::command]
+pub async fn recovery_confirm(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    last_group: String,
+) -> Result<KeyStatus, String> {
+    let key = authenticator(&app, &state);
+    confirm_code(&state, key.as_ref(), &last_group).await
+}
+
+/// Removes all hardware keys after checking the recovery code.
+#[tauri::command]
+pub async fn recovery_reset_keys(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    code: Secret,
+) -> Result<KeyStatus, String> {
+    let key = authenticator(&app, &state);
+    reset_keys(&state, key.as_ref(), &code).await
 }
 
 /// Checks the connected key and returns the name under which it is registered.
@@ -959,7 +1222,7 @@ mod tests {
         let state = unlocked_state(&d).await;
         let old = Instant::now() - REMOVAL_TTL - Duration::from_secs(1);
         let stale = || Removal {
-            target: vec![1],
+            target: Target::Key(vec![1]),
             base_salt: [0; vault::KEY_SECRET_LEN],
             new_salt: [1; vault::KEY_SECRET_LEN],
             collected: Vec::new(),
@@ -1148,6 +1411,158 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(version(&state), vault::FORMAT_VERSION);
+    }
+
+    /// Creates a recovery code and confirms it as the interface does.
+    async fn new_code(state: &AppState, key: &Key) -> String {
+        let code = begin_code(state).await.unwrap();
+        let after = confirm_code(state, Some(key), code.rsplit('-').next().unwrap())
+            .await
+            .unwrap();
+        assert!(after.recovery);
+        code
+    }
+
+    #[tokio::test]
+    async fn recovery_code_is_saved_after_confirmation_and_unlocks() {
+        let d = dir("recovery");
+        let state = unlocked_state(&d).await;
+        let (a_dev, a) = soft(1);
+        let e = begin_code(&state).await.unwrap_err();
+        assert!(e.contains("security key first"), "{e}");
+        add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let e = confirm_code(&state, Some(&a), "0000").await.unwrap_err();
+        assert!(e.contains("expired"), "{e}");
+        // A code shown but not confirmed does not get into the file.
+        let first = begin_code(&state).await.unwrap();
+        let e = confirm_code(&state, Some(&a), "UUUU").await.unwrap_err();
+        assert!(e.contains("last group"), "{e}");
+        assert!(!status(&state, Some(&a)).await.unwrap().recovery);
+        let touches = a_dev.touches();
+        let code = new_code(&state, &a).await;
+        assert_ne!(first, code);
+        assert_eq!(a_dev.touches(), touches);
+        let e = begin_code(&state).await.unwrap_err();
+        assert!(e.contains("already has a recovery code"), "{e}");
+        lock(&state).await;
+
+        // Without the password step the code gives nothing.
+        let e = finish_recovery(&state, &code).await.unwrap_err();
+        assert!(e.starts_with("KEY_EXPIRED:"), "{e}");
+        // The code works also where the program does not support keys.
+        for (key, step) in [
+            (None, "NEEDS_KEY:none,recovery"),
+            (Some(a.clone()), "NEEDS_KEY:app,recovery"),
+        ] {
+            let e = crate::commands::unlock_with(&state, PASS.into(), key)
+                .await
+                .unwrap_err();
+            assert_eq!(e, step);
+            // A typo and the code that was not confirmed allow another try.
+            let e = finish_recovery(&state, &code[1..]).await.unwrap_err();
+            assert!(e.starts_with("KEY_BAD:") && e.contains("typo"), "{e}");
+            let e = finish_recovery(&state, &first).await.unwrap_err();
+            assert!(
+                e.starts_with("KEY_BAD:") && e.contains("does not match"),
+                "{e}"
+            );
+            assert!(!is_unlocked(&state).await);
+            finish_recovery(&state, &code.to_lowercase().replace('-', " "))
+                .await
+                .unwrap();
+            assert!(is_unlocked(&state).await);
+            lock(&state).await;
+        }
+        // A wrong password shows only with the code and goes back to the password.
+        crate::commands::unlock_with(&state, "wrong-pass".into(), Some(a.clone()))
+            .await
+            .unwrap_err();
+        let e = finish_recovery(&state, &code).await.unwrap_err();
+        assert!(
+            e.starts_with("KEY_EXPIRED:") && e.contains("Wrong master password"),
+            "{e}"
+        );
+        // The code never gets into the log.
+        let groups: Vec<&str> = code.split('-').collect();
+        let log = state.diag.lock().unwrap();
+        assert!(log.iter().any(|l| l.contains("password and recovery code")));
+        assert!(
+            !log.iter()
+                .any(|l| l.contains(&code) || l.contains(groups[0]))
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_code_ends_with_its_removal_or_the_removal_of_a_key() {
+        let d = dir("recovery-removal");
+        let state = unlocked_state(&d).await;
+        let (_, a) = soft(1);
+        let (b_dev, b) = soft(2);
+        add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let two = add(&state, b.clone(), pin("1234"), "B", quiet())
+            .await
+            .unwrap();
+        let e = remove(&state, a.clone(), CODE_ID, pin("1234"), quiet())
+            .await
+            .unwrap_err();
+        assert!(e.contains("no recovery code"), "{e}");
+        let old = new_code(&state, &a).await;
+
+        // Removing the code: both keys confirm the new data key.
+        let partial = remove(&state, a.clone(), CODE_ID, pin("1234"), quiet())
+            .await
+            .unwrap();
+        assert!(partial.recovery);
+        assert_eq!(
+            partial.removal,
+            Some(RemovalView {
+                id: CODE_ID.into(),
+                waiting: vec!["B".into()]
+            })
+        );
+        let done = remove(&state, b.clone(), CODE_ID, pin("1234"), quiet())
+            .await
+            .unwrap();
+        assert!(!done.recovery && done.removal.is_none());
+        assert_eq!(names(&done), ["A", "B"]);
+
+        // A new code after the old one; the old one no longer opens the file.
+        let code = new_code(&state, &a).await;
+        lock(&state).await;
+        crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
+            .await
+            .unwrap_err();
+        let e = finish_recovery(&state, &old).await.unwrap_err();
+        assert!(e.contains("does not match"), "{e}");
+        finish_recovery(&state, &code).await.unwrap();
+
+        // The key A is lost: B alone removes it, and the code goes away with it.
+        let touches = b_dev.touches();
+        let one = remove(&state, b.clone(), &two.keys[0].id, pin("1234"), quiet())
+            .await
+            .unwrap();
+        assert_eq!(names(&one), ["B"]);
+        assert!(!one.recovery);
+        assert_eq!(b_dev.touches() - touches, 2);
+
+        // All keys are lost: the code turns them off.
+        let e = reset_keys(&state, None, &code).await.unwrap_err();
+        assert!(e.contains("no recovery code"), "{e}");
+        let last = new_code(&state, &b).await;
+        let e = reset_keys(&state, None, &code).await.unwrap_err();
+        assert!(e.contains("does not match"), "{e}");
+        let e = reset_keys(&state, None, "").await.unwrap_err();
+        assert!(e.contains("typo"), "{e}");
+        assert_eq!(version(&state), vault::FORMAT_PROTECTED);
+        let none = reset_keys(&state, None, &last).await.unwrap();
+        assert!(none.keys.is_empty() && !none.recovery);
+        assert_eq!(b_dev.touches() - touches, 2);
+        assert_eq!(version(&state), vault::FORMAT_VERSION);
+        Vault::open::<Document>(state.path.clone(), PASS).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

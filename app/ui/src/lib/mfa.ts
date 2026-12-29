@@ -5,7 +5,7 @@ import { t } from './i18n/index.svelte';
 
 /** What the backend replied to an unlock attempt or a submitted code. */
 export type UnlockStep =
-  /** The file requires a hardware key; `message` is the PIN mode (`app` or `system`). */
+  /** The file requires a hardware key; `message` is the PIN mode and the recovery code mark (`keyStep`). */
   | { kind: 'needs_key'; message: string }
   /** The key or PIN did not match, trying again is possible. */
   | { kind: 'bad_key'; message: string }
@@ -28,8 +28,8 @@ const PREFIXES: [string, UnlockStep['kind']][] = [
 ];
 
 /**
- * Turns an error of the `unlock`, `unlock_key` or `unlock_totp` command into a step of the unlock
- * screen.
+ * Turns an error of the `unlock`, `unlock_key`, `unlock_recovery` or `unlock_totp` command into a
+ * step of the unlock screen.
  */
 export function unlockStep(err: unknown): UnlockStep {
   const text = String(err);
@@ -63,6 +63,29 @@ export type PinMode = 'app' | 'system';
 /** PIN mode from the backend reply; an unknown value means a field in the program. */
 export function pinMode(text: string | null | undefined): PinMode {
   return text === 'system' ? 'system' : 'app';
+}
+
+/**
+ * Details of the key step from the backend reply, e.g. `system,recovery`: who asks for the PIN,
+ * whether this system supports keys at all (`none` when not) and whether the file has a recovery
+ * code.
+ */
+export function keyStep(message: string): { pin: PinMode; supported: boolean; recovery: boolean } {
+  const [mode, ...marks] = message.split(',');
+  return { pin: pinMode(mode), supported: mode !== 'none', recovery: marks.includes('recovery') };
+}
+
+/**
+ * Whether the text has the length and the characters of a recovery code (28 without the hyphens).
+ * O, I and L are read as digits; a typo is caught by the backend with the checksum.
+ */
+export function looksLikeRecoveryCode(text: string): boolean {
+  return /^[0-9A-TV-Z]{28}$/i.test(text.replace(/[\s-]/g, ''));
+}
+
+/** Whether the text can be the last group of a recovery code. */
+export function looksLikeCodeGroup(text: string): boolean {
+  return /^[0-9A-TV-Z]{4}$/i.test(text.replace(/[\s-]/g, ''));
 }
 
 /** Whether an operation on the key can start: in `app` mode a typed PIN is needed. */

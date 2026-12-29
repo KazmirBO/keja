@@ -155,9 +155,13 @@ export interface KeyStatus {
   pin: 'app' | 'system' | null;
   max: number;
   keys: KeyView[];
-  /** Removal in progress: names of the keys that still have to be touched. */
+  /** Whether the file has a recovery code. */
+  recovery: boolean;
+  /** Removal in progress (`id` is a key or `CODE_ID`): names of the keys that still have to be touched. */
   removal: { id: string; waiting: string[] } | null;
 }
+/** Identifier of the recovery code in the place of a key (`keyRemove`, `KeyStatus.removal`). */
+export const CODE_ID = 'recovery';
 /** A command snippet (`model::snippet`): `enter` presses Enter after the text. */
 export interface Snippet { id: Id; name: string; text: string; enter: boolean }
 export interface SnippetInput { id: Id | null; name: string; text: string; enter: boolean }
@@ -258,13 +262,20 @@ export const api = {
   /** Second step of unlocking a file with a hardware key; `pin` only when the program asks for
    *  it. */
   unlockKey: (pin: string | null) => call<void>('unlock_key', { pin }),
+  /** The same step with the recovery code in place of the key. */
+  unlockRecovery: (code: string) => call<void>('unlock_recovery', { code }),
   keyStatus: () => call<KeyStatus>('key_status'),
   keyAdd: (pin: string | null, name: string) => call<KeyStatus>('key_add', { pin, name }),
-  /** Removes a key; a result with `removal` means it has to be called again with the next key. */
+  /** Removes a key or the recovery code (`CODE_ID`); a result with `removal` means it has to be called again with the next key. */
   keyRemove: (id: string, pin: string | null) => call<KeyStatus>('key_remove', { id, pin }),
   keyRemoveCancel: () => call<void>('key_remove_cancel'),
   /** Checks the connected key; returns the name it is registered under. */
   keyCheck: (pin: string | null) => call<string>('key_check', { pin }),
+  /** A new recovery code to show once; `recoveryConfirm` with its last group saves it. */
+  recoveryBegin: () => call<string>('recovery_begin'),
+  recoveryConfirm: (lastGroup: string) => call<KeyStatus>('recovery_confirm', { lastGroup }),
+  /** Removes all keys, confirmed with the recovery code (lost keys). */
+  recoveryResetKeys: (code: string) => call<KeyStatus>('recovery_reset_keys', { code }),
   lock: () => call<void>('lock'),
   changePassword: (old: string, nw: string) => call<void>('change_password', { old, new: nw }),
   getDoc: () => call<DocView>('get_doc'),

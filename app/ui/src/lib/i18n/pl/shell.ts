@@ -182,7 +182,7 @@ export const shell = {
 
   // Copies with an earlier password
   'shell.old_copies.title': 'Starsze kopie pliku z hostami',
-  'shell.old_copies.intro': 'Te kopie nadal otwiera poprzednie hasło główne albo samo hasło bez obecnych kluczy sprzętowych. Kto zna stare hasło i może je odczytać, zobaczy zapisane w nich hasła.',
+  'shell.old_copies.intro': 'Te kopie nadal otwiera poprzednie hasło główne, samo hasło bez obecnych kluczy sprzętowych albo hasło z usuniętym kluczem lub kodem odzyskiwania. Kto zna stare hasło i może je odczytać, zobaczy zapisane w nich hasła.',
   'shell.old_copies.local': 'Na tym komputerze',
   'shell.old_copies.remote': 'W folderze synchronizacji',
   'shell.old_copies.warning': 'Usunięcia nie da się cofnąć: zostanie obecny plik i nowsze kopie. Program nie usunie historii wersji w chmurze ani w usłudze kopii zapasowych. Jeśli stare hasło wyciekło, zmień też hasła hostów.',
