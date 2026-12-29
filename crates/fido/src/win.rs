@@ -9,28 +9,30 @@
 //! `WinKey::new` returns `None` then.
 
 use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::{from_mut, null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
     HWND, NTE_DEVICE_NOT_FOUND, NTE_EXISTS, NTE_NOT_FOUND, NTE_NOT_SUPPORTED, NTE_USER_CANCELLED,
 };
 use windows_sys::Win32::Networking::WindowsWebServices::{
     WEBAUTHN_ASSERTION, WEBAUTHN_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM,
-    WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS, WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS,
-    WEBAUTHN_CLIENT_DATA, WEBAUTHN_COSE_ALGORITHM_ECDSA_P256_WITH_SHA256,
-    WEBAUTHN_COSE_CREDENTIAL_PARAMETER, WEBAUTHN_COSE_CREDENTIAL_PARAMETERS, WEBAUTHN_CREDENTIAL,
-    WEBAUTHN_CREDENTIAL_ATTESTATION, WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY, WEBAUTHN_CREDENTIALS,
-    WEBAUTHN_EXTENSION, WEBAUTHN_EXTENSIONS, WEBAUTHN_EXTENSIONS_IDENTIFIER_HMAC_SECRET,
-    WEBAUTHN_HASH_ALGORITHM_SHA_256, WEBAUTHN_HMAC_SECRET_SALT, WEBAUTHN_HMAC_SECRET_SALT_VALUES,
-    WEBAUTHN_RP_ENTITY_INFORMATION, WEBAUTHN_USER_ENTITY_INFORMATION,
-    WEBAUTHN_USER_VERIFICATION_REQUIREMENT_REQUIRED, WebAuthNAuthenticatorGetAssertion,
-    WebAuthNAuthenticatorMakeCredential, WebAuthNFreeAssertion, WebAuthNFreeCredentialAttestation,
-    WebAuthNGetApiVersionNumber,
+    WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS, WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG,
+    WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS, WEBAUTHN_CLIENT_DATA,
+    WEBAUTHN_COSE_ALGORITHM_ECDSA_P256_WITH_SHA256, WEBAUTHN_COSE_CREDENTIAL_PARAMETER,
+    WEBAUTHN_COSE_CREDENTIAL_PARAMETERS, WEBAUTHN_CREDENTIAL, WEBAUTHN_CREDENTIAL_ATTESTATION,
+    WEBAUTHN_CREDENTIAL_EX, WEBAUTHN_CREDENTIAL_LIST, WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
+    WEBAUTHN_CREDENTIALS, WEBAUTHN_EXTENSION, WEBAUTHN_EXTENSIONS,
+    WEBAUTHN_EXTENSIONS_IDENTIFIER_HMAC_SECRET, WEBAUTHN_HASH_ALGORITHM_SHA_256,
+    WEBAUTHN_HMAC_SECRET_SALT, WEBAUTHN_HMAC_SECRET_SALT_VALUES, WEBAUTHN_RP_ENTITY_INFORMATION,
+    WEBAUTHN_USER_ENTITY_INFORMATION, WEBAUTHN_USER_VERIFICATION_REQUIREMENT_REQUIRED,
+    WebAuthNAuthenticatorGetAssertion, WebAuthNAuthenticatorMakeCredential, WebAuthNFreeAssertion,
+    WebAuthNFreeCredentialAttestation, WebAuthNGetApiVersionNumber,
 };
 use windows_sys::core::{BOOL, HRESULT, PCWSTR};
 use zeroize::Zeroizing;
 
-use crate::{Authenticator, Error, PinEntry, RP_ID, SECRET_LEN, Secret, rp_name};
+use crate::{Authenticator, Error, PinEntry, RP_ID, SECRET_LEN, Secret, prf_salt, rp_name};
 
 /// Oldest API version that accepts hmac-secret salts and returns the secret.
 const MIN_API: u32 = 4;
@@ -56,6 +58,9 @@ const FLAG_UV: u8 = 0x04;
 pub struct WinKey {
     /// `HWND` of the main window as a number, so that the type is `Send + Sync`.
     hwnd: isize,
+    api: u32,
+    /// `HRESULT` of the last operation, for `details`.
+    last: AtomicU32,
 }
 
 impl WinKey {
@@ -63,11 +68,20 @@ impl WinKey {
         let hwnd = window.filter(|h| *h != 0)?;
         // SAFETY: a function without arguments, returns the API version number.
         let api = unsafe { WebAuthNGetApiVersionNumber() };
-        (api >= MIN_API).then_some(Self { hwnd })
+        (api >= MIN_API).then_some(Self {
+            hwnd,
+            api,
+            last: AtomicU32::new(0),
+        })
     }
 
     fn hwnd(&self) -> HWND {
         self.hwnd as HWND
+    }
+
+    fn check(&self, hr: HRESULT) -> Result<(), Error> {
+        self.last.store(hr as u32, Ordering::Relaxed);
+        if hr == 0 { Ok(()) } else { Err(map_hr(hr)) }
     }
 }
 
@@ -166,6 +180,14 @@ impl Authenticator for WinKey {
         PinEntry::System
     }
 
+    fn details(&self) -> String {
+        format!(
+            "Windows WebAuthn API {}, code 0x{:08X}",
+            self.api,
+            self.last.load(Ordering::Relaxed)
+        )
+    }
+
     fn register(&self, _pin: Option<&str>, exclude: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
         let rp_id = wide(RP_ID);
         let rp_name = wide(rp_name());
@@ -247,9 +269,7 @@ impl Authenticator for WinKey {
                 &mut out,
             )
         };
-        if hr != 0 {
-            return Err(map_hr(hr));
-        }
+        self.check(hr)?;
         if out.is_null() {
             return Err(Error::Other(
                 lang::pick(
@@ -308,11 +328,27 @@ impl Authenticator for WinKey {
             pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
         };
         let mut allowed_ids = credentials.to_vec();
-        let mut allowed = credential_list(&mut allowed_ids);
-        // The salt goes without the transformation: without the
-        // `WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG` flag the system applies the PRF
-        // transformation itself, the same as `crate::prf_salt`.
-        let mut salt_in = *salt;
+        let mut allowed: Vec<WEBAUTHN_CREDENTIAL_EX> = allowed_ids
+            .iter_mut()
+            .map(|id| WEBAUTHN_CREDENTIAL_EX {
+                dwVersion: 1,
+                cbId: id.len() as u32,
+                pbId: id.as_mut_ptr(),
+                pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
+                dwTransports: 0,
+            })
+            .collect();
+        let mut pointers: Vec<*mut WEBAUTHN_CREDENTIAL_EX> =
+            allowed.iter_mut().map(from_mut).collect();
+        let mut list = WEBAUTHN_CREDENTIAL_LIST {
+            cCredentials: pointers.len() as u32,
+            ppCredentials: pointers.as_mut_ptr(),
+        };
+        // The credentials and the salt go in the same form as in a sign-in redirected through RDP
+        // (`webauthn_win` in `rdp-worker`): one key was not recognized with the older credential
+        // list and a salt for the system to transform, although it worked through RDP. The flag
+        // says that the salt is already after the PRF transformation, so the secret stays the same.
+        let mut salt_in = prf_salt(salt);
         let mut hmac_salt = WEBAUTHN_HMAC_SECRET_SALT {
             cbFirst: SECRET_LEN as u32,
             pbFirst: salt_in.as_mut_ptr(),
@@ -329,10 +365,8 @@ impl Authenticator for WinKey {
             unsafe { std::mem::zeroed() };
         options.dwVersion = GET_OPTIONS_VERSION;
         options.dwTimeoutMilliseconds = TIMEOUT_MS;
-        options.CredentialList = WEBAUTHN_CREDENTIALS {
-            cCredentials: allowed.len() as u32,
-            pCredentials: allowed.as_mut_ptr(),
-        };
+        options.pAllowCredentialList = &mut list;
+        options.dwFlags = WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG;
         options.dwAuthenticatorAttachment = WEBAUTHN_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM;
         options.dwUserVerificationRequirement = WEBAUTHN_USER_VERIFICATION_REQUIREMENT_REQUIRED;
         options.pHmacSecretSaltValues = &mut salts;
@@ -344,9 +378,7 @@ impl Authenticator for WinKey {
         let hr = unsafe {
             WebAuthNAuthenticatorGetAssertion(self.hwnd(), rp, &client, &options, &mut out)
         };
-        if hr != 0 {
-            return Err(map_hr(hr));
-        }
+        self.check(hr)?;
         if out.is_null() {
             return Err(Error::Other(
                 lang::pick(
