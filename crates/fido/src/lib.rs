@@ -8,8 +8,8 @@
 //! - Windows: the system WebAuthn API (`webauthn.dll`), a system window asks for the PIN.
 //!
 //! Two things ensure compatibility between the systems. The salt goes through the transformation of
-//! the PRF extension from WebAuthn (`prf_salt`), which Windows applies itself and the Linux part
-//! computes explicitly. The key always verifies the user (PIN): hmac-secret has a separate secret
+//! the PRF extension from WebAuthn (`prf_salt`) on both; on Windows a flag tells the system not to
+//! apply it again. The key always verifies the user (PIN): hmac-secret has a separate secret
 //! for operations with and without verification, so mixing the two modes would give different
 //! results.
 
@@ -90,6 +90,12 @@ pub struct Secret {
 pub trait Authenticator: Send + Sync {
     fn pin_entry(&self) -> PinEntry;
 
+    /// For the diagnostic log: the system interface and the code of its last answer. Empty when
+    /// the errors say everything.
+    fn details(&self) -> String {
+        String::new()
+    }
+
     /// Creates a credential with hmac-secret support on the key and returns its identifier. A key
     /// that already has a credential from the `exclude` list refuses (`AlreadyRegistered`).
     fn register(&self, pin: Option<&str>, exclude: &[Vec<u8>]) -> Result<Vec<u8>, Error>;
@@ -124,8 +130,8 @@ pub fn platform(window: Option<isize>) -> Option<Box<dyn Authenticator>> {
 }
 
 /// Salt in the form the key gets: the transformation of the PRF extension from WebAuthn,
-/// `SHA-256("WebAuthn PRF" || 0x00 || salt)`. Windows computes it itself, the other implementations
-/// call this function, thanks to which the same key gives the same secret on every system.
+/// `SHA-256("WebAuthn PRF" || 0x00 || salt)`. All implementations call this function, thanks to which
+/// the same key gives the same secret on every system.
 pub fn prf_salt(salt: &[u8; SECRET_LEN]) -> [u8; SECRET_LEN] {
     let mut h = Sha256::new();
     h.update(b"WebAuthn PRF");

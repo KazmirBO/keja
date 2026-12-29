@@ -161,6 +161,33 @@ async fn with_key<T: Send + 'static>(
         .map_err(|e| key_err(&e))
 }
 
+/// Reads the secret of one of the `credentials` and writes to the log how it went. A system window
+/// that rejects the key ends like a cancelled one, so the log needs the code and the time.
+async fn read_secret(
+    state: &AppState,
+    key: &Key,
+    credentials: Vec<Vec<u8>>,
+    salt: [u8; vault::KEY_SECRET_LEN],
+    pin: Pin,
+) -> Result<fido::Secret, String> {
+    let count = credentials.len();
+    let start = Instant::now();
+    let answer = with_key(key, move |k| k.secret(&credentials, &salt, pin_str(&pin))).await;
+    let outcome = match &answer {
+        Ok(_) => "done",
+        Err(e) => e.as_str(),
+    };
+    let details = match key.details() {
+        d if d.is_empty() => d,
+        d => format!(" ({d})"),
+    };
+    state.log(format!(
+        "security key: reading the secret, keys in the file: {count}, after {:.1} s: {outcome}{details}",
+        start.elapsed().as_secs_f32()
+    ));
+    answer
+}
+
 fn pin_str(pin: &Pin) -> Option<&str> {
     pin.as_ref().map(|p| p.as_str())
 }
@@ -238,7 +265,7 @@ pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Resul
     };
     let credentials: Vec<Vec<u8>> = challenge.keys().into_iter().map(|k| k.credential).collect();
     let salt = challenge.salt();
-    let answer = with_key(&key, move |k| k.secret(&credentials, &salt, pin_str(&pin)))
+    let answer = read_secret(state, &key, credentials, salt, pin)
         .await
         .map_err(|e| format!("KEY_BAD:{e}"))?;
     let opened = challenge.finish::<Document>(&answer.credential, &answer.secret);
@@ -623,7 +650,7 @@ pub(crate) async fn check(state: &AppState, key: Key, pin: Pin) -> Result<String
         "Plik nie ma kluczy sprzętowych.",
     ))?;
     let credentials: Vec<Vec<u8>> = keys.iter().map(|k| k.credential.clone()).collect();
-    let answer = with_key(&key, move |k| k.secret(&credentials, &salt, pin_str(&pin))).await?;
+    let answer = read_secret(state, &key, credentials, salt, pin).await?;
     let guard = state.inner.lock().await;
     let u = guard.as_ref().ok_or(locked())?;
     if !u.vault.key_matches(&answer.credential, &answer.secret) {
@@ -861,6 +888,11 @@ mod tests {
             "{e}"
         );
         assert!(!is_unlocked(&state).await);
+        let entry = state.diag.lock().unwrap().back().cloned().unwrap();
+        assert!(
+            entry.contains("keys in the file: 1") && entry.contains("is not registered"),
+            "{entry}"
+        );
         finish_unlock(&state, a.clone(), pin("1234")).await.unwrap();
         assert!(is_unlocked(&state).await);
         assert_eq!(names(&status(&state, Some(&a)).await.unwrap()), ["Blue"]);
