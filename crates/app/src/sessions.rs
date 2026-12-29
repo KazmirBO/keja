@@ -504,7 +504,7 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
     })?;
     Ok(HopPlan {
         name: host.name.clone(),
-        host: host.address.clone(),
+        host: model::bare_address(&host.address).to_owned(),
         port: r.port,
         username,
         stored_key: ssh_key.map(|k| k.openssh.into()),
@@ -1722,13 +1722,13 @@ fn forward_spec(f: &model::forward::Forward) -> ssh::ForwardSpec {
         ForwardKind::Local => ssh::ForwardSpec::Local {
             bind: f.bind.clone(),
             port: f.port,
-            host: f.host.clone(),
+            host: model::bare_address(&f.host).to_owned(),
             host_port: f.host_port,
         },
         ForwardKind::Remote => ssh::ForwardSpec::Remote {
             bind: f.bind.clone(),
             port: f.port,
-            host: f.host.clone(),
+            host: model::bare_address(&f.host).to_owned(),
             host_port: f.host_port,
         },
         ForwardKind::Dynamic => ssh::ForwardSpec::Dynamic {
