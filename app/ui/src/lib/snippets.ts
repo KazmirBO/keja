@@ -60,11 +60,12 @@ export function snippetSend(text: string, enter: boolean): SnippetSend {
 }
 
 /** One line for the list: the first line of the text with control characters written as `^C`
- *  (`^[` for ESC), so an invisible character shows what it is. */
+ *  (`^[` for ESC) and the 8-bit ones by their code, so an invisible character shows what it is. */
 export function previewText(text: string): string {
   const first = text.split(/\r?\n/, 1)[0];
-  return first.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, (c) => {
+  return first.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, (c) => {
     const code = c.charCodeAt(0);
+    if (code >= 0x80) return `\\x${code.toString(16)}`;
     return code === 0x7f ? '^?' : `^${String.fromCharCode(code + 64)}`;
   });
 }
