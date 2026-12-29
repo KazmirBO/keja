@@ -754,10 +754,13 @@ impl ClipState {
         // gets none of them by index any more.
         self.local_files.clear();
         self.listing = self.listing.wrapping_add(1);
-        // For the same reason a list it refused is not sent again. The first list still is, because
-        // without it the channel is not initialized.
+        // For the same reason a list it refused is not sent again, also when the refusal comes only
+        // after this message, nor offered to a clipboard program started again. The first list
+        // still is, because without it the channel is not initialized.
         if self.phase == Phase::Ready {
             self.retry_at = None;
+            self.announced = None;
+            self.in_sync = true;
         }
         // The previous file list, the download in progress and the answers still on their way
         // belong to the old contents.
@@ -837,6 +840,8 @@ impl ClipState {
         if ok {
             self.retry_at = None;
             self.refusals = 0;
+        } else if self.phase == Phase::Ready && self.announced.is_none() {
+            crate::log("clipboard: the server refused a format list that is out of date");
         } else if self.refusals >= MAX_LIST_RETRIES {
             crate::log("clipboard: the server refused the format list again, not repeating it");
         } else {
@@ -2941,6 +2946,11 @@ mod tests {
             side.server(ClipboardPdu::FormatListResponse(FormatListResponse::Fail));
         };
         let later = || Instant::now() + LIST_RETRY;
+        let copy = |side: &mut Side| {
+            side.st.local_change();
+            side.st.announced = Some(Announced::Formats(vec![ClipKind::Text]));
+        };
+        copy(&mut side);
         refuse(&mut side);
         assert!(!side.st.retry_due(Instant::now()), "after a pause");
         assert!(side.st.retry_due(later()));
@@ -2956,10 +2966,17 @@ mod tests {
         refuse(&mut side);
         assert!(!side.st.retry_due(later()), "not without end");
         // A new local copy starts the count again; a copy on the server ends the repetition.
-        side.st.local_change();
+        copy(&mut side);
         refuse(&mut side);
         side.announce(&[text_format()]);
         assert!(!side.st.retry_due(later()));
+        // The refusal can also come after the list of the server: our older contents must not
+        // replace what was just copied there.
+        copy(&mut side);
+        side.announce(&[text_format()]);
+        refuse(&mut side);
+        assert!(!side.st.retry_due(later()));
+        assert!(side.st.take_unsent_announcement().is_none());
         // Without the first list the channel is not initialized, so that one is still repeated.
         side.st.local_change();
         side.st.phase = Phase::Initializing;
