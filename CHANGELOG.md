@@ -2,6 +2,23 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc15 - 2026-12-29
+
+A pre-release, the fifteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc14 and updating from the program window. The download was checked with a real release; the installation itself was not yet checked on any system. This version still has to be installed by hand: the button works from the next release on.
+
+### Changes
+
+- Updating: when there is a newer version, "Update to ..." stays at the bottom of the window, and it is also in Settings, Tools and in About. After a click Keja downloads the package from the GitHub release, checks its size and SHA-256 checksum, installs it and starts again. Nothing is downloaded without a click. When sessions are open or the settings have unsaved changes, it asks first.
+- How it installs depends on how Keja was installed. Windows: the installer with a progress bar only. Debian and Ubuntu: `apt-get`, after the system asks for the administrator password. macOS: the disk image opens, and you drag the program to Applications. Gentoo: Keja shows the `emerge` command to copy. Any other copy gets a link to the releases page.
+- The checksum comes from GitHub, so it finds a damaged download, not a package replaced in the release. The attestation described in the README still serves for that.
+
+### Packages
+
+- `keja_0.2.2-rc15_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc15_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc15_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc14 - 2026-12-29
 
 A pre-release, the fourteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc13 and a change in reading a security key plugged into the computer that keeps the hosts file. The change was checked by the tests; it was not yet checked with a real key.
