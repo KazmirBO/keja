@@ -394,7 +394,7 @@
           </span>
         {/if}
       </div>
-      {#if updateState?.newer && ui.update}
+      {#if ui.update}
         {@const version = ui.update}
         <div class="tools">
           <button type="button" class="btn compact" onclick={() => update(version)}><Icon name="download" size={14} /> {t('shell.update.button', { version })}</button>
