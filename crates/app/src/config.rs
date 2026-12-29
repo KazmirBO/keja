@@ -78,6 +78,24 @@ impl Default for Config {
     }
 }
 
+/// Runs a file operation again for a moment when another program holds the file open on Windows (an
+/// antivirus, a backup program): there it is refused until the file is closed. Without that a file
+/// locked at the start would count as damaged and lose to the defaults.
+fn patiently<T>(op: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    if cfg!(windows) {
+        for wait in [50, 100, 150] {
+            match op() {
+                // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                }
+                done => return done,
+            }
+        }
+    }
+    op()
+}
+
 /// A problem found while loading the configuration.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Problem {
@@ -101,7 +119,7 @@ impl Config {
     /// describes the problem.
     pub fn load(path: &Path) -> (Self, Option<Problem>) {
         // Reading bytes, not text: invalid UTF-8 should go down the same path as bad JSON.
-        let problem = match std::fs::read(path) {
+        let problem = match patiently(|| std::fs::read(path)) {
             // Some editors on Windows put a byte order mark before the text.
             Ok(bytes) => match serde_json::from_slice::<Self>(
                 bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
@@ -126,7 +144,7 @@ impl Config {
             .chain((2..1000).map(|n| with_suffix(&format!(".bad-{n}"))))
             .find(|p| std::fs::symlink_metadata(p).is_err());
         let kept = bad
-            .filter(|b| std::fs::rename(path, b).is_ok())
+            .filter(|b| patiently(|| std::fs::rename(path, b)).is_ok())
             .and_then(|b| Some(b.file_name()?.to_string_lossy().into_owned()));
         let log = format!(
             "{problem}, default values were used{}",
@@ -172,7 +190,7 @@ impl Config {
         f.write_all(&serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(tmp, path)
+        patiently(|| std::fs::rename(&tmp, path))
     }
 }
 

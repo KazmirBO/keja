@@ -321,7 +321,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn the_system_marks_a_replaced_program() {
         let root = Root::new("running");
-        let exe = root.0.join("sl");
+        // Not another name: `sleep` may be a program that chooses the command by its own name.
+        let exe = root.0.join("sleep");
         std::fs::copy("/bin/sleep", &exe).unwrap();
         let mut child = Command::new(&exe).arg("60").spawn().unwrap();
         std::fs::copy("/bin/sleep", root.0.join("new")).unwrap();
