@@ -83,6 +83,7 @@ let enrolling = false;
 // Hardware key: `?key=1` starts with one key, `?key=2` with two, `?key=none` pretends a system
 // without key support, `?keypin=system` pretends a PIN in a system window. The key PIN in the
 // stand-in is 1234, and a "touch" takes a moment. Each addition registers another pretend key.
+// `?recovery=1` starts with a recovery code; every code in the stand-in is `RECOVERY_CODE`.
 const keyAvailable = params.get('key') !== 'none';
 const keyPinMode = params.get('keypin') === 'system' ? 'system' : 'app';
 let hwKeys: { id: string; name: string }[] = ['Blue', 'Spare']
@@ -90,9 +91,13 @@ let hwKeys: { id: string; name: string }[] = ['Blue', 'Spare']
   .map((name, i) => ({ id: `0${i}aa`, name }));
 let nextKey = hwKeys.length;
 let keyRemoval: { id: string; waiting: string[] } | null = null;
+const RECOVERY_CODE = '60RK-4CSM-6MV3-EE1S-C5H6-6S35-CSE2';
+let recoveryOn = params.has('recovery') && hwKeys.length > 0;
+let recoveryShown = false;
+const plainCode = (text: unknown) => String(text).toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
 let pendingKey = false;
 let pendingPassword: string | null = null;
-const keyStatus = () => ({ available: keyAvailable, pin: keyAvailable ? keyPinMode : null, max: 4, keys: [...hwKeys], removal: keyRemoval && { ...keyRemoval, waiting: [...keyRemoval.waiting] } });
+const keyStatus = () => ({ available: keyAvailable, pin: keyAvailable ? keyPinMode : null, max: 4, keys: [...hwKeys], recovery: recoveryOn, removal: keyRemoval && { ...keyRemoval, waiting: [...keyRemoval.waiting] } });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Pretends an operation on a key: checks the PIN and waits for `touches` touches. */
 async function useKey(pin: unknown, touches: number) {
@@ -252,9 +257,9 @@ const handlers: Record<string, Handler> = {
     // File with a key: the password cannot be checked without the key, so the error only shows in
     // `unlock_key`.
     if (hwKeys.length) {
-      if (!keyAvailable) throw 'This file is protected with a security key, and this version of the program does not support security keys on this system.';
+      if (!keyAvailable && !recoveryOn) throw 'This file is protected with a security key, and this version of the program does not support security keys on this system.';
       pendingKey = true; pendingPassword = a.password;
-      throw `NEEDS_KEY:${keyPinMode}`;
+      throw `NEEDS_KEY:${keyAvailable ? keyPinMode : 'none'}${recoveryOn ? ',recovery' : ''}`;
     }
     if (a.password !== password) throw 'Wrong master password or a damaged file.';
     if (totp) { pendingCode = true; codeFailures = 0; throw 'NEEDS_TOTP:Enter the code from your authenticator app.'; }
@@ -267,6 +272,30 @@ const handlers: Record<string, Handler> = {
     if (pendingPassword !== password) throw 'KEY_EXPIRED:Wrong master password or a damaged file.';
     if (totp) { pendingCode = true; codeFailures = 0; throw 'NEEDS_TOTP:Enter the code from your authenticator app.'; }
     unlocked = true;
+  },
+  unlock_recovery: ({ code }) => {
+    if (!pendingKey) throw 'KEY_EXPIRED:Enter the master password first.';
+    if (plainCode(code) !== plainCode(RECOVERY_CODE)) throw 'KEY_BAD:The recovery code is incomplete or has a typo. It has 28 characters in seven groups.';
+    pendingKey = false;
+    if (pendingPassword !== password) throw 'KEY_EXPIRED:Wrong master password or a damaged file.';
+    if (totp) { pendingCode = true; codeFailures = 0; throw 'NEEDS_TOTP:Enter the code from your authenticator app.'; }
+    unlocked = true;
+  },
+  recovery_begin: () => {
+    if (recoveryOn) throw 'The file already has a recovery code. Remove it to create a new one.';
+    recoveryShown = true;
+    return RECOVERY_CODE;
+  },
+  recovery_confirm: ({ lastGroup }) => {
+    if (!recoveryShown) throw 'The code has expired and was not saved. Create a new one.';
+    if (plainCode(lastGroup) !== RECOVERY_CODE.slice(-4)) throw 'This is not the last group of the code. Check what you wrote down.';
+    recoveryShown = false; recoveryOn = true;
+    return keyStatus();
+  },
+  recovery_reset_keys: ({ code }) => {
+    if (plainCode(code) !== plainCode(RECOVERY_CODE)) throw 'The recovery code is incomplete or has a typo. It has 28 characters in seven groups.';
+    hwKeys = []; recoveryOn = false; keyRemoval = null;
+    return keyStatus();
   },
   key_status: () => keyStatus(),
   key_add: async ({ pin, name }) => {
@@ -281,12 +310,12 @@ const handlers: Record<string, Handler> = {
   },
   // Removal: the last key needs one touch; when others remain, each call "touches" one of them.
   key_remove: async ({ id, pin }) => {
-    const target = hwKeys.find((k) => k.id === id);
-    if (!target) throw 'No such key.';
+    if (id !== 'recovery' && !hwKeys.some((k) => k.id === id)) throw 'No such key.';
     const rest = hwKeys.filter((k) => k.id !== id);
     if (!rest.length) {
       await useKey(pin, 1);
       hwKeys = [];
+      recoveryOn = false;
       keyRemoval = null;
       return keyStatus();
     }
@@ -294,7 +323,7 @@ const handlers: Record<string, Handler> = {
     keyRemoval = removal;
     await useKey(pin, 2);
     removal.waiting.shift();
-    if (!removal.waiting.length) { hwKeys = rest; keyRemoval = null; }
+    if (!removal.waiting.length) { hwKeys = rest; keyRemoval = null; recoveryOn = false; }
     return keyStatus();
   },
   key_remove_cancel: () => { keyRemoval = null; },

@@ -102,8 +102,10 @@ pub struct AppState {
     /// A file with a hardware key after the password was given: still encrypted, waiting for the
     /// key.
     pub pending_key: Mutex<Option<crate::hwkey::PendingKey>>,
-    /// A started removal of a hardware key (secrets of the keys that stay).
+    /// A started removal of a hardware key or of the recovery code (secrets of the keys that stay).
     pub key_removal: Mutex<Option<crate::hwkey::Removal>>,
+    /// A recovery code that is on the screen and not yet saved in the file.
+    pub recovery_new: Mutex<Option<crate::hwkey::NewCode>>,
     /// The hardware key of this system; `None` when not created yet or not supported.
     pub authenticator: Mutex<Option<crate::hwkey::Key>>,
     /// One hardware key operation at a time (there is one device).
@@ -285,6 +287,7 @@ impl AppState {
             totp_enroll: Mutex::new(None),
             pending_key: Mutex::new(None),
             key_removal: Mutex::new(None),
+            recovery_new: Mutex::new(None),
             authenticator: Mutex::new(None),
             key_op: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),

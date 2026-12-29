@@ -5,7 +5,7 @@
   import Icon from './Icon.svelte';
   import LanguageSelect from './LanguageSelect.svelte';
   import { dateLocale, t } from './i18n/index.svelte';
-  import { looksLikeCode, pinMode, pinReady, unlockStep, type PinMode, type UnlockStep } from './mfa';
+  import { keyStep, looksLikeCode, looksLikeRecoveryCode, pinReady, unlockStep, type PinMode, type UnlockStep } from './mfa';
 
   const creating = $derived(ui.phase === 'missing');
   let password = $state('');
@@ -14,10 +14,16 @@
   let busy = $state(false);
   let show = $state(false);
   // Further steps after the password: the hardware key (the file is still encrypted, the password
-  // is only checked together with the key), then the code from the authenticator app.
-  let step = $state<'password' | 'key' | 'code'>('password');
+  // is only checked together with the key) or the recovery code in its place, then the code from the
+  // authenticator app.
+  let step = $state<'password' | 'key' | 'recovery' | 'code'>('password');
   let keyPin = $state<PinMode>('app');
   let pin = $state('');
+  // Whether this system supports keys and whether the file has a recovery code.
+  let keySupported = $state(true);
+  let hasRecovery = $state(false);
+  let recovery = $state('');
+  let recoveryInput = $state<HTMLInputElement>();
   let code = $state('');
   let pinInput = $state<HTMLInputElement>();
   let passwordInput = $state<HTMLInputElement>();
@@ -120,14 +126,18 @@
     if (step === 'password') passwordInput?.focus();
     if (step === 'code') codeInput?.focus();
     if (step === 'key') pinInput?.focus();
+    if (step === 'recovery') recoveryInput?.focus();
   });
 
   /** Goes to the step the backend demands; returns false when it is an ordinary error. */
   function advance(next: UnlockStep): boolean {
     if (next.kind === 'needs_key') {
-      keyPin = pinMode(next.message);
-      pin = '';
-      step = 'key';
+      const details = keyStep(next.message);
+      keyPin = details.pin;
+      keySupported = details.supported;
+      hasRecovery = details.recovery;
+      pin = recovery = '';
+      step = keySupported ? 'key' : 'recovery';
       return true;
     }
     if (next.kind === 'needs_code') {
@@ -143,6 +153,7 @@
     error = '';
     if (step === 'code') return submitCode();
     if (step === 'key') return submitKey();
+    if (step === 'recovery') return submitRecovery();
     if (creating && password !== repeat) {
       error = t('unlock.passwords_differ');
       return;
@@ -181,6 +192,37 @@
     }
   }
 
+  async function submitRecovery() {
+    busy = true;
+    try {
+      await api.unlockRecovery(recovery);
+      recovery = '';
+      step = 'password';
+      await afterUnlock();
+    } catch (err) {
+      const next = unlockStep(err);
+      if (advance(next)) {
+        recovery = '';
+        return;
+      }
+      error = next.message;
+      // A mistyped code stays in the field to be corrected.
+      if (next.kind !== 'bad_key') {
+        recovery = '';
+        step = 'password';
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** Switches between the key and the recovery code; the password is already with the backend. */
+  function switchStep(to: 'key' | 'recovery') {
+    step = to;
+    pin = recovery = '';
+    error = '';
+  }
+
   async function submitCode() {
     busy = true;
     try {
@@ -202,14 +244,15 @@
   function backToPassword() {
     step = 'password';
     code = '';
-    pin = '';
+    pin = recovery = '';
     error = '';
   }
 
-  const icon = $derived(creating ? 'shield-check' : step === 'key' ? 'key' : step === 'code' ? 'shield' : 'lock');
+  const icon = $derived(creating ? 'shield-check' : step === 'key' ? 'key' : step === 'recovery' ? 'file-text' : step === 'code' ? 'shield' : 'lock');
   const title = $derived(
     creating ? t('unlock.title.create')
       : step === 'key' ? t('unlock.title.key')
+      : step === 'recovery' ? t('unlock.title.recovery')
       : step === 'code' ? t('unlock.title.code')
       : t('unlock.title.password'),
   );
@@ -218,9 +261,11 @@
       ? t('unlock.intro.create')
       : step === 'key'
         ? t(keyPin === 'app' ? 'unlock.intro.key_app' : 'unlock.intro.key_system')
-        : step === 'code'
-          ? t('unlock.intro.code')
-          : t('unlock.intro.password'),
+        : step === 'recovery'
+          ? t('unlock.intro.recovery')
+          : step === 'code'
+            ? t('unlock.intro.code')
+            : t('unlock.intro.password'),
   );
 </script>
 
@@ -261,6 +306,23 @@
         <Icon name="key" />
         {busy ? t('unlock.touch_key') : t('unlock.use_key')}
       </button>
+      {#if hasRecovery}
+        <button type="button" class="btn back" disabled={busy} onclick={() => switchStep('recovery')}>{t('unlock.use_recovery')}</button>
+      {/if}
+      <button type="button" class="btn back" disabled={busy} onclick={backToPassword}>{t('unlock.back_to_password')}</button>
+    {:else if step === 'recovery'}
+      <div class="field">
+        <label for="recovery">{t('unlock.recovery_label')}</label>
+        <input id="recovery" type="text" class="mono" autocomplete="off" autocapitalize="characters" spellcheck="false" bind:this={recoveryInput} bind:value={recovery} class:invalid={!!error} />
+      </div>
+      {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
+      <button class="btn primary" disabled={busy || !looksLikeRecoveryCode(recovery)}>
+        <Icon name="unlock" />
+        {busy ? t('common.working') : t('unlock.unlock')}
+      </button>
+      {#if keySupported}
+        <button type="button" class="btn back" disabled={busy} onclick={() => switchStep('key')}>{t('unlock.back_to_key')}</button>
+      {/if}
       <button type="button" class="btn back" disabled={busy} onclick={backToPassword}>{t('unlock.back_to_password')}</button>
     {:else if step === 'code'}
       <div class="field">

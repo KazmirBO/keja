@@ -59,8 +59,8 @@ struct Inputs {
 
 fn other_key() -> String {
     lang::pick(
-        "The file in the folder has a different master password or a different list of security keys, so it cannot be merged. Keep one whole version instead.",
-        "Plik w folderze ma inne hasło główne albo inną listę kluczy sprzętowych, więc nie da się go scalić. Zachowaj zamiast tego jedną całą wersję.",
+        "The file in the folder has a different master password, a different list of security keys or a recovery code that this file does not have, so it cannot be merged. Keep one whole version instead.",
+        "Plik w folderze ma inne hasło główne, inną listę kluczy sprzętowych albo kod odzyskiwania, którego ten plik nie ma, więc nie da się go scalić. Zachowaj zamiast tego jedną całą wersję.",
     )
     .into()
 }
@@ -83,17 +83,11 @@ fn covers(known: &serde_json::Value, raw: &serde_json::Value) -> bool {
     }
 }
 
-/// Whether the file has exactly the security keys of the unlocked vault. A merged document is
-/// saved with the local vault, so a key added on another computer would silently disappear.
+/// Whether the file has the security keys of the unlocked vault and no recovery code that the vault
+/// does not have. A merged document is saved with the local vault, so a key or a code added on
+/// another computer would silently disappear.
 fn same_keys(u: &Unlocked, data: &[u8]) -> bool {
-    let Ok(info) = vault::header_info(data) else {
-        return false;
-    };
-    let mut ours: Vec<Vec<u8>> = u.vault.keys().into_iter().map(|k| k.credential).collect();
-    let mut theirs = info.credentials;
-    ours.sort();
-    theirs.sort();
-    info.key_salt == u.vault.key_salt() && ours == theirs
+    u.vault.protected_alike_bytes(data).unwrap_or(false)
 }
 
 fn read_remote_doc(u: &Unlocked, data: &[u8]) -> Result<Document, String> {
@@ -751,6 +745,39 @@ mod tests {
         std::fs::copy(&other, sync::remote_path(&remote)).unwrap();
         let e = plan_in(&state, &remote, Some(&base)).await.err().unwrap();
         assert!(e.contains("different master password"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_recovery_code_merges_only_into_the_file_that_has_it() {
+        let (state, remote, _) = in_sync("recovery").await;
+        let mut guard = state.inner.lock().await;
+        let u = guard.as_mut().unwrap();
+        let salt = Vault::new_key_salt().unwrap();
+        u.vault
+            .add_key(&u.doc, "A", b"cred", &salt, &[1; vault::KEY_SECRET_LEN])
+            .unwrap();
+        let without = std::fs::read(&state.path).unwrap();
+        let code = vault::RecoveryCode::generate().unwrap();
+        u.vault.add_recovery(&u.doc, &code).unwrap();
+        let with = std::fs::read(&state.path).unwrap();
+        // The local file has the code: the version from before it merges and the code stays.
+        assert!(same_keys(u, &without) && same_keys(u, &with));
+        assert!(read_remote_doc(u, &without).is_ok());
+        // Only the file in the folder has it: a merge would drop the code.
+        let path = remote.join("earlier.mrm");
+        std::fs::write(&path, &without).unwrap();
+        let vault::Opened::NeedsKey(challenge) =
+            Vault::open_step::<Document>(&path, &secret()).unwrap()
+        else {
+            panic!("the file has a key");
+        };
+        let (vault, doc) = challenge
+            .finish(b"cred", &[1; vault::KEY_SECRET_LEN])
+            .unwrap();
+        let e = read_remote_doc(&Unlocked { vault, doc }, &with)
+            .err()
+            .unwrap();
+        assert!(e.contains("recovery code"), "{e}");
     }
 
     #[test]

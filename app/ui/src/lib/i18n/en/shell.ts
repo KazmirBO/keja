@@ -180,7 +180,7 @@ export const shell = {
 
   // Copies with an earlier password
   'shell.old_copies.title': 'Older copies of the hosts file',
-  'shell.old_copies.intro': 'These copies still open with the earlier master password or without the current security keys. Whoever knows the old password and can read them can see the passwords saved in them.',
+  'shell.old_copies.intro': 'These copies still open with the earlier master password, without the current security keys, or with a removed key or recovery code. Whoever knows the old password and can read them can see the passwords saved in them.',
   'shell.old_copies.local': 'On this computer',
   'shell.old_copies.remote': 'In the sync folder',
   'shell.old_copies.warning': 'Deleting cannot be undone: afterwards only the current file and newer copies stay. The program cannot delete the version history of your cloud or backup service. If the old password leaked, change the passwords of the hosts too.',

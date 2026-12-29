@@ -1,7 +1,8 @@
 <script lang="ts">
   import { listen } from '@tauri-apps/api/event';
-  import { api, type KeyStatus } from '../api';
+  import { api, CODE_ID, type KeyStatus } from '../api';
   import Icon from '../Icon.svelte';
+  import RecoveryCode from './RecoveryCode.svelte';
   import { pinMode, pinReady, touchLabel } from '../mfa';
   import { t } from '../i18n/index.svelte';
   import { notify, offerOldCopies } from '../store.svelte';
@@ -18,6 +19,9 @@
   const keys = $derived(status?.keys ?? []);
   const full = $derived(!!status && keys.length >= status.max);
   const ready = $derived(pinReady(mode, pin));
+  // The recovery code ended together with a removed key: a new one is offered.
+  let codeDropped = $state(false);
+  const removingCode = $derived(status?.removal?.id === CODE_ID);
   const removalName = $derived(keys.find((k) => k.id === status?.removal?.id)?.name ?? '');
 
   $effect(() => {
@@ -58,12 +62,20 @@
   });
 
   const remove = (id: string) => run(async () => {
+    const hadCode = status?.recovery ?? false;
     status = await api.keyRemove(id, usedPin());
     if (!status.removal) {
-      notify(t('settings.keys.removed'));
+      codeDropped = hadCode && status.keys.length > 0;
+      notify(id === CODE_ID ? t('settings.recovery.removed') : t('settings.keys.removed'));
       void offerOldCopies();
     }
   });
+
+  /** A change made by the recovery code section. */
+  function codeChanged(next: KeyStatus) {
+    status = next;
+    codeDropped = false;
+  }
 
   const cancelRemoval = () => run(async () => {
     await api.keyRemoveCancel();
@@ -112,7 +124,9 @@
       <Icon name="alert" size={20} />
       <div>
         <p>
-          {t('settings.keys.removal_pending', { name: removalName, waiting: status.removal.waiting.join(', ') })}
+          {removingCode
+            ? t('settings.recovery.removal_pending', { waiting: status.removal.waiting.join(', ') })
+            : t('settings.keys.removal_pending', { name: removalName, waiting: status.removal.waiting.join(', ') })}
         </p>
         <div class="actions">
           <button type="button" class="btn compact" disabled={busy || !ready} onclick={() => remove(status!.removal!.id)}>
@@ -158,6 +172,11 @@
   {#if busy}<p class="status waiting" role="status"><Icon name="key" size={14} /> {touchLabel(touch)}</p>{/if}
 {/if}
 {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> <span>{error}</span></div>{/if}
+
+{#if status && keys.length > 0}
+  <RecoveryCode {status} blocked={busy || !!status.removal} dropped={codeDropped} removable={status.available && ready}
+    onchange={codeChanged} onremove={() => remove(CODE_ID)} />
+{/if}
 
 <style>
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
