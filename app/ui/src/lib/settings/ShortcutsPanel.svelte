@@ -13,6 +13,25 @@
 
   const label = (id: string) => ACTIONS.find((a) => a.id === id)!.label;
 
+  function start(e: MouseEvent, id: string) {
+    capturing = id;
+    error = null;
+    // WebKit on macOS gives no focus to a clicked button, and losing focus ends the capture.
+    (e.currentTarget as HTMLElement).focus();
+  }
+
+  /**
+   * Focus went outside the row (another field, another category, a window that opened above): the
+   * next key is not meant as the shortcut. When the whole program loses focus, the element keeps it
+   * and the capture goes on.
+   */
+  function left(e: FocusEvent, id: string) {
+    const row = e.currentTarget as HTMLElement;
+    if (capturing !== id || row.contains(e.relatedTarget as Node | null) || row.contains(document.activeElement)) return;
+    capturing = null;
+    error = null;
+  }
+
   function capture(e: KeyboardEvent) {
     if (capturing === null) return;
     e.preventDefault();
@@ -61,6 +80,7 @@
       return;
     }
     delete settings.shortcuts[id];
+    capturing = null;
     error = null;
   }
 
@@ -70,6 +90,7 @@
     const def = ACTIONS.find((a) => a.id === id)!.default;
     if (def) settings.shortcuts[id] = OFF;
     else delete settings.shortcuts[id];
+    capturing = null;
     error = null;
   }
 </script>
@@ -79,12 +100,12 @@
 <p class="muted note">{t('settings.shortcuts.hint')}</p>
   <ul>
     {#each ACTIONS as a (a.id)}
-      <li id="sc-{a.id}" class:clash={error?.clash === a.id}>
+      <li id="sc-{a.id}" class:clash={error?.clash === a.id} onfocusout={(e) => left(e, a.id)}>
         <div class="line">
         <span>{a.label}</span>
         <span class="right">
           <kbd class:capturing={capturing === a.id} class:none={capturing !== a.id && !binding(settings, a.id)}>{capturing === a.id ? t('settings.shortcuts.capturing') : binding(settings, a.id) || t('settings.shortcuts.none')}</kbd>
-          <button type="button" class="btn compact" onclick={() => { capturing = a.id; error = null; }}>{t('settings.shortcuts.change')}</button>
+          <button type="button" class="btn compact" onclick={(e) => start(e, a.id)}>{t('settings.shortcuts.change')}</button>
           <button type="button" class="icon-btn" aria-label={t('settings.shortcuts.disable_aria', { name: a.label })} title={t('settings.shortcuts.disable_title')} disabled={REQUIRED_ACTIONS.has(a.id) || !binding(settings, a.id)} onclick={() => disable(a.id)}>
             <Icon name="close" size={14} />
           </button>

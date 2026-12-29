@@ -148,6 +148,12 @@ export function findConflict(settings: Settings | undefined, id: string, combo: 
   return ACTIONS.find((a) => a.id !== id && binding(settings, a.id) === combo)?.id ?? null;
 }
 
+/** Whether holding the shortcut repeats the action. Only moving between the tabs and panes and moving a
+ * tab: every other action happens once for one press. */
+export function repeatable(action: string): boolean {
+  return ['next_tab', 'prev_tab', 'move_tab_left', 'move_tab_right', 'next_pane', 'prev_pane'].includes(action);
+}
+
 /** Whether the action works while a modal window is open. Only the file lock, because it is a security
  * action. The other shortcuts would replace a window with an unsaved form or change the tabs hidden
  * under the window. */

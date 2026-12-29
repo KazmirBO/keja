@@ -321,9 +321,11 @@
     scrollFrame = requestAnimationFrame(scrollStep);
   }
   function dragOver(e: DragEvent, target: Id | 'root') {
+    // A session tab, text or a file is not taken: `dropGuard.ts` shows that and refuses the drop.
+    if (!dragging) return;
     e.stopPropagation();
     gap = null;
-    if (target !== 'root' && dragging?.blocked.has(target)) {
+    if (target !== 'root' && dragging.blocked.has(target)) {
       // Without preventDefault the browser shows that dropping is not allowed here.
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
       dropTarget = null;
@@ -333,16 +335,13 @@
     dropTarget = target;
   }
   async function drop(e: DragEvent, target: Id | 'root') {
+    const moved = dragging;
+    if (!moved) return;
     e.preventDefault();
     e.stopPropagation();
-    dropTarget = null;
-    gap = null;
-    dragging = null;
-    scrollSpeed = 0;
-    let payload: { kind: 'host' | 'folder'; id: Id };
-    try { payload = JSON.parse(e.dataTransfer?.getData('text/plain') ?? ''); } catch { return; }
+    dragEnd();
     const dest = target === 'root' ? null : target;
-    await run(() => (payload.kind === 'host' ? api.moveHost(payload.id, dest) : api.moveFolder(payload.id, dest)));
+    await run(() => (moved.kind === 'host' ? api.moveHost(moved.id, dest) : api.moveFolder(moved.id, dest)));
   }
 
   function rowKey(e: KeyboardEvent, kind: 'host' | 'folder', id: Id, key: string) {
@@ -639,7 +638,7 @@
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   .star { color: var(--text-muted); display: inline-flex; }
   /* Note preview: like a menu (panel, border, shadow), read only; it does not capture the mouse. */
-  .peek { animation: fade-in var(--dur-fast) var(--ease-out); position: fixed; z-index: 60; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
+  .peek { animation: fade-in var(--dur-fast) var(--ease-out); position: fixed; z-index: 40; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
   .peek-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
   .peek-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .peek-addr { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }

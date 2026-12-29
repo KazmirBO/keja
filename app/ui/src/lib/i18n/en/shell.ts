@@ -19,7 +19,7 @@ export const shell = {
   'shell.app.welcome_empty_with_key': 'Add your first host with the plus button in the sidebar or press {key}.',
   'shell.app.welcome_empty': 'Add your first host with the plus button in the sidebar.',
   'shell.app.hosts_count': { one: '{n} host', other: '{n} hosts' },
-  'shell.app.open_sessions': 'Open sessions: {n}',
+  'shell.app.open_sessions': 'Connected sessions: {n}',
   'shell.app.notifications_count': 'Notifications ({n})',
   'shell.app.link_title': 'Connect to {name}?',
   'shell.app.link_text': 'The link points to the saved host {host} ({protocol}, {target}). The connection will use the saved settings of this host.',
@@ -70,7 +70,7 @@ export const shell = {
   'shell.sidebar.connect_files': 'Open files (SFTP)',
   'shell.sidebar.has_note': 'Has a note',
   'shell.sidebar.no_hosts': 'No hosts.',
-  'shell.sidebar.no_hosts_hint': 'Hosts inherit the user, password, port and bastion set on their folder, so a folder is a good place to start. A ready list can be imported from a CSV file.',
+  'shell.sidebar.no_hosts_hint': 'Hosts inherit the user, password, port and bastion set on their folder, so a folder is a good place to start. A ready list can be imported from a CSV, ssh_config, mRemoteNG or .rdp file, or from an export made by Keja.',
   'shell.sidebar.import_hosts': 'Import hosts...',
   'shell.sidebar.favorites': 'Favorites',
   'shell.sidebar.all': 'All',
@@ -175,7 +175,7 @@ export const shell = {
   'shell.about.version': 'Version {version}',
   'shell.about.update': 'A new version {version} is available.',
   'shell.about.releases': 'Releases page',
-  'shell.about.summary': 'An SSH and RDP client with a host tree, an encrypted file and sync through a folder.',
+  'shell.about.summary': 'An SSH, RDP, VNC and FTP client with a host tree, an encrypted file and sync through a folder.',
   'shell.about.license': 'Licensed under MIT or Apache-2.0. Passwords and private keys are stored only in the file encrypted with the master password; they leave this machine only to the sync folder, if you set one.',
 
   // Copies with an earlier password

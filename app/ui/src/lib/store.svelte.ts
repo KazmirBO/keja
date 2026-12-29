@@ -39,6 +39,8 @@ export interface PasswordPrompt {
 }
 
 export interface Notice {
+  /** Two notices may have the same text and time, so the list needs its own identifier. */
+  id: number;
   time: number;
   text: string;
 }
@@ -94,11 +96,12 @@ export function setRdpBar(pos: BarPos) {
   saveBarPos(pos);
 }
 
+let noticeSeq = 0;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 /** Notification in a toast and in the history; `error` changes the icon to a warning. */
 export function notify(message: string, error = false) {
   ui.noticeError = error;
-  ui.history.unshift({ time: Date.now(), text: message });
+  ui.history.unshift({ id: ++noticeSeq, time: Date.now(), text: message });
   if (ui.history.length > 50) ui.history.pop();
   ui.notice = message;
   clearTimeout(noticeTimer);
@@ -240,6 +243,11 @@ export function terminalAction(tabId: string): TerminalActions | undefined {
   return terminalActions.get(tabId);
 }
 
+/** Number of connected sessions; a tab that is connecting or has ended does not count. */
+export function liveCount(): number {
+  return ui.tabs.filter((t) => t.live).length;
+}
+
 export async function lockVault() {
   onLocked();
   await api.lock();
@@ -253,7 +261,7 @@ export async function lockVault() {
  * inactivity and from the tray goes through the backend and does not ask.
  */
 export function requestLock(modal: boolean = modalOpen()) {
-  const live = ui.tabs.filter((t) => t.live).length;
+  const live = liveCount();
   if (live > 0 && !modal && ui.doc?.settings.confirm_close_tab) {
     ui.lockConfirm = live;
     return;

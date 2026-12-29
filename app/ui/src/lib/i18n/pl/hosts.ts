@@ -132,7 +132,7 @@ export const hosts = {
   'hosts.fields.cli_shell_pwsh': 'PowerShell 7 (pwsh.exe)',
   'hosts.fields.cli_shell_cmd': 'Wiersz polecenia (cmd.exe)',
   'hosts.fields.cli_shell_server': 'Domyślna powłoka serwera',
-  'hosts.fields.cli_note': '„Połącz do CLI” w menu hosta otwiera konsolę przez SSH: na serwerze Windows musi działać OpenSSH Server. Logowanie tym samym kontem (z domeną) i hasłem co RDP.',
+  'hosts.fields.cli_note': '„Połącz z CLI” w menu hosta otwiera konsolę przez SSH: na serwerze Windows musi działać OpenSSH Server. Logowanie tym samym kontem (z domeną) i hasłem co RDP.',
   'hosts.fields.jump_cli_note': 'Sesja RDP i konsola CLI idą przez bastion (tunel SSH do portu RDP). Bastion musi zezwalać na przekierowanie portów.',
   'hosts.fields.jump_ftp_note': 'Hosty FTP nie łączą się przez bastion: łączą się bezpośrednio i pomijają bastion odziedziczony z katalogu.',
   'hosts.fields.jump_vnc_note': 'Sesja VNC idzie przez bastion (tunel SSH do portu VNC). Bastion musi zezwalać na przekierowanie portów.',

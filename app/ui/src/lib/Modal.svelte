@@ -1,14 +1,10 @@
-<script lang="ts" module>
-  /** Open modal windows, the top one last. */
-  const stack: symbol[] = [];
-</script>
-
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import Self from './Modal.svelte';
   import { initialFocusIndex } from './focus';
   import { t } from './i18n/index.svelte';
+  import { isTopWindow, keepFocus, trackWindow, windowLayer } from './windowStack.svelte';
 
   let {
     title, onclose, children, footer, width = 520, dismissible = true, height, flush = false, focus = 'field', guard,
@@ -29,10 +25,10 @@
   } = $props();
 
   let dialog: HTMLDivElement;
-  let previous: Element | null = null;
+  const me = trackWindow();
 
   $effect(() => {
-    previous = document.activeElement;
+    const giveBack = keepFocus(me, dialog);
     // Disabled elements (e.g. the primary button of the trust window for the first 500 ms) are
     // skipped; without an active candidate the window itself gets focus, so that Escape and Tab
     // work right away.
@@ -40,12 +36,7 @@
       .filter((el) => el.tabIndex >= 0 && !el.closest('[hidden]'));
     const i = focus === 'window' ? null : initialFocusIndex(found.map((el) => ({ disabled: (el as HTMLButtonElement).disabled })));
     (i === null ? dialog : found[i]).focus();
-    return () => {
-      // Focus returns only when nobody else took it over (e.g. the terminal after the connection is
-      // made).
-      const a = document.activeElement;
-      if (!a || a === document.body) (previous as HTMLElement | null)?.focus?.();
-    };
+    return giveBack;
   });
 
   /** Text of the question before dropping what the window holds, or `null` when it closes at once. */
@@ -65,15 +56,9 @@
   }
 
   // Keys are taken from the whole window, because focus may be nowhere (the focused element has just
-  // been removed). Only the top modal window reacts: one opened above another stands after it here.
-  const me = Symbol('modal');
-  $effect(() => {
-    stack.push(me);
-    return () => void stack.splice(stack.indexOf(me), 1);
-  });
-
+  // been removed). Only the top window reacts (`windowStack.svelte.ts`).
   function keydown(e: KeyboardEvent) {
-    if (stack[stack.length - 1] !== me || e.defaultPrevented) return;
+    if (!isTopWindow(me) || e.defaultPrevented) return;
     if (e.key === 'Escape' && dismissible) {
       e.preventDefault();
       requestClose();
@@ -100,7 +85,7 @@
 <svelte:window onkeydown={keydown} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="backdrop" onmousedown={backdrop}>
+<div class="backdrop" style:z-index={windowLayer(me)} onmousedown={backdrop}>
   <div class="dialog" role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={dialog} style="width:min({width}px, 94vw){height ? `;height:min(${height}px, 92vh)` : ''}">
     <header>
       <h2>{title}</h2>
@@ -124,7 +109,7 @@
 {/if}
 
 <style>
-  .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 50; animation: backdrop-in var(--dur) var(--ease-out); }
+  .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; animation: backdrop-in var(--dur) var(--ease-out); }
   /* Enter only and without a fill: a lingering transform would make the dialog the containing
      block of nested position:fixed windows and menus. */
   .dialog { background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window); box-shadow: var(--shadow-float); max-height: 92vh; display: flex; flex-direction: column; animation: dialog-in var(--dur) var(--ease-out); }

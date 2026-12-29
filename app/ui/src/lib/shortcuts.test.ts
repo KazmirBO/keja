@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIONS, allowedWithModal, binding, comboFromEvent, findConflict, isReloadKey, matchAction, validCombo, OFF, REQUIRED_ACTIONS, tabNumber, matchAppAction } from './shortcuts';
+import { ACTIONS, allowedWithModal, binding, comboFromEvent, findConflict, isReloadKey, matchAction, validCombo, OFF, REQUIRED_ACTIONS, tabNumber, matchAppAction, repeatable } from './shortcuts';
 import { defaultSettings, type Settings } from './api';
 
 const ev = (code: string, mods: Partial<Record<'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey', boolean>> = {}) => ({
@@ -20,6 +20,12 @@ describe('isReloadKey', () => {
     expect(isReloadKey(ev('KeyR'))).toBe(false);
     expect(isReloadKey(ev('F5', { altKey: true }))).toBe(false);
     expect(isReloadKey(ev('F6'))).toBe(false);
+  });
+});
+
+describe('repeatable', () => {
+  it('only moving between tabs and panes repeats while the key is held', () => {
+    expect(ACTIONS.map((a) => a.id).filter(repeatable)).toEqual(['next_tab', 'prev_tab', 'move_tab_left', 'move_tab_right', 'next_pane', 'prev_pane']);
   });
 });
 

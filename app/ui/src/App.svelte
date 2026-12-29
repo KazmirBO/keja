@@ -26,14 +26,14 @@
   import ServerPrompt from './lib/ServerPrompt.svelte';
   import Unlock from './lib/Unlock.svelte';
   import UpdateDialog from './lib/UpdateDialog.svelte';
-  import { allowedWithModal, binding, isReloadKey, matchAppAction, tabNumber } from './lib/shortcuts';
+  import { allowedWithModal, binding, isReloadKey, matchAppAction, repeatable, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
   import { edgeScrollSpeed } from './lib/tree';
   import SplitOverlay from './lib/SplitOverlay.svelte';
   import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
   import { displayName } from './lib/remoteTree';
-  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, startUpdate, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
+  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, liveCount, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, startUpdate, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -235,6 +235,12 @@
     if (ui.phase !== 'unlocked') return;
     const action = matchAppAction(ui.doc?.settings, e);
     if (!action) return;
+    // A held key acts once: its repetitions must not close tab after tab or confirm the question
+    // about the lock.
+    if (e.repeat && !repeatable(action)) {
+      e.preventDefault();
+      return;
+    }
     // With a modal window open only the file lock works.
     if (modalOpen() && !allowedWithModal(action)) return;
     e.preventDefault();
@@ -519,7 +525,7 @@
       </div>
       <div class="status mono muted">
         <span>{tn('shell.app.hosts_count', ui.doc?.hosts.length ?? 0)}</span>
-        <span>{t('shell.app.open_sessions', { n: ui.tabs.length })}</span>
+        <span>{t('shell.app.open_sessions', { n: liveCount() })}</span>
         {#if ui.layout}
           <span>{ui.zoomed ? t('shell.split.status_zoomed', { n: paneList.length }) : t('shell.split.status', { n: paneList.length })}</span>
         {/if}
@@ -606,7 +612,7 @@
   {#key q.id}
     {#if q.kind === 'trust'}
       {@const request = trustQueue.find((r) => r.id === q.id)}
-      {#if request}<TrustDialog {request} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== q.id))} />{/if}
+      {#if request}<TrustDialog {request} focus={q.focus} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== q.id))} />{/if}
     {:else if q.kind === 'prompt'}
       {@const request = promptQueue.find((r) => r.id === q.id)}
       {#if request}<ServerPrompt {request} focus={q.focus} ondone={() => (promptQueue = promptQueue.filter((r) => r.id !== q.id))} />{/if}
