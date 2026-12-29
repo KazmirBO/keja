@@ -2,6 +2,23 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc14 - 2026-12-29
+
+A pre-release, the fourteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc13 and a change in reading a security key plugged into the computer that keeps the hosts file. The change was checked by the tests; it was not yet checked with a real key.
+
+### Changes
+
+- Security keys (FIDO2, Windows): a key could open the hosts file through an RDP session, but Windows rejected the same key as unknown when it was plugged in locally. The local reading now asks Windows in the same way as the one that works through RDP. The cause is not confirmed, so this may not be enough. Registered keys and existing hosts files stay valid.
+- Diagnostic log: every reading of a security key has an entry with the number of keys in the file, the time and, on Windows, the version of the system interface and the code it returned. Nothing secret is written.
+- Smaller cleanup: unused code, icons and texts are gone, and the `zbus` library (Linux) is updated because of a security advisory.
+
+### Packages
+
+- `keja_0.2.2-rc14_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc14_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc14_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc13 - 2026-12-23
 
 A pre-release, the thirteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc12 and the opening of a hosts file with a security key inside an RDP session. The change was checked by the tests; it was not yet checked with a real key and server.
