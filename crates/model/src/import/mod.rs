@@ -202,6 +202,7 @@ pub(crate) fn finish(
         parts,
         root,
         overlay: true,
+        no_structure: false,
         folders,
         hosts,
         trusted_keys: Vec::new(),

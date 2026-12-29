@@ -83,7 +83,10 @@ pub fn package(data: &[u8], file_name: Option<&str>) -> Result<Converted, Error>
     host.fields.username = username;
     host.fields.domain = domain;
     host.fields.rdp_multimon = multimon.filter(|m| *m);
-    finish(Vec::new(), vec![host], 0)
+    let mut c = finish(Vec::new(), vec![host], 0)?;
+    // The file knows nothing about folders.
+    c.package.no_structure = true;
+    Ok(c)
 }
 
 #[cfg(test)]

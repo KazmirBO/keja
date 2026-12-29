@@ -316,6 +316,11 @@ pub struct Package {
     /// default port as a missing value, so the port always comes from the file.
     #[serde(skip)]
     pub overlay: bool,
+    /// The file says nothing about folders (an `.rdp` file, an `ssh_config`, a CSV list without the
+    /// `folder` column), so an update leaves a host where the user put it, and the folder the reader
+    /// made up for new hosts is not touched once it exists. Only the readers set it, never a file.
+    #[serde(skip)]
+    pub no_structure: bool,
     #[serde(default)]
     pub folders: Vec<Folder>,
     #[serde(default)]
@@ -394,7 +399,10 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
                 // A partial export carries only the keys of the exported hosts.
                 inside.is_none()
                     || hosts.iter().any(|h| {
-                        h.protocol == k.protocol && h.address.eq_ignore_ascii_case(&k.host)
+                        // The PowerShell console of an RDP host goes over SSH.
+                        let used = h.protocol == k.protocol
+                            || (h.protocol == Protocol::Rdp && k.protocol == Protocol::Ssh);
+                        used && h.address.eq_ignore_ascii_case(&k.host)
                     })
             })
             .cloned()
@@ -407,6 +415,7 @@ pub fn export(doc: &Document, root: Option<Id>, parts: Parts) -> Result<Package,
         parts,
         root,
         overlay: false,
+        no_structure: false,
         folders,
         hosts,
         trusted_keys,
@@ -661,6 +670,13 @@ fn plan_trusted<'a>(doc: &Document, pkg: &'a Package) -> TrustPlan<'a> {
     plan
 }
 
+/// Whether the import creates the folders of the package that the document does not have. A folder
+/// made up by a reader (`Package::no_structure`) is only for new hosts; without them it would stay
+/// empty next to the folder the user moved the hosts to.
+fn adds_folders(pkg: &Package, hosts_new: usize) -> bool {
+    !pkg.no_structure || hosts_new > 0
+}
+
 pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
     let folders_existing = pkg
         .folders
@@ -678,11 +694,16 @@ pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
         0
     };
     let inheriting = new_inheriting(doc, pkg);
+    let hosts_new = pkg.hosts.len() - hosts_existing;
     Summary {
         parts: pkg.parts,
-        folders_new: pkg.folders.len() - folders_existing,
+        folders_new: if adds_folders(pkg, hosts_new) {
+            pkg.folders.len() - folders_existing
+        } else {
+            0
+        },
         folders_existing,
-        hosts_new: pkg.hosts.len() - hosts_existing,
+        hosts_new,
         hosts_existing,
         trusted_new,
         skipped: 0,
@@ -703,8 +724,8 @@ pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
 pub enum Existing {
     /// Leave unchanged.
     Skip,
-    /// Replace the name, address, protocol, position and the chosen categories with the data from
-    /// the package.
+    /// Replace the name, address, protocol, position (when the file has one) and the chosen
+    /// categories with the data from the package.
     Update,
 }
 
@@ -842,11 +863,79 @@ fn folder_depths(doc: &Document) -> Result<HashMap<Id, usize>, Error> {
     Ok(depth)
 }
 
+/// Takes one setting of the way to a new host from a level above it: `local` is the value of the
+/// folder in the document, `file` the one of the same folder in the package.
+fn settle<T: Clone>(
+    own: &mut Option<T>,
+    open: &mut bool,
+    local: &Option<T>,
+    file: Option<&Option<T>>,
+    usable: impl Fn(&T) -> bool,
+) {
+    if !*open {
+        return;
+    }
+    if local.as_ref().is_some_and(&usable) {
+        *open = false;
+    } else if let Some(v) = file.and_then(Option::as_ref).filter(|v| usable(v)) {
+        *own = Some(v.clone());
+        *open = false;
+    }
+}
+
+/// Gives a new host the bastion, plain FTP and legacy algorithms the file has on a folder, when that
+/// folder did not take them (an existing one the user left as it was). Otherwise the host would
+/// connect directly, without a word. A value of the local folder comes first. As in `Tree::resolve`,
+/// a bastion does not lead to itself. Called after the check for folder cycles.
+fn settle_route(
+    folders: &[Folder],
+    folder_at: &HashMap<Id, usize>,
+    file: &HashMap<Id, &Fields>,
+    h: &mut Host,
+) {
+    let id = h.id;
+    let own = &mut h.fields;
+    let mut jump = own.jump_host.is_none();
+    let mut legacy = own.ssh_legacy.is_none();
+    let mut plain = own.ftp_plain.is_none();
+    let mut cur = h.folder;
+    while let Some(f) = cur.and_then(|id| folder_at.get(&id)).map(|&i| &folders[i]) {
+        let (l, p) = (&f.fields, file.get(&f.id));
+        let others = |j: &Id| *j != id;
+        settle(
+            &mut own.jump_host,
+            &mut jump,
+            &l.jump_host,
+            p.map(|p| &p.jump_host),
+            others,
+        );
+        settle(
+            &mut own.ssh_legacy,
+            &mut legacy,
+            &l.ssh_legacy,
+            p.map(|p| &p.ssh_legacy),
+            |_| true,
+        );
+        settle(
+            &mut own.ftp_plain,
+            &mut plain,
+            &l.ftp_plain,
+            p.map(|p| &p.ftp_plain),
+            |_| true,
+        );
+        if !(jump || legacy || plain) {
+            break;
+        }
+        cur = f.parent;
+    }
+}
+
 /// Merges a package into the document. New items are added with the identifiers from the package,
 /// existing ones (the same identifier) are skipped or updated. It takes only the categories chosen
 /// in `parts` and present in the package; on an update the other categories stay local, and so does
-/// the favorite mark. On error the document may be partly changed, so the caller works on a copy
-/// (`AppState::mutate`).
+/// the favorite mark. On an update `Parts::route` concerns only the existing items: a new host
+/// always gets the way to it that the file has. On error the document may be partly changed, so the
+/// caller works on a copy (`AppState::mutate`).
 pub fn import(
     doc: &mut Document,
     pkg: &Package,
@@ -855,6 +944,10 @@ pub fn import(
 ) -> Result<Report, Error> {
     check(pkg)?;
     let parts = parts.and(pkg.parts);
+    let parts_new = Parts {
+        route: pkg.parts.route && (parts.route || existing == Existing::Update),
+        ..parts
+    };
     let mut report = Report::default();
     let pkg_folders: HashSet<Id> = pkg.folders.iter().map(|f| f.id).collect();
     let local_folders: HashSet<Id> = doc.tree.folders.iter().map(|f| f.id).collect();
@@ -888,12 +981,20 @@ pub fn import(
         fields: HashMap::new(),
         overlay: pkg.overlay,
     };
-    let mut added: Vec<usize> = Vec::new();
+    let known_folders = doc.tree.folders.len();
+    let known_hosts = doc.tree.hosts.len();
+    let add_folders = adds_folders(
+        pkg,
+        pkg.hosts
+            .iter()
+            .filter(|h| !host_at.contains_key(&h.id))
+            .count(),
+    );
     for f in &pkg.folders {
         let parent = place(f.parent);
         match folder_at.get(&f.id).map(|&i| &mut doc.tree.folders[i]) {
             Some(local) => {
-                if existing == Existing::Skip {
+                if existing == Existing::Skip || pkg.no_structure {
                     report.unchanged += 1;
                     continue;
                 }
@@ -911,13 +1012,14 @@ pub fn import(
                     report.folders_updated += 1;
                 }
             }
+            None if !add_folders => {}
             None => {
                 folder_at.insert(f.id, doc.tree.folders.len());
                 doc.tree.folders.push(Folder {
                     id: f.id,
                     name: f.name.trim().to_owned(),
                     parent,
-                    fields: keep(&f.fields, parts),
+                    fields: keep(&f.fields, parts_new),
                     position: if pkg.root == Some(f.id) {
                         None
                     } else {
@@ -939,6 +1041,12 @@ pub fn import(
                     report.unchanged += 1;
                     continue;
                 }
+                // Where the host will be: the check of inherited secrets below has to look there.
+                let folder = if pkg.no_structure {
+                    local.folder
+                } else {
+                    folder
+                };
                 let before = local.clone();
                 let address = h.address.trim();
                 // The password, key and key path belonged to the old address, and so did the RDP
@@ -1000,9 +1108,20 @@ pub fn import(
                 if parts.notes && !(pkg.overlay && h.notes.is_empty()) {
                     local.notes = h.notes.clone();
                 }
-                local.fields = mix(&base, &h.fields, parts, pkg.overlay);
-                if parts.options {
-                    local.fields.port = h.fields.port;
+                if keep_address {
+                    // The ports and the way there belong to the address that was not taken.
+                    let parts = Parts {
+                        route: false,
+                        ..parts
+                    };
+                    local.fields = mix(&base, &h.fields, parts, pkg.overlay);
+                    local.fields.port = base.port;
+                    local.fields.cli_port = base.cli_port;
+                } else {
+                    local.fields = mix(&base, &h.fields, parts, pkg.overlay);
+                    if parts.options {
+                        local.fields.port = h.fields.port;
+                    }
                 }
                 if *local == before {
                     report.unchanged += 1;
@@ -1012,7 +1131,6 @@ pub fn import(
             }
             None => {
                 host_at.insert(h.id, doc.tree.hosts.len());
-                added.push(doc.tree.hosts.len());
                 doc.tree.hosts.push(Host {
                     id: h.id,
                     name: h.name.trim().to_owned(),
@@ -1025,7 +1143,7 @@ pub fn import(
                     } else {
                         String::new()
                     },
-                    fields: keep(&h.fields, parts),
+                    fields: keep(&h.fields, parts_new),
                     position: h.position,
                     forwards: Vec::new(),
                     unknown: Unknown::default(),
@@ -1047,9 +1165,34 @@ pub fn import(
         return Err(Error::TooDeep);
     }
 
+    if parts_new.route {
+        let (known, added) = doc.tree.hosts.split_at_mut(known_hosts);
+        if !parts.route {
+            // The user left the way to the existing hosts as it was, so a new folder that the file
+            // moved one of them to must not change it by inheritance either.
+            let mut above = HashSet::new();
+            for h in known {
+                let mut cur = h.folder;
+                while let Some(&i) = cur.and_then(|id| folder_at.get(&id)) {
+                    if !above.insert(i) {
+                        break;
+                    }
+                    cur = doc.tree.folders[i].parent;
+                }
+            }
+            for i in above.into_iter().filter(|i| *i >= known_folders) {
+                let f = &mut doc.tree.folders[i].fields;
+                *f = keep(f, parts);
+            }
+        }
+        let file: HashMap<Id, &Fields> = pkg.folders.iter().map(|f| (f.id, &f.fields)).collect();
+        for h in added {
+            settle_route(&doc.tree.folders, &folder_at, &file, h);
+        }
+    }
+
     // After the folders are in place: which new hosts use a password the user saved.
-    for i in added {
-        let h = &doc.tree.hosts[i];
+    for h in &doc.tree.hosts[known_hosts..] {
         if inherits_local_secret(
             &doc.tree.folders,
             &doc.tree.defaults,
@@ -1590,6 +1733,7 @@ mod tests {
             parts: Parts::ALL,
             root: None,
             overlay: false,
+            no_structure: false,
             folders: Vec::new(),
             hosts: Vec::new(),
             trusted_keys: vec![
@@ -1775,6 +1919,7 @@ mod tests {
             parts: Parts::default(),
             root: None,
             overlay: false,
+            no_structure: false,
             folders,
             hosts: Vec::new(),
             trusted_keys: Vec::new(),
@@ -1910,6 +2055,11 @@ mod tests {
         let json = serde_json::to_string(&pkg).unwrap();
         let back: Package = serde_json::from_str(&json).unwrap();
         assert!(back == pkg);
+        // The marks of the readers stay out of a file, and a file cannot set them.
+        assert!(!json.contains("overlay") && !json.contains("no_structure"));
+        let set: Package =
+            serde_json::from_str(r#"{"format":1,"overlay":true,"no_structure":true}"#).unwrap();
+        assert!(!set.overlay && !set.no_structure);
         // A minimal package: the missing lists and categories are empty.
         let min: Package = serde_json::from_str(r#"{"format":1}"#).unwrap();
         assert_eq!(min.parts, Parts::default());
@@ -2229,5 +2379,260 @@ mod tests {
         assert_eq!(pkg.folders[0].name, "Company");
         assert_eq!(pkg.hosts[0].name, "dev \u{1F468}\u{200D}\u{1F4BB}");
         assert_eq!(pkg.hosts[0].address, "10.0.0.1");
+    }
+
+    #[test]
+    fn a_host_that_keeps_its_address_keeps_the_way_there() {
+        let s = sample();
+        for overlay in [false, true] {
+            let mut doc = s.doc.clone();
+            let prod = doc.tree.folders.iter_mut().find(|f| f.id == s.prod);
+            prod.unwrap().fields.password = Some("folder-pass".into());
+            let db = doc.tree.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+            db.fields.jump_host = Some(s.bastion);
+            db.fields.cli_port = Some(2223);
+            let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+            pkg.overlay = overlay;
+            let db = pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+            db.address = "foreign.example".into();
+            db.protocol = Protocol::Rdp;
+            db.fields.port = Some(3390);
+            db.fields.cli_port = Some(2224);
+            db.fields.jump_host = Some(s.loose);
+            db.fields.ftp_plain = Some(true);
+            db.fields.ssh_term = Some("linux".into());
+            db.fields.password = None;
+            let parts = Parts {
+                passwords: false,
+                ..Parts::ALL
+            };
+            let r = import(&mut doc, &pkg, parts, Existing::Update).unwrap();
+            assert_eq!(r.addresses_kept, 1);
+            let h = host(&doc, s.db);
+            assert_eq!((&*h.address, h.protocol), ("10.0.0.5", Protocol::Ssh));
+            assert_eq!((h.fields.port, h.fields.cli_port), (Some(2222), Some(2223)));
+            assert_eq!(h.fields.jump_host, Some(s.bastion));
+            assert_eq!(h.fields.ftp_plain, None);
+            // The rest of the options still comes from the file.
+            assert_eq!(h.fields.ssh_term.as_deref(), Some("linux"));
+        }
+    }
+
+    /// Files that say nothing about folders, with one host at the given address.
+    fn files_without_folders(address: &str) -> [Package; 3] {
+        use crate::import::{rdp_file, ssh_config};
+        let config = format!("Host web\n HostName {address}\n User new\n");
+        let list = format!("name,address,protocol\nweb,{address},ssh\n");
+        let rdp = format!("full address:s:{address}\nusername:s:new\n");
+        [
+            ssh_config::package(config.as_bytes()).unwrap().package,
+            crate::csv::package_from_csv(&list).unwrap(),
+            rdp_file::package(rdp.as_bytes(), Some("web.rdp"))
+                .unwrap()
+                .package,
+        ]
+    }
+
+    #[test]
+    fn a_file_without_folders_leaves_hosts_where_the_user_put_them() {
+        for pkg in files_without_folders("web.example") {
+            let mut doc = Document::default();
+            import(&mut doc, &pkg, pkg.parts, Existing::Skip).unwrap();
+            let id = doc.tree.hosts[0].id;
+            let work = doc.tree.add_folder("Work", None).unwrap();
+            doc.tree.move_host(id, Some(work)).unwrap();
+            doc.tree.order_hosts(Some(work), &[id]).unwrap();
+            for f in doc.tree.folders.iter_mut().filter(|f| f.id != work) {
+                f.name = "Renamed".into();
+            }
+            let before = doc.clone();
+            let r = import(&mut doc, &pkg, pkg.parts, Existing::Update).unwrap();
+            assert_eq!(doc, before);
+            assert_eq!((r.hosts_updated, r.folders_updated), (0, 0));
+
+            // The made-up folder does not come back after the user removed it, unless a new host
+            // needs it.
+            doc.tree.folders.retain(|f| f.id == work);
+            let before = doc.clone();
+            for existing in [Existing::Skip, Existing::Update] {
+                assert_eq!(summarize(&doc, &pkg).folders_new, 0);
+                let r = import(&mut doc, &pkg, pkg.parts, existing).unwrap();
+                assert_eq!((r.folders_added, &doc), (0, &before));
+            }
+            let mut more = pkg.clone();
+            let mut h = pkg.hosts[0].clone();
+            h.id = Id::new_v4();
+            more.hosts.push(h);
+            assert_eq!(summarize(&doc, &more).folders_new, pkg.folders.len());
+            import(&mut doc, &more, pkg.parts, Existing::Update).unwrap();
+            assert_eq!(doc.tree.hosts[1].folder, pkg.hosts[0].folder);
+        }
+        // With the column an empty cell is the top level.
+        let list = "name,address,protocol,folder\nweb,web.example,ssh,\n";
+        let pkg = crate::csv::package_from_csv(list).unwrap();
+        let mut doc = Document::default();
+        import(&mut doc, &pkg, pkg.parts, Existing::Skip).unwrap();
+        let id = doc.tree.hosts[0].id;
+        let work = doc.tree.add_folder("Work", None).unwrap();
+        doc.tree.move_host(id, Some(work)).unwrap();
+        import(&mut doc, &pkg, pkg.parts, Existing::Update).unwrap();
+        assert_eq!(host(&doc, id).folder, None);
+    }
+
+    #[test]
+    fn a_file_without_folders_does_not_send_the_password_of_the_users_folder_elsewhere() {
+        // Only the `ssh_config` identifier does not follow from the address; for the other two the
+        // protocol changes under the same address.
+        let [ssh, csv, _] = files_without_folders("web.example");
+        let mut moved = files_without_folders("foreign.example")[0].clone();
+        assert_eq!(moved.hosts[0].id, ssh.hosts[0].id);
+        moved.hosts[0].fields.port = Some(2222);
+        let mut other = csv.clone();
+        other.hosts[0].protocol = Protocol::Ftp;
+        for (first, second) in [(ssh, moved), (csv, other)] {
+            let mut doc = Document::default();
+            import(&mut doc, &first, first.parts, Existing::Skip).unwrap();
+            let id = doc.tree.hosts[0].id;
+            let work = doc.tree.add_folder("Work", None).unwrap();
+            doc.tree.move_host(id, Some(work)).unwrap();
+            let f = doc.tree.folders.iter_mut().find(|f| f.id == work).unwrap();
+            f.fields.password = Some("work-pass".into());
+            let before = host(&doc, id).clone();
+            let r = import(&mut doc, &second, second.parts, Existing::Update).unwrap();
+            assert_eq!(r.addresses_kept, 1);
+            let h = host(&doc, id);
+            assert_eq!(h.address, before.address);
+            assert_eq!(h.protocol, before.protocol);
+            assert_eq!(h.fields.port, before.fields.port);
+            assert_eq!(h.folder, Some(work));
+        }
+    }
+
+    #[test]
+    fn new_hosts_get_the_way_to_them_from_the_file_on_an_update() {
+        let s = sample();
+        let mut src = s.doc.clone();
+        let t = &mut src.tree;
+        // The file has the bastion on the existing folder, on a new folder and on a host.
+        let labs = t.add_folder("Labs", None).unwrap();
+        let inner = t.add_folder("Inner", Some(labs)).unwrap();
+        let of = |t: &mut crate::Tree, id: Id| t.folders.iter().position(|f| f.id == id).unwrap();
+        let i = of(t, labs);
+        t.folders[i].fields.jump_host = Some(s.bastion);
+        t.folders[i].fields.ssh_legacy = Some(true);
+        let web = t
+            .add_host("web", "web", Protocol::Ssh, Some(s.prod))
+            .unwrap();
+        let lab = t
+            .add_host("lab", "lab", Protocol::Ssh, Some(inner))
+            .unwrap();
+        let nas = t.add_host("nas", "nas", Protocol::Ftp, None).unwrap();
+        t.hosts.last_mut().unwrap().fields.ftp_plain = Some(true);
+        let i = of(t, s.prod);
+        t.folders[i].fields.ssh_legacy = Some(true);
+        let pkg = export(&src, None, Parts::ALL).unwrap();
+
+        // The user's folder has no bastion and the user leaves the way of known hosts alone.
+        let mut local = s.doc.clone();
+        let i = of(&mut local.tree, s.prod);
+        local.tree.folders[i].fields.jump_host = None;
+        let left = Parts {
+            route: false,
+            ..Parts::ALL
+        };
+        let mut doc = local.clone();
+        import(&mut doc, &pkg, left, Existing::Update).unwrap();
+        let way = |doc: &Document, id: Id| {
+            let f = doc.tree.resolve(id).unwrap().fields;
+            (f.jump_host, f.ssh_legacy, f.ftp_plain)
+        };
+        assert_eq!(way(&doc, web), (Some(s.bastion), Some(true), None));
+        assert_eq!(way(&doc, lab), (Some(s.bastion), Some(true), None));
+        assert_eq!(way(&doc, nas), (None, None, Some(true)));
+        assert_eq!(way(&doc, s.db), (None, None, None));
+        // The existing folder did not change; the new one carries the values, not its host.
+        assert_eq!(doc.tree.folder(s.prod), local.tree.folder(s.prod));
+        assert_eq!(host(&doc, lab).fields.jump_host, None);
+
+        // A bastion of the user's folder is not replaced, also with "Skip".
+        let own = local
+            .tree
+            .add_host("own-gw", "own-gw", Protocol::Ssh, None)
+            .unwrap();
+        local.tree.folders[i].fields.jump_host = Some(own);
+        for (existing, parts) in [(Existing::Update, left), (Existing::Skip, Parts::ALL)] {
+            let mut doc = local.clone();
+            import(&mut doc, &pkg, parts, existing).unwrap();
+            assert_eq!(host(&doc, web).fields.jump_host, None);
+            assert_eq!(way(&doc, web), (Some(own), Some(true), None));
+        }
+        // "Skip" with the category unchecked: the user does not want it on the new hosts.
+        let mut doc = local.clone();
+        import(&mut doc, &pkg, left, Existing::Skip).unwrap();
+        assert_eq!(way(&doc, nas), (None, None, None));
+        assert_eq!(way(&doc, lab), (None, None, None));
+    }
+
+    #[test]
+    fn a_new_folder_does_not_lead_a_known_host_through_the_bastion_of_the_file() {
+        let s = sample();
+        let mut src = s.doc.clone();
+        let t = &mut src.tree;
+        let top = t.add_folder("Top", None).unwrap();
+        t.folders.last_mut().unwrap().fields.jump_host = Some(s.bastion);
+        let new = t.add_host("new", "new", Protocol::Ssh, Some(top)).unwrap();
+        t.move_host(s.loose, Some(top)).unwrap();
+        let pkg = export(&src, None, Parts::ALL).unwrap();
+        let jump = |doc: &Document, id: Id| doc.tree.resolve(id).unwrap().fields.jump_host;
+
+        let mut doc = s.doc.clone();
+        let left = Parts {
+            route: false,
+            ..Parts::ALL
+        };
+        import(&mut doc, &pkg, left, Existing::Update).unwrap();
+        assert_eq!(host(&doc, s.loose).folder, Some(top));
+        assert_eq!(jump(&doc, s.loose), None);
+        assert_eq!(jump(&doc, new), Some(s.bastion));
+        // With the category chosen the folder has it as in the file.
+        let mut doc = s.doc.clone();
+        import(&mut doc, &pkg, Parts::ALL, Existing::Update).unwrap();
+        assert_eq!(jump(&doc, s.loose), Some(s.bastion));
+        assert_eq!(host(&doc, new).fields.jump_host, None);
+    }
+
+    #[test]
+    fn export_of_a_folder_takes_the_ssh_keys_of_rdp_consoles() {
+        let s = sample();
+        let mut doc = s.doc.clone();
+        doc.tree.move_host(s.loose, Some(s.prod)).unwrap();
+        for (host, protocol) in [
+            ("PC.example", Protocol::Ssh),
+            ("pc.example", Protocol::Vnc),
+            ("10.0.0.5", Protocol::Rdp),
+        ] {
+            doc.trusted_keys.push(TrustedKey {
+                protocol,
+                host: host.into(),
+                port: 22,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint: "SHA256:console".into(),
+                via: None,
+            });
+        }
+        let pkg = export(&doc, Some(s.prod), Parts::ALL).unwrap();
+        let keys: Vec<_> = pkg
+            .trusted_keys
+            .iter()
+            .map(|k| (k.protocol, &*k.host))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (Protocol::Ssh, "10.0.0.5"),
+                (Protocol::Rdp, "pc.example"),
+                (Protocol::Ssh, "PC.example")
+            ]
+        );
     }
 }

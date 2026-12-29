@@ -485,6 +485,8 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
         vec![folder(folder_id, FOLDER.into(), None)]
     };
     let mut c = finish(folders, hosts, skipped)?;
+    // The folder is made up here, so it says nothing about where a host belongs.
+    c.package.no_structure = true;
     c.jumps_lost = jumps_lost;
     Ok(c)
 }

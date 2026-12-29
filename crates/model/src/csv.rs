@@ -348,6 +348,8 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         parts: Parts::default(),
         root,
         overlay: true,
+        // With the column an empty cell means the top level.
+        no_structure: folder_col.is_none(),
         folders: folders
             .iter()
             .map(|(key, (path, id))| Folder {
