@@ -110,6 +110,8 @@ pub struct AppState {
     pub authenticator: Mutex<Option<crate::hwkey::Key>>,
     /// One hardware key operation at a time (there is one device).
     pub key_op: tokio::sync::Mutex<()>,
+    /// Alive as long as the thread of the last key operation runs, also one given up after its time.
+    pub key_thread: Mutex<std::sync::Weak<()>>,
     pub sessions: Mutex<HashMap<Uuid, Arc<Live>>>,
     /// FTP sessions (files tabs of FTP hosts).
     pub ftp: Mutex<HashMap<Uuid, Arc<FtpLive>>>,
@@ -361,6 +363,7 @@ impl AppState {
             recovery_new: Mutex::new(None),
             authenticator: Mutex::new(None),
             key_op: tokio::sync::Mutex::new(()),
+            key_thread: Mutex::default(),
             sessions: Mutex::new(HashMap::new()),
             ftp: Mutex::new(HashMap::new()),
             trust: Mutex::new(HashMap::new()),

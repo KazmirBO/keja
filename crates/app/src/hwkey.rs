@@ -52,7 +52,7 @@ const NEW_CODE_TTL: Duration = Duration::from_secs(15 * 60);
 /// The longest key operation. More than two system windows of 2 minutes each: only a key that went
 /// silent gets this far, because reading from it has no time limit on Linux.
 const KEY_OP_LIMIT: Duration = Duration::from_secs(5 * 60);
-/// This long an operation that does not need the key waits for the end of one that does.
+/// This long a command waits for the end of a key operation in progress.
 const KEY_FREE_WAIT: Duration = Duration::from_secs(2);
 
 pub type Key = Arc<dyn Authenticator>;
@@ -215,33 +215,53 @@ fn key_err(e: &fido::Error) -> String {
     }
 }
 
-/// Runs a blocking key operation outside the event loop. After `KEY_OP_LIMIT` the operation is given
-/// up: its thread cannot be stopped, but its result goes nowhere.
+/// Runs a blocking key operation outside the event loop. After `limit` the operation is given up:
+/// its thread cannot be stopped, but its result goes nowhere, and `key_ready` refuses the next
+/// operation until the thread ends.
 async fn with_key<T: Send + 'static>(
+    state: &AppState,
     key: &Key,
+    limit: Duration,
     f: impl FnOnce(&dyn Authenticator) -> Result<T, fido::Error> + Send + 'static,
 ) -> Result<T, fido::Error> {
     let key = key.clone();
-    let operation = tokio::task::spawn_blocking(move || f(key.as_ref()));
-    match tokio::time::timeout(KEY_OP_LIMIT, operation).await {
+    let running = Arc::new(());
+    *state.key_thread.lock().expect("key_thread") = Arc::downgrade(&running);
+    let operation = tokio::task::spawn_blocking(move || {
+        let _running = running;
+        f(key.as_ref())
+    });
+    match tokio::time::timeout(limit, operation).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(e)) => Err(fido::Error::Other(e.to_string())),
         Err(_) => Err(fido::Error::Timeout),
     }
 }
 
-/// Waits a moment for the end of a key operation, for the commands that do not use the key: a key
-/// that went silent must not hold them.
+/// Waits a moment for the end of a key operation: a key that went silent, or a system window left
+/// open when the file was locked, must not hold the next command without a word.
 async fn key_free(state: &AppState) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
     tokio::time::timeout(KEY_FREE_WAIT, state.key_op.lock())
         .await
-        .map_err(|_| {
-            lang::pick(
-                "An operation on the security key is still in progress. Finish it or unplug the key and try again.",
-                "Trwa jeszcze operacja na kluczu sprzętowym. Dokończ ją albo odłącz klucz i spróbuj ponownie.",
-            )
-            .into()
-        })
+        .map_err(|_| key_busy().into())
+}
+
+/// `key_free` for the commands that use the key: also an operation given up after its time may
+/// still hold the key, and another one next to it would only wait with it.
+async fn key_ready(state: &AppState) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+    let op = key_free(state).await?;
+    let given_up = state.key_thread.lock().expect("key_thread").strong_count() > 0;
+    if given_up {
+        return Err(key_busy().into());
+    }
+    Ok(op)
+}
+
+fn key_busy() -> &'static str {
+    lang::pick(
+        "An operation on the security key is still in progress. Finish it or unplug the key and try again.",
+        "Trwa jeszcze operacja na kluczu sprzętowym. Dokończ ją albo odłącz klucz i spróbuj ponownie.",
+    )
 }
 
 /// Reads the secret of one of the `credentials` and writes to the log how it went. A system window
@@ -273,7 +293,7 @@ async fn logged<T: Send + 'static>(
 ) -> Result<T, fido::Error> {
     crate::idle::touch(state);
     let start = Instant::now();
-    let answer = with_key(key, f).await;
+    let answer = with_key(state, key, KEY_OP_LIMIT, f).await;
     let outcome = match &answer {
         Ok(_) => {
             crate::idle::touch(state);
@@ -374,7 +394,7 @@ fn waiting(state: &AppState) -> Result<Arc<KeyChallenge>, String> {
 /// (another key, the PIN), `KEY_EXPIRED:` goes back to the master password.
 pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Result<(), String> {
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
-    let _op = state.key_op.lock().await;
+    let _op = key_ready(state).await.map_err(|e| format!("KEY_BAD:{e}"))?;
     let challenge = waiting(state)?;
     let credentials: Vec<Vec<u8>> = challenge.keys().into_iter().map(|k| k.credential).collect();
     let salt = challenge.salt();
@@ -584,7 +604,7 @@ pub(crate) async fn add(
     name: &str,
     progress: Progress,
 ) -> Result<KeyStatus, String> {
-    let _op = state.key_op.lock().await;
+    let _op = key_ready(state).await?;
     let name = name.trim().to_owned();
     if name.is_empty() || name.len() > vault::MAX_KEY_NAME || name.chars().any(char::is_control) {
         return Err(lang::pick(
@@ -691,7 +711,7 @@ pub(crate) async fn remove(
     pin: Pin,
     progress: Progress,
 ) -> Result<KeyStatus, String> {
-    let _op = state.key_op.lock().await;
+    let _op = key_ready(state).await?;
     let target = Target::parse(id).ok_or(lang::pick(
         "Invalid key identifier.",
         "Nieprawidłowy identyfikator klucza.",
@@ -736,6 +756,10 @@ pub(crate) async fn remove(
                 "Ten klucz nie pasuje do pliku.",
             )
             .into());
+        }
+        // A key taken over from another version of the file meanwhile must not go away with it.
+        if u.vault.keys().len() > 1 {
+            return Err(list_changed().into());
         }
         let pre = state.sync_pre(&u.doc).await;
         write_removal(state, u, |vault, doc| vault.remove_all_keys(doc))?;
@@ -829,11 +853,7 @@ pub(crate) async fn remove(
             let u = guard.as_mut().ok_or(locked())?;
             if u.vault.key_salt() != Some(salt) {
                 *state.key_removal.lock().expect("key_removal") = None;
-                return Err(lang::pick(
-                    "The list of keys changed meanwhile. Start again.",
-                    "Lista kluczy zmieniła się w trakcie. Zacznij od nowa.",
-                )
-                .to_string());
+                return Err(list_changed().to_string());
             }
             let pre = state.sync_pre(&u.doc).await;
             write_removal(state, u, |vault, doc| match &target {
@@ -855,6 +875,13 @@ pub(crate) async fn remove(
         });
     }
     status(state, Some(&key)).await
+}
+
+fn list_changed() -> &'static str {
+    lang::pick(
+        "The list of keys changed meanwhile. Start again.",
+        "Lista kluczy zmieniła się w trakcie. Zacznij od nowa.",
+    )
 }
 
 fn interrupted() -> &'static str {
@@ -1004,7 +1031,7 @@ pub(crate) async fn reset_keys(
 /// Checks whether the connected key opens this file, without changing anything. Used to confirm
 /// that a key registered on another system works here too.
 pub(crate) async fn check(state: &AppState, key: Key, pin: Pin) -> Result<String, String> {
-    let _op = state.key_op.lock().await;
+    let _op = key_ready(state).await?;
     let (keys, salt) = {
         let guard = state.inner.lock().await;
         let u = guard.as_ref().ok_or(locked())?;
@@ -1553,6 +1580,32 @@ mod tests {
         finish_unlock(&state, b, pin("1234")).await.unwrap();
     }
 
+    /// Another version of the file, kept or merged while the program waits for the touch, brings its
+    /// own keys (`Vault::save_adopting`).
+    #[tokio::test]
+    async fn removing_the_last_key_spares_a_key_that_came_meanwhile() {
+        let d = dir("removal-last");
+        let state = Arc::new(unlocked_state(&d).await);
+        let (_, a) = soft(1);
+        let one = add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let meanwhile = state.clone();
+        let progress: Progress = Arc::new(move |_, _| {
+            let mut guard = meanwhile.inner.try_lock().unwrap();
+            let u = guard.as_mut().unwrap();
+            let salt = u.vault.key_salt().unwrap();
+            u.vault
+                .add_key(&u.doc, "B", b"cred-b", &salt, &[7; vault::KEY_SECRET_LEN])
+                .unwrap();
+        });
+        let e = remove(&state, a.clone(), &one.keys[0].id, pin("1234"), progress)
+            .await
+            .unwrap_err();
+        assert!(e.contains("changed meanwhile"), "{e}");
+        assert_eq!(names(&status(&state, Some(&a)).await.unwrap()), ["A", "B"]);
+    }
+
     #[test]
     fn a_window_cancelled_by_the_system_names_the_keys_of_a_removal() {
         let e = removal_err(&fido::Error::Cancelled, PinEntry::System, "B, C");
@@ -1723,6 +1776,50 @@ mod tests {
         finish_recovery(&state, &shown.replace('-', "\u{2013}"))
             .await
             .unwrap();
+        assert!(is_unlocked(&state).await);
+    }
+
+    /// The thread of an operation given up after its time still has the key.
+    #[tokio::test]
+    async fn an_operation_given_up_keeps_the_key_until_it_ends() {
+        let d = dir("given-up");
+        let state = unlocked_state(&d).await;
+        let (_, a) = soft(1);
+        add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let shown = begin_code(&state).await.unwrap();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let e = with_key(&state, &a, Duration::from_millis(20), move |_| {
+            let _ = wait.recv();
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(e, fido::Error::Timeout);
+        let e = check(&state, a.clone(), pin("1234")).await.unwrap_err();
+        assert!(e.contains("still in progress"), "{e}");
+        // The commands that do not use the key work.
+        confirm_code(&state, Some(&a), shown.rsplit('-').next().unwrap())
+            .await
+            .unwrap();
+        lock(&state).await;
+        crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
+            .await
+            .unwrap_err();
+        let e = finish_unlock(&state, a.clone(), pin("1234"))
+            .await
+            .unwrap_err();
+        assert!(
+            e.starts_with("KEY_BAD:") && e.contains("still in progress"),
+            "{e}"
+        );
+        // The key is unplugged: the thread ends, and the file still waits for the key.
+        drop(release);
+        while state.key_thread.lock().unwrap().strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        finish_unlock(&state, a, pin("1234")).await.unwrap();
         assert!(is_unlocked(&state).await);
     }
 
