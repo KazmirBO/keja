@@ -272,6 +272,14 @@ export function host(id: Id): HostView | undefined {
 
 let tabSeq = 0;
 
+/** What a tab of the host shows. `cli` counts only for an RDP host, `files` only for an SSH one, and an
+ *  FTP host has files alone. */
+function tabKind(h: HostView, cli: boolean, files: boolean): Pick<Tab, 'protocol' | 'cli' | 'files'> {
+  if (cli && h.protocol === 'rdp') return { protocol: 'ssh', cli: true };
+  if ((files && h.protocol === 'ssh') || h.protocol === 'ftp') return { protocol: h.protocol, files: true };
+  return { protocol: h.protocol };
+}
+
 /**
  * Opens a new tab of a host. In a screen split the tab goes to the focused pane (like clicking a tab
  * outside the layout); with `beside` (duplicate of a tab visible in a pane) it first tries a new
@@ -280,8 +288,6 @@ let tabSeq = 0;
  * tab of an SSH host; it is ignored for RDP hosts. An FTP host always opens a files tab.
  */
 export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli = false, files = false) {
-  const asCli = cli && h.protocol === 'rdp';
-  const asFiles = (files && h.protocol === 'ssh') || h.protocol === 'ftp';
   ui.recent = pushRecent(ui.recent, h.id);
   saveRecent(ui.recent);
   const titles = new Set(ui.tabs.filter((t) => t.hostId === h.id).map((t) => t.title));
@@ -289,7 +295,7 @@ export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli
   for (let n = 2; titles.has(title); n++) title = `${h.name} (${n})`;
   const id = crypto.randomUUID();
   ui.tabs.push({
-    id, hostId: h.id, protocol: asCli ? 'ssh' : h.protocol, ...(asCli ? { cli: true } : {}), ...(asFiles ? { files: true } : {}),
+    id, hostId: h.id, ...tabKind(h, cli, files),
     title, generation: 0, live: false, seq: ++tabSeq,
   });
   if (beside && ui.layout && contains(ui.layout, beside.tab)) {
@@ -514,6 +520,14 @@ export function reportActivity(now: number = Date.now()) {
 export function reconnect(id: string) {
   const t = ui.tabs.find((x) => x.id === id);
   if (t) {
+    // The protocol of the host may have changed since the tab was opened.
+    const h = host(t.hostId);
+    if (h) {
+      const kind = tabKind(h, t.cli ?? false, t.files ?? false);
+      t.protocol = kind.protocol;
+      t.cli = kind.cli;
+      t.files = kind.files;
+    }
     t.generation += 1;
     t.live = false;
   }

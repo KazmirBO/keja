@@ -4,7 +4,7 @@ const userActivity = vi.fn(async () => {});
 vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }));
 
 const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, reportActivity, setTabLive, onLocked, requestPassword, ui,
-  selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
+  reconnect, selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
 const { panes } = await import('./split');
 const { setLanguage } = await import('./i18n/index.svelte');
 // The expected texts here are in Polish (also the Polish plural forms), and the default language is
@@ -54,6 +54,41 @@ describe('CLI console', () => {
     openHost(host('l'), undefined, true);
     expect(ui.tabs[0].protocol).toBe('ssh');
     expect(ui.tabs[0].cli).toBeUndefined();
+  });
+});
+
+describe('reconnect', () => {
+  const inDoc = (id: string, protocol: 'ssh' | 'rdp' | 'ftp' | 'vnc') => {
+    const h = { ...host(id), protocol };
+    ui.doc = { hosts: [h], folders: [] } as never;
+    return h;
+  };
+  const kind = () => [ui.tabs[0].protocol, ui.tabs[0].cli ?? false, ui.tabs[0].files ?? false, ui.tabs[0].generation];
+
+  it('keeps the kind of the tab', () => {
+    openHost(inDoc('w', 'rdp'), undefined, true);
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['ssh', true, false, 1]);
+  });
+
+  it('follows a changed protocol of the host', () => {
+    openHost(inDoc('w', 'ssh'));
+    inDoc('w', 'rdp');
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['rdp', false, false, 1]);
+    inDoc('w', 'ftp');
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['ftp', false, true, 2]);
+    inDoc('w', 'vnc');
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['vnc', false, false, 3]);
+  });
+
+  it('a CLI console becomes a plain terminal of an SSH host', () => {
+    openHost(inDoc('w', 'rdp'), undefined, true);
+    inDoc('w', 'ssh');
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['ssh', false, false, 1]);
   });
 });
 
