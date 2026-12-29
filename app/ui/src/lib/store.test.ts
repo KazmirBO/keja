@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const userActivity = vi.fn(async () => {});
 vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }));
 
-const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, reportActivity, setTabLive, onLocked, requestPassword, ui,
+const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, liveCount, notify, reportActivity, setTabLive, onLocked, requestPassword, ui,
   selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
 const { panes } = await import('./split');
 const { setLanguage } = await import('./i18n/index.svelte');
@@ -37,6 +37,29 @@ describe('tab titles', () => {
     closeTab(ui.tabs[1].id);
     openHost(host('a'));
     expect(ui.tabs.map((t) => t.title)).toEqual(['a', 'a (3)', 'a (2)']);
+  });
+});
+
+describe('notifications', () => {
+  it('two with the same text at the same time differ by the identifier', () => {
+    ui.history = [];
+    vi.spyOn(Date, 'now').mockReturnValue(1);
+    notify('same');
+    notify('same');
+    vi.mocked(Date.now).mockRestore();
+    expect(ui.history.map((n) => [n.time, n.text])).toEqual([[1, 'same'], [1, 'same']]);
+    expect(ui.history[0].id).not.toBe(ui.history[1].id);
+    onLocked();
+  });
+});
+
+describe('number of sessions', () => {
+  it('counts the connected ones, without tabs that are connecting or have ended', () => {
+    for (let i = 0; i < 3; i++) openHost(host('a'));
+    setTabLive(ui.tabs[0].id, true);
+    setTabLive(ui.tabs[1].id, true);
+    setTabLive(ui.tabs[1].id, false);
+    expect(liveCount()).toBe(1);
   });
 });
 

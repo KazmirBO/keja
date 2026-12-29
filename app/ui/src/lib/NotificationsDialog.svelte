@@ -12,7 +12,7 @@
     <div class="empty muted"><Icon name="bell" size={28} /><p>{t('shell.notices.empty')}</p></div>
   {:else}
     <ul>
-      {#each ui.history as n (n.time + n.text)}
+      {#each ui.history as n (n.id)}
         <li>
           <span class="mono muted">{new Date(n.time).toLocaleTimeString(dateLocale())}</span>
           <span>{n.text}</span>

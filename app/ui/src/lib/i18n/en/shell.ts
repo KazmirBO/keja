@@ -19,7 +19,7 @@ export const shell = {
   'shell.app.welcome_empty_with_key': 'Add your first host with the plus button in the sidebar or press {key}.',
   'shell.app.welcome_empty': 'Add your first host with the plus button in the sidebar.',
   'shell.app.hosts_count': { one: '{n} host', other: '{n} hosts' },
-  'shell.app.open_sessions': 'Open sessions: {n}',
+  'shell.app.open_sessions': 'Connected sessions: {n}',
   'shell.app.notifications_count': 'Notifications ({n})',
   'shell.app.link_title': 'Connect to {name}?',
   'shell.app.link_text': 'The link points to the saved host {host} ({protocol}, {target}). The connection will use the saved settings of this host.',

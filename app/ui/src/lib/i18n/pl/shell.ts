@@ -19,7 +19,7 @@ export const shell = {
   'shell.app.welcome_empty_with_key': 'Dodaj pierwszego hosta przyciskiem z plusem w panelu albo naciśnij {key}.',
   'shell.app.welcome_empty': 'Dodaj pierwszego hosta przyciskiem z plusem w panelu.',
   'shell.app.hosts_count': { one: '{n} host', few: '{n} hosty', many: '{n} hostów', other: '{n} hostów' },
-  'shell.app.open_sessions': 'Otwartych sesji: {n}',
+  'shell.app.open_sessions': 'Połączone sesje: {n}',
   'shell.app.notifications_count': 'Powiadomienia ({n})',
   'shell.app.link_title': 'Połączyć z {name}?',
   'shell.app.link_text': 'Link wskazuje zapisany host {host} ({protocol}, {target}). Połączenie użyje zapisanych ustawień tego hosta.',
