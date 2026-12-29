@@ -959,7 +959,7 @@ const handlers: Record<string, Handler> = {
   },
   get_diagnostics: () => [...diag],
   clear_diagnostics: () => { diag.length = 0; },
-  get_local_config: () => ({ log_sessions: logSessions, rdp_clipboard: true, hardware_acceleration: true, logs_dir: '/home/user/.local/share/dev.multiremotemanager.app/logs', backup_count: backupCount, check_updates: checkUpdates, prerelease_updates: prereleaseUpdates, language: uiLanguage }),
+  get_local_config: () => ({ log_sessions: logSessions, rdp_clipboard: true, hardware_acceleration: true, logs_dir: '/home/user/.local/share/dev.multiremotemanager.app/logs', backup_count: backupCount, check_updates: checkUpdates, prerelease_updates: prereleaseUpdates, language: uiLanguage, reset: params.has('config_reset') ? { kept: 'config.json.bad' } : null }),
   set_check_updates: ({ enabled }) => { checkUpdates = enabled; },
   set_prerelease_updates: ({ enabled }) => { prereleaseUpdates = enabled; },
   set_language: ({ language }) => {

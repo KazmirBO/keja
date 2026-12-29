@@ -120,6 +120,16 @@ export async function refresh() {
   void refreshSync();
 }
 
+/** The settings of this computer were damaged at the start; said once, after the unlock. */
+let configReset: { kept: string | null } | null = null;
+
+function tellConfigReset() {
+  if (!configReset) return;
+  const name = configReset.kept;
+  configReset = null;
+  notify(name ? t('shell.app.config_reset_kept', { name }) : t('shell.app.config_reset'), true);
+}
+
 export async function init() {
   // The language choice is in the computer's configuration, so we know it before the file is
   // unlocked. Without a choice (also on a read error) the system language applies, and when that is
@@ -128,6 +138,7 @@ export async function init() {
     const config = await api.getLocalConfig();
     setLanguage(resolveLanguage(config.language));
     ui.gpu = config.hardware_acceleration !== false;
+    configReset = config.reset ?? null;
   } catch {
     setLanguage(systemLanguage());
   }
@@ -136,7 +147,10 @@ export async function init() {
   // messages in English.
   void api.uiLanguage(language()).catch(() => {});
   ui.phase = await api.vaultState();
-  if (ui.phase === 'unlocked') await refresh();
+  if (ui.phase === 'unlocked') {
+    await refresh();
+    tellConfigReset();
+  }
   void checkUpdates();
 }
 
@@ -167,6 +181,7 @@ export function startUpdate(version: string, unsaved = false) {
 export async function afterUnlock() {
   await refresh();
   ui.phase = 'unlocked';
+  tellConfigReset();
 }
 
 /** Whether a modal window is open. A session that has just connected does not take focus from it

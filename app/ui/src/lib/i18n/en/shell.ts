@@ -12,6 +12,8 @@ export const shell = {
   'shell.app.loading': 'Loading...',
   'shell.app.link_waiting': 'The link is waiting for the file to be unlocked.',
   'shell.app.link_after_dialog': 'The link will open after the current window is closed.',
+  'shell.app.config_reset': 'The settings of this computer were damaged and went back to the defaults, without a sync folder.',
+  'shell.app.config_reset_kept': 'The settings of this computer were damaged and went back to the defaults, without a sync folder. The previous file is kept in the data directory as {name}.',
   'shell.app.sessions': 'Sessions',
   'shell.app.close_tab_named': 'Close tab {title}',
   'shell.app.welcome_with_key': 'Double-click a host in the sidebar or press {key} to connect.',

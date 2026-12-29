@@ -86,6 +86,8 @@ pub struct AppState {
     /// Serializes the saving of `config.json` (a shared temporary file): the last save carries the
     /// newest state.
     pub config_save: Mutex<()>,
+    /// The configuration could not be used at the start; the interface says so after the unlock.
+    pub config_reset: Option<crate::config::Reset>,
     /// Diagnostic log in memory. Passwords and keys never go here.
     pub diag: Mutex<VecDeque<String>>,
     pub pending_link: Mutex<Option<String>>,
@@ -273,12 +275,13 @@ impl Drop for Pending {
 impl AppState {
     pub fn new(path: PathBuf) -> Self {
         let data_dir = path.parent().map(PathBuf::from).unwrap_or_default();
-        let (config, warning) = Config::load(&data_dir.join("config.json"));
+        let (config, problem) = Config::load(&data_dir.join("config.json"));
         let state = Self {
             path,
             data_dir,
             config: Mutex::new(config),
             config_save: Mutex::new(()),
+            config_reset: problem.as_ref().and_then(|p| p.reset.clone()),
             diag: Mutex::new(VecDeque::new()),
             pending_link: Mutex::new(None),
             adopted: Mutex::new(None),
@@ -316,8 +319,8 @@ impl AppState {
             write_dirs: Mutex::new(HashSet::new()),
             uploads_after_save: std::sync::OnceLock::new(),
         };
-        if let Some(w) = warning {
-            state.log(w);
+        if let Some(p) = problem {
+            state.log(p.log);
         }
         state
     }

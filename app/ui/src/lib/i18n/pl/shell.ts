@@ -12,6 +12,8 @@ export const shell = {
   'shell.app.loading': 'Ładowanie...',
   'shell.app.link_waiting': 'Link czeka na odblokowanie pliku.',
   'shell.app.link_after_dialog': 'Link otworzy się po zamknięciu bieżącego okna.',
+  'shell.app.config_reset': 'Ustawienia tego komputera były uszkodzone i wróciły do domyślnych, bez folderu synchronizacji.',
+  'shell.app.config_reset_kept': 'Ustawienia tego komputera były uszkodzone i wróciły do domyślnych, bez folderu synchronizacji. Poprzedni plik został w katalogu danych pod nazwą {name}.',
   'shell.app.sessions': 'Sesje',
   'shell.app.close_tab_named': 'Zamknij kartę {title}',
   'shell.app.welcome_with_key': 'Kliknij dwukrotnie hosta w panelu albo naciśnij {key}, aby połączyć.',
