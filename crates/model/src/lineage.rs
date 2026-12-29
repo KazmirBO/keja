@@ -56,6 +56,12 @@ impl Lineage {
         self.0.iter().any(|h| h == hash)
     }
 
+    /// Place of the file with this hash in the list: a higher one is a later file.
+    pub fn place(&self, hash: &str) -> Option<usize> {
+        let hash = short(hash);
+        self.0.iter().position(|h| h == hash)
+    }
+
     /// Adds the file that the next save replaces.
     pub fn push(&mut self, hash: &str) {
         let hash = short(hash);
@@ -147,6 +153,8 @@ mod tests {
             assert!(merged.contains(&hash(older)), "{older}");
         }
         assert_eq!(merged.0.len(), 5, "nothing twice");
+        assert!(merged.place(&hash(1)) < merged.place(&hash(3)));
+        assert_eq!(merged.place(&hash(9)), None);
     }
 
     #[test]
