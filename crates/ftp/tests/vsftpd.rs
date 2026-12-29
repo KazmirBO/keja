@@ -13,6 +13,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use zeroize::Zeroizing;
 
+/// A walk that nobody cancels.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
 #[derive(Default, Clone)]
 struct Behavior {
     /// Has `MLST` and `MLSD`.
@@ -38,6 +41,26 @@ struct Behavior {
     link_dir: Option<(&'static str, &'static str)>,
     /// A line added to every listing.
     odd_line: Option<&'static str>,
+    /// Ends every upload with 552 after this many bytes (0: no limit).
+    quota: usize,
+    /// `CWD` into this directory is refused.
+    no_cwd: Option<&'static str>,
+    /// `PWD` is refused.
+    no_pwd: bool,
+    /// Nobody listens on the passive port, as behind a firewall.
+    dead_pasv: bool,
+    /// Every listing takes this long.
+    list_delay: Duration,
+    /// Two spaces before every name in `LIST`.
+    wide_gap: bool,
+    /// The connection is cut at this `DELE` (counted from 1).
+    drop_at_dele: usize,
+    /// This file disappears by itself at the first `DELE`.
+    vanishes: Option<&'static str>,
+    /// Answers 530 to `USER` or to `PASS`.
+    refuse_login_at: Option<&'static str>,
+    /// `MLSD` without the sizes.
+    no_sizes: bool,
 }
 
 struct Server {
@@ -86,17 +109,24 @@ impl Server {
 
     fn listing(&self, cwd: &str, all: bool) -> String {
         let mut out = String::new();
+        let gap = if self.behavior.wide_gap { "  " } else { " " };
         if all {
             for dots in [".", ".."] {
-                out +=
-                    &format!("drwxr-xr-x    2 0        0            4096 Dec 22 10:00 {dots}\r\n");
+                out += &format!(
+                    "drwxr-xr-x    2 0        0            4096 Dec 22 10:00{gap}{dots}\r\n"
+                );
             }
         }
         for name in names(&self.real(cwd, "")) {
             let meta = std::fs::metadata(self.real(cwd, &name)).unwrap();
             if self.behavior.mlsd {
                 let kind = if meta.is_dir() { "dir" } else { "file" };
-                out += &format!("type={kind};size={}; {name}\r\n", meta.len());
+                let size = if self.behavior.no_sizes {
+                    String::new()
+                } else {
+                    format!("size={};", meta.len())
+                };
+                out += &format!("type={kind};{size} {name}\r\n");
             } else if all || !name.starts_with('.') {
                 let perms = if meta.is_dir() {
                     "drwxr-xr-x"
@@ -104,7 +134,8 @@ impl Server {
                     "-rw-r-----"
                 };
                 let len = meta.len();
-                out += &format!("{perms}    1 0        0        {len:8} Dec 22 10:00 {name}\r\n");
+                out +=
+                    &format!("{perms}    1 0        0        {len:8} Dec 22 10:00{gap}{name}\r\n");
             }
         }
         if let Some(line) = self.behavior.odd_line {
@@ -159,6 +190,7 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
         let (cmd, arg) = text.split_once(' ').unwrap_or((&text, ""));
         let path = s.real(&cwd, arg);
         let reply = match cmd {
+            _ if b.refuse_login_at == Some(cmd) => "530 Login incorrect.".into(),
             "USER" => "331 Please specify the password.".into(),
             "PASS" => "230 Login successful.".into(),
             "TYPE" | "OPTS" | "NOOP" | "SITE" => "200 Ok.".into(),
@@ -168,6 +200,7 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                 "211-Features:\r\n SIZE\r\n{} UTF8\r\n211 End",
                 if b.mlsd { " MLST type*;size*;\r\n" } else { "" }
             ),
+            "PWD" if b.no_pwd => done(false),
             "PWD" => {
                 let shown = match b.link_dir {
                     Some((link, target)) if cwd.starts_with(link) => cwd.replacen(link, target, 1),
@@ -176,6 +209,7 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                 };
                 format!("257 \"{shown}\" is the current directory")
             }
+            "CWD" if b.no_cwd == Some(arg) => done(false),
             "CWD" if path.is_dir() => {
                 cwd = arg.trim_end_matches('/').to_string();
                 done(true)
@@ -189,7 +223,7 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
             "PASV" => {
                 let l = TcpListener::bind("127.0.0.1:0").await?;
                 let port = l.local_addr()?.port();
-                data = Some(l);
+                data = (!b.dead_pasv).then_some(l);
                 format!("227 Passive (127,0,0,1,{},{}).", port >> 8, port & 255)
             }
             "LIST" if arg == "-a" && b.no_list_all => {
@@ -208,6 +242,14 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                 }
                 w.write_all(b"150 Ok to send data.\r\n").await?;
                 match cmd {
+                    "STOR" if b.quota > 0 => {
+                        let mut buf = vec![0; b.quota];
+                        let n = d.read(&mut buf).await?;
+                        std::fs::write(&path, &buf[..n])?;
+                        drop(d);
+                        w.write_all(b"552 Disk quota exceeded.\r\n").await?;
+                        continue;
+                    }
                     "STOR" => {
                         let mut buf = Vec::new();
                         let _ = d.read_to_end(&mut buf).await;
@@ -215,7 +257,10 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                     }
                     "RETR" => d.write_all(&std::fs::read(&path)?).await?,
                     _ if arg == "-a" && b.list_all_is_a_name => {}
-                    _ => d.write_all(s.listing(&cwd, arg == "-a").as_bytes()).await?,
+                    _ => {
+                        tokio::time::sleep(b.list_delay).await;
+                        d.write_all(s.listing(&cwd, arg == "-a").as_bytes()).await?;
+                    }
                 }
                 d.shutdown().await?;
                 "226 Transfer complete.".into()
@@ -223,6 +268,12 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
             "MKD" => done(std::fs::create_dir(&path).is_ok()).replace("250", "257"),
             "DELE" => {
                 tokio::time::sleep(b.dele_delay).await;
+                if s.count("DELE") == b.drop_at_dele {
+                    return Ok(());
+                }
+                if let Some(name) = b.vanishes {
+                    let _ = std::fs::remove_file(s.real("", name));
+                }
                 done(std::fs::remove_file(&path).is_ok())
             }
             "RMD" => done(std::fs::remove_dir(&path).is_ok()),
@@ -245,6 +296,11 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
 }
 
 async fn start(behavior: Behavior) -> (Arc<Server>, Client) {
+    let (server, client) = try_start(behavior).await;
+    (server, client.unwrap())
+}
+
+async fn try_start(behavior: Behavior) -> (Arc<Server>, ftp::Result<Client>) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
     let root = std::env::temp_dir().join(format!("keja-vsftpd-{}-{n}", std::process::id()));
@@ -279,7 +335,7 @@ async fn start(behavior: Behavior) -> (Arc<Server>, Client) {
         password: Zeroizing::new(format!("pw-{}", std::process::id())),
         tls: false,
     };
-    let client = Client::connect(params, |_| async { true }).await.unwrap();
+    let client = Client::connect(params, |_| async { true }).await;
     (server, client)
 }
 
@@ -347,7 +403,7 @@ async fn hidden_files_are_listed_downloaded_and_removed() {
     }
     let shown: Vec<_> = c.list("/www").await.unwrap().entries;
     assert_eq!(shown.len(), 3);
-    let tree = c.scan("/www").await.unwrap();
+    let tree = c.scan("/www", &NEVER).await.unwrap();
     let dst = s.root.with_extension("download");
     let _ = std::fs::remove_dir_all(&dst);
     let cancel = AtomicBool::new(false);
@@ -355,7 +411,7 @@ async fn hidden_files_are_listed_downloaded_and_removed() {
     assert_eq!(out.unwrap().files, 3);
     assert_eq!(names(&dst), [".htaccess", ".well-known", "a"]);
     std::fs::remove_dir_all(&dst).unwrap();
-    let plan = c.plan_removal("/www").await.unwrap();
+    let plan = c.plan_removal("/www", &NEVER).await.unwrap();
     assert_eq!((plan.files, plan.dirs), (3, 2));
     c.remove("/www", 3, 2).await.unwrap();
     assert!(s.names("").is_empty());
@@ -451,10 +507,10 @@ async fn removal_does_not_enter_a_link_shown_as_a_directory() {
     .await;
     s.put("a/link/precious", "x");
     s.put("a/f", "x");
-    assert!(c.plan_removal("/a").await.is_err());
+    assert!(c.plan_removal("/a", &NEVER).await.is_err());
     assert!(c.remove("/a", 2, 2).await.is_err());
     assert_eq!(s.count("DELE") + s.count("RMD"), 0);
-    let tree = c.scan("/a").await.unwrap();
+    let tree = c.scan("/a", &NEVER).await.unwrap();
     assert_eq!((tree.files, tree.skipped_links), (1, 1));
 }
 
@@ -490,7 +546,7 @@ async fn download_stops_when_no_second_connection_is_allowed() {
     for i in 0..50 {
         s.put(&format!("d/{i}"), "x");
     }
-    let tree = c.scan("/d").await.unwrap();
+    let tree = c.scan("/d", &NEVER).await.unwrap();
     let dst = s.root.with_extension("limited");
     let _ = std::fs::remove_dir_all(&dst);
     let cancel = AtomicBool::new(false);
@@ -515,7 +571,7 @@ async fn special_files_do_not_block_the_directory() {
     assert_eq!((shown.entries.len(), shown.more), (1, 1));
     // Removing the directory is refused rather than left halfway.
     s.put("d/a", "x");
-    assert!(c.plan_removal("/d").await.is_err());
+    assert!(c.plan_removal("/d", &NEVER).await.is_err());
     assert_eq!(s.count("DELE"), 0);
 }
 
@@ -601,9 +657,294 @@ fn log_text_has_no_words_of_the_server() {
         Error::Greeting("h:21".into(), said.into(), Some(421)),
         Error::Server(said.into()),
         Error::Lost("h:21".into(), said.into()),
+        Error::PasswordRejected("h:21".into(), said.into()),
+        Error::DataConnection("h:21".into(), said.into()),
     ] {
         assert!(!e.log().contains("secret-word"), "{}", e.log());
     }
     let refused = Error::AuthFailed("h:21".into(), said.into(), Some(530));
     assert_eq!(refused.log(), "login failed (the server answered 530)");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_shown_as_a_directory_is_not_removed_with_its_contents() {
+    let (s, c) = start(Behavior {
+        link_dir: Some(("/link", "/srv/www")),
+        ..Default::default()
+    })
+    .await;
+    s.put("link/precious", "x");
+    let e = c.plan_removal("/link", &NEVER).await.unwrap_err();
+    assert!(e.to_string().contains("another directory"), "{e}");
+    assert!(c.remove("/link", 1, 1).await.is_err());
+    // Also a link whose target differs only in the letter case.
+    let (s2, c) = start(Behavior {
+        link_dir: Some(("/Logs", "/logs")),
+        ..Default::default()
+    })
+    .await;
+    s2.put("Logs/precious", "x");
+    assert!(c.remove("/Logs", 1, 1).await.is_err());
+    for s in [s, s2] {
+        assert_eq!(s.count("DELE") + s.count("RMD"), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_removed_when_the_server_does_not_confirm_the_directory() {
+    let (s, c) = start(Behavior {
+        no_pwd: true,
+        ..Default::default()
+    })
+    .await;
+    s.put("d/a", "x");
+    let e = c.plan_removal("/d", &NEVER).await.unwrap_err();
+    assert!(e.to_string().contains("PWD"), "{e}");
+    assert!(c.remove("/d", 1, 1).await.is_err());
+    assert_eq!(s.count("DELE") + s.count("RMD"), 0);
+    // A single file needs no such check.
+    c.remove("/d/a", 1, 0).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_directory_below_a_link_is_removed() {
+    let (s, c) = start(Behavior {
+        link_dir: Some(("/www", "/srv/www")),
+        ..Default::default()
+    })
+    .await;
+    s.put("www/old/sub/x", "x");
+    s.put("www/new", "x");
+    let plan = c.plan_removal("/www/old", &NEVER).await.unwrap();
+    assert_eq!((plan.files, plan.dirs), (1, 2));
+    c.remove("/www/old", 1, 2).await.unwrap();
+    assert_eq!(s.names("www"), ["new"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_outside_utf8_and_repeated_names_stop_a_removal_before_it_starts() {
+    for line in [
+        "-rw-r--r--    1 0        0               5 Dec 22 10:00 ra\u{FFFD}port.txt",
+        "-rw-r--r--    1 0        0               5 Dec 22 10:00 a",
+    ] {
+        let (s, c) = start(Behavior {
+            odd_line: Some(line),
+            ..Default::default()
+        })
+        .await;
+        s.put("d/a", "x");
+        let e = c.plan_removal("/d", &NEVER).await.unwrap_err();
+        assert!(e.to_string().contains("one by one"), "{e}");
+        assert!(c.remove("/d", 2, 1).await.is_err());
+        assert_eq!(s.count("DELE"), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spaces_at_the_start_of_a_name_are_kept() {
+    for wide_gap in [false, true] {
+        let (s, c) = start(Behavior {
+            wide_gap,
+            ..Default::default()
+        })
+        .await;
+        s.put("d/ a.txt", "x");
+        s.put("d/a.txt", "x");
+        let mut shown: Vec<_> = c.list("/d").await.unwrap().entries;
+        shown.sort_by(|a, b| a.name.cmp(&b.name));
+        let shown: Vec<_> = shown.into_iter().map(|e| e.name).collect();
+        assert_eq!(shown, [" a.txt", "a.txt"]);
+        c.remove("/d/ a.txt", 1, 0).await.unwrap();
+        assert_eq!(s.names("d"), ["a.txt"]);
+        c.remove("/d", 1, 1).await.unwrap();
+        assert!(s.names("").is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_gone_in_the_meantime_does_not_stop_a_removal() {
+    for mlsd in [false, true] {
+        let (s, c) = start(Behavior {
+            mlsd,
+            vanishes: Some("d/b"),
+            ..Default::default()
+        })
+        .await;
+        for f in ["d/a", "d/b", "d/c"] {
+            s.put(f, "x");
+        }
+        c.remove("/d", 3, 1).await.unwrap();
+        assert!(s.names("").is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_removal_says_how_much_is_gone() {
+    let (s, c) = start(Behavior {
+        drop_at_dele: 3,
+        ..Default::default()
+    })
+    .await;
+    for i in 0..5 {
+        s.put(&format!("d/{i}"), "x");
+    }
+    let e = c.remove("/d", 5, 1).await.unwrap_err();
+    assert!(matches!(e, Error::Lost(..)), "{e:?}");
+    assert!(e.to_string().contains("at least 2 of 6"), "{e}");
+    assert_eq!(s.names("d").len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_walk_frees_the_connection() {
+    let (s, c) = start(Behavior {
+        list_delay: Duration::from_millis(50),
+        ..Default::default()
+    })
+    .await;
+    for i in 0..200 {
+        s.put(&format!("big/{i}/x"), "x");
+    }
+    for removal in [false, true] {
+        let before = s.count("LIST");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c2, stop) = (c.clone(), cancel.clone());
+        let walk = tokio::spawn(async move {
+            if removal {
+                c2.plan_removal("/big", &stop).await.map(|_| ())
+            } else {
+                c2.scan("/big", &stop).await.map(|_| ())
+            }
+        });
+        while s.count("LIST") < before + 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancel.store(true, Ordering::SeqCst);
+        assert!(matches!(walk.await.unwrap(), Err(Error::Cancelled)));
+        assert!(s.count("LIST") < before + 100);
+        // The same connection goes on.
+        assert_eq!(c.list("/big").await.unwrap().entries.len(), 200);
+        assert_eq!(s.count("USER"), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_is_the_reason_of_a_failed_upload() {
+    let (s, c) = start(Behavior {
+        quota: 1000,
+        ..Default::default()
+    })
+    .await;
+    // Large: the error comes while writing. Small: only at the end.
+    for (size, chunks) in [(1 << 20, 100), (2000, 1)] {
+        let mut up = c.begin_upload("/", "big", false).await.unwrap();
+        let data = vec![1u8; size];
+        let mut failed = None;
+        for _ in 0..chunks {
+            if let Err(e) = up.write(&data).await {
+                failed = Some(e);
+                break;
+            }
+        }
+        let e = match failed {
+            Some(e) => {
+                up.abort().await;
+                e
+            }
+            None => up.finish().await.unwrap_err(),
+        };
+        assert!(e.to_string().contains("Disk quota exceeded"), "{e}");
+        assert!(s.names("").is_empty(), "{:?}", s.names(""));
+    }
+}
+
+#[tokio::test]
+async fn a_closed_data_port_is_not_a_lost_connection() {
+    let (_s, c) = start(Behavior {
+        dead_pasv: true,
+        ..Default::default()
+    })
+    .await;
+    let e = c.list("/").await.unwrap_err();
+    assert!(matches!(e, Error::DataConnection(..)), "{e:?}");
+    assert!(e.to_string().contains("firewall"), "{e}");
+    let e = upload(&c, "/", "a", false).await.unwrap_err();
+    assert!(matches!(e, Error::DataConnection(..)), "{e:?}");
+}
+
+#[tokio::test]
+async fn a_directory_that_cannot_be_entered_is_not_downloaded_as_a_file() {
+    let (s, c) = start(Behavior {
+        no_cwd: Some("/private"),
+        ..Default::default()
+    })
+    .await;
+    s.put("private/x", "x");
+    let e = c.scan("/private", &NEVER).await.unwrap_err();
+    assert!(e.to_string().contains("does not let"), "{e}");
+}
+
+#[tokio::test]
+async fn unknown_sizes_are_counted_and_not_taken_for_zero() {
+    let (s, c) = start(Behavior {
+        mlsd: true,
+        no_sizes: true,
+        ..Default::default()
+    })
+    .await;
+    s.put("d/a", "abc");
+    let tree = c.scan("/d", &NEVER).await.unwrap();
+    assert_eq!((tree.files, tree.size, tree.unsized_files), (1, 0, 1));
+    assert_eq!(tree.items[0].size, None);
+    assert_eq!(c.list("/d").await.unwrap().entries[0].size, None);
+}
+
+/// An account that may only add files: a replacement is refused before the file is sent, and the
+/// first attempt names the file it left behind.
+#[tokio::test]
+async fn a_replacement_without_the_right_to_rename_leaves_one_named_file() {
+    let (s, c) = start(Behavior {
+        add_only: true,
+        ..Default::default()
+    })
+    .await;
+    s.put("taken.txt", "OLD");
+    let e = upload(&c, "/", "taken.txt", true).await.unwrap_err();
+    let left = s.names("");
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(e.to_string().contains(&left[0]), "{left:?}: {e}");
+    let e = upload(&c, "/", "taken.txt", true).await.unwrap_err();
+    assert!(e.to_string().contains("rename"), "{e}");
+    assert_eq!((s.names("").len(), s.count("STOR")), (2, 1));
+    assert_eq!(s.read("taken.txt"), "OLD");
+}
+
+/// A target that only refuses to be replaced says nothing about renames in general.
+#[tokio::test]
+async fn one_refused_replacement_does_not_give_up_temporary_files() {
+    let (s, c) = start(Behavior {
+        refuse_rnto: vec![1, 2],
+        ..Default::default()
+    })
+    .await;
+    s.put("busy.txt", "OLD");
+    upload(&c, "/", "busy.txt", true).await.unwrap_err();
+    assert_eq!((s.read("busy.txt"), s.names("").len()), ("OLD".into(), 1));
+    upload(&c, "/", "busy.txt", true).await.unwrap();
+    assert_eq!((s.read("busy.txt"), s.names("").len()), ("NEW".into(), 1));
+}
+
+#[tokio::test]
+async fn a_refused_password_differs_from_a_refused_user() {
+    let refused = |at| async move {
+        let behavior = Behavior {
+            refuse_login_at: Some(at),
+            ..Default::default()
+        };
+        try_start(behavior).await.1.err().unwrap()
+    };
+    let e = refused("PASS").await;
+    assert!(matches!(e, Error::PasswordRejected(..)), "{e:?}");
+    assert_eq!(e.log(), "login failed (the server answered 530)");
+    let e = refused("USER").await;
+    assert!(matches!(e, Error::AuthFailed(_, _, Some(530))), "{e:?}");
 }

@@ -34,6 +34,9 @@ type Transfer = suppaftp::tokio::TransferStream<AsyncRustlsStream>;
 
 /// Limit of opening a TCP connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Limit of opening a data connection. The server answered on the control connection a moment ago,
+/// so a longer silence means a firewall that lets only the control port through.
+const DATA_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Limit of one exchange with the server (a command and its reply, a chunk of data).
 const OP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Idle transfer connections kept for the next transfer.
@@ -76,6 +79,11 @@ pub enum Error {
     CertRejected(String),
     #[error("{}", lang::tr!("login to {0} failed: {1}", "logowanie do {0} nie powiodło się: {1}", .0, .1))]
     AuthFailed(String, String, Option<u32>),
+    /// The server answered 530 to the password itself (not to the user name): the server and its
+    /// text. Another password may help, although some servers say 530 also over their limit of
+    /// connections.
+    #[error("{}", lang::tr!("login to {0} failed: {1}", "logowanie do {0} nie powiodło się: {1}", .0, .1))]
+    PasswordRejected(String, String),
     #[error("{}", lang::tr!("{0} does not respond (timed out)", "{0} nie odpowiada (przekroczono czas oczekiwania)", .0))]
     Timeout(String),
     #[error("{}", lang::tr!("the file {0} already exists", "plik {0} już istnieje", .0))]
@@ -94,6 +102,14 @@ pub enum Error {
     Server(String),
     #[error("{}", lang::tr!("the connection to {0} was lost: {1}", "połączenie z {0} zostało zerwane: {1}", .0, .1))]
     Lost(String, String),
+    /// The control connection works, but the port for the data does not open.
+    #[error("{}", lang::tr!("cannot open the data connection to {0} (passive mode): {1}. A firewall may block the ports the server uses for data", "nie udało się otworzyć połączenia danych z {0} (tryb pasywny): {1}. Zapora może blokować porty, których serwer używa do danych", .0, .1))]
+    DataConnection(String, String),
+    #[error(
+        "{}",
+        lang::pick("the scan was cancelled", "przegląd został anulowany")
+    )]
+    Cancelled,
     #[error(
         "{}",
         lang::pick("the FTP session has ended", "sesja FTP się zakończyła")
@@ -107,12 +123,17 @@ fn no_rename_text(reason: &str, temp: &str, left: bool) -> String {
         "serwer odmówił nadania wysłanemu plikowi nazwy: {reason}. Wyślij go jeszcze raz: w tej sesji nowe pliki trafią od razu pod swoje nazwy"
     );
     if left {
-        text += &lang::tr!(
-            ". The file {temp} stayed on the server",
-            ". Na serwerze został plik {temp}"
-        );
+        text += &left_text(temp);
     }
     text
+}
+
+/// The end of a message about a temporary file that could not be removed.
+pub(crate) fn left_text(temp: &str) -> String {
+    lang::tr!(
+        ". The file {temp} stayed on the server",
+        ". Na serwerze został plik {temp}"
+    )
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -239,10 +260,39 @@ pub(crate) fn server(what: &str, e: &FtpError) -> Error {
     Error::Server(format!("{what}: {}", describe(e)))
 }
 
+/// Marks the error of a data connection that did not open, so that `op_err` does not take it for a
+/// lost control connection.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct DataConnectionFailed(String);
+
+/// Opens a data connection to the passive port.
+async fn open_data(addr: SocketAddr) -> std::result::Result<tokio::net::TcpStream, FtpError> {
+    let failed = |kind, text| {
+        FtpError::ConnectionError(std::io::Error::new(kind, DataConnectionFailed(text)))
+    };
+    let connecting = tokio::net::TcpStream::connect(addr);
+    match tokio::time::timeout(DATA_CONNECT_TIMEOUT, connecting).await {
+        Ok(Ok(tcp)) => {
+            keep_alive(&tcp);
+            Ok(tcp)
+        }
+        Ok(Err(e)) => Err(failed(e.kind(), e.to_string())),
+        Err(_) => Err(failed(
+            std::io::ErrorKind::TimedOut,
+            lang::pick("timed out", "przekroczono czas oczekiwania").into(),
+        )),
+    }
+}
+
 /// Error of an operation on the connection to `target`: `Error::Lost` when the connection cannot
 /// be used any more, otherwise `Error::Server`.
 pub(crate) fn op_err(target: &str, what: &str, e: &FtpError) -> Error {
-    if is_broken(e) {
+    if let FtpError::ConnectionError(io) = e
+        && io.get_ref().is_some_and(|e| e.is::<DataConnectionFailed>())
+    {
+        Error::DataConnection(target.to_string(), describe(e))
+    } else if is_broken(e) {
         Error::Lost(target.to_string(), describe(e))
     } else {
         server(what, e)
@@ -260,8 +310,10 @@ impl Error {
         match self {
             Error::Greeting(_, _, code) => with_code("the server refused the connection", code),
             Error::AuthFailed(_, _, code) => with_code("login failed", code),
+            Error::PasswordRejected(..) => with_code("login failed", &Some(530)),
             Error::Server(_) => "the server refused a command".into(),
             Error::Lost(..) => "the connection was lost".into(),
+            Error::DataConnection(..) => "the data connection did not open".into(),
             Error::FileExists(_) => "file already exists".into(),
             Error::NameTaken(_) => "name already taken".into(),
             Error::NotADirectory(_) => "the directory does not exist".into(),
@@ -271,9 +323,13 @@ impl Error {
         }
     }
 
-    /// The connection the error came from cannot be used any more.
+    /// The connection the error came from cannot be used any more. A data connection that did not
+    /// open counts too: every other listing and file would wait for it again.
     fn breaks_connection(&self) -> bool {
-        matches!(self, Error::Lost(..) | Error::Timeout(_))
+        matches!(
+            self,
+            Error::Lost(..) | Error::Timeout(_) | Error::DataConnection(..)
+        )
     }
 }
 
@@ -575,11 +631,15 @@ async fn open_tcp(target: &str, addr: SocketAddr) -> Result<tokio::net::TcpStrea
         .map_err(|_| Error::Timeout(target.to_string()))?
         .map_err(|e| Error::Connect(format!("{target}: {e}")))?;
     let _ = tcp.set_nodelay(true);
+    keep_alive(&tcp);
+    Ok(tcp)
+}
+
+fn keep_alive(tcp: &tokio::net::TcpStream) {
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(TCP_KEEPALIVE)
         .with_interval(TCP_KEEPALIVE / 3);
-    let _ = socket2::SockRef::from(&tcp).set_tcp_keepalive(&keepalive);
-    Ok(tcp)
+    let _ = socket2::SockRef::from(tcp).set_tcp_keepalive(&keepalive);
 }
 
 /// Asks for names in UTF-8 (some servers, e.g. IIS and FileZilla Server, send them only after
@@ -595,6 +655,7 @@ async fn utf8_on(target: &str, stream: &mut Stream) -> Result<()> {
 async fn greet(target: &str, tcp: tokio::net::TcpStream) -> Result<Stream> {
     timed(target, Stream::connect_with_stream(tcp))
         .await?
+        .map(|s| s.passive_stream_builder(|addr| Box::pin(open_data(addr))))
         .map_err(|e| Error::Greeting(target.to_string(), describe(&e), code(&e)))
 }
 
@@ -670,16 +731,25 @@ async fn login(target: &str, stream: &mut Stream, params: &Params, addr: SocketA
             None,
         ));
     }
-    match timed(target, stream.login(user, params.password.as_str())).await? {
-        Ok(()) => {}
-        Err(e @ FtpError::UnexpectedResponse(_)) => {
-            return Err(Error::AuthFailed(
-                target.to_string(),
-                describe(&e),
-                code(&e),
-            ));
-        }
-        Err(e) => return Err(server(lang::pick("login", "logowanie"), &e)),
+    // Not `Stream::login`: it does not say whether the server refused the user name or the password.
+    let refused = |e: FtpError, password: bool| match code(&e) {
+        Some(530) if password => Error::PasswordRejected(target.to_string(), describe(&e)),
+        Some(c) => Error::AuthFailed(target.to_string(), describe(&e), Some(c)),
+        None => server(lang::pick("login", "logowanie"), &e),
+    };
+    let command = format!("USER {user}");
+    let expected = [Status::LoggedIn, Status::NeedPassword];
+    let reply = timed(target, stream.custom_command(command, &expected))
+        .await?
+        .map_err(|e| refused(e, false))?;
+    if reply.status == Status::NeedPassword {
+        let command = Zeroizing::new(format!("PASS {}", params.password.as_str()));
+        timed(
+            target,
+            stream.custom_command(command.as_str(), &[Status::LoggedIn]),
+        )
+        .await?
+        .map_err(|e| refused(e, true))?;
     }
     timed(target, stream.transfer_type(FileType::Binary))
         .await?

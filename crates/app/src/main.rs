@@ -288,6 +288,7 @@ fn main() {
             remote_files::remote_mkdir,
             remote_files::remote_rename,
             remote_files::remote_remove_scan,
+            remote_files::scan_cancel,
             remote_files::remote_remove,
             download::download_prepare,
             download::download_start,

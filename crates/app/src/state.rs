@@ -132,6 +132,8 @@ pub struct AppState {
     pub uploads: crate::upload::Uploads,
     /// Prepared and running downloads over SFTP (`download.rs`).
     pub downloads: crate::download::Downloads,
+    /// Walks over a directory on the server that the interface may cancel (`remote_files.rs`).
+    pub scans: crate::remote_files::Scans,
     /// A newer release being downloaded or waiting for the installation (`updates.rs`).
     pub updates: crate::updates::Updates,
     /// Capture of system keys by an RDP session (at most one at a time).
@@ -303,6 +305,7 @@ impl AppState {
             ssh_flow: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
+            scans: Mutex::new(HashMap::new()),
             updates: crate::updates::Updates::default(),
             keys: crate::keys::Grabs::default(),
             reloads: AtomicU64::new(0),
