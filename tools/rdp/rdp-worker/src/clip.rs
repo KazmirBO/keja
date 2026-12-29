@@ -4,7 +4,7 @@
 //! items and the total size are limited, and reading local files concerns only items announced
 //! earlier (by index, no arbitrary paths, no symbolic links).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -29,8 +29,9 @@ use ironrdp_svc::{
 use rdp_proto::clipfmt;
 use rdp_proto::{ClipKind, FromWorker, RemoteFile, ToWorker};
 
-/// The biggest piece of data (text, HTML, image) carried in one transfer.
-const DATA_LIMIT: usize = 32 * 1024 * 1024;
+/// The biggest piece of data (text, HTML, image) carried in one transfer: 32 MiB of pixels, which is
+/// also the limit of the application, and the header of the image.
+const DATA_LIMIT: usize = 32 * 1024 * 1024 + 1024;
 /// Size of one chunk when downloading files.
 const FILE_CHUNK: u32 = 256 * 1024;
 /// The biggest file chunk given to the server in one response.
@@ -49,6 +50,19 @@ const FILE_TIMEOUT: Duration = Duration::from_secs(30);
 /// all fragments are assembled, so the limit is generous (32 MiB of image at about 2 Mb/s); a late
 /// response is ignored, so that the server cannot replace the clipboard arbitrarily later.
 const DATA_TIMEOUT: Duration = Duration::from_secs(120);
+/// A request older than this when a new format list arrives was lost: the server answers in order,
+/// so it would have answered before sending the list. Without this one unanswered request (some
+/// servers skip the answer when a program does not give its data) would shift all later answers.
+const LOST_REQUEST: Duration = Duration::from_secs(30);
+/// Most requests for data waiting for the server. Below the limit of the library (64), which
+/// reports a request over it as answered.
+const MAX_REQUESTS: usize = 32;
+/// Pause before a format list the server refused is sent again, and how many times.
+const LIST_RETRY: Duration = Duration::from_millis(500);
+const MAX_LIST_RETRIES: u8 = 2;
+/// The largest local file for a server without `HUGE_FILE_SUPPORT_ENABLED` (MS-RDPECLIP
+/// 2.2.2.1.1.1).
+const MAX_SMALL_FILE: u64 = u32::MAX as u64;
 /// The longest wait for the application's answer to the server's request for data. Until then
 /// further requests from the server are refused right away (MS-RDPECLIP assumes one request at a
 /// time), so a hostile server will not flood the application with requests each of which converts a
@@ -67,6 +81,12 @@ pub enum ClipEvent {
     InitRequested,
     /// The server accepted the first format list: the channel is initialized.
     Ready,
+    /// The capabilities common to both sides: whether files over 4 GB can be transferred.
+    Negotiated {
+        huge_files: bool,
+    },
+    /// The server accepted or refused our format list.
+    ListAnswer(bool),
     RemoteFormats(Vec<ClipboardFormat>),
     DataRequest(ClipboardFormatId),
     /// `None` means the server refused.
@@ -93,10 +113,13 @@ pub enum ClipEvent {
 
 /// Local files to announce: descriptors for the server, entries to serve by index and the number of
 /// skipped items.
+#[derive(Default)]
 pub struct LocalFiles {
     descs: Vec<FileDescriptor>,
     entries: Vec<LocalEntry>,
     skipped: usize,
+    /// Files over `MAX_SMALL_FILE` skipped because the server does not support them.
+    too_big: usize,
 }
 
 /// Temporary directory reported to the server when the channel is initialized (the library always
@@ -121,6 +144,7 @@ impl CliprdrBackend for ClipBackend {
         ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
             | ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED
             | ClipboardGeneralCapabilityFlags::FILECLIP_NO_FILE_PATHS
+            | ClipboardGeneralCapabilityFlags::HUGE_FILE_SUPPORT_ENABLED
     }
     fn on_ready(&mut self) {
         let _ = self.tx.send(ClipEvent::Ready);
@@ -128,7 +152,14 @@ impl CliprdrBackend for ClipBackend {
     fn on_request_format_list(&mut self) {
         let _ = self.tx.send(ClipEvent::InitRequested);
     }
-    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
+    fn on_process_negotiated_capabilities(&mut self, flags: ClipboardGeneralCapabilityFlags) {
+        let _ = self.tx.send(ClipEvent::Negotiated {
+            huge_files: flags.contains(ClipboardGeneralCapabilityFlags::HUGE_FILE_SUPPORT_ENABLED),
+        });
+    }
+    fn on_format_list_response(&mut self, ok: bool) {
+        let _ = self.tx.send(ClipEvent::ListAnswer(ok));
+    }
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
         let _ = self.tx.send(ClipEvent::RemoteFormats(formats.to_vec()));
     }
@@ -159,12 +190,45 @@ impl CliprdrBackend for ClipBackend {
 /// The library's clipboard channel in which a server message the library cannot decode is skipped
 /// with a log entry instead of ending the whole session (like `rdpdr` and `rdpsnd` in `scard`). The
 /// channel is always registered, also with the clipboard turned off in the settings.
+///
+/// The library initializes the channel once. When the clipboard program of the server starts again
+/// during the session (`rdpclip.exe` ended and run again), it reports readiness anew and needs the
+/// whole initialization, with our capabilities, so the library part starts over too. Without this
+/// the new program never learned that the client knows long format names and files.
 #[derive(Debug)]
-pub struct ClipChannel(Cliprdr<Client>);
+pub struct ClipChannel {
+    lib: Cliprdr<Client>,
+    events: Sender<ClipEvent>,
+    /// The last Capabilities message of the server, which comes before Monitor Ready.
+    capabilities: Vec<u8>,
+}
+
+/// Message types of the clipboard channel (MS-RDPECLIP 2.2.1).
+const MSG_MONITOR_READY: u16 = 1;
+const MSG_CAPABILITIES: u16 = 7;
+/// The Capabilities message has 24 bytes; a much longer one is not kept.
+const MAX_CAPABILITIES: usize = 1024;
 
 impl ClipChannel {
     pub fn new(backend: ClipBackend) -> Self {
-        Self(Cliprdr::new(Box::new(backend)))
+        let events = backend.tx.clone();
+        Self {
+            lib: Cliprdr::new(Box::new(backend)),
+            events,
+            capabilities: Vec::new(),
+        }
+    }
+
+    /// A new library part, which knows what the server last said about its capabilities.
+    fn restart(&mut self) {
+        crate::log("clipboard: the server started its clipboard again");
+        self.lib = Cliprdr::new(Box::new(ClipBackend {
+            tx: self.events.clone(),
+        }));
+        if !self.capabilities.is_empty() {
+            // Capabilities have no answer.
+            tolerant(self.lib.process(&self.capabilities));
+        }
     }
 }
 
@@ -172,19 +236,31 @@ ironrdp_core::impl_as_any!(ClipChannel);
 
 impl SvcProcessor for ClipChannel {
     fn channel_name(&self) -> ChannelName {
-        self.0.channel_name()
+        self.lib.channel_name()
     }
 
     fn compression_condition(&self) -> CompressionCondition {
-        self.0.compression_condition()
+        self.lib.compression_condition()
     }
 
     fn start(&mut self) -> PduResult<Vec<SvcMessage>> {
-        self.0.start()
+        self.lib.start()
     }
 
     fn process(&mut self, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
-        Ok(tolerant(self.0.process(payload)))
+        match payload
+            .first_chunk::<2>()
+            .map(|&kind| u16::from_le_bytes(kind))
+        {
+            Some(MSG_CAPABILITIES) if payload.len() <= MAX_CAPABILITIES => {
+                self.capabilities = payload.to_vec();
+            }
+            // Before the first initialization ends the channel is not ready, so the first Monitor
+            // Ready never restarts anything.
+            Some(MSG_MONITOR_READY) if self.lib.is_ready() => self.restart(),
+            _ => {}
+        }
+        Ok(tolerant(self.lib.process(payload)))
     }
 }
 
@@ -313,10 +389,19 @@ fn kinds_label(kinds: &[ClipKind], files: bool) -> String {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
     Data(ClipKind),
     Files,
+}
+
+/// A request for data the server has not answered yet.
+struct Request {
+    what: Pending,
+    at: Instant,
+    /// Whether the answer is still of use. An unwanted request stays in the queue, because its
+    /// answer comes anyway.
+    wanted: bool,
 }
 
 #[derive(Clone)]
@@ -373,15 +458,54 @@ fn file_id(_meta: &fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 
-/// The same condition with which ironrdp-cliprdr 0.7 (`is_absolute_path`) rejects file descriptors
-/// before sending. We have to skip such descriptors ourselves, because otherwise the server's
-/// indexes would drift apart from `local_files`.
-fn wire_looks_absolute(first: &str) -> bool {
-    let mut c = first.chars();
-    first.starts_with('/')
-        || first.starts_with("\\\\")
-        || first.starts_with("//")
-        || matches!((c.next(), c.next()), (Some(a), Some(':')) if a.is_ascii_alphabetic())
+/// Names already used in a list of files, by folder, so that two files never get the same one.
+#[derive(Default)]
+struct Names {
+    /// The name with its folder, and the last number given to its copies.
+    used: HashMap<String, u32>,
+    /// Whether names that differ only in the case of letters are the same.
+    ignore_case: bool,
+}
+
+impl Names {
+    fn new(ignore_case: bool) -> Self {
+        Self {
+            used: HashMap::new(),
+            ignore_case,
+        }
+    }
+
+    fn key(&self, dir: &str, name: &str) -> String {
+        let key = format!("{dir}\\{name}");
+        if self.ignore_case {
+            key.to_lowercase()
+        } else {
+            key
+        }
+    }
+
+    /// Marks a name as used; false when it already was.
+    fn take(&mut self, dir: &str, name: &str) -> bool {
+        let key = self.key(dir, name);
+        self.used.insert(key, 1).is_none()
+    }
+
+    /// The name itself, or the first free one with a number (`a (2).txt`).
+    fn free(&mut self, dir: &str, name: &str) -> String {
+        let key = self.key(dir, name);
+        let Some(mut n) = self.used.get(&key).copied() else {
+            self.used.insert(key, 1);
+            return name.to_owned();
+        };
+        loop {
+            n = n.saturating_add(1);
+            let numbered = clipfmt::numbered_name(name, n);
+            if self.take(dir, &numbered) {
+                self.used.insert(key, n);
+                return numbered;
+            }
+        }
+    }
 }
 
 struct Planned {
@@ -413,9 +537,17 @@ pub struct ClipState {
     announced: Option<Announced>,
     /// Whether the server got the current announcement.
     in_sync: bool,
+    /// When to send the format list again after the server refused it, and how many times that has
+    /// already happened with the current announcement.
+    retry_at: Option<Instant>,
+    refusals: u8,
+    /// Whether the server supports files over 4 GB.
+    huge_files: bool,
     remote: RemoteFormats,
-    /// The expected response of the server and the moment of the request (see `DATA_TIMEOUT`).
-    pending: Option<(Pending, Instant)>,
+    /// Requests for data in the order they were sent. An answer does not say which request it
+    /// belongs to, but the server answers every one in order, also after a new format list, so an
+    /// answer always takes the first request.
+    requests: VecDeque<Request>,
     /// A server request for data passed to the application, not answered yet: the kind and the
     /// moment.
     awaiting_app: Option<(ClipKind, Instant)>,
@@ -441,6 +573,18 @@ fn notice(message: impl Into<String>) {
     crate::emit(&FromWorker::Notice {
         message: message.into(),
     });
+}
+
+fn no_file_list() {
+    notice(lang::pick(
+        "The server did not give the list of the copied files.",
+        "Serwer nie podał listy skopiowanych plików.",
+    ));
+}
+
+/// Tells the application that data it asked for will not come, so that it can take another format.
+fn clip_failed(kind: ClipKind, too_large: bool) {
+    crate::emit(&FromWorker::ClipFailed { kind, too_large });
 }
 
 fn send(
@@ -475,13 +619,33 @@ fn utf16le_to_string(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
+/// Text for the server: Windows ends lines with CR LF, and several of its programs show a single LF
+/// as no line break at all. On Windows the local clipboard has CR LF already.
+fn to_server_lines(text: &str) -> String {
+    if cfg!(windows) {
+        return text.to_owned();
+    }
+    // Lines that already have CR LF do not get another CR.
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Text from the server with the line ends of this system (a script with CR LF does not run on
+/// Linux).
+fn to_local_lines(text: String) -> String {
+    if cfg!(windows) {
+        return text;
+    }
+    text.replace("\r\n", "\n")
+}
+
 fn encode_clip_payload(kind: ClipKind, data: Vec<u8>) -> Option<FormatDataResponse<'static>> {
     if data.is_empty() || data.len() > DATA_LIMIT {
         return None;
     }
     Some(match kind {
         ClipKind::Text => {
-            FormatDataResponse::new_unicode_string(&String::from_utf8_lossy(&data)).into_owned()
+            let text = to_server_lines(&String::from_utf8_lossy(&data));
+            FormatDataResponse::new_unicode_string(&text).into_owned()
         }
         ClipKind::Html => {
             FormatDataResponse::new_data(clipfmt::html_to_cf_html(&String::from_utf8_lossy(&data)))
@@ -516,6 +680,7 @@ impl ClipState {
                 // The response to the server's readiness finishes the initialization: the library
                 // adds the client's capabilities to the first format list. Without it the clipboard
                 // does not work in either direction.
+                self.start_over();
                 let kinds = self.begin_init();
                 if self.send_formats(&kinds, stage, out)? {
                     crate::log(format!(
@@ -529,32 +694,9 @@ impl ClipState {
                 crate::log("clipboard: channel initialized");
                 self.flush_announcement(stage, out)?;
             }
-            ClipEvent::RemoteFormats(formats) => {
-                self.remote = RemoteFormats::from_list(&formats);
-                // The server took over the clipboard: our announced files are no longer its
-                // contents, so it gets none of them by index any more.
-                self.local_files.clear();
-                self.listing = self.listing.wrapping_add(1);
-                // New contents of the remote clipboard invalidate the previous file list, the
-                // download in progress and the expected response (otherwise we would decode e.g. an
-                // image as text).
-                self.remote_files.clear();
-                self.pending = None;
-                if self.download.is_some() {
-                    self.abort_download(lang::pick(
-                        "The clipboard on the server changed, the file download was interrupted.",
-                        "Schowek na serwerze się zmienił, przerwano pobieranie plików.",
-                    ));
-                }
-                crate::log(format!(
-                    "clipboard: the server announced: {}",
-                    kinds_label(&self.remote.kinds(), self.remote.file_list.is_some())
-                ));
-                crate::emit(&FromWorker::ClipRemote {
-                    kinds: self.remote.kinds(),
-                    files: self.remote.file_list.is_some(),
-                });
-            }
+            ClipEvent::Negotiated { huge_files } => self.huge_files = huge_files,
+            ClipEvent::ListAnswer(ok) => self.list_answered(ok, Instant::now()),
+            ClipEvent::RemoteFormats(formats) => self.remote_changed(&formats),
             ClipEvent::DataRequest(id) => match kind_of_format(id) {
                 Some(kind) if self.accept_request(kind, Instant::now()) => {
                     crate::log(format!(
@@ -566,18 +708,7 @@ impl ClipState {
                 _ => self.respond_format(stage, out, FormatDataResponse::new_error())?,
             },
             ClipEvent::DataResponse(data) => self.on_data_response(data),
-            ClipEvent::RemoteFiles(files) => {
-                // A file list is accepted only as the answer to our request for it; otherwise the
-                // server could swap the list under a download planned from the previous one.
-                if !matches!(self.pending, Some((Pending::Files, _))) {
-                    crate::log("clipboard: skipped a file list the program did not ask for");
-                    return Ok(());
-                }
-                self.pending = None;
-                let list = describe_remote(&files);
-                self.remote_files = files;
-                crate::emit(&FromWorker::ClipFiles { files: list });
-            }
+            ClipEvent::RemoteFiles(files) => self.on_file_list(files),
             ClipEvent::FileRequest(req) => self.serve_file(req, stage, out)?,
             ClipEvent::FileResponse {
                 stream_id,
@@ -602,6 +733,128 @@ impl ClipState {
         Ok(())
     }
 
+    /// The server reported readiness: whatever an earlier clipboard program of the server announced,
+    /// was asked for or asked us for ended together with it. The first time there is nothing to
+    /// forget.
+    fn start_over(&mut self) {
+        self.requests.clear();
+        self.remote = RemoteFormats::default();
+        self.remote_files.clear();
+        self.awaiting_app = None;
+        self.file_requests.clear();
+        self.retry_at = None;
+        self.refusals = 0;
+        self.remote_ended_download();
+    }
+
+    /// New contents of the remote clipboard.
+    fn remote_changed(&mut self, formats: &[ClipboardFormat]) {
+        self.remote = RemoteFormats::from_list(formats);
+        // The server took over the clipboard: our announced files are no longer its contents, so it
+        // gets none of them by index any more.
+        self.local_files.clear();
+        self.listing = self.listing.wrapping_add(1);
+        // For the same reason a list it refused is not sent again. The first list still is, because
+        // without it the channel is not initialized.
+        if self.phase == Phase::Ready {
+            self.retry_at = None;
+        }
+        // The previous file list, the download in progress and the answers still on their way
+        // belong to the old contents.
+        self.remote_files.clear();
+        self.requests.retain(|r| r.at.elapsed() < LOST_REQUEST);
+        self.unwanted_requests();
+        self.remote_ended_download();
+        crate::log(format!(
+            "clipboard: the server announced: {}",
+            kinds_label(&self.remote.kinds(), self.remote.file_list.is_some())
+        ));
+        crate::emit(&FromWorker::ClipRemote {
+            kinds: self.remote.kinds(),
+            files: self.remote.file_list.is_some(),
+        });
+    }
+
+    fn remote_ended_download(&mut self) {
+        if self.download.is_some() {
+            self.abort_download(lang::pick(
+                "The clipboard on the server changed, the file download was interrupted.",
+                "Schowek na serwerze się zmienił, przerwano pobieranie plików.",
+            ));
+        }
+    }
+
+    /// The answers to the requests sent so far are no longer of use. The requests stay in the
+    /// queue: their answers still come, and must not be taken for answers to later requests.
+    fn unwanted_requests(&mut self) {
+        for request in &mut self.requests {
+            request.wanted = false;
+        }
+    }
+
+    /// Message asking the server for data in the given format; `None` when it cannot be sent.
+    fn request(
+        &mut self,
+        what: Pending,
+        format: ClipboardFormatId,
+        channel: Option<&mut ClipChannel>,
+    ) -> Option<CliprdrSvcMessages<Client>> {
+        if self.requests.len() >= MAX_REQUESTS {
+            crate::log("clipboard: the server does not answer, not asking for more data");
+            return None;
+        }
+        let msgs: Vec<SvcMessage> = built(
+            "could not ask for the data",
+            channel.map(|c| c.lib.initiate_paste(format)),
+        )?
+        .into();
+        // The library sends nothing when far too many requests wait.
+        if msgs.is_empty() {
+            return None;
+        }
+        self.requests.push_back(Request {
+            what,
+            at: Instant::now(),
+            wanted: true,
+        });
+        Some(msgs.into())
+    }
+
+    /// The request an answer belongs to; `None` when nobody waits for the answer any more.
+    fn answered_request(&mut self) -> Option<Pending> {
+        let request = self.requests.pop_front()?;
+        if !request.wanted {
+            crate::log("clipboard: skipped the answer to a request that is no longer of use");
+            return None;
+        }
+        Some(request.what)
+    }
+
+    /// Answer of the server to our format list. A refusal can be temporary (another program holds
+    /// the clipboard of the server at that moment), so the list is sent again after a moment; when
+    /// it was the first one, the channel is not initialized without it.
+    fn list_answered(&mut self, ok: bool, now: Instant) {
+        if ok {
+            self.retry_at = None;
+            self.refusals = 0;
+        } else if self.refusals >= MAX_LIST_RETRIES {
+            crate::log("clipboard: the server refused the format list again, not repeating it");
+        } else {
+            self.refusals += 1;
+            self.retry_at = Some(now + LIST_RETRY);
+            crate::log("clipboard: the server refused the format list, sending it again");
+        }
+    }
+
+    /// Whether a refused format list is to be sent again now (once per refusal).
+    fn retry_due(&mut self, now: Instant) -> bool {
+        let due = self.retry_at.is_some_and(|at| now >= at);
+        if due {
+            self.retry_at = None;
+        }
+        due
+    }
+
     /// Response to the server's readiness: moves to `Initializing` and returns the formats for the
     /// first list (empty when the application has not announced anything yet or announced files,
     /// which go only after `Ready`).
@@ -624,13 +877,13 @@ impl ClipState {
     ) -> anyhow::Result<bool> {
         match cmd {
             ToWorker::ClipAnnounce { kinds } => {
-                self.drop_download_for_local_change();
+                self.local_change();
                 self.announced = Some(Announced::Formats(kinds.clone()));
                 self.in_sync = false;
                 self.flush_announcement(stage, out)?;
             }
             ToWorker::ClipAnnounceFiles { paths } => {
-                self.drop_download_for_local_change();
+                self.local_change();
                 self.announced = Some(Announced::Files(paths.clone()));
                 self.in_sync = false;
                 self.flush_announcement(stage, out)?;
@@ -644,28 +897,21 @@ impl ClipState {
                     ClipKind::Html => self.remote.html,
                     ClipKind::Image => self.remote.dib,
                 };
-                if let Some(id) = id {
-                    self.pending = Some((Pending::Data(*kind), Instant::now()));
-                    if let Some(msgs) = built(
-                        "could not ask for the data",
-                        stage
-                            .get_svc_processor_mut::<ClipChannel>()
-                            .map(|c| c.0.initiate_paste(id)),
-                    ) {
-                        send(stage, out, msgs)?;
-                    }
+                let msgs = id.and_then(|id| {
+                    let channel = stage.get_svc_processor_mut::<ClipChannel>();
+                    self.request(Pending::Data(*kind), id, channel)
+                });
+                match msgs {
+                    Some(msgs) => send(stage, out, msgs)?,
+                    None => clip_failed(*kind, false),
                 }
             }
             ToWorker::ClipFetchFiles => {
                 if let Some(id) = self.remote.file_list {
-                    self.pending = Some((Pending::Files, Instant::now()));
-                    if let Some(msgs) = built(
-                        "could not ask for the file list",
-                        stage
-                            .get_svc_processor_mut::<ClipChannel>()
-                            .map(|c| c.0.initiate_paste(id)),
-                    ) {
-                        send(stage, out, msgs)?;
+                    let channel = stage.get_svc_processor_mut::<ClipChannel>();
+                    match self.request(Pending::Files, id, channel) {
+                        Some(msgs) => send(stage, out, msgs)?,
+                        None => no_file_list(),
                     }
                 }
             }
@@ -754,7 +1000,7 @@ impl ClipState {
             "could not build the format list",
             stage
                 .get_svc_processor_mut::<ClipChannel>()
-                .map(|c| c.0.initiate_copy(&formats)),
+                .map(|c| c.lib.initiate_copy(&formats)),
         ) {
             Some(msgs) => send(stage, out, msgs).map(|()| true),
             None => Ok(false),
@@ -774,8 +1020,9 @@ impl ClipState {
             return;
         };
         let listing = self.listing;
+        let huge_files = self.huge_files;
         let work = move || {
-            let files = build_local_files(&paths);
+            let files = build_local_files(&paths, huge_files);
             let _ = tx.send(ClipEvent::LocalFiles { listing, files });
         };
         if let Err(e) = std::thread::Builder::new()
@@ -796,8 +1043,17 @@ impl ClipState {
             descs,
             entries,
             skipped,
+            too_big,
         } = files;
-        if skipped > 0 {
+        // The same list sent again after a refusal says nothing new.
+        let repeated = self.refusals > 0;
+        if too_big > 0 && !repeated {
+            notice(lang::tr!(
+                "Skipped {too_big} files larger than 4 GB, which the server does not support in the clipboard.",
+                "Pominięto {too_big} plików większych niż 4 GB, których serwer nie obsługuje w schowku."
+            ));
+        }
+        if skipped > 0 && !repeated {
             notice(lang::tr!(
                 "Skipped {skipped} items (links, names that are too long, nesting that is too deep or unreadable folders, limit {MAX_ENTRIES}).",
                 "Pominięto {skipped} elementów (dowiązania, zbyt długie nazwy, zbyt głęboko zagnieżdżone albo nieczytelne katalogi, limit {MAX_ENTRIES})."
@@ -826,7 +1082,7 @@ impl ClipState {
             "could not build the file list",
             stage
                 .get_svc_processor_mut::<ClipChannel>()
-                .map(|c| c.0.initiate_file_copy(descs)),
+                .map(|c| c.lib.initiate_file_copy(descs)),
         ) {
             send(stage, out, msgs)?;
         } else {
@@ -840,9 +1096,12 @@ impl ClipState {
         Ok(())
     }
 
-    /// A newer local clipboard ends the download of files from the server: its result would replace
-    /// what the user has just copied.
-    fn drop_download_for_local_change(&mut self) {
+    /// A newer local clipboard ends the download of files from the server and makes the data still
+    /// on its way useless: they would replace what the user has just copied.
+    fn local_change(&mut self) {
+        self.unwanted_requests();
+        self.retry_at = None;
+        self.refusals = 0;
         if self.download.is_some() {
             self.abort_download(lang::pick(
                 "The local clipboard changed, the file download was interrupted.",
@@ -880,14 +1139,31 @@ impl ClipState {
         }
     }
 
-    /// Called on every pass of the loop: watches the time limits of the file download and of
-    /// clipboard data.
-    pub fn tick(&mut self) {
-        if self
-            .pending
-            .is_some_and(|(_, at)| at.elapsed() > DATA_TIMEOUT)
-        {
-            self.pending = None;
+    /// Called on every pass of the loop: watches the time limits and repeats a refused format list.
+    pub fn tick(&mut self, stage: &mut ActiveStage, out: &mut Out<'_>) -> anyhow::Result<()> {
+        self.check_limits();
+        if self.retry_due(Instant::now()) {
+            if self.phase == Phase::Initializing {
+                let kinds = self.begin_init();
+                self.send_formats(&kinds, stage, out)?;
+            } else {
+                self.in_sync = false;
+                self.flush_announcement(stage, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Time limits of the file download and of clipboard data.
+    fn check_limits(&mut self) {
+        let mut late = false;
+        for request in &mut self.requests {
+            if request.wanted && request.at.elapsed() > DATA_TIMEOUT {
+                request.wanted = false;
+                late = true;
+            }
+        }
+        if late {
             crate::log(
                 "clipboard: the server did not answer in time, the data request was skipped",
             );
@@ -912,7 +1188,7 @@ impl ClipState {
     ) -> anyhow::Result<()> {
         let msgs = stage
             .get_svc_processor::<ClipChannel>()
-            .map(|c| c.0.submit_format_data(resp.into_owned()));
+            .map(|c| c.lib.submit_format_data(resp.into_owned()));
         if let Some(msgs) = built("could not send the data", msgs) {
             send(stage, out, msgs)?;
         }
@@ -920,30 +1196,59 @@ impl ClipState {
     }
 
     fn on_data_response(&mut self, data: Option<Vec<u8>>) {
-        let Some((Pending::Data(kind), _)) = self.pending.take() else {
+        let kind = match self.answered_request() {
+            Some(Pending::Data(kind)) => kind,
+            // The library passes a refused or unreadable file list here too.
+            Some(Pending::Files) => {
+                crate::log("clipboard: the server sent no file list or an unreadable one");
+                no_file_list();
+                return;
+            }
+            None => return,
+        };
+        let label = kinds_label(&[kind], false);
+        let Some(bytes) = data else {
+            crate::log(format!("clipboard: the server sent no data ({label})"));
+            clip_failed(kind, false);
             return;
         };
-        let Some(bytes) = data.filter(|d| d.len() <= DATA_LIMIT) else {
+        if bytes.len() > DATA_LIMIT {
             crate::log(format!(
-                "clipboard: the server sent no data ({}) or it exceeded the limit",
-                kinds_label(&[kind], false)
+                "clipboard: the data from the server is over the limit: {label}, {} B",
+                bytes.len()
             ));
+            clip_failed(kind, true);
             return;
-        };
+        }
         crate::log(format!(
-            "clipboard: downloaded from the server: {}, {} B",
-            kinds_label(&[kind], false),
+            "clipboard: downloaded from the server: {label}, {} B",
             bytes.len()
         ));
         let payload = match kind {
-            ClipKind::Text => utf16le_to_string(&bytes).into_bytes(),
+            ClipKind::Text => to_local_lines(utf16le_to_string(&bytes)).into_bytes(),
             ClipKind::Html => match clipfmt::cf_html_to_html(&bytes) {
                 Some(h) => h.into_bytes(),
-                None => return,
+                None => {
+                    crate::log("clipboard: the HTML from the server is unreadable");
+                    clip_failed(kind, false);
+                    return;
+                }
             },
             ClipKind::Image => bytes,
         };
         crate::emit_clip(kind, &payload);
+    }
+
+    /// The list of the remote files. It is accepted only as the answer to our request for it;
+    /// otherwise the server could swap the list under a download planned from the previous one.
+    fn on_file_list(&mut self, files: Vec<FileDescriptor>) {
+        if self.answered_request() != Some(Pending::Files) {
+            crate::log("clipboard: skipped a file list the program did not ask for");
+            return;
+        }
+        let list = describe_remote(&files);
+        self.remote_files = files;
+        crate::emit(&FromWorker::ClipFiles { files: list });
     }
 
     // ---- local files served to the server ----
@@ -1013,7 +1318,7 @@ impl ClipState {
     ) -> anyhow::Result<()> {
         let msgs = stage
             .get_svc_processor::<ClipChannel>()
-            .map(|c| c.0.submit_file_contents(resp));
+            .map(|c| c.lib.submit_file_contents(resp));
         if let Some(msgs) = built("could not send the file contents", msgs) {
             send(stage, out, msgs)?;
         }
@@ -1060,8 +1365,8 @@ impl ClipState {
         }
         if skipped > 0 {
             notice(lang::tr!(
-                "Skipped {skipped} items with unsafe names.",
-                "Pominięto {skipped} elementów o niebezpiecznych nazwach."
+                "Skipped {skipped} items with unsafe or too long names.",
+                "Pominięto {skipped} elementów o niebezpiecznych albo zbyt długich nazwach."
             ));
         }
         // A file system error (e.g. a full disk) ends only the download, not the whole RDP session.
@@ -1145,7 +1450,7 @@ impl ClipState {
         };
         match stage
             .get_svc_processor_mut::<ClipChannel>()
-            .map(|c| c.0.request_file_contents(req))
+            .map(|c| c.lib.request_file_contents(req))
         {
             Some(Ok(msgs)) => send(stage, out, msgs),
             _ => {
@@ -1317,8 +1622,8 @@ impl ClipState {
 }
 
 /// Directory for files from the remote clipboard (with the missing parents). On Unix for the owner
-/// only (0700), like the session log directory: the files stay there until the next start of the
-/// application.
+/// only (0700), like the session log directory: the files stay there as long as the local clipboard
+/// needs them.
 fn create_private_dir_all(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -1330,8 +1635,8 @@ fn create_private_dir_all(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// A file from the remote clipboard; on Unix for the owner only (0600). An existing file with the
-/// same name (a repeated name on the server's list) is overwritten, as by `File::create`.
+/// A file from the remote clipboard; on Unix for the owner only (0600). Every file of a download has
+/// its own name (`plan_download`), and the directory is new.
 fn create_private_file(path: &Path) -> io::Result<File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -1364,11 +1669,13 @@ fn describe_remote(files: &[FileDescriptor]) -> Vec<RemoteFile> {
         .collect()
 }
 
-/// Download plan: safe target paths under `dir`. Also returns the total known size and the number
-/// skipped.
+/// Download plan: safe target paths under `dir`, each file with its own (names that differ on the
+/// server can become the same here, e.g. `a` and `a.`). Also returns the total known size and the
+/// number skipped.
 fn plan_download(dir: &Path, files: &[FileDescriptor]) -> (Vec<Planned>, u64, usize) {
     let mut plan = Vec::new();
     let (mut total, mut skipped) = (0u64, 0usize);
+    let mut names = Names::new(cfg!(any(windows, target_os = "macos")));
     for (i, f) in files.iter().enumerate() {
         let Some(rel) = clipfmt::safe_relative_path(f.relative_path.as_deref(), &f.name) else {
             skipped += 1;
@@ -1381,10 +1688,24 @@ fn plan_download(dir: &Path, files: &[FileDescriptor]) -> (Vec<Planned>, u64, us
         let dir_entry = f
             .attributes
             .is_some_and(|a| a.contains(ClipboardFileAttributes::DIRECTORY));
+        let parent = rel.parent().unwrap_or(Path::new(""));
+        let name = rel.file_name().unwrap_or_default().to_string_lossy();
+        let folder = parent.to_string_lossy();
+        let name = if dir_entry {
+            // A folder listed twice is one folder.
+            names.take(&folder, &name);
+            name.into_owned()
+        } else {
+            names.free(&folder, &name)
+        };
+        if clipfmt::name_len(&name) > clipfmt::MAX_NAME {
+            skipped += 1;
+            continue;
+        }
         total = total.saturating_add(f.file_size.unwrap_or(0));
         plan.push(Planned {
             index,
-            dest: dir.join(rel),
+            dest: dir.join(parent).join(name),
             size: f.file_size,
             dir: dir_entry,
         });
@@ -1394,95 +1715,111 @@ fn plan_download(dir: &Path, files: &[FileDescriptor]) -> (Vec<Planned>, u64, us
 
 /// Descriptors of local files and directories (recursively) together with the entries to serve by
 /// index. The descriptor index must match the entry index, which is why we skip everything the
-/// library could reject.
-fn build_local_files(paths: &[String]) -> LocalFiles {
-    let (mut descs, mut entries, mut skipped) = (Vec::new(), Vec::new(), 0usize);
+/// library could reject. `huge_files`: whether the server takes files over 4 GB.
+fn build_local_files(paths: &[String], huge_files: bool) -> LocalFiles {
+    let mut walk = Walk {
+        files: LocalFiles::default(),
+        // Windows does not tell apart names that differ only in the case of letters.
+        names: Names::new(true),
+        huge_files,
+    };
     for p in paths {
-        walk(Path::new(p), "", 0, &mut descs, &mut entries, &mut skipped);
+        walk.add(Path::new(p), "", 0);
     }
-    LocalFiles {
-        descs,
-        entries,
-        skipped,
-    }
+    walk.files
 }
 
-fn walk(
-    path: &Path,
-    rel: &str,
-    depth: usize,
-    descs: &mut Vec<FileDescriptor>,
-    entries: &mut Vec<LocalEntry>,
-    skipped: &mut usize,
-) {
-    // We check the limit before the system call: once it is reached the rest of the tree is only
-    // counted as skipped, without touching the disk or the network share.
-    if entries.len() >= MAX_ENTRIES {
-        *skipped += 1;
-        return;
-    }
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        *skipped += 1;
-        return;
-    };
-    let ft = meta.file_type();
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    // The name field on the wire has 260 UTF-16 units; characters outside the BMP take two each.
-    let wire_len = if rel.is_empty() {
-        name.encode_utf16().count()
-    } else {
-        rel.encode_utf16().count() + 1 + name.encode_utf16().count()
-    };
-    let first = if rel.is_empty() { name } else { rel };
-    if ft.is_symlink()
-        || !(ft.is_dir() || ft.is_file())
-        || name.is_empty()
-        || wire_len > MAX_WIRE_NAME
-        || wire_looks_absolute(first)
-    {
-        *skipped += 1;
-        return;
-    }
-    let mut desc = FileDescriptor::new(name);
-    if !rel.is_empty() {
-        desc = desc.with_relative_path(rel);
-    }
-    if ft.is_dir() {
-        desc = desc.with_attributes(ClipboardFileAttributes::DIRECTORY);
-    } else {
-        desc = desc.with_file_size(meta.len());
-    }
-    descs.push(desc);
-    entries.push(LocalEntry {
-        path: path.to_owned(),
-        is_dir: ft.is_dir(),
-        id: file_id(&meta),
-    });
-    if ft.is_dir() && depth >= MAX_DEPTH {
-        // The children of a directory this deep will not get on the list: we count them as skipped.
-        if fs::read_dir(path).is_ok_and(|mut r| r.next().is_some()) {
-            *skipped += 1;
+/// Enumeration of the local files to announce.
+struct Walk {
+    files: LocalFiles,
+    names: Names,
+    huge_files: bool,
+}
+
+impl Walk {
+    /// Adds an item (with its contents) in the folder `rel` of the list.
+    fn add(&mut self, path: &Path, rel: &str, depth: usize) {
+        // We check the limit before the system call: once it is reached the rest of the tree is
+        // only counted as skipped, without touching the disk or the network share.
+        if self.files.entries.len() >= MAX_ENTRIES {
+            self.files.skipped += 1;
+            return;
         }
-    } else if ft.is_dir() {
-        let child_rel = if rel.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{rel}\\{name}")
-        };
-        let Ok(rd) = fs::read_dir(path) else {
-            *skipped += 1;
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            self.files.skipped += 1;
             return;
         };
-        let mut children: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
-        children.sort();
-        for c in children {
-            walk(&c, &child_rel, depth + 1, descs, entries, skipped);
+        let ft = meta.file_type();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if ft.is_symlink() || !(ft.is_dir() || ft.is_file()) || name.is_empty() {
+            self.files.skipped += 1;
+            return;
+        }
+        if ft.is_file() && meta.len() > MAX_SMALL_FILE && !self.huge_files {
+            self.files.too_big += 1;
+            return;
+        }
+        // Without `:`, `/` and `\\` the name never looks like an absolute path, which the library
+        // would drop, and then the server's indexes would drift apart from `local_files`.
+        let name = self.names.free(rel, &clipfmt::windows_name(name));
+        // The name field on the wire has 260 UTF-16 units; characters outside the BMP take two each.
+        let wire_len = if rel.is_empty() {
+            name.encode_utf16().count()
+        } else {
+            rel.encode_utf16().count() + 1 + name.encode_utf16().count()
+        };
+        if wire_len > MAX_WIRE_NAME {
+            self.files.skipped += 1;
+            return;
+        }
+        let mut desc = FileDescriptor::new(name.as_str());
+        if !rel.is_empty() {
+            desc = desc.with_relative_path(rel);
+        }
+        if ft.is_dir() {
+            desc = desc.with_attributes(ClipboardFileAttributes::DIRECTORY);
+        } else {
+            desc = desc.with_file_size(meta.len());
+        }
+        self.files.descs.push(desc);
+        self.files.entries.push(LocalEntry {
+            path: path.to_owned(),
+            is_dir: ft.is_dir(),
+            id: file_id(&meta),
+        });
+        if ft.is_dir() && depth >= MAX_DEPTH {
+            // The children of a directory this deep will not get on the list: we count them as
+            // skipped.
+            if fs::read_dir(path).is_ok_and(|mut r| r.next().is_some()) {
+                self.files.skipped += 1;
+            }
+        } else if ft.is_dir() {
+            let child_rel = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}\\{name}")
+            };
+            let Ok(rd) = fs::read_dir(path) else {
+                self.files.skipped += 1;
+                return;
+            };
+            let mut children: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            children.sort();
+            for c in children {
+                self.add(&c, &child_rel, depth + 1);
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::Receiver;
+
+    use ironrdp_cliprdr::pdu::{
+        Capabilities, ClipboardPdu, ClipboardProtocolVersion, FormatList, FormatListResponse,
+    };
+
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
@@ -1572,7 +1909,8 @@ mod tests {
             descs,
             entries,
             skipped,
-        } = build_local_files(&[root.join("bundle").to_string_lossy().into_owned()]);
+            ..
+        } = build_local_files(&[root.join("bundle").to_string_lossy().into_owned()], false);
         assert_eq!(
             descs.len(),
             entries.len(),
@@ -1601,17 +1939,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("f.txt"), b"x").unwrap();
         let LocalFiles { skipped, .. } =
-            build_local_files(&[root.join("d").to_string_lossy().into_owned()]);
+            build_local_files(&[root.join("d").to_string_lossy().into_owned()], false);
         assert!(skipped > 0);
         let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn wire_names_that_look_absolute_are_recognised() {
-        assert!(wire_looks_absolute("C:"));
-        assert!(wire_looks_absolute("\\\\server"));
-        assert!(wire_looks_absolute("/etc"));
-        assert!(!wire_looks_absolute("data"));
     }
 
     // Unix only: Windows does not allow creating a directory with a colon in its name or a path
@@ -1634,20 +1964,111 @@ mod tests {
             descs,
             entries,
             skipped,
-        } = build_local_files(&[
-            root.join(&part).to_string_lossy().into_owned(),
-            root.join("a:data").to_string_lossy().into_owned(),
-            root.join("ok.txt").to_string_lossy().into_owned(),
-        ]);
-        // Skipped: the file with a name too long for the wire and the "a:data" directory (together
-        // with its contents).
-        assert_eq!(skipped, 2);
+            ..
+        } = build_local_files(
+            &[
+                root.join(&part).to_string_lossy().into_owned(),
+                root.join("a:data").to_string_lossy().into_owned(),
+                root.join("ok.txt").to_string_lossy().into_owned(),
+            ],
+            false,
+        );
+        // Skipped: the file with a name too long for the wire.
+        assert_eq!(skipped, 1);
         assert_eq!(descs.len(), entries.len());
         let names: Vec<_> = entries
             .iter()
             .map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, [part.clone(), part, "ok.txt".into()]);
+        assert_eq!(
+            names,
+            [
+                part.clone(),
+                part,
+                "a:data".into(),
+                "w.txt".into(),
+                "ok.txt".into()
+            ]
+        );
+        // The library sends every one of them, so its indexes are the same as ours. "a:data" on the
+        // wire would look like a path on the drive A and would be dropped.
+        assert_eq!(files_on_the_wire(descs.clone()).len(), descs.len());
+        assert_eq!(descs[2].name, "a_data");
+        assert_eq!(descs[3].relative_path.as_deref(), Some("a_data"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// The list the library sends to the server for these descriptors.
+    fn files_on_the_wire(descs: Vec<FileDescriptor>) -> Vec<FileDescriptor> {
+        let (mut channel, _events) = ready_channel();
+        channel.lib.initiate_file_copy(descs).unwrap();
+        // The library answers a request for the format of its own list by itself.
+        let request = pdu(ClipboardPdu::FormatDataRequest(FormatDataRequest {
+            format: ClipboardFormatId(0xC0FE),
+        }));
+        let answer = channel.process(&request).unwrap();
+        let answer = answer[0].encode_unframed_pdu().unwrap();
+        let Ok(ClipboardPdu::FormatDataResponse(answer)) = ironrdp_core::decode(&answer) else {
+            panic!("no file list");
+        };
+        answer.to_file_list().unwrap().files
+    }
+
+    // Unix only: Windows does not have such names.
+    #[cfg(unix)]
+    #[test]
+    fn local_names_a_windows_server_cannot_have_are_changed_and_stay_different() {
+        let root = tmp("names");
+        for name in [
+            "a:b.txt", "a?b.txt", "a\\b.txt", "Read.me", "read.me", "con",
+        ] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        let LocalFiles { descs, entries, .. } =
+            build_local_files(&[root.to_string_lossy().into_owned()], false);
+        let mut names = Vec::new();
+        for (desc, entry) in descs.iter().zip(&entries).skip(1) {
+            names.push(desc.name.clone());
+            // The entry still points at the real file.
+            let real = entry.path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(fs::read_to_string(&entry.path).unwrap(), real);
+        }
+        assert_eq!(
+            names,
+            [
+                "Read.me",
+                "a_b.txt",
+                "a_b (2).txt",
+                "a_b (3).txt",
+                "_con",
+                "read (2).me"
+            ]
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn files_over_4_gb_go_only_to_a_server_that_supports_them() {
+        let root = tmp("huge");
+        let path = root.join("disk.iso");
+        // A sparse file takes no space on the disk.
+        let file = File::create(&path).unwrap();
+        if file.set_len(MAX_SMALL_FILE + 1).is_err() {
+            let _ = fs::remove_dir_all(root);
+            return;
+        }
+        let paths = [path.to_string_lossy().into_owned()];
+        let mut st = ClipState::new();
+        assert!(!st.huge_files, "not until the server says so");
+        let files = build_local_files(&paths, false);
+        assert_eq!((files.descs.len(), files.too_big), (0, 1));
+        let _ = emitted();
+        assert_eq!(st.listing_ready(0, files).unwrap().len(), 0);
+        assert!(notices().iter().any(|n| n.contains("larger than 4 GB")));
+        let files = build_local_files(&paths, true);
+        assert_eq!((files.descs.len(), files.too_big), (1, 0));
+        drop(file);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -1656,8 +2077,10 @@ mod tests {
         let root = tmp("swap");
         fs::write(root.join("public.txt"), b"public data").unwrap();
         fs::write(root.join("hidden.txt"), b"hidden data").unwrap();
-        let LocalFiles { entries, .. } =
-            build_local_files(&[root.join("public.txt").to_string_lossy().into_owned()]);
+        let LocalFiles { entries, .. } = build_local_files(
+            &[root.join("public.txt").to_string_lossy().into_owned()],
+            false,
+        );
         let st = ClipState {
             local_files: entries,
             ..Default::default()
@@ -1684,7 +2107,7 @@ mod tests {
         let root = tmp("thread");
         fs::write(root.join("a.bin"), b"0123456789").unwrap();
         let LocalFiles { entries, .. } =
-            build_local_files(&[root.join("a.bin").to_string_lossy().into_owned()]);
+            build_local_files(&[root.join("a.bin").to_string_lossy().into_owned()], false);
         let (tx, rx) = std::sync::mpsc::channel();
         let mut st = ClipState::with_events(tx);
         assert!(st.begin_read(entries[0].clone(), range(0, 3, 4)));
@@ -1702,10 +2125,13 @@ mod tests {
         let root = tmp("serve");
         fs::write(root.join("a.bin"), (0u8..100).collect::<Vec<_>>()).unwrap();
         fs::create_dir_all(root.join("d")).unwrap();
-        let LocalFiles { entries, .. } = build_local_files(&[
-            root.join("a.bin").to_string_lossy().into_owned(),
-            root.join("d").to_string_lossy().into_owned(),
-        ]);
+        let LocalFiles { entries, .. } = build_local_files(
+            &[
+                root.join("a.bin").to_string_lossy().into_owned(),
+                root.join("d").to_string_lossy().into_owned(),
+            ],
+            false,
+        );
         let st = ClipState {
             local_files: entries,
             ..Default::default()
@@ -2018,7 +2444,11 @@ mod tests {
         let req = st.begin_download(dir.clone());
         // The index on the server's list stays 1, even though item 0 dropped out of the plan.
         expect(&req, 1, FileContentsFlags::RANGE, 0, 2);
-        assert!(notices().iter().any(|n| n.contains("unsafe names")));
+        assert!(
+            notices()
+                .iter()
+                .any(|n| n.contains("unsafe or too long names"))
+        );
         assert!(!dir.parent().unwrap().join("outside").exists());
 
         // When all names are rejected, there is nothing to download.
@@ -2125,7 +2555,7 @@ mod tests {
     #[test]
     fn download_times_out_after_silence() {
         let (mut st, dir, _) = started("dl-timeout", vec![remote_file(None, "a.txt", Some(3))]);
-        st.tick();
+        st.check_limits();
         assert!(st.download.is_some());
         // On a machine running for less than the time limit the monotonic clock does not reach that
         // far back.
@@ -2134,7 +2564,7 @@ mod tests {
             return;
         };
         st.download.as_mut().unwrap().last = past;
-        st.tick();
+        st.check_limits();
         assert!(st.download.is_none());
         assert!(notices().iter().any(|n| n.contains("Timed out")));
         let _ = fs::remove_dir_all(dir);
@@ -2162,22 +2592,460 @@ mod tests {
         assert!(st.answered(ClipKind::Html));
     }
 
+    // ---- the channel with the real library ----
+
+    fn pdu(p: ClipboardPdu<'_>) -> Vec<u8> {
+        ironrdp_core::encode_vec(&p).unwrap()
+    }
+
+    fn channel() -> (ClipChannel, Receiver<ClipEvent>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (ClipChannel::new(ClipBackend { tx }), rx)
+    }
+
+    /// A channel after the initialization.
+    fn ready_channel() -> (ClipChannel, Receiver<ClipEvent>) {
+        let (mut ch, rx) = channel();
+        ch.process(&pdu(ClipboardPdu::FormatListResponse(
+            FormatListResponse::Ok,
+        )))
+        .unwrap();
+        assert!(ch.lib.is_ready());
+        while rx.try_recv().is_ok() {}
+        (ch, rx)
+    }
+
+    /// The process side without `ActiveStage`: what the server sends goes through the library to
+    /// the state, as in `on_event`.
+    struct Side {
+        ch: ClipChannel,
+        rx: Receiver<ClipEvent>,
+        st: ClipState,
+    }
+
+    impl Side {
+        fn new() -> Self {
+            let (ch, rx) = ready_channel();
+            let st = ClipState {
+                phase: Phase::Ready,
+                ..Default::default()
+            };
+            let _ = (emitted(), blobs());
+            Self { ch, rx, st }
+        }
+
+        fn server(&mut self, p: ClipboardPdu<'_>) {
+            self.ch.process(&pdu(p)).unwrap();
+            while let Ok(ev) = self.rx.try_recv() {
+                match ev {
+                    ClipEvent::RemoteFormats(f) => self.st.remote_changed(&f),
+                    ClipEvent::DataResponse(d) => self.st.on_data_response(d),
+                    ClipEvent::RemoteFiles(f) => self.st.on_file_list(f),
+                    ClipEvent::ListAnswer(ok) => self.st.list_answered(ok, Instant::now()),
+                    _ => panic!("an unexpected event"),
+                }
+            }
+        }
+
+        fn announce(&mut self, formats: &[ClipboardFormat]) {
+            self.server(ClipboardPdu::FormatList(
+                FormatList::new_unicode(formats, true).unwrap(),
+            ));
+        }
+
+        fn answer(&mut self, response: FormatDataResponse<'_>) {
+            self.server(ClipboardPdu::FormatDataResponse(response));
+        }
+
+        fn fetch(&mut self, what: Pending) {
+            let id = match what {
+                Pending::Data(ClipKind::Text) => ClipboardFormatId::CF_UNICODETEXT,
+                Pending::Data(ClipKind::Html) => HTML,
+                Pending::Data(ClipKind::Image) => ClipboardFormatId::CF_DIB,
+                Pending::Files => FILES,
+            };
+            assert!(self.st.request(what, id, Some(&mut self.ch)).is_some());
+        }
+    }
+
+    const HTML: ClipboardFormatId = ClipboardFormatId(0xC100);
+    const FILES: ClipboardFormatId = ClipboardFormatId(0xC101);
+
+    fn text_format() -> ClipboardFormat {
+        ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)
+    }
+
+    fn html_format() -> ClipboardFormat {
+        ClipboardFormat::new(HTML).with_name(ClipboardFormatName::HTML)
+    }
+
+    fn html_answer(html: &str) -> FormatDataResponse<'static> {
+        FormatDataResponse::new_data(clipfmt::html_to_cf_html(html))
+    }
+
+    fn blobs() -> Vec<(ClipKind, String)> {
+        crate::EMITTED_CLIP.with(|e| {
+            std::mem::take(&mut *e.borrow_mut())
+                .into_iter()
+                .map(|(kind, data)| (kind, String::from_utf8(data).unwrap()))
+                .collect()
+        })
+    }
+
+    fn failures() -> Vec<(ClipKind, bool)> {
+        emitted()
+            .into_iter()
+            .filter_map(|e| match e {
+                FromWorker::ClipFailed { kind, too_large } => Some((kind, too_large)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_answer_to_an_old_request_is_not_taken_for_the_new_one() {
+        let text = Pending::Data(ClipKind::Text);
+        let html = Pending::Data(ClipKind::Html);
+        let mut side = Side::new();
+        // Text A, then text B before the answer: only B reaches the application.
+        side.announce(&[text_format()]);
+        side.fetch(text);
+        side.announce(&[text_format()]);
+        side.fetch(text);
+        side.answer(FormatDataResponse::new_unicode_string("A"));
+        assert_eq!(blobs(), []);
+        side.answer(FormatDataResponse::new_unicode_string("B"));
+        assert_eq!(blobs(), [(ClipKind::Text, "B".into())]);
+
+        // HTML of an old list, then the HTML and the text of the new one: the old HTML is not read
+        // as text.
+        side.announce(&[text_format(), html_format()]);
+        side.fetch(html);
+        side.announce(&[text_format(), html_format()]);
+        side.fetch(html);
+        side.answer(html_answer("<b>old</b>"));
+        side.answer(html_answer("<b>new</b>"));
+        side.fetch(text);
+        side.answer(FormatDataResponse::new_unicode_string("new"));
+        assert_eq!(
+            blobs(),
+            [
+                (ClipKind::Html, "<b>new</b>".into()),
+                (ClipKind::Text, "new".into())
+            ]
+        );
+        assert!(side.st.requests.is_empty());
+        assert_eq!(failures(), []);
+        // An answer nobody asked for is skipped.
+        side.answer(FormatDataResponse::new_unicode_string("unasked"));
+        assert_eq!(blobs(), []);
+    }
+
+    #[test]
+    fn a_file_list_answers_only_its_own_request() {
+        let files = [ClipboardFormat::new(FILES).with_name(ClipboardFormatName::FILE_LIST)];
+        let list = |name: &str| {
+            FormatDataResponse::new_file_list(&ironrdp_cliprdr::pdu::PackedFileList {
+                files: vec![remote_file(None, name, Some(1))],
+            })
+            .unwrap()
+        };
+        let mut side = Side::new();
+        side.announce(&files);
+        side.fetch(Pending::Files);
+        side.announce(&files);
+        side.fetch(Pending::Files);
+        side.answer(list("old"));
+        assert!(side.st.remote_files.is_empty());
+        side.answer(list("new"));
+        assert_eq!(side.st.remote_files[0].name, "new");
+        // The next file list was refused: the user hears about it, the data after it still goes to
+        // its own request.
+        side.fetch(Pending::Files);
+        side.fetch(Pending::Data(ClipKind::Text));
+        let _ = emitted();
+        side.answer(FormatDataResponse::new_error());
+        assert!(notices().iter().any(|n| n.contains("list of the copied")));
+        side.answer(FormatDataResponse::new_unicode_string("t"));
+        assert_eq!(blobs(), [(ClipKind::Text, "t".into())]);
+    }
+
+    #[test]
+    fn the_log_names_every_format_the_server_announced() {
+        let mut side = Side::new();
+        side.announce(&[
+            html_format(),
+            ClipboardFormat::new(ClipboardFormatId::CF_DIB),
+            text_format(),
+        ]);
+        let log = FromWorker::Log {
+            message: "clipboard: the server announced: text, HTML, image".into(),
+        };
+        assert!(emitted().contains(&log));
+    }
+
+    #[test]
+    fn a_local_copy_makes_the_data_on_its_way_useless() {
+        let image = Pending::Data(ClipKind::Image);
+        let mut side = Side::new();
+        side.announce(&[ClipboardFormat::new(ClipboardFormatId::CF_DIB)]);
+        side.fetch(image);
+        side.st.local_change();
+        side.answer(FormatDataResponse::new_data(b"image".to_vec()));
+        assert_eq!(blobs(), []);
+        // The next request is answered as usual.
+        side.fetch(image);
+        side.answer(FormatDataResponse::new_data(b"image".to_vec()));
+        assert_eq!(blobs(), [(ClipKind::Image, "image".into())]);
+    }
+
+    #[test]
+    fn data_that_cannot_be_used_is_reported_to_the_application() {
+        let mut side = Side::new();
+        side.announce(&[text_format(), html_format()]);
+        side.fetch(Pending::Data(ClipKind::Text));
+        side.fetch(Pending::Data(ClipKind::Html));
+        side.fetch(Pending::Data(ClipKind::Image));
+        side.answer(FormatDataResponse::new_error());
+        side.answer(FormatDataResponse::new_data(b"no markup".to_vec()));
+        side.answer(FormatDataResponse::new_data(vec![0; DATA_LIMIT + 1]));
+        assert_eq!(blobs(), []);
+        assert_eq!(
+            failures(),
+            [
+                (ClipKind::Text, false),
+                (ClipKind::Html, false),
+                (ClipKind::Image, true)
+            ]
+        );
+    }
+
+    fn past(age: Duration) -> Option<Instant> {
+        // On a machine running for less than this the monotonic clock does not reach that far back.
+        Instant::now().checked_sub(age + Duration::from_secs(1))
+    }
+
     #[test]
     fn data_request_without_answer_expires() {
-        let mut st = ClipState::new();
-        st.pending = Some((Pending::Data(ClipKind::Text), Instant::now()));
-        st.tick();
-        assert!(st.pending.is_some());
-        let Some(past) = Instant::now().checked_sub(DATA_TIMEOUT + Duration::from_secs(1)) else {
+        let mut side = Side::new();
+        side.fetch(Pending::Data(ClipKind::Text));
+        side.st.check_limits();
+        assert!(side.st.requests[0].wanted);
+        let Some(past) = past(DATA_TIMEOUT) else {
             return;
         };
-        st.pending = Some((Pending::Data(ClipKind::Text), past));
-        st.tick();
-        assert!(st.pending.is_none());
-        // A late response is ignored and does not reach the application.
-        let _ = emitted();
-        st.on_data_response(Some(vec![b'a', 0]));
-        assert!(emitted().is_empty());
+        side.st.requests[0].at = past;
+        side.st.check_limits();
+        // A late response is recognized as the answer to this request and does not reach the
+        // application, and the next one is not shifted by it.
+        side.fetch(Pending::Data(ClipKind::Text));
+        side.answer(FormatDataResponse::new_unicode_string("late"));
+        assert_eq!(blobs(), []);
+        side.answer(FormatDataResponse::new_unicode_string("new"));
+        assert_eq!(blobs(), [(ClipKind::Text, "new".into())]);
+    }
+
+    #[test]
+    fn a_request_the_server_never_answers_does_not_shift_later_answers() {
+        let mut side = Side::new();
+        side.announce(&[text_format()]);
+        side.fetch(Pending::Data(ClipKind::Text));
+        let Some(past) = past(LOST_REQUEST) else {
+            return;
+        };
+        side.st.requests[0].at = past;
+        side.announce(&[text_format()]);
+        side.fetch(Pending::Data(ClipKind::Text));
+        side.answer(FormatDataResponse::new_unicode_string("new"));
+        assert_eq!(blobs(), [(ClipKind::Text, "new".into())]);
+    }
+
+    #[test]
+    fn a_silent_server_is_not_asked_without_end() {
+        let mut side = Side::new();
+        for _ in 0..MAX_REQUESTS {
+            side.fetch(Pending::Data(ClipKind::Text));
+        }
+        let format = ClipboardFormatId::CF_UNICODETEXT;
+        let text = Pending::Data(ClipKind::Text);
+        assert!(side.st.request(text, format, Some(&mut side.ch)).is_none());
+        assert_eq!(side.st.requests.len(), MAX_REQUESTS);
+        // Neither is a channel that is not ready, and such a request does not wait for an answer.
+        let (mut ch, _rx) = channel();
+        let mut st = ClipState::new();
+        assert!(st.request(text, format, Some(&mut ch)).is_none());
+        assert!(st.request(text, format, None).is_none());
+        assert!(st.requests.is_empty());
+    }
+
+    #[test]
+    fn a_clipboard_program_started_again_gets_the_whole_initialization() {
+        let flags = ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
+            | ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED
+            | ClipboardGeneralCapabilityFlags::HUGE_FILE_SUPPORT_ENABLED;
+        let caps = || {
+            pdu(ClipboardPdu::Capabilities(Capabilities::new(
+                ClipboardProtocolVersion::V2,
+                flags,
+            )))
+        };
+        let (mut ch, rx) = channel();
+        let mut st = ClipState::new();
+        // Rounds: the first start, one with its own capabilities, one without them.
+        for round in 1..=3 {
+            if round < 3 {
+                assert!(ch.process(&caps()).unwrap().is_empty());
+                assert_eq!(ch.lib.is_ready(), round == 2, "capabilities change nothing");
+            }
+            ch.process(&pdu(ClipboardPdu::MonitorReady)).unwrap();
+            let events: Vec<ClipEvent> = rx.try_iter().collect();
+            assert!(matches!(events.last(), Some(ClipEvent::InitRequested)));
+            // What was agreed is known again before the initialization.
+            assert!(matches!(
+                events[events.len() - 2],
+                ClipEvent::Negotiated { huge_files: true }
+            ));
+            st.start_over();
+            let _ = st.begin_init();
+            let msgs: Vec<SvcMessage> = ch.lib.initiate_copy(&[]).unwrap().into();
+            assert_eq!(
+                msgs.len(),
+                3,
+                "capabilities, temporary directory, format list"
+            );
+            let sent = msgs[0].encode_unframed_pdu().unwrap();
+            let Ok(ClipboardPdu::Capabilities(sent)) = ironrdp_core::decode(&sent) else {
+                panic!("no capabilities");
+            };
+            assert_eq!(sent.flags(), flags);
+            ch.process(&pdu(ClipboardPdu::FormatListResponse(
+                FormatListResponse::Ok,
+            )))
+            .unwrap();
+            assert!(matches!(rx.try_recv(), Ok(ClipEvent::Ready)));
+            assert!(matches!(rx.try_recv(), Ok(ClipEvent::ListAnswer(true))));
+            st.phase = Phase::Ready;
+            assert!(can_send(st.phase, true));
+            // A request the old program did not answer does not wait for the new one.
+            assert!(st.requests.is_empty());
+            let id = ClipboardFormatId::CF_UNICODETEXT;
+            let text = Pending::Data(ClipKind::Text);
+            assert!(st.request(text, id, Some(&mut ch)).is_some());
+        }
+    }
+
+    #[test]
+    fn a_refused_format_list_is_sent_again_a_few_times() {
+        let mut side = Side::new();
+        let refuse = |side: &mut Side| {
+            side.server(ClipboardPdu::FormatListResponse(FormatListResponse::Fail));
+        };
+        let later = || Instant::now() + LIST_RETRY;
+        refuse(&mut side);
+        assert!(!side.st.retry_due(Instant::now()), "after a pause");
+        assert!(side.st.retry_due(later()));
+        assert!(!side.st.retry_due(later()), "once per refusal");
+        // An accepted list needs no repetition.
+        refuse(&mut side);
+        side.server(ClipboardPdu::FormatListResponse(FormatListResponse::Ok));
+        assert!(!side.st.retry_due(later()));
+        for _ in 0..MAX_LIST_RETRIES {
+            refuse(&mut side);
+            assert!(side.st.retry_due(later()));
+        }
+        refuse(&mut side);
+        assert!(!side.st.retry_due(later()), "not without end");
+        // A new local copy starts the count again; a copy on the server ends the repetition.
+        side.st.local_change();
+        refuse(&mut side);
+        side.announce(&[text_format()]);
+        assert!(!side.st.retry_due(later()));
+        // Without the first list the channel is not initialized, so that one is still repeated.
+        side.st.local_change();
+        side.st.phase = Phase::Initializing;
+        refuse(&mut side);
+        side.announce(&[text_format()]);
+        assert!(side.st.retry_due(later()));
+    }
+
+    #[test]
+    fn text_gets_the_line_ends_of_each_side() {
+        let sent = |text: &str| {
+            let payload = encode_clip_payload(ClipKind::Text, text.as_bytes().to_vec()).unwrap();
+            utf16le_to_string(payload.data())
+        };
+        let mut side = Side::new();
+        let mut received = |text: &str| {
+            side.fetch(Pending::Data(ClipKind::Text));
+            side.answer(FormatDataResponse::new_unicode_string(text));
+            blobs().remove(0).1
+        };
+        if cfg!(windows) {
+            assert_eq!(sent("a\r\nb\nc"), "a\r\nb\nc");
+            assert_eq!(received("a\r\nb"), "a\r\nb");
+        } else {
+            assert_eq!(sent("a\r\nb\nc\n"), "a\r\nb\r\nc\r\n");
+            assert_eq!(received("a\r\nb\nc\r\n"), "a\nb\nc\n");
+        }
+        // HTML goes unchanged.
+        let html = encode_clip_payload(ClipKind::Html, b"<p>\n</p>".to_vec()).unwrap();
+        assert_eq!(
+            clipfmt::cf_html_to_html(html.data()).as_deref(),
+            Some("<p>\n</p>")
+        );
+    }
+
+    #[test]
+    fn an_image_of_the_largest_size_fits_with_its_header() {
+        let img = clipfmt::Rgba {
+            width: 4096,
+            height: 2048,
+            rgba: vec![9; 32 * 1024 * 1024],
+        };
+        let dib = clipfmt::rgba_to_dib(&img).unwrap();
+        assert!(encode_clip_payload(ClipKind::Image, dib).is_some());
+    }
+
+    #[test]
+    fn two_remote_files_never_get_one_local_name() {
+        let folder = |name: &str| {
+            FileDescriptor::new(name).with_attributes(ClipboardFileAttributes::DIRECTORY)
+        };
+        let files = [
+            remote_file(None, "a", Some(1)),
+            remote_file(None, "a.", Some(1)),
+            folder("k"),
+            folder("k"),
+            remote_file(Some("k"), "x.txt", Some(1)),
+            remote_file(Some("k"), "x.txt", Some(1)),
+            remote_file(None, "x.txt", Some(1)),
+            remote_file(None, "A", Some(1)),
+        ];
+        let (plan, _, skipped) = plan_download(Path::new("/d"), &files);
+        assert_eq!(skipped, 0);
+        let names: Vec<String> = plan
+            .iter()
+            .map(|p| p.dest.strip_prefix("/d").unwrap())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
+        let upper = if cfg!(any(windows, target_os = "macos")) {
+            "A (3)"
+        } else {
+            "A"
+        };
+        assert_eq!(
+            names,
+            [
+                "a",
+                "a (2)",
+                "k",
+                "k",
+                "k/x.txt",
+                "k/x (2).txt",
+                "x.txt",
+                upper
+            ]
+        );
     }
 
     #[test]
@@ -2234,7 +3102,7 @@ mod tests {
         let path = root.join("a.txt").to_string_lossy().into_owned();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut st = ClipState::with_events(tx);
-        st.local_files = build_local_files(std::slice::from_ref(&path)).entries;
+        st.local_files = build_local_files(std::slice::from_ref(&path), false).entries;
         // A new announcement right away takes the files of the previous one from the server; the
         // result comes back through the queue.
         st.begin_listing(vec![path.clone()]);

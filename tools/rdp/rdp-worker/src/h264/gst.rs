@@ -3,10 +3,10 @@
 //! The decoder is chosen from the registry at run time, so the same binary uses VA-API on AMD and
 //! Intel cards (`vah264dec`, one element per render node), NVDEC on NVIDIA (`nvh264dec`, needs
 //! CUDA from the proprietary driver), the stateless V4L2 decoders of ARM boards, and the software
-//! `avdec_h264` or `openh264dec` when no hardware decoder is registered or the user turned
-//! hardware acceleration off. An element registers only when its device and driver can decode
-//! H.264, so the list already reflects the graphics card. `openh264dec` is left out: it returns
-//! Main and High profile pictures one access unit late, which the graphics pipeline cannot use.
+//! `avdec_h264` when no hardware decoder is registered or the user turned hardware acceleration
+//! off. An element registers only when its device and driver can decode H.264, so the list already
+//! reflects the graphics card. `openh264dec` is left out: it returns Main and High profile pictures
+//! one access unit late, which the graphics pipeline cannot use.
 //!
 //! Every access unit gets its own timestamp and the decoded picture is matched by it: the graphics
 //! pipeline requires exactly the picture of the access unit just passed, never an earlier one.
