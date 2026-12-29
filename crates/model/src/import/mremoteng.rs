@@ -4,8 +4,8 @@
 //! hosts; connections of other protocols (Telnet, HTTP, SSH1...) are skipped and counted. A value that
 //! mRemoteNG takes from the parent (`Inherit<Name>="true"`) is left unset, so the host inherits it
 //! from its folder in this program too. Taken: the address, the port (when it is not the default
-//! of the protocol), the user name, the domain (RDP), the password and the description (as the
-//! note).
+//! of the protocol; an inherited one is taken from the container, because folders get no port), the
+//! user name, the domain (RDP), the password and the description (as the note).
 //!
 //! Passwords are encrypted. mRemoteNG from version 1.76 uses AES-256-GCM: the value is
 //! `base64(salt 16 B | nonce 16 B | ciphertext | tag 16 B)`, the key is PBKDF2-HMAC-SHA1 of the
@@ -146,9 +146,14 @@ fn get<'a>(attrs: &'a [(String, String)], name: &str) -> &'a str {
         .map_or("", |(_, v)| v.as_str())
 }
 
+/// mRemoteNG takes the value from the parent.
+fn inherits(attrs: &[(String, String)], name: &str) -> bool {
+    get(attrs, &format!("Inherit{name}")).eq_ignore_ascii_case("true")
+}
+
 /// The value is the node's own: mRemoteNG does not take it from the parent.
 fn own<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    (!get(attrs, &format!("Inherit{name}")).eq_ignore_ascii_case("true")).then(|| get(attrs, name))
+    (!inherits(attrs, name)).then(|| get(attrs, name))
 }
 
 /// Cut to at most `max` bytes on a character boundary.
@@ -168,6 +173,13 @@ struct Container {
     id: Id,
     /// Names of the containers from the top one to this one.
     path: String,
+    /// Port in force in the container: its own or the one it inherits.
+    port: Option<u16>,
+    /// A password is in force in the container in mRemoteNG.
+    password: bool,
+    /// The folder of the container gives its hosts a password: its own or one from a folder above
+    /// (an empty value of mRemoteNG does not stop the inheritance here).
+    folder_password: bool,
 }
 
 #[derive(Default)]
@@ -175,6 +187,7 @@ struct Builder {
     folders: Vec<Folder>,
     hosts: Vec<Host>,
     skipped: usize,
+    password_from_folder: usize,
     ids: HashSet<Id>,
     /// Containers read so far under the same key, for telling apart those with a repeated one.
     repeated: HashMap<Id, usize>,
@@ -183,15 +196,29 @@ struct Builder {
 }
 
 impl Builder {
+    /// The innermost open container.
+    fn container(&self) -> Option<&Container> {
+        self.stack.iter().rev().flatten().next()
+    }
+
     fn parent(&self) -> Option<Id> {
-        self.stack.iter().rev().flatten().next().map(|c| c.id)
+        self.container().map(|c| c.id)
+    }
+
+    /// Port in force for a node. An inherited one is the port of the container; without one there
+    /// the value of the node itself counts.
+    fn port(&self, attrs: &[(String, String)]) -> Option<u16> {
+        inherits(attrs, "Port")
+            .then(|| self.container().and_then(|c| c.port))
+            .flatten()
+            .or_else(|| port(get(attrs, "Port")))
     }
 
     /// Names of the open containers and `name`: the key of a node without `Id` (files of the old
     /// versions). The name alone would join containers of the same name from different branches,
     /// and their hosts would inherit someone else's credentials.
     fn path(&self, name: &str) -> String {
-        match self.stack.iter().rev().flatten().next() {
+        match self.container() {
             Some(c) => format!("{}\u{1e}{name}", c.path),
             None => name.to_owned(),
         }
@@ -248,8 +275,18 @@ impl Builder {
             // Only the credentials: the port of a container belongs to its own protocol and would
             // be wrong for the other one below it.
             f.fields = self.credentials(attrs, crypto, true);
+            let has_password = f.fields.password.is_some();
+            let up = self.container();
+            let opened = Container {
+                id,
+                path,
+                port: self.port(attrs),
+                password: has_password
+                    || (inherits(attrs, "Password") && up.is_some_and(|c| c.password)),
+                folder_password: has_password || up.is_some_and(|c| c.folder_password),
+            };
             self.folders.push(f);
-            return Ok(Some(Container { id, path }));
+            return Ok(Some(opened));
         }
         let protocol = match get(attrs, "Protocol").to_ascii_uppercase().as_str() {
             "SSH2" => Protocol::Ssh,
@@ -286,9 +323,14 @@ impl Builder {
             h.fields.domain = None;
         }
         let default_port = protocol.default_port();
-        h.fields.port = own(attrs, "Port")
-            .and_then(port)
-            .filter(|p| *p != default_port);
+        h.fields.port = self.port(attrs).filter(|p| *p != default_port);
+        if h.fields.password.is_none()
+            && self
+                .container()
+                .is_some_and(|c| c.folder_password && !(inherits(attrs, "Password") && c.password))
+        {
+            self.password_from_folder += 1;
+        }
         h.notes = own(attrs, "Descr")
             .map(str::trim)
             .filter(|d| {
@@ -431,7 +473,9 @@ pub fn package(data: &[u8], password: &str) -> Result<Converted, Error> {
     if !b.stack.is_empty() {
         return Err(Error::BadXml);
     }
-    finish(b.folders, b.hosts, b.skipped)
+    let mut c = finish(b.folders, b.hosts, b.skipped)?;
+    c.password_from_folder = b.password_from_folder;
+    Ok(c)
 }
 
 #[cfg(test)]
@@ -702,6 +746,58 @@ mod tests {
             .collect();
         let deep = file(&gcm_root(&default_master(), false), &deep);
         assert_eq!(package(deep.as_bytes(), "").err(), Some(Error::TooDeep));
+    }
+
+    #[test]
+    fn an_inherited_port_comes_from_the_container() {
+        let host = |name: &str, attrs: &str| {
+            format!(
+                r#"<Node Name="{name}" Type="Connection" Id="{name}" Hostname="{name}.example" {attrs} />"#
+            )
+        };
+        let nodes = format!(
+            r#"<Node Name="Outer" Type="Container" Id="c1" Port="2222"><Node Name="Inner" Type="Container" Id="c2" Port="22" InheritPort="true">{}{}{}</Node></Node>{}"#,
+            host("deep", r#"Protocol="SSH2" Port="22" InheritPort="true""#),
+            host("own", r#"Protocol="SSH2" Port="2200" InheritPort="false""#),
+            host("plain", r#"Protocol="SSH2" Port="22""#),
+            host("top", r#"Protocol="RDP" Port="3390" InheritPort="true""#),
+        );
+        let c = package(file("", &nodes).as_bytes(), "").unwrap();
+        let port = |name: &str| by_name(&c, name).fields.port;
+        assert_eq!(port("deep"), Some(2222));
+        assert_eq!(port("own"), Some(2200));
+        assert_eq!(port("plain"), None);
+        // Nothing above to inherit from.
+        assert_eq!(port("top"), Some(3390));
+        assert!(c.package.folders.iter().all(|f| f.fields.port.is_none()));
+    }
+
+    #[test]
+    fn hosts_without_a_password_that_get_the_one_of_the_folder_are_counted() {
+        let sealed = seal_gcm(&secret(1), &default_master(), 1000);
+        let host = |id: &str, attrs: &str| {
+            format!(
+                r#"<Node Name="{id}" Type="Connection" Id="{id}" Hostname="{id}.example" Protocol="SSH2" {attrs} />"#
+            )
+        };
+        let count = |container: &str, hosts: &str| {
+            let nodes = format!(
+                r#"<Node Name="F" Type="Container" Id="c" {container}>{hosts}</Node>{}"#,
+                host("top", &format!("{PW}=\"\""))
+            );
+            let xml = file(&gcm_root(&default_master(), false), &nodes);
+            package(xml.as_bytes(), "").unwrap().password_from_folder
+        };
+        let with = format!("{PW}=\"{sealed}\"");
+        let empty = host("a", &format!("{PW}=\"\" Inherit{PW}=\"false\""));
+        let inheriting = host("b", &format!("{PW}=\"\" Inherit{PW}=\"true\""));
+        let own = host("c", &with);
+        assert_eq!(count(&with, &format!("{empty}{inheriting}{own}")), 1);
+        assert_eq!(count("", &format!("{empty}{inheriting}{own}")), 0);
+        // A container without a password inside one with it: mRemoteNG gives its hosts nothing.
+        let inner =
+            format!(r#"<Node Name="G" Type="Container" Id="g">{empty}{inheriting}{own}</Node>"#);
+        assert_eq!(count(&with, &inner), 2);
     }
 
     #[test]

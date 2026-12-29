@@ -9,6 +9,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use model::import::Converted;
 use model::transfer::{self, Existing, Package, Parts, Report, Summary};
 use model::{Fields, Id, StoredKey};
 use serde::{Deserialize, Serialize};
@@ -345,7 +346,7 @@ fn foreign_package(
     password: &str,
     format: FileFormat,
     file_name: Option<&str>,
-) -> Result<model::import::Converted, String> {
+) -> Result<Converted, String> {
     use model::import::{Error, mremoteng, rdp_file, ssh_config};
     let read = match format {
         FileFormat::SshConfig => ssh_config::package(data),
@@ -380,12 +381,14 @@ fn csv_package(data: &[u8]) -> Result<Package, String> {
     })
 }
 
-/// What an import file gave: the bundle, the number of removed key paths to network shares and the
-/// number of entries of a foreign file that were skipped.
+/// What an import file gave: the bundle, the number of removed key paths to network shares and what
+/// of a foreign file did not come over (`model::import::Converted`).
 struct Opened {
     pkg: Package,
     network: usize,
     skipped: usize,
+    jumps_lost: usize,
+    password_from_folder: usize,
 }
 
 /// Decrypts (export file) or reads (CSV, files of other programs) and checks the import file.
@@ -403,13 +406,26 @@ fn open_package(
         )
         .into());
     }
-    let (mut pkg, skipped) = match format {
-        FileFormat::Mrmx => (export_package(data, password)?, 0),
-        FileFormat::Csv => (csv_package(data)?, 0),
-        _ => {
-            let c = foreign_package(data, password, format, file_name)?;
-            (c.package, c.skipped)
-        }
+    // Before the choice of the reader: the interface does not recognize a hosts file (`hosts.mrm`, a
+    // backup) and would send it as a file of another program.
+    if vault::looks_like_vault(data) {
+        return Err(lang::pick("This is a hosts file, not an export file. A hosts file is moved through sync or a backup.", "To jest plik z hostami, a nie plik eksportu. Plik z hostami przenosi się przez synchronizację albo kopię zapasową.").into());
+    }
+    let plain = |package| Converted {
+        package,
+        skipped: 0,
+        jumps_lost: 0,
+        password_from_folder: 0,
+    };
+    let Converted {
+        package: mut pkg,
+        skipped,
+        jumps_lost,
+        password_from_folder,
+    } = match format {
+        FileFormat::Mrmx => plain(export_package(data, password)?),
+        FileFormat::Csv => plain(csv_package(data)?),
+        _ => foreign_package(data, password, format, file_name)?,
     };
     transfer::strip_marks(&mut pkg);
     transfer::check(&pkg).map_err(import_err)?;
@@ -418,15 +434,14 @@ fn open_package(
         pkg,
         network,
         skipped,
+        jumps_lost,
+        password_from_folder,
     })
 }
 
 /// Decrypts an export file.
 fn export_package(data: &[u8], password: &str) -> Result<Package, String> {
     vault::open_export(data, password).map_err(|e| match e {
-        vault::Error::NotExport if vault::looks_like_vault(data) => {
-            lang::pick("This is a hosts file, not an export file. A hosts file is moved through sync or a backup.", "To jest plik z hostami, a nie plik eksportu. Plik z hostami przenosi się przez synchronizację albo kopię zapasową.").to_string()
-        }
         vault::Error::NotExport => lang::pick("This is not a hosts export file.", "To nie jest plik eksportu hostów.").to_string(),
         vault::Error::Decrypt => {
             lang::pick("Wrong export file password or the file is damaged.", "Nieprawidłowe hasło pliku eksportu albo plik jest uszkodzony.").to_string()
@@ -465,6 +480,8 @@ async fn preview_as(
         .read(|doc| Ok(transfer::summarize(doc, &opened.pkg)))
         .await?;
     summary.skipped = opened.skipped;
+    summary.jumps_lost = opened.jumps_lost;
+    summary.password_from_folder = opened.password_from_folder;
     Ok(summary)
 }
 
@@ -501,6 +518,8 @@ async fn import_as(
         pkg,
         network: network_paths,
         skipped,
+        jumps_lost,
+        password_from_folder: _,
     } = open_blocking(data, password, format, file_name).await?;
     let report = state
         .mutate(|doc| {
@@ -547,6 +566,11 @@ async fn import_as(
     if skipped > 0 {
         state.log(format!(
             "import: skipped {skipped} entries of the file that cannot be imported"
+        ));
+    }
+    if jumps_lost > 0 {
+        state.log(format!(
+            "import: the way to {jumps_lost} hosts of the file (ProxyJump, ProxyCommand) did not come over in full"
         ));
     }
     if network_paths > 0 && parts.key_paths && pkg.parts.key_paths {
@@ -894,6 +918,16 @@ mod tests {
         assert!(e.contains("This is not a hosts export file"), "{e}");
         let e = try_import(std::fs::read(&state.path).unwrap(), "main-pass").await;
         assert!(e.contains("This is a hosts file"), "{e}");
+        // Also when the interface took it for a file of another program.
+        for format in [
+            FileFormat::Csv,
+            FileFormat::SshConfig,
+            FileFormat::Mremoteng,
+        ] {
+            let hosts = std::fs::read(&state.path).unwrap();
+            let e = preview_as(&state, hosts, pass(""), format, None).await;
+            assert!(e.unwrap_err().contains("This is a hosts file"));
+        }
         let e = try_import(vec![0; MAX_IMPORT_FILE + 1], "file-pass").await;
         assert!(e.contains("too large"), "{e}");
         let e = try_import(sealed(&good)[..40].to_vec(), "file-pass").await;
@@ -1253,7 +1287,7 @@ mod tests {
     async fn files_of_other_programs_are_imported() {
         let d = dir("foreign");
         let state = state_with(&d, Document::default()).await;
-        let config = b"Host gw\n HostName gw.example\n User admin\nHost db\n HostName 10.0.0.5\n ProxyJump gw\nHost *.lan\n Port 2200\n";
+        let config = b"Host gw\n HostName gw.example\n User admin\nHost db\n HostName 10.0.0.5\n ProxyJump gw\nHost *.lan\n Port 2200\nHost web\n ProxyJump jan@other.example\n";
         let sum = preview_as(
             &state,
             config.to_vec(),
@@ -1263,7 +1297,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!((sum.folders_new, sum.hosts_new, sum.skipped), (1, 2, 1));
+        assert_eq!((sum.folders_new, sum.hosts_new, sum.skipped), (1, 3, 1));
+        assert_eq!((sum.jumps_lost, sum.password_from_folder), (1, 0));
         assert!(sum.parts.usernames && sum.parts.options);
         let r = import_as(
             &state,
@@ -1276,7 +1311,15 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!((r.folders_added, r.hosts_added), (1, 2));
+        assert_eq!((r.folders_added, r.hosts_added), (1, 3));
+        assert!(
+            state
+                .diag
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.contains("way to 1 hosts"))
+        );
         state
             .read(|doc| {
                 let gw = doc.tree.hosts.iter().find(|h| h.name == "gw").unwrap();

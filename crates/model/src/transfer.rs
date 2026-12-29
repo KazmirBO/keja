@@ -535,6 +535,10 @@ pub struct Summary {
     /// Entries of a file from another program that cannot be imported (`import::Converted`); the
     /// application fills it in, `summarize` gives 0.
     pub skipped: usize,
+    /// `import::Converted::jumps_lost`, filled in like `skipped`.
+    pub jumps_lost: usize,
+    /// `import::Converted::password_from_folder`, filled in like `skipped`.
+    pub password_from_folder: usize,
     /// New hosts that will sign in with a password the user saved on a local folder or in the
     /// default settings (at most `MAX_LISTED`).
     pub inherit_password: Vec<Inheriting>,
@@ -682,6 +686,8 @@ pub fn summarize(doc: &Document, pkg: &Package) -> Summary {
         hosts_existing,
         trusted_new,
         skipped: 0,
+        jumps_lost: 0,
+        password_from_folder: 0,
         inherit_password_total: inheriting.len(),
         inherit_password: inheriting
             .into_iter()
