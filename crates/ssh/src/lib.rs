@@ -71,14 +71,15 @@ pub enum Error {
     /// methods the server accepts and the methods the program tried. Without passwords and keys.
     /// `password_possible`: the server accepts a password (with the "password" method or
     /// keyboard-interactive) or did not give a list of methods, so asking for a password makes
-    /// sense. `dropped`: the server dropped the connection during the attempts (e.g. a low
-    /// `MaxAuthTries`).
+    /// sense. `key_possible`: the same for a key. `dropped`: the server dropped the connection
+    /// during the attempts (e.g. a low `MaxAuthTries`).
     #[error("{}", auth_failed_text(.user, .offered, .tried, *.dropped))]
     AuthFailed {
         user: String,
         offered: String,
         tried: String,
         password_possible: bool,
+        key_possible: bool,
         dropped: bool,
     },
     #[error("{}", lang::tr!("the host key of {0} was rejected", "klucz hosta {0} został odrzucony", .0))]
@@ -976,6 +977,9 @@ struct Attempts {
     /// Attempts used (every signature with a key and every password).
     used: usize,
     rsa: Option<Option<HashAlg>>,
+    /// Fingerprints of the keys tried from the hosts file or a key file; the agent often has the
+    /// same ones, and trying them again would only use up the attempts.
+    keys: Vec<String>,
     /// Hop in the legacy algorithms mode.
     legacy: bool,
     /// Keys the agent did not sign with: the user refused, or the security key is not plugged in.
@@ -984,6 +988,9 @@ struct Attempts {
     /// disconnects after a few rejected keys; this is a failed authentication too, not a protocol
     /// error.
     dropped: bool,
+    /// The saved password, when the connection was dropped before its turn or before the answer to
+    /// it.
+    password_left: Option<Auth>,
 }
 
 /// Whether a russh error means a dropped connection (the event loop finished its work or the server
@@ -1057,7 +1064,12 @@ async fn try_agent<H: client::Handler>(
         agent: &mut agent,
         asking,
     };
-    for key in keys.into_iter().take(budget) {
+    let keys = keys.into_iter().filter(|key| match key {
+        AgentKey::Key(k) => !att.keys.contains(&KeyInfo::of_public(k).fingerprint),
+        AgentKey::Cert(_) => true,
+    });
+    let keys: Vec<AgentKey> = keys.take(budget).collect();
+    for key in keys {
         let rsa = match &key {
             AgentKey::Key(k) => k.algorithm().is_rsa(),
             AgentKey::Cert(c) => c.algorithm().is_rsa(),
@@ -1154,6 +1166,19 @@ struct KbdAsk<'a> {
     hop: &'a Hop,
 }
 
+impl KbdAsk<'_> {
+    /// The answers of the user, one per field; `None` when there are none. The time of the answer
+    /// does not count towards the connection limit (like the question about the host key); a
+    /// separate limit protects against a window that nobody answers.
+    async fn answers(&self, question: KbdQuestion) -> Option<Vec<Zeroizing<String>>> {
+        let fields = question.fields.len();
+        self.asking.store(true, Ordering::Relaxed);
+        let reply = tokio::time::timeout(KBD_USER_TIMEOUT, (self.responder)(question)).await;
+        self.asking.store(false, Ordering::Relaxed);
+        reply.ok().flatten().filter(|a| a.len() == fields)
+    }
+}
+
 /// Text from the server cut to `MAX_KBD_TEXT` characters.
 fn clip(text: &str) -> String {
     text.chars().take(MAX_KBD_TEXT).collect()
@@ -1232,19 +1257,9 @@ async fn try_keyboard_interactive<H: client::Handler>(
                             })
                             .collect(),
                     };
-                    let fields = question.fields.len();
-                    // The time of the user's answer does not count towards the connection limit
-                    // (like the question about the host key); a separate limit protects against a
-                    // window that nobody answers.
-                    ask.asking.store(true, Ordering::Relaxed);
-                    let reply =
-                        tokio::time::timeout(KBD_USER_TIMEOUT, (ask.responder)(question)).await;
-                    ask.asking.store(false, Ordering::Relaxed);
-                    match reply {
-                        Ok(Some(answers)) if answers.len() == fields => {
-                            answers.iter().map(|a| a.as_str().to_owned()).collect()
-                        }
-                        _ => return Err(KbdError::Cancelled),
+                    match ask.answers(question).await {
+                        Some(answers) => answers.iter().map(|a| a.as_str().to_owned()).collect(),
+                        None => return Err(KbdError::Cancelled),
                     }
                 }
             },
@@ -1265,28 +1280,31 @@ async fn try_keyboard_interactive<H: client::Handler>(
 
 /// Tries the methods of a hop in turn, at most `MAX_AUTH_ATTEMPTS` attempts. The agent is left with
 /// one attempt for every other method, so that an agent with many keys does not use up the limit
-/// before the key or the password. An unavailable agent (or an agent without keys) is skipped when
+/// before the key or the password (a server with a lower limit may still drop the connection first,
+/// see `Session::connect_inner`). An unavailable agent (or an agent without keys) is skipped when
 /// another method is on the list; as the only method it reports its error.
 ///
 /// Chained login: when the server accepts a method but demands the next one (partial success, e.g.
 /// `AuthenticationMethods publickey,keyboard-interactive` in OpenSSH), further attempts follow the
 /// new list of the server, also with a method skipped before because the server did not accept it
 /// then (`password,publickey`). Keyboard-interactive questions to which the program does not know the
-/// answer (a one-time code) go to the user through `responder`; without it such a login fails as
-/// before.
+/// answer (a one-time code), and a password the server wants next and that is not saved, go to the
+/// user through `responder`; without it such a login fails as before.
 async fn authenticate<H: client::Handler>(
     handle: &mut Handle<H>,
     hop: &Hop,
     asking: &AtomicBool,
     responder: Option<&KbdResponder>,
     notes: &mut Vec<String>,
-) -> Result<AuthUsed> {
+) -> (Result<AuthUsed>, Option<Auth>) {
     let mut att = Attempts {
         used: 0,
         rsa: None,
+        keys: Vec::new(),
         legacy: hop.legacy,
         unsigned: Vec::new(),
         dropped: false,
+        password_left: None,
     };
     let result = try_methods(handle, hop, asking, responder, &mut att).await;
     for key in &att.unsigned {
@@ -1295,7 +1313,7 @@ async fn authenticate<H: client::Handler>(
             hop.host, hop.port, key.algorithm, key.fingerprint
         ));
     }
-    result
+    (result, att.password_left)
 }
 
 async fn try_methods<H: client::Handler>(
@@ -1337,6 +1355,8 @@ async fn try_methods<H: client::Handler>(
     // The user has already answered, in this attempt, questions of the server asked without a
     // password.
     let mut questioned = false;
+    // The server accepted one method and wants more: the password alone would not let in.
+    let mut chained = false;
     let mut left: Vec<&Auth> = hop.methods.iter().collect();
     while att.used < MAX_AUTH_ATTEMPTS && !att.dropped {
         // The first of the methods not tried yet that the server accepts now. The password goes
@@ -1407,6 +1427,7 @@ async fn try_methods<H: client::Handler>(
                     None
                 };
                 att.used += 1;
+                att.keys.push(key.info().fingerprint);
                 let signed = PrivateKeyWithHashAlg::new(key.0.clone(), hash);
                 match handle
                     .authenticate_publickey(hop.username.clone(), signed)
@@ -1468,19 +1489,65 @@ async fn try_methods<H: client::Handler>(
             }
         }
         let Some(remaining) = partial else {
+            // Some servers answer the last attempt they allow and hang up only then, so a password
+            // sent after rejected keys gets no answer.
+            if att.dropped && !chained && att.used > 1 && matches!(method, Auth::Password(_)) {
+                att.password_left = Some(method.clone());
+            }
             continue;
         };
         // Partial success: the server demands another method. The later methods from the list
         // follow its new list, and keyboard-interactive questions go straight to the user. The
         // saved password is not the answer here: after a key the server usually asks for a one-time
         // code, also in a hidden field.
+        chained = true;
         offered = remaining;
-        if ask.is_none()
-            || questioned
-            || att.dropped
-            || att.used >= MAX_AUTH_ATTEMPTS
-            || !offered.contains(&MethodKind::KeyboardInteractive)
-        {
+        let Some(asker) = ask.as_ref() else {
+            continue;
+        };
+        if questioned || att.dropped || att.used >= MAX_AUTH_ATTEMPTS {
+            continue;
+        }
+        if !offered.contains(&MethodKind::KeyboardInteractive) {
+            // A password given before connecting replaces the other methods, so one that the server
+            // wants after a key can only be asked for here.
+            if !offered.contains(&MethodKind::Password)
+                || hop.methods.iter().any(|m| matches!(m, Auth::Password(_)))
+            {
+                continue;
+            }
+            questioned = true;
+            tried.push(lang::pick("password", "hasło").into());
+            att.used += 1;
+            let question = KbdQuestion {
+                host: hop.host.clone(),
+                port: hop.port,
+                username: hop.username.clone(),
+                name: String::new(),
+                instructions: String::new(),
+                fields: vec![KbdField {
+                    prompt: lang::pick("Password:", "Hasło:").into(),
+                    echo: false,
+                }],
+            };
+            let Some(answers) = asker.answers(question).await else {
+                return Err(Error::PromptCancelled(target()));
+            };
+            match handle
+                .authenticate_password(hop.username.clone(), answers[0].as_str())
+                .await
+            {
+                Ok(AuthResult::Success) => return Ok(AuthUsed::Interactive),
+                Ok(AuthResult::Failure {
+                    remaining_methods,
+                    partial_success: true,
+                }) => offered = remaining_methods,
+                Ok(AuthResult::Failure {
+                    remaining_methods, ..
+                }) => att.dropped = hung_up(handle, &remaining_methods).await,
+                Err(e) if connection_lost(&e) => att.dropped = true,
+                Err(e) => return Err(e.into()),
+            }
             continue;
         }
         questioned = true;
@@ -1494,6 +1561,17 @@ async fn try_methods<H: client::Handler>(
             Err(KbdError::Russh(e)) if connection_lost(&e) => att.dropped = true,
             Err(KbdError::Russh(e)) => return Err(e.into()),
         }
+    }
+    if att.dropped
+        && !chained
+        && att.password_left.is_none()
+        && (allows(&offered, MethodKind::Password)
+            || allows(&offered, MethodKind::KeyboardInteractive))
+    {
+        att.password_left = left
+            .iter()
+            .find(|m| matches!(m, Auth::Password(_)))
+            .map(|m| (*m).clone());
     }
     // The server accepts a password only through keyboard-interactive, and there is no password on
     // the list of methods: instead of asking for a password "blindly", we show the user the
@@ -1535,6 +1613,7 @@ async fn try_methods<H: client::Handler>(
                 offered: method_names(&offered),
                 tried: tried.join(", "),
                 password_possible,
+                key_possible: allows(&offered, MethodKind::PublicKey),
                 dropped: att.dropped,
             })
         }
@@ -1576,18 +1655,29 @@ enum Dialed {
     KexFailed,
 }
 
-/// Sets up a connection to the last of `hops`: directly or through a `direct-tcpip` channel of the
-/// hop before it, the last of the ones already `connected`. `gex: false` skips group-exchange in
-/// the key exchange.
-async fn dial(
-    connected: &[Handle<Client>],
-    hops: &[Hop],
-    verifier: &HostKeyVerifier,
-    asking: &Arc<AtomicBool>,
-    remote: &Arc<forward::RemoteForwards>,
+/// What connecting one hop needs.
+struct Way<'a> {
+    /// Handles of the hops before it.
+    connected: &'a [Handle<Client>],
+    /// The hops up to this one.
+    hops: &'a [Hop],
+    verifier: &'a HostKeyVerifier,
+    asking: &'a Arc<AtomicBool>,
+    remote: &'a Arc<forward::RemoteForwards>,
     limit: Duration,
-    gex: bool,
-) -> Result<Dialed> {
+}
+
+/// Sets up a connection to the last of the hops: directly or through a `direct-tcpip` channel of the
+/// hop before it. `gex: false` skips group-exchange in the key exchange.
+async fn dial(way: &Way<'_>, gex: bool) -> Result<Dialed> {
+    let &Way {
+        connected,
+        hops,
+        verifier,
+        asking,
+        remote,
+        limit,
+    } = way;
     let hop = hops.last().expect("at least one hop");
     let (rej_tx, rej_rx) = oneshot::channel();
     let handler = Client {
@@ -1664,6 +1754,85 @@ async fn dial(
         }
         other => Err(other.into()),
     }
+}
+
+/// Sets up a connection to the last of the hops, ready for the login.
+///
+/// Group-exchange fails on old devices that give in it a DH group smaller than allowed (`russh` then
+/// reports only "Key exchange init failed"), and the program prefers this exchange to the fixed
+/// SHA-1 groups. So after such an error we connect a second time without it: the list stays in the
+/// same order, only without group-exchange, that is the server gets the best fixed group it knows.
+/// The error arises before the host key is checked, so the trust question does not appear twice.
+async fn reach(way: &Way<'_>, notes: &mut Vec<String>) -> Result<(Handle<Client>, link::Hold)> {
+    let hop = way.hops.last().expect("at least one hop");
+    let target = format!("{}:{}", hop.host, hop.port);
+    let route = route(way.hops);
+    let skip_gex = gex_failed(&route);
+    match dial(way, !skip_gex).await? {
+        Dialed::Connected(handle, hold) => {
+            if skip_gex {
+                notes.push(format!(
+                    "{target}: skipped group-exchange key exchange (it failed on the previous connection)"
+                ));
+            }
+            Ok((handle, hold))
+        }
+        Dialed::KexFailed if skip_gex => Err(kex_failed(&target)),
+        Dialed::KexFailed => match dial(way, false).await {
+            Ok(Dialed::Connected(handle, hold)) => {
+                remember_gex_failed(&route);
+                notes.push(format!(
+                    "{target}: group-exchange key exchange failed (the server gave a DH group that is too small or aborted it), connected with a fixed DH group"
+                ));
+                Ok((handle, hold))
+            }
+            // Without group-exchange there is no common key exchange any more, or the fixed group
+            // fails too: the first error is the real cause.
+            Ok(Dialed::KexFailed) | Err(Error::NoCommonAlgorithm { .. }) => {
+                Err(kex_failed(&target))
+            }
+            Err(e) => Err(e),
+        },
+    }
+}
+
+/// `authenticate` within the time limit. Next to the result it gives the saved password when the
+/// server dropped the connection before it could judge it.
+async fn log_in(
+    handle: &mut Handle<Client>,
+    hop: &Hop,
+    asking: &AtomicBool,
+    responder: Option<&KbdResponder>,
+    limit: Duration,
+    notes: &mut Vec<String>,
+) -> (Result<AuthUsed>, Option<Auth>) {
+    let authenticating = authenticate(handle, hop, asking, responder, notes);
+    within(authenticating, limit, asking)
+        .await
+        .unwrap_or_else(|| {
+            let target = format!("{}:{}", hop.host, hop.port);
+            (Err(Error::Timeout(target)), None)
+        })
+}
+
+/// A verifier that does not ask again about a key accepted during the same connecting: a hop may be
+/// reached twice (see `Session::connect_inner`), and "for this connection only" covers both.
+fn asked_once(verifier: HostKeyVerifier) -> HostKeyVerifier {
+    let accepted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    Arc::new(move |info| {
+        let (asking, accepted) = (verifier.clone(), accepted.clone());
+        Box::pin(async move {
+            let key = (info.hop, info.algorithm.clone(), info.fingerprint.clone());
+            if accepted.lock().expect("accepted keys").contains(&key) {
+                return true;
+            }
+            let ok = asking(info).await;
+            if ok {
+                accepted.lock().expect("accepted keys").push(key);
+            }
+            ok
+        })
+    })
 }
 
 /// Key exchange error that skipping group-exchange did not rescue.
@@ -1901,6 +2070,7 @@ impl Session {
         responder: Option<KbdResponder>,
         limit: Duration,
     ) -> Result<Self> {
+        let verifier = asked_once(verifier);
         let mut handles: Vec<Handle<Client>> = Vec::new();
         let mut auth_used = Vec::new();
         let mut notes = Vec::new();
@@ -1913,77 +2083,44 @@ impl Session {
                 Arc::new(forward::RemoteForwards::default())
             };
             let target = format!("{}:{}", hop.host, hop.port);
-            // Group-exchange fails on old devices that give in it a DH group smaller than allowed
-            // (`russh` then reports only "Key exchange init failed"), and the program prefers this
-            // exchange to the fixed SHA-1 groups. So after such an error we connect a second time
-            // without it: the list stays in the same order, only without group-exchange, that is
-            // the server gets the best fixed group it knows. The error arises before the host key
-            // is checked, so the trust question does not appear twice.
-            let route = route(&hops[..=i]);
-            let skip_gex = gex_failed(&route);
-            let (mut handle, hold) = match dial(
-                &handles,
-                &hops[..=i],
-                &verifier,
-                &asking,
-                &remote,
+            let way = Way {
+                connected: &handles,
+                hops: &hops[..=i],
+                verifier: &verifier,
+                asking: &asking,
+                remote: &remote,
                 limit,
-                !skip_gex,
-            )
-            .await?
-            {
-                Dialed::Connected(handle, hold) => {
-                    if skip_gex {
-                        notes.push(format!(
-                            "{target}: skipped group-exchange key exchange (it failed on the previous connection)"
-                        ));
-                    }
-                    (handle, hold)
-                }
-                Dialed::KexFailed if skip_gex => return Err(kex_failed(&target)),
-                Dialed::KexFailed => {
-                    match dial(
-                        &handles,
-                        &hops[..=i],
-                        &verifier,
-                        &asking,
-                        &remote,
-                        limit,
-                        false,
-                    )
-                    .await
-                    {
-                        Ok(Dialed::Connected(handle, hold)) => {
-                            remember_gex_failed(&route);
-                            notes.push(format!(
-                                "{target}: group-exchange key exchange failed (the server gave a DH group that is too small or aborted it), connected with a fixed DH group"
-                            ));
-                            (handle, hold)
-                        }
-                        // Without group-exchange there is no common key exchange any more, or the
-                        // fixed group fails too: the first error is the real cause.
-                        Ok(Dialed::KexFailed) | Err(Error::NoCommonAlgorithm { .. }) => {
-                            return Err(kex_failed(&target));
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
             };
             let responder = responder.as_ref();
-            let authenticating = authenticate(&mut handle, hop, &asking, responder, &mut notes);
-            let used = within(authenticating, limit, &asking)
-                .await
-                .unwrap_or_else(|| Err(Error::Timeout(target.clone())))
-                .map_err(|e| {
-                    if i + 1 < hops.len() {
-                        Error::Bastion {
-                            host: target.clone(),
-                            error: Box::new(e),
-                        }
-                    } else {
-                        e
+            let (mut handle, mut hold) = reach(&way, &mut notes).await?;
+            let (mut result, password_left) =
+                log_in(&mut handle, hop, &asking, responder, limit, &mut notes).await;
+            // The server hung up after a few keys, before it judged the saved password: every next
+            // connection would end the same way. The password goes alone over a new one, once.
+            if let (Err(Error::AuthFailed { .. }), Some(password)) = (&result, password_left)
+                && let Ok(again) = reach(&way, &mut notes).await
+            {
+                (handle, hold) = again;
+                notes.push(format!(
+                    "{target}: the server dropped the connection after the keys, connected again for the password"
+                ));
+                let hop = Hop {
+                    methods: vec![password],
+                    ..hop.clone()
+                };
+                (result, _) =
+                    log_in(&mut handle, &hop, &asking, responder, limit, &mut notes).await;
+            }
+            let used = result.map_err(|e| {
+                if i + 1 < hops.len() {
+                    Error::Bastion {
+                        host: target,
+                        error: Box::new(e),
                     }
-                })?;
+                } else {
+                    e
+                }
+            })?;
             hold.keep();
             auth_used.push(used);
             handles.push(handle);

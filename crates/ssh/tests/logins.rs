@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use russh::server::{Auth as ServerAuth, ChannelOpenHandle, Config, Handler, Msg};
 use russh::{Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet};
-use ssh::{Auth, AuthUsed, Error, Hop, HostKeyVerifier, KeyOrigin, Session};
+use ssh::{Auth, AuthUsed, Error, Hop, HostKeyVerifier, KbdResponder, KeyOrigin, Session};
 use zeroize::Zeroizing;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -29,6 +29,13 @@ enum Policy {
     HangUp,
     /// Like `Password`, but it never answers the opening of a forwarded channel.
     SilentForward,
+    /// Takes keys and passwords and hangs up at the third rejected attempt, like a switch with its
+    /// default limit.
+    ThreeAttempts,
+    /// The same, but it answers the third attempt and hangs up at the next one.
+    ThreeAnswers,
+    /// A key first, then the password (`AuthenticationMethods publickey,password`).
+    KeyThenPassword,
 }
 
 /// What the servers counted.
@@ -36,12 +43,15 @@ enum Policy {
 struct Seen {
     closed_channels: AtomicUsize,
     ended_sessions: AtomicUsize,
+    passwords: AtomicUsize,
 }
 
 struct Server {
     policy: Policy,
     seen: Arc<Seen>,
     password_ok: bool,
+    /// Rejected attempts of this connection.
+    rejected: usize,
     unanswered: Vec<ChannelOpenHandle>,
 }
 
@@ -53,6 +63,10 @@ impl Handler for Server {
         _user: &str,
         password: &str,
     ) -> Result<ServerAuth, Self::Error> {
+        if self.rejected == 3 {
+            return Err(russh::Error::Disconnect);
+        }
+        self.seen.passwords.fetch_add(1, Ordering::SeqCst);
         if self.policy == Policy::HangUp {
             return Err(russh::Error::Disconnect);
         }
@@ -69,6 +83,21 @@ impl Handler for Server {
         })
     }
 
+    async fn auth_publickey_offered(
+        &mut self,
+        _user: &str,
+        _key: russh::server::PublicKeyOffer<'_>,
+    ) -> Result<ServerAuth, Self::Error> {
+        if !matches!(self.policy, Policy::ThreeAttempts | Policy::ThreeAnswers) {
+            return Ok(ServerAuth::Accept);
+        }
+        self.rejected += 1;
+        if self.rejected == 3 && self.policy == Policy::ThreeAttempts {
+            return Err(russh::Error::Disconnect);
+        }
+        Ok(ServerAuth::reject())
+    }
+
     async fn auth_publickey(
         &mut self,
         _user: &str,
@@ -76,6 +105,11 @@ impl Handler for Server {
     ) -> Result<ServerAuth, Self::Error> {
         Ok(if self.password_ok {
             ServerAuth::Accept
+        } else if self.policy == Policy::KeyThenPassword {
+            ServerAuth::Reject {
+                proceed_with_methods: Some(MethodSet::from(&[MethodKind::Password][..])),
+                partial_success: true,
+            }
         } else {
             ServerAuth::reject()
         })
@@ -132,8 +166,15 @@ impl Handler for Server {
 
 /// Starts a server on a local port.
 async fn server(policy: Policy) -> (u16, Arc<Seen>) {
+    let methods = match policy {
+        Policy::ThreeAttempts | Policy::ThreeAnswers => {
+            &[MethodKind::PublicKey, MethodKind::Password][..]
+        }
+        Policy::KeyThenPassword => &[MethodKind::PublicKey][..],
+        _ => &[MethodKind::Password][..],
+    };
     let config = Arc::new(Config {
-        methods: MethodSet::from(&[MethodKind::Password][..]),
+        methods: MethodSet::from(methods),
         auth_rejection_time: Duration::from_millis(10),
         auth_rejection_time_initial: Some(Duration::ZERO),
         keys: vec![common::key("host")],
@@ -151,6 +192,7 @@ async fn server(policy: Policy) -> (u16, Arc<Seen>) {
                     policy,
                     seen: seen.clone(),
                     password_ok: false,
+                    rejected: 0,
                     unanswered: Vec::new(),
                 };
                 if let Ok(session) = russh::server::run_stream(config, socket, handler).await {
@@ -295,4 +337,68 @@ async fn an_abandoned_tunnel_leaves_the_bastion() {
         happens(&seen.ended_sessions).await,
         "the connection to the bastion stays"
     );
+}
+
+/// Many keys use up the attempts of a server with a low limit before the saved password gets its
+/// turn. The password then goes alone over a new connection, once.
+#[tokio::test]
+async fn a_saved_password_gets_its_turn_after_keys_used_up_the_attempts() {
+    let (port, seen) = server(Policy::ThreeAttempts).await;
+    let methods = |pass: String| vec![key("a"), key("b"), key("c"), password(pass)];
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let verifier: HostKeyVerifier = Arc::new(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { true })
+    });
+    let session = Session::connect(&[hop(port, methods(test_password()))], verifier)
+        .await
+        .unwrap();
+    assert!(matches!(session.auth_used(), [AuthUsed::Password]));
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "the accepted key is not asked about again"
+    );
+
+    let err = connect(&[hop(port, methods("wrong".into()))]).await;
+    assert!(
+        matches!(&err, Err(Error::AuthFailed { dropped: false, .. })),
+        "{:?}",
+        err.err()
+    );
+    assert_eq!(seen.passwords.load(Ordering::SeqCst), 2);
+
+    let (port, seen) = server(Policy::ThreeAnswers).await;
+    let session = connect(&[hop(port, methods(test_password()))])
+        .await
+        .unwrap();
+    assert!(matches!(session.auth_used(), [AuthUsed::Password]));
+    assert_eq!(seen.passwords.load(Ordering::SeqCst), 1);
+}
+
+/// The server wants the password after the key and none is saved: a password asked before the
+/// connection would replace the key, so the question comes during the login.
+#[tokio::test]
+async fn a_password_wanted_after_the_key_is_asked_for() {
+    let (port, _) = server(Policy::KeyThenPassword).await;
+    let login = |answer: Option<String>| async move {
+        let verifier: HostKeyVerifier = Arc::new(|_| Box::pin(async { true }));
+        let responder: KbdResponder = Arc::new(move |q| {
+            assert_eq!(q.fields.len(), 1);
+            assert!(!q.fields[0].echo);
+            let answer = answer.clone().map(|a| vec![Zeroizing::new(a)]);
+            Box::pin(async move { answer })
+        });
+        Session::connect_interactive(&[hop(port, vec![key("client")])], verifier, responder).await
+    };
+    let session = login(Some(test_password())).await.unwrap();
+    assert!(matches!(session.auth_used(), [AuthUsed::Interactive]));
+    let err = login(Some("wrong".into())).await.err().unwrap();
+    assert!(
+        matches!(&err, Error::AuthFailed { .. }) && !err.password_may_help(),
+        "{err:?}"
+    );
+    let err = login(None).await.err().unwrap();
+    assert!(matches!(err, Error::PromptCancelled(_)), "{err:?}");
 }

@@ -993,6 +993,22 @@ async fn attempt_budget_leaves_room_for_later_methods() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
+/// A key from a file that the agent has too is not tried twice: with the second attempt the server
+/// would hang up before the good key.
+#[tokio::test]
+async fn a_rejected_file_key_is_not_tried_again_from_the_agent() {
+    let Some(env) = setup_with(&["MaxAuthTries=2"]) else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let mut guard = Guard(Vec::new());
+    let (agent, add) = (find("ssh-agent").unwrap(), find("ssh-add").unwrap());
+    let keys = [env.key_path("bad1"), env.key_path("good")];
+    let sock = start_agent(&env.dir, "mixed", &keys, &mut guard, &add, &agent);
+    let (rejected, _) = env.stored_key("bad1");
+    let used = connect_one(&env, vec![rejected, Auth::AgentSocket(sock)]).await;
+    assert!(matches!(used, Ok(AuthUsed::Agent(_))), "{used:?}");
+}
+
 /// The attempt limit ends with a readable `AuthFailed` before the server disconnects after the
 /// sixth failed attempt. Seven bad keys in two agents: without the limit sshd would drop the
 /// connection.

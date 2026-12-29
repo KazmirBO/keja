@@ -793,13 +793,15 @@ fn build_hop(
     })
 }
 
-/// Whether the target was reached but did not let the user in.
-fn login_failed(e: &ssh::Error) -> bool {
+/// Whether the target was reached but did not let the user in, and may take the key from the file. A
+/// server that accepts passwords alone (a network device) gets no question about the key.
+fn key_may_help(e: &ssh::Error) -> bool {
     use ssh::Error as E;
-    matches!(
-        e,
-        E::AuthFailed { .. } | E::AgentUnavailable(_) | E::NoIdentities | E::AgentTimeout
-    )
+    match e {
+        E::AuthFailed { key_possible, .. } => *key_possible,
+        E::AgentUnavailable(_) | E::NoIdentities | E::AgentTimeout => true,
+        _ => false,
+    }
 }
 
 /// Takes out of the plans the key files on network shares that the user of this computer has not
@@ -1293,7 +1295,7 @@ pub async fn connect_ssh(
         Err(e) => {
             state.log(format!("SSH: {who}: {}", e.log_text()));
             // The agent had the key of the encrypted file, but it did not sign: the file is left.
-            if let Some(question) = key_question.filter(|_| login_failed(&e)) {
+            if let Some(question) = key_question.filter(|_| key_may_help(&e)) {
                 state.log(format!("SSH: {who}: the key file needs a passphrase"));
                 return Err(question);
             }
@@ -2337,6 +2339,22 @@ mod tests {
         assert_eq!(b.passphrase, None);
         assert!(build(Some(""), &|_| true).is_err());
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_server_without_keys_gets_no_key_question() {
+        let failed = |key_possible| ssh::Error::AuthFailed {
+            user: "u".into(),
+            offered: "password".into(),
+            tried: String::new(),
+            password_possible: true,
+            key_possible,
+            dropped: false,
+        };
+        assert!(!key_may_help(&failed(false)));
+        assert!(key_may_help(&failed(true)));
+        assert!(key_may_help(&ssh::Error::NoIdentities));
+        assert!(!key_may_help(&ssh::Error::Timeout("h:22".into())));
     }
 
     #[test]

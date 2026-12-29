@@ -128,6 +128,7 @@ async fn failed_login_names_user_and_methods() {
             offered,
             tried,
             password_possible,
+            key_possible,
             dropped,
         } => {
             assert_eq!(
@@ -135,7 +136,7 @@ async fn failed_login_names_user_and_methods() {
                 (USER, "password", "password")
             );
             // The "none" request and the wrong password are the two attempts the server allows.
-            assert!(*password_possible && *dropped);
+            assert!(*password_possible && !*key_possible && *dropped);
         }
         other => panic!("{other:?}"),
     }
