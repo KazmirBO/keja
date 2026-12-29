@@ -1,9 +1,13 @@
-//! The hmac-secret extension of a redirected sign-in with a security key (WebAuthn PRF): the salts
-//! of the request and the secrets of the answer. The `ironrdp-rdpewa` crates drop both, so a
-//! program on the remote desktop that needs the secret (a hosts file of Keja opened with a security
-//! key, a password manager) would get a signature without it.
+//! The hmac-secret extension of redirected operations with a security key (WebAuthn PRF): the salts
+//! and the secrets of a sign-in, and the request to turn the extension on in a registration. The
+//! `ironrdp-rdpewa` crates drop all of it, so a program on the remote desktop that needs the secret
+//! (a hosts file of Keja opened with a security key, a password manager) would get a signature
+//! without it, and a new credential could never give one.
 //!
-//! [MS-RDPEWA] keeps them outside the CTAP messages and does not describe their inner layout, only
+//! A registration asks for the extension with a bit of `flags` (2.2.1) or among the CTAP extensions,
+//! and the answer of the key confirms it in the signed authenticator data, which go back unchanged.
+//!
+//! [MS-RDPEWA] keeps the salts and the secrets outside the CTAP messages and does not describe their inner layout, only
 //! shows it in the examples (4.4.2.1 and 4.4.2.2). `hmacSecretSaltValues` of the request is a map
 //! `{1: global salts, 2: [{1: credential, 2: salts}]}` and `credWithHmacSecretArray` of the answer
 //! is `[{1: credential, 2: secrets}]`, both as CBOR in a byte string; salts and secrets are
@@ -95,6 +99,96 @@ impl SignIn {
     }
 }
 
+/// `CTAPCLT_HMAC_SECRET_EXTENSION_FLAG` ([MS-RDPEWA] 2.2.1).
+const HMAC_SECRET_FLAG: u32 = 0x0400_0000;
+/// The extension turned on, in the authenticator data: the CBOR text "hmac-secret" (11 bytes) and
+/// the value `true`.
+const HMAC_SECRET_ON: &[u8] = b"\x6bhmac-secret\xf5";
+
+/// A request for registering a key (MakeCredential).
+pub(crate) struct Registration {
+    pub rp_id: String,
+    pub rp_name: Option<String>,
+    pub user_id: Vec<u8>,
+    pub user_name: String,
+    pub user_display_name: String,
+    /// The signature algorithms the server accepts (COSE numbers).
+    pub algorithms: Vec<i32>,
+    /// A key with one of these credentials refuses.
+    pub excluded: Vec<Vec<u8>>,
+    pub resident_key: bool,
+    pub hmac_secret: bool,
+}
+
+impl Registration {
+    /// `None` for another request and for one that cannot be read.
+    pub(crate) fn parse(payload: &[u8]) -> Option<Self> {
+        let request = RdpewaRequest::decode(payload).ok()?;
+        if request.command != RpcCommand::WebAuthn {
+            return None;
+        }
+        let body = request.webauthn_body().ok()?;
+        if body.subcommand != WebAuthnSubcommand::MakeCredential {
+            return None;
+        }
+        let ctap = decode_all(&body.ctap_cbor).ok()?.into_map().ok()?;
+        let rp = ctap.get(&CborKey::Int(2))?;
+        let user = ctap.get(&CborKey::Int(3))?;
+        let algorithms = ctap
+            .get(&CborKey::Int(4))?
+            .as_array()
+            .ok()?
+            .iter()
+            .map(|p| {
+                let alg = p.as_map().ok()?.get(&CborKey::text("alg"))?;
+                i32::try_from(alg.as_i64().ok()?).ok()
+            })
+            .collect::<Option<_>>()?;
+        let excluded = match ctap.get(&CborKey::Int(5)) {
+            Some(list) => list
+                .as_array()
+                .ok()?
+                .iter()
+                .map(|c| bytes(c, &CborKey::text("id")))
+                .collect::<Option<_>>()?,
+            None => Vec::new(),
+        };
+        let on = |key: i64, name: &str| {
+            ctap.get(&CborKey::Int(key))
+                .and_then(|map| map.as_map().ok()?.get(&CborKey::text(name))?.as_bool().ok())
+                .unwrap_or(false)
+        };
+        Some(Self {
+            rp_id: match request.rp_id {
+                Some(id) => id,
+                None => text(rp, "id")?,
+            },
+            rp_name: text(rp, "name"),
+            user_id: bytes(user, &CborKey::text("id"))?,
+            user_name: text(user, "name").unwrap_or_default(),
+            user_display_name: text(user, "displayName").unwrap_or_default(),
+            algorithms,
+            excluded,
+            resident_key: on(7, "rk"),
+            hmac_secret: request.flags & HMAC_SECRET_FLAG != 0 || on(6, "hmac-secret"),
+        })
+    }
+
+    /// For the log: never the site, the user or the credentials.
+    pub(crate) fn summary(&self) -> &'static str {
+        if self.hmac_secret {
+            "with hmac-secret"
+        } else {
+            "without hmac-secret"
+        }
+    }
+}
+
+fn text(map: &CborValue, key: &str) -> Option<String> {
+    let value = map.as_map().ok()?.get(&CborKey::text(key))?;
+    Some(value.as_text().ok()?.to_owned())
+}
+
 fn bytes(map: &CborValue, key: &CborKey) -> Option<Vec<u8>> {
     Some(map.as_map().ok()?.get(key)?.as_bytes().ok()?.to_vec())
 }
@@ -175,16 +269,54 @@ impl Signed {
             let user = BTreeMap::from([(CborKey::text("id"), CborValue::Bytes(self.user.clone()))]);
             ctap.insert(CborKey::Int(4), CborValue::Map(user));
         }
-        // The CTAP status (success) stands before the map.
-        let mut response = vec![0];
-        response.extend(encode_to_vec(&CborValue::Map(ctap))?);
-
-        encode_to_vec(&CborValue::Map(BTreeMap::from([
-            (CborKey::text("deviceInfo"), CborValue::Map(device)),
-            (CborKey::text("status"), CborValue::Unsigned(0)),
-            (CborKey::text("response"), CborValue::Bytes(response)),
-        ])))
+        success(CborValue::Map(device), ctap)
     }
+}
+
+/// The answer of the key to a registration.
+pub(crate) struct Registered {
+    /// The attestation format.
+    pub format: String,
+    pub auth_data: Vec<u8>,
+    /// The attestation statement, as CBOR.
+    pub statement: Vec<u8>,
+}
+
+impl Registered {
+    /// Whether the key turned hmac-secret on for the new credential.
+    pub(crate) fn has_hmac_secret(&self) -> bool {
+        self.auth_data
+            .windows(HMAC_SECRET_ON.len())
+            .any(|part| part == HMAC_SECRET_ON)
+    }
+
+    /// The content of a successful response (after the `HRESULT`).
+    pub(crate) fn encode(&self, device: &DeviceInfo) -> EncodeResult<Vec<u8>> {
+        // No statement is an empty map (the format "none").
+        let statement =
+            decode_all(&self.statement).unwrap_or_else(|_| CborValue::Map(BTreeMap::new()));
+        success(
+            device.encode(),
+            BTreeMap::from([
+                (CborKey::Int(1), CborValue::Text(self.format.clone())),
+                (CborKey::Int(2), CborValue::Bytes(self.auth_data.clone())),
+                (CborKey::Int(3), statement),
+            ]),
+        )
+    }
+}
+
+/// The content of a successful response with the given answer of the key.
+fn success(device: CborValue, ctap: BTreeMap<CborKey, CborValue>) -> EncodeResult<Vec<u8>> {
+    // The CTAP status (success) stands before the map.
+    let mut response = vec![0];
+    response.extend(encode_to_vec(&CborValue::Map(ctap))?);
+
+    encode_to_vec(&CborValue::Map(BTreeMap::from([
+        (CborKey::text("deviceInfo"), device),
+        (CborKey::text("status"), CborValue::Unsigned(0)),
+        (CborKey::text("response"), CborValue::Bytes(response)),
+    ])))
 }
 
 #[cfg(test)]
@@ -244,6 +376,135 @@ pub(crate) mod tests {
             );
         }
         encode_to_vec(&CborValue::Map(map)).expect("request")
+    }
+
+    /// A registration request with the given `flags` and CTAP extensions.
+    fn registration(flags: u32, extensions: Option<CborValue>) -> Vec<u8> {
+        let text = |t: &str| CborValue::Text(t.to_owned());
+        let map = |entries: Vec<(&str, CborValue)>| {
+            CborValue::Map(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (CborKey::text(k), v))
+                    .collect(),
+            )
+        };
+        let mut ctap = BTreeMap::from([
+            (CborKey::Int(1), CborValue::Bytes(vec![7; 32])),
+            (
+                CborKey::Int(2),
+                map(vec![("id", text("mrmv:")), ("name", text("Hosts file"))]),
+            ),
+            (
+                CborKey::Int(3),
+                map(vec![
+                    ("id", CborValue::Bytes(vec![9; 16])),
+                    ("name", text("user")),
+                    ("displayName", text("User")),
+                ]),
+            ),
+            (
+                CborKey::Int(4),
+                CborValue::Array(vec![map(vec![
+                    ("alg", CborValue::Negative(-7)),
+                    ("type", text("public-key")),
+                ])]),
+            ),
+            (
+                CborKey::Int(5),
+                CborValue::Array(vec![map(vec![
+                    ("id", CborValue::Bytes(hex(FIRST_ID))),
+                    ("type", text("public-key")),
+                ])]),
+            ),
+            (CborKey::Int(7), map(vec![("rk", CborValue::Bool(true))])),
+        ]);
+        if let Some(extensions) = extensions {
+            ctap.insert(CborKey::Int(6), extensions);
+        }
+        let mut body = vec![0x01];
+        body.extend(encode_to_vec(&CborValue::Map(ctap)).expect("CTAP request"));
+        encode_to_vec(&map(vec![
+            ("command", CborValue::Unsigned(5)),
+            ("flags", CborValue::Unsigned(u64::from(flags))),
+            ("request", CborValue::Bytes(body)),
+        ]))
+        .expect("request")
+    }
+
+    #[test]
+    fn a_registration_is_read_with_its_wish_for_hmac_secret() {
+        let plain = Registration::parse(&registration(0x0040_0000, None)).expect("registration");
+        assert!(!plain.hmac_secret);
+        assert_eq!(plain.summary(), "without hmac-secret");
+
+        let flag = Registration::parse(&registration(0x0440_0000, None)).expect("registration");
+        assert!(flag.hmac_secret);
+        assert_eq!(flag.summary(), "with hmac-secret");
+        assert_eq!(flag.rp_id, "mrmv:");
+        assert_eq!(flag.rp_name.as_deref(), Some("Hosts file"));
+        assert_eq!(flag.user_id, [9; 16]);
+        assert_eq!(
+            (flag.user_name.as_str(), flag.user_display_name.as_str()),
+            ("user", "User")
+        );
+        assert_eq!(flag.algorithms, [-7]);
+        assert_eq!(flag.excluded, [hex(FIRST_ID)]);
+        assert!(flag.resident_key);
+
+        let wish = |value| {
+            CborValue::Map(BTreeMap::from([(
+                CborKey::text("hmac-secret"),
+                CborValue::Bool(value),
+            )]))
+        };
+        let parse = |value| Registration::parse(&registration(0, Some(wish(value))));
+        assert!(parse(true).expect("registration").hmac_secret);
+        assert!(!parse(false).expect("registration").hmac_secret);
+
+        // A sign-in is not a registration, and the other way round.
+        assert!(Registration::parse(&request(None, None)).is_none());
+        assert!(SignIn::parse(&registration(0, None)).is_none());
+        assert!(Registration::parse(&[0xFF, 0x00]).is_none());
+    }
+
+    #[test]
+    fn a_new_credential_is_encoded_like_in_the_specification() {
+        // The end of the authenticator data in the example of [MS-RDPEWA] 4.4.1.2.
+        let extensions =
+            "A36863726564426C6F62F56B6372656450726F74656374036B686D61632D736563726574F5";
+        let mut registered = Registered {
+            format: "packed".to_owned(),
+            auth_data: hex(extensions),
+            statement: hex("A163616C6726"),
+        };
+        assert!(registered.has_hmac_secret());
+        let encoded = registered.encode(&DeviceInfo::default()).expect("encoding");
+        let payload = WebAuthnResponsePayload::decode(&encoded).expect("payload");
+        assert_eq!((payload.status, payload.response[0]), (0, 0));
+        let ctap = decode_all(&payload.response[1..]).expect("CTAP answer");
+        let ctap = ctap.as_map().expect("map");
+        assert_eq!(ctap[&CborKey::Int(1)], CborValue::Text("packed".to_owned()));
+        assert_eq!(ctap[&CborKey::Int(2)], CborValue::Bytes(hex(extensions)));
+        assert_eq!(
+            ctap[&CborKey::Int(3)],
+            CborValue::Map(BTreeMap::from([(
+                CborKey::text("alg"),
+                CborValue::Negative(-7)
+            )]))
+        );
+
+        // Without a statement the map is empty, and a key without the extension is told apart.
+        registered.statement.clear();
+        registered.auth_data = vec![0; 37];
+        assert!(!registered.has_hmac_secret());
+        let encoded = registered.encode(&DeviceInfo::default()).expect("encoding");
+        let payload = WebAuthnResponsePayload::decode(&encoded).expect("payload");
+        let ctap = decode_all(&payload.response[1..]).expect("CTAP answer");
+        assert_eq!(
+            ctap.as_map().expect("map")[&CborKey::Int(3)],
+            CborValue::Map(BTreeMap::new())
+        );
     }
 
     pub(crate) fn global(first: u8, second: Option<u8>) -> Vec<u8> {

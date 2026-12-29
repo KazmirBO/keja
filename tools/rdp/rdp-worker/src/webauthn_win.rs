@@ -1,8 +1,9 @@
 //! Executor of redirected key operations on Windows. It adds to the one of `ironrdp-rdpewa-native`
-//! the only thing Keja needs beyond it: a sign-in with the hmac-secret extension
+//! the only thing Keja needs beyond it: a sign-in and a registration with the hmac-secret extension
 //! (`webauthn_hmac`); everything else goes to that crate unchanged. `unsafe`: the calls of
 //! `webauthn.dll` and the reading of the structures it returns.
 
+use std::ffi::c_void;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::{ptr, slice, thread};
 
@@ -17,20 +18,30 @@ use windows::Win32::Networking::WindowsWebServices::{
     WEBAUTHN_ASSERTION, WEBAUTHN_ASSERTION_VERSION_3, WEBAUTHN_ASSERTION_VERSION_4,
     WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS,
     WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS_VERSION_6,
-    WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG, WEBAUTHN_CLIENT_DATA,
-    WEBAUTHN_CLIENT_DATA_CURRENT_VERSION, WEBAUTHN_CREDENTIAL_EX,
+    WEBAUTHN_AUTHENTICATOR_HMAC_SECRET_VALUES_FLAG, WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS,
+    WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS_VERSION_5,
+    WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS_VERSION_6, WEBAUTHN_CLIENT_DATA,
+    WEBAUTHN_CLIENT_DATA_CURRENT_VERSION, WEBAUTHN_COSE_CREDENTIAL_PARAMETER,
+    WEBAUTHN_COSE_CREDENTIAL_PARAMETER_CURRENT_VERSION, WEBAUTHN_COSE_CREDENTIAL_PARAMETERS,
+    WEBAUTHN_CREDENTIAL_ATTESTATION, WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_3,
+    WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_4, WEBAUTHN_CREDENTIAL_EX,
     WEBAUTHN_CREDENTIAL_EX_CURRENT_VERSION, WEBAUTHN_CREDENTIAL_LIST,
-    WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY, WEBAUTHN_HASH_ALGORITHM_SHA_256,
-    WEBAUTHN_HMAC_SECRET_SALT, WEBAUTHN_HMAC_SECRET_SALT_VALUES, WebAuthNAuthenticatorGetAssertion,
-    WebAuthNCancelCurrentOperation, WebAuthNFreeAssertion, WebAuthNGetApiVersionNumber,
-    WebAuthNGetCancellationId,
+    WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY, WEBAUTHN_EXTENSION, WEBAUTHN_EXTENSIONS,
+    WEBAUTHN_EXTENSIONS_IDENTIFIER_HMAC_SECRET, WEBAUTHN_HASH_ALGORITHM_SHA_256,
+    WEBAUTHN_HMAC_SECRET_SALT, WEBAUTHN_HMAC_SECRET_SALT_VALUES, WEBAUTHN_RP_ENTITY_INFORMATION,
+    WEBAUTHN_RP_ENTITY_INFORMATION_CURRENT_VERSION, WEBAUTHN_USER_ENTITY_INFORMATION,
+    WEBAUTHN_USER_ENTITY_INFORMATION_CURRENT_VERSION, WebAuthNAuthenticatorGetAssertion,
+    WebAuthNAuthenticatorMakeCredential, WebAuthNCancelCurrentOperation, WebAuthNFreeAssertion,
+    WebAuthNFreeCredentialAttestation, WebAuthNGetApiVersionNumber, WebAuthNGetCancellationId,
 };
-use windows::core::{Error, GUID, PCWSTR};
+use windows::core::{BOOL, Error, GUID, PCWSTR};
 
-use crate::webauthn_hmac::{Pair, SECRET_LEN, Salts, SignIn, Signed};
+use crate::webauthn_hmac::{Pair, Registered, Registration, SECRET_LEN, Salts, SignIn, Signed};
 
 /// The oldest API of Windows that takes the salts and returns the secrets.
 const MIN_API: u32 = 4;
+/// The oldest API with the explicit switch of PRF in a registration (`bEnablePrf`).
+const API_WITH_PRF: u32 = 6;
 /// Time for the PIN and the touch when the server gives none, like in `ironrdp-rdpewa-native`.
 const DEFAULT_TIMEOUT_MS: u32 = 60_000;
 
@@ -39,7 +50,7 @@ const DEFAULT_TIMEOUT_MS: u32 = 60_000;
 #[derive(Default)]
 pub(crate) struct State {
     native: Arc<WindowsRdpewaSessionState>,
-    /// The sign-in with hmac-secret in progress.
+    /// The operation with hmac-secret in progress.
     running: Mutex<Option<GUID>>,
 }
 
@@ -60,6 +71,12 @@ pub(crate) struct Backend {
     state: Arc<State>,
 }
 
+/// An operation this module performs itself.
+enum Operation {
+    SignIn(SignIn, Pair),
+    Register(Registration),
+}
+
 impl Backend {
     pub(crate) fn new(window: isize, state: Arc<State>) -> Self {
         Self {
@@ -69,17 +86,20 @@ impl Backend {
         }
     }
 
-    /// The sign-in and its salts, when this module has to perform the operation. Without a window,
+    /// The operation, when this module has to perform it: one with hmac-secret. Without a window,
     /// on an older Windows or without the client data the other crate decides, as before.
-    fn with_salts(&self, request: &WebAuthnOperationRequest) -> Option<(SignIn, Pair)> {
-        // SAFETY: a function without arguments that returns a number.
-        let api = unsafe { WebAuthNGetApiVersionNumber() };
-        if self.window == 0 || api < MIN_API || request.client_data_json.is_empty() {
+    fn with_hmac_secret(&self, request: &WebAuthnOperationRequest) -> Option<Operation> {
+        if self.window == 0 || api_version() < MIN_API || request.client_data_json.is_empty() {
             return None;
+        }
+        if let Some(registration) = Registration::parse(&request.raw_request) {
+            return registration
+                .hmac_secret
+                .then_some(Operation::Register(registration));
         }
         let mut sign_in = SignIn::parse(&request.raw_request)?;
         match std::mem::replace(&mut sign_in.salts, Salts::None) {
-            Salts::Global(salts) => Some((sign_in, salts)),
+            Salts::Global(salts) => Some(Operation::SignIn(sign_in, salts)),
             Salts::None | Salts::Unsupported => None,
         }
     }
@@ -117,7 +137,7 @@ impl RdpewaClientHandler for Backend {
                 "a WebAuthn operation is already in progress",
             ));
         }
-        let Some((sign_in, salts)) = self.with_salts(&request) else {
+        let Some(operation) = self.with_hmac_secret(&request) else {
             return self.native.begin_webauthn(request, reply);
         };
         let id = match request.para.cancellation_id.as_deref() {
@@ -134,7 +154,14 @@ impl RdpewaClientHandler for Backend {
         let started = thread::Builder::new()
             .name("webauthn-hmac".to_owned())
             .spawn(move || {
-                let answer = sign_in_with(window, &request, sign_in, salts, id);
+                let answer = match operation {
+                    Operation::SignIn(sign_in, salts) => {
+                        sign_in_with(window, &request, sign_in, salts, id)
+                    }
+                    Operation::Register(registration) => {
+                        register_with(window, &request, registration, id)
+                    }
+                };
                 state.set_running(None);
                 reply.send(match answer {
                     Ok(payload) => RdpewaResponse::with_payload(S_OK, payload),
@@ -153,6 +180,11 @@ impl RdpewaClientHandler for Backend {
     fn get_credentials(&mut self, rp_id: &str) -> RdpewaResult<Vec<CredentialMetadata>> {
         self.native.get_credentials(rp_id)
     }
+}
+
+fn api_version() -> u32 {
+    // SAFETY: a function without arguments that returns a number.
+    unsafe { WebAuthNGetApiVersionNumber() }
 }
 
 /// The `HRESULT` as the protocol carries it.
@@ -175,6 +207,203 @@ fn len(bytes: &[u8]) -> Result<u32, u32> {
     u32::try_from(bytes.len()).map_err(|_| E_INVALIDARG)
 }
 
+fn count<T>(items: &[T]) -> Result<u32, u32> {
+    u32::try_from(items.len()).map_err(|_| E_INVALIDARG)
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// The client data in the form of the API; the structure points to `json`.
+fn client_data(json: &mut [u8]) -> Result<WEBAUTHN_CLIENT_DATA, u32> {
+    Ok(WEBAUTHN_CLIENT_DATA {
+        dwVersion: WEBAUTHN_CLIENT_DATA_CURRENT_VERSION,
+        cbClientDataJSON: len(json)?,
+        pbClientDataJSON: json.as_mut_ptr(),
+        pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
+    })
+}
+
+/// Credentials in the form of the API; the structures point to `ids`.
+fn credentials(ids: &mut [Vec<u8>]) -> Result<Vec<WEBAUTHN_CREDENTIAL_EX>, u32> {
+    ids.iter_mut()
+        .map(|id| {
+            Ok(WEBAUTHN_CREDENTIAL_EX {
+                dwVersion: WEBAUTHN_CREDENTIAL_EX_CURRENT_VERSION,
+                cbId: len(id)?,
+                pbId: id.as_mut_ptr(),
+                pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
+                dwTransports: 0,
+            })
+        })
+        .collect()
+}
+
+fn timeout(request: &WebAuthnOperationRequest) -> u32 {
+    match request.timeout_ms {
+        0 => DEFAULT_TIMEOUT_MS,
+        ms => ms,
+    }
+}
+
+/// The device as `ironrdp-rdpewa-native` describes it.
+fn device(transports: u32, resident_key: Option<bool>) -> DeviceInfo {
+    DeviceInfo {
+        max_msg_size: 2048,
+        manufacturer: "Microsoft".to_owned(),
+        product: "Windows WebAuthn".to_owned(),
+        transports,
+        resident_key,
+        ..Default::default()
+    }
+}
+
+/// Shows the system window and returns the content of the response, or the `HRESULT` of the failure.
+fn register_with(
+    window: isize,
+    request: &WebAuthnOperationRequest,
+    mut registration: Registration,
+    mut cancellation: GUID,
+) -> Result<Vec<u8>, u32> {
+    let rp_id = wide(&registration.rp_id);
+    let rp_name = wide(
+        registration
+            .rp_name
+            .as_deref()
+            .unwrap_or(&registration.rp_id),
+    );
+    let user_name = wide(&registration.user_name);
+    let user_display_name = wide(&registration.user_display_name);
+    let rp = WEBAUTHN_RP_ENTITY_INFORMATION {
+        dwVersion: WEBAUTHN_RP_ENTITY_INFORMATION_CURRENT_VERSION,
+        pwszId: PCWSTR(rp_id.as_ptr()),
+        pwszName: PCWSTR(rp_name.as_ptr()),
+        pwszIcon: PCWSTR::null(),
+    };
+    let user = WEBAUTHN_USER_ENTITY_INFORMATION {
+        dwVersion: WEBAUTHN_USER_ENTITY_INFORMATION_CURRENT_VERSION,
+        cbId: len(&registration.user_id)?,
+        pbId: registration.user_id.as_mut_ptr(),
+        pwszName: PCWSTR(user_name.as_ptr()),
+        pwszIcon: PCWSTR::null(),
+        pwszDisplayName: PCWSTR(user_display_name.as_ptr()),
+    };
+    let mut algorithms: Vec<WEBAUTHN_COSE_CREDENTIAL_PARAMETER> = registration
+        .algorithms
+        .iter()
+        .map(|alg| WEBAUTHN_COSE_CREDENTIAL_PARAMETER {
+            dwVersion: WEBAUTHN_COSE_CREDENTIAL_PARAMETER_CURRENT_VERSION,
+            pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
+            lAlg: *alg,
+        })
+        .collect();
+    let algorithms = WEBAUTHN_COSE_CREDENTIAL_PARAMETERS {
+        cCredentialParameters: count(&algorithms)?,
+        pCredentialParameters: algorithms.as_mut_ptr(),
+    };
+    let mut json = request.client_data_json.clone();
+    let client = client_data(&mut json)?;
+    let mut excluded = credentials(&mut registration.excluded)?;
+    let mut pointers: Vec<*mut WEBAUTHN_CREDENTIAL_EX> =
+        excluded.iter_mut().map(ptr::from_mut).collect();
+    let mut list = WEBAUTHN_CREDENTIAL_LIST {
+        cCredentials: count(&pointers)?,
+        ppCredentials: pointers.as_mut_ptr(),
+    };
+    let mut hmac_secret = BOOL::from(true);
+    let mut extension = WEBAUTHN_EXTENSION {
+        pwszExtensionIdentifier: WEBAUTHN_EXTENSIONS_IDENTIFIER_HMAC_SECRET,
+        cbExtension: size_of::<BOOL>() as u32,
+        pvExtension: (&raw mut hmac_secret).cast::<c_void>(),
+    };
+    let prf = api_version() >= API_WITH_PRF;
+    let options = WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS {
+        dwVersion: if prf {
+            WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS_VERSION_6
+        } else {
+            WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS_VERSION_5
+        },
+        dwTimeoutMilliseconds: timeout(request),
+        Extensions: WEBAUTHN_EXTENSIONS {
+            cExtensions: 1,
+            pExtensions: &raw mut extension,
+        },
+        // The numbers of the protocol are the ones of the API.
+        dwAuthenticatorAttachment: request.para.attachment.as_u32(),
+        bRequireResidentKey: (registration.resident_key || request.para.require_resident_key)
+            .into(),
+        dwUserVerificationRequirement: request.para.user_verification.as_u32(),
+        dwAttestationConveyancePreference: request.para.attestation.as_u32(),
+        pCancellationId: &raw mut cancellation,
+        pExcludeCredentialList: if pointers.is_empty() {
+            ptr::null_mut()
+        } else {
+            &raw mut list
+        },
+        bPreferResidentKey: request.para.prefer_resident_key.into(),
+        bEnablePrf: prf.into(),
+        ..Default::default()
+    };
+
+    let parent = HWND(ptr::with_exposed_provenance_mut(window.cast_unsigned()));
+    // SAFETY: all the pointers are to local variables that live until the end of the call, and
+    // `dwVersion` says which fields of the structures the system may read.
+    let attestation = unsafe {
+        WebAuthNAuthenticatorMakeCredential(
+            parent,
+            &raw const rp,
+            &raw const user,
+            &raw const algorithms,
+            &raw const client,
+            Some(&raw const options),
+        )
+    }
+    .map_err(|e| code(&e))?;
+    if attestation.is_null() {
+        return Err(E_FAIL);
+    }
+    // SAFETY: after a success the pointer is to a structure allocated by the API; it is read once,
+    // copied and freed once.
+    let (registered, device) = unsafe {
+        let read = read_attestation(&*attestation);
+        WebAuthNFreeCredentialAttestation(Some(attestation));
+        read
+    };
+    if !registered.has_hmac_secret() {
+        crate::log("WebAuthn: the key did not turn hmac-secret on for the new credential");
+    }
+    registered.encode(&device).map_err(|_| E_FAIL)
+}
+
+/// Copies the answer and the description of the device out of the structure of the API.
+///
+/// # Safety
+/// `a` must be a result of the API that has not been freed yet.
+unsafe fn read_attestation(a: &WEBAUTHN_CREDENTIAL_ATTESTATION) -> (Registered, DeviceInfo) {
+    // SAFETY: the API describes every buffer with its length and ends the format name with a zero.
+    let registered = unsafe {
+        Registered {
+            format: if a.pwszFormatType.is_null() {
+                "none".to_owned()
+            } else {
+                String::from_utf16_lossy(a.pwszFormatType.as_wide())
+            },
+            auth_data: copy(a.pbAuthenticatorData, a.cbAuthenticatorData),
+            statement: copy(a.pbAttestation, a.cbAttestation),
+        }
+    };
+    // The fields added later are read only when the version of the structure has them.
+    let transports = if a.dwVersion >= WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_3 {
+        a.dwUsedTransport
+    } else {
+        0
+    };
+    let resident_key = (a.dwVersion >= WEBAUTHN_CREDENTIAL_ATTESTATION_VERSION_4)
+        .then(|| a.bResidentKey.as_bool());
+    (registered, device(transports, resident_key))
+}
+
 /// Shows the system window and returns the content of the response, or the `HRESULT` of the failure.
 fn sign_in_with(
     window: isize,
@@ -183,28 +412,14 @@ fn sign_in_with(
     mut salts: Pair,
     mut cancellation: GUID,
 ) -> Result<Vec<u8>, u32> {
-    let rp_id: Vec<u16> = sign_in.rp_id.encode_utf16().chain([0]).collect();
+    let rp_id = wide(&sign_in.rp_id);
     let mut json = request.client_data_json.clone();
-    let client = WEBAUTHN_CLIENT_DATA {
-        dwVersion: WEBAUTHN_CLIENT_DATA_CURRENT_VERSION,
-        cbClientDataJSON: len(&json)?,
-        pbClientDataJSON: json.as_mut_ptr(),
-        pwszHashAlgId: WEBAUTHN_HASH_ALGORITHM_SHA_256,
-    };
-    let mut allowed = Vec::with_capacity(sign_in.credentials.len());
-    for id in &mut sign_in.credentials {
-        allowed.push(WEBAUTHN_CREDENTIAL_EX {
-            dwVersion: WEBAUTHN_CREDENTIAL_EX_CURRENT_VERSION,
-            cbId: len(id)?,
-            pbId: id.as_mut_ptr(),
-            pwszCredentialType: WEBAUTHN_CREDENTIAL_TYPE_PUBLIC_KEY,
-            dwTransports: 0,
-        });
-    }
+    let client = client_data(&mut json)?;
+    let mut allowed = credentials(&mut sign_in.credentials)?;
     let mut pointers: Vec<*mut WEBAUTHN_CREDENTIAL_EX> =
         allowed.iter_mut().map(ptr::from_mut).collect();
     let mut list = WEBAUTHN_CREDENTIAL_LIST {
-        cCredentials: u32::try_from(pointers.len()).map_err(|_| E_INVALIDARG)?,
+        cCredentials: count(&pointers)?,
         ppCredentials: pointers.as_mut_ptr(),
     };
     let secret_len = SECRET_LEN as u32;
@@ -223,10 +438,7 @@ fn sign_in_with(
     };
     let options = WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS {
         dwVersion: WEBAUTHN_AUTHENTICATOR_GET_ASSERTION_OPTIONS_VERSION_6,
-        dwTimeoutMilliseconds: match request.timeout_ms {
-            0 => DEFAULT_TIMEOUT_MS,
-            ms => ms,
-        },
+        dwTimeoutMilliseconds: timeout(request),
         // The numbers of the protocol are the ones of the API.
         dwAuthenticatorAttachment: request.para.attachment.as_u32(),
         dwUserVerificationRequirement: request.para.user_verification.as_u32(),
@@ -268,14 +480,7 @@ fn sign_in_with(
     if signed.secrets.is_none() {
         crate::log("WebAuthn: the key returned no hmac-secret result");
     }
-    let device = DeviceInfo {
-        max_msg_size: 2048,
-        manufacturer: "Microsoft".to_owned(),
-        product: "Windows WebAuthn".to_owned(),
-        transports,
-        ..Default::default()
-    };
-    signed.encode(&device).map_err(|_| E_FAIL)
+    signed.encode(&device(transports, None)).map_err(|_| E_FAIL)
 }
 
 /// Copies the answer and the transport out of the structure of the API.

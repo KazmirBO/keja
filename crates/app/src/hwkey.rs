@@ -170,9 +170,25 @@ async fn read_secret(
     salt: [u8; vault::KEY_SECRET_LEN],
     pin: Pin,
 ) -> Result<fido::Secret, String> {
-    let count = credentials.len();
+    let step = format!(
+        "reading the secret, keys in the file: {}",
+        credentials.len()
+    );
+    logged(state, key, &step, move |k| {
+        k.secret(&credentials, &salt, pin_str(&pin))
+    })
+    .await
+}
+
+/// Runs a key operation and writes its result to the log under the name `step`.
+async fn logged<T: Send + 'static>(
+    state: &AppState,
+    key: &Key,
+    step: &str,
+    f: impl FnOnce(&dyn Authenticator) -> Result<T, fido::Error> + Send + 'static,
+) -> Result<T, String> {
     let start = Instant::now();
-    let answer = with_key(key, move |k| k.secret(&credentials, &salt, pin_str(&pin))).await;
+    let answer = with_key(key, f).await;
     let outcome = match &answer {
         Ok(_) => "done",
         Err(e) => e.as_str(),
@@ -182,7 +198,7 @@ async fn read_secret(
         d => format!(" ({d})"),
     };
     state.log(format!(
-        "security key: reading the secret, keys in the file: {count}, after {:.1} s: {outcome}{details}",
+        "security key: {step}, after {:.1} s: {outcome}{details}",
         start.elapsed().as_secs_f32()
     ));
     answer
@@ -451,12 +467,18 @@ pub(crate) async fn add(
         let existing: Vec<Vec<u8>> = keys.into_iter().map(|k| k.credential).collect();
         (existing, salt)
     };
-    let answer = with_key(&key, move |k| {
-        let pin = pin_str(&pin);
-        progress(1, 3);
-        let credential = k.register(pin, &existing)?;
-        progress(2, 3);
-        read_twice(k, &[credential], &salt, pin, &|| progress(3, 3))
+    // Two steps, so that the log says which of them failed.
+    progress(1, 3);
+    let step = format!("registering, keys in the file: {}", existing.len());
+    let register_pin = pin.clone();
+    let credential = logged(state, &key, &step, move |k| {
+        k.register(pin_str(&register_pin), &existing)
+    })
+    .await?;
+    progress(2, 3);
+    let step = "reading the secret of the new credential twice";
+    let answer = logged(state, &key, step, move |k| {
+        read_twice(k, &[credential], &salt, pin_str(&pin), &|| progress(3, 3))
     })
     .await?;
     let pre = {
@@ -823,6 +845,11 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("Attempts left: 7"), "{e}");
+        let entry = state.diag.lock().unwrap().back().cloned().unwrap();
+        assert!(
+            entry.contains("registering, keys in the file: 0") && !entry.contains("done"),
+            "{entry}"
+        );
         let e = add(&state, a.clone(), None, "Blue", quiet())
             .await
             .unwrap_err();

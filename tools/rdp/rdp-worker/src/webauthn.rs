@@ -3,7 +3,7 @@
 //! this computer (e.g. a YubiKey) and gets its result.
 //!
 //! The channel protocol and performing the operations through the Windows system API come from the
-//! `ironrdp-rdpewa` and `ironrdp-rdpewa-native` crates, except for a sign-in with the hmac-secret
+//! `ironrdp-rdpewa` and `ironrdp-rdpewa-native` crates, except for operations with the hmac-secret
 //! extension, which they do not carry (`webauthn_hmac`, `webauthn_win`). This module wraps the
 //! channel client for two reasons: a request decoding error must not end the session, and a response
 //! ready after a while (the user confirms the operation in the system window) must come back through
@@ -31,7 +31,7 @@ use ironrdp_rdpewa::{
 use ironrdp_svc::{ChannelFlags, SvcMessage};
 
 use crate::focus::{Focus, Notice, Refusal};
-use crate::webauthn_hmac::SignIn;
+use crate::webauthn_hmac::{Registration, SignIn};
 
 /// A response ready after a while: the user confirmed or rejected the operation in the system
 /// window. The session loop sends it through the channel with the given identifier
@@ -285,7 +285,9 @@ impl DvcProcessor for Channel {
         match describe(payload) {
             Some((name, kind @ (Kind::Operation | Kind::Cancel))) => {
                 let details = SignIn::parse(payload)
-                    .map(|sign_in| format!(", {}", sign_in.summary()))
+                    .map(|sign_in| sign_in.summary())
+                    .or_else(|| Registration::parse(payload).map(|r| r.summary().to_owned()))
+                    .map(|summary| format!(", {summary}"))
                     .unwrap_or_default();
                 crate::log(format!("WebAuthn: the server asks for {name}{details}"));
                 let id = cancellation_id(payload);
