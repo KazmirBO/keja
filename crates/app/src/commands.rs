@@ -381,6 +381,9 @@ async fn lock_document(state: &AppState) {
 /// lock. Returns the number of sessions closed.
 pub async fn close_all_sessions(state: &AppState) -> usize {
     state.cancel_trust();
+    // Sessions still being connected would be added after the maps are emptied: a program that is
+    // quitting would sign in to a server, or start an RDP process the installer cannot replace.
+    state.attempts.lock().expect("attempts").clear();
     // The key capture belongs to RDP sessions: it must disappear together with them (on Windows a
     // forgotten hook would stop the whole keyboard as long as the window is in the foreground).
     state.keys.release_all();

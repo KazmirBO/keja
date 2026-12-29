@@ -1167,6 +1167,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closing_all_sessions_ends_those_still_connecting() {
+        let state = unlocked("connecting").await;
+        let (attempt, _running) =
+            crate::attempt::Attempt::begin(&state, Some(uuid::Uuid::new_v4()));
+        assert!(!attempt.over(&state));
+        // Quitting and the installation of an update, without a lock or a reload.
+        crate::commands::close_all_sessions(&state).await;
+        assert!(attempt.over(&state));
+    }
+
+    #[tokio::test]
     async fn reload_and_close_release_key_grab() {
         let state = unlocked("keys").await;
         let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
