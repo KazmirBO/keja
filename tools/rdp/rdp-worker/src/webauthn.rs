@@ -242,7 +242,7 @@ impl Channel {
     }
 }
 
-/// The listener of dynamic channels drops a channel closed by the server without calling `close`.
+/// The library calls `close` before it drops a channel; `closed` does its work only once.
 impl Drop for Channel {
     fn drop(&mut self) {
         self.closed();
@@ -651,7 +651,7 @@ mod tests {
         assert!(logs().is_empty());
         assert_eq!(outcome(0), "done");
 
-        // The library drops a closed channel without calling `close`.
+        // A channel that ends before the answer.
         let (mut listener, _sender, _replies) = late(&focus_now());
         drop(operation(&mut listener, 2, 1));
         assert_eq!(

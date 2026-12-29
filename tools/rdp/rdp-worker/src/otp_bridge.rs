@@ -22,11 +22,12 @@
 //! otherwise touch the key for another program and answer a challenge of the server.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::focus::{Focus, Notice, Refusal};
+use crate::log_cap::LogCap;
 use crate::otp_hid::{self, Fail, Keys, Link, Lookup, SLOW_STEP};
 use crate::scard::{CardOps, Code};
 
@@ -54,8 +55,8 @@ const E_INSUFFICIENT_BUFFER: Code = 0x8010_0008;
 /// this long. KeePassXC repeats a failed challenge 20 times within about 5 seconds, and each repeat
 /// would otherwise wait for a touch again.
 const TOUCH_COOLDOWN: Duration = Duration::from_secs(6);
-/// This many bridge entries go to the log in a session (KeePassXC looks for keys every time its
-/// window shows).
+/// This many bridge entries go to the log in one window of `LogCap` (KeePassXC looks for keys every
+/// time its window shows, and repeats a failed challenge 20 times).
 const MAX_LOGGED: u32 = 40;
 
 /// The bridge of one session, shared by the threads of its cards.
@@ -65,7 +66,7 @@ pub(crate) struct Bridge {
     busy: Mutex<Option<Instant>>,
     focus: Arc<Focus>,
     announced: AtomicBool,
-    logged: AtomicU32,
+    log: LogCap,
 }
 
 impl Bridge {
@@ -75,17 +76,12 @@ impl Bridge {
             focus,
             busy: Mutex::new(None),
             announced: AtomicBool::new(false),
-            logged: AtomicU32::new(0),
+            log: LogCap::new("cards: OTP bridge", MAX_LOGGED),
         }
     }
 
-    fn log(&self, message: impl Into<String>) {
-        let count = self.logged.fetch_add(1, Ordering::Relaxed);
-        if count < MAX_LOGGED {
-            crate::log(format!("cards: OTP bridge: {}", message.into()));
-        } else if count == MAX_LOGGED {
-            crate::log("cards: OTP bridge: further entries of this session are skipped");
-        }
+    fn log(&self, message: impl AsRef<str>) {
+        self.log.log(message);
     }
 
     /// A step that took suspiciously long goes to the log.
@@ -454,6 +450,8 @@ fn fail_sw(bridge: &Bridge, what: &str, miss: &Miss) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::AtomicU32;
+
     use super::*;
     use crate::otp_hid::tests::{FakeKey, Touch};
     use crate::scard::CardInfo;
