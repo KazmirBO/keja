@@ -1,4 +1,4 @@
-import { api, type DocView, type QuitRequest, type OldCopy, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
+import { api, type DocView, type QuitRequest, type OldCopies, type SyncView, type HostView, type Id, type Protocol, type Settings, type VaultState } from './api';
 import { language, resolveLanguage, setLanguage, systemLanguage, t, tn } from './i18n/index.svelte';
 import { loadBarPos, saveBarPos, type BarPos } from './rdpBar';
 import { loadRecent, pushRecent, saveRecent } from './recent';
@@ -81,7 +81,7 @@ export const ui = $state({
   /** Question about quitting the program (from the backend). */
   quitConfirm: null as QuitRequest | null,
   /** Copies that open with an earlier password or key list, offered for removal. */
-  oldCopies: null as OldCopy[] | null,
+  oldCopies: null as OldCopies | null,
   /** Question about locking the file with connected sessions (the value is their number). */
   lockConfirm: null as number | null,
   /** Recently used hosts (identifiers, newest first), remembered on this machine. */
@@ -571,22 +571,40 @@ export function keyImportError(error: unknown): { message: string; needsPassphra
   return null;
 }
 
-/** After the password or the security keys changed: offers to remove the copies of the file that
- *  still open without them. */
-export async function offerOldCopies() {
+/** Offers to remove the copies of the file that still open without the current password or security
+ *  keys: after one of these changed, and when the user asks for the check (`asked`). */
+export async function offerOldCopies(asked = false) {
   try {
     const found = await api.oldCopies();
-    if (found.length) ui.oldCopies = found;
+    if (found.copies.length) ui.oldCopies = found;
+    else if (found.folder_error) notify(t('shell.old_copies.folder_error', { error: found.folder_error }), true);
+    else if (asked) notify(t('shell.old_copies.none'));
   } catch (e) {
     notify(String(e), true);
   }
 }
 
-export async function refreshSync() {
+let syncCheck: Promise<void> | null = null;
+let nextSyncCheck: Promise<void> | null = null;
+
+/** Reads the sync state again. During a check at most one more waits, so that its answer comes from
+ *  after this call and a folder that is slow to answer does not collect them. */
+export function refreshSync(): Promise<void> {
+  if (!syncCheck) {
+    syncCheck = checkSync().finally(() => (syncCheck = null));
+    return syncCheck;
+  }
+  nextSyncCheck ??= syncCheck.then(() => {
+    nextSyncCheck = null;
+    return refreshSync();
+  });
+  return nextSyncCheck;
+}
+
+async function checkSync() {
   try {
     ui.sync = await api.syncStatus();
   } catch {
     ui.sync = null;
   }
 }
-
