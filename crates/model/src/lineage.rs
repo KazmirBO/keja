@@ -94,9 +94,10 @@ pub fn relation(
         Relation::RemoteNewer
     } else if local.contains(remote_hash) {
         Relation::RemoteOlder
-    } else if local.is_empty() || remote.is_empty() {
-        Relation::Unknown
-    } else if (local.0.len() >= MAX || remote.0.len() >= MAX) && !share_a_file(local, remote) {
+    } else if local.is_empty()
+        || remote.is_empty()
+        || ((local.0.len() >= MAX || remote.0.len() >= MAX) && !share_a_file(local, remote))
+    {
         Relation::Unknown
     } else {
         Relation::Diverged

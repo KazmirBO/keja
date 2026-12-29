@@ -572,6 +572,7 @@ pub(crate) async fn add(
         let existing: Vec<Vec<u8>> = keys.into_iter().map(|k| k.credential).collect();
         (existing, salt)
     };
+    let first = existing.is_empty();
     // Two steps, so that the log says which of them failed.
     progress(1, 3);
     let step = format!("registering, keys in the file: {}", existing.len());
@@ -589,13 +590,17 @@ pub(crate) async fn add(
     let pre = {
         let mut guard = state.inner.lock().await;
         let u = guard.as_mut().ok_or(locked())?;
-        let pre = state.sync_pre().await;
+        let pre = state.sync_pre(&u.doc).await;
         state.extend_lineage(&mut u.doc);
         u.vault
             .add_key(&u.doc, &name, &answer.credential, &salt, &answer.secret)
             .map_err(save_err)?;
-        crate::maintenance::drop_old_bases(state);
-        pre
+        // The first key: the base copies still open with the password alone. Another key keeps the
+        // data key, so they can still be read and are needed for a merge.
+        if first {
+            crate::maintenance::drop_old_bases(state);
+        }
+        state.enqueue_upload(pre)
     };
     // Upload after the document lock is released, as in `AppState::mutate`.
     state.upload_saved(pre).await;
@@ -681,8 +686,9 @@ pub(crate) async fn remove(
             )
             .into());
         }
-        let pre = state.sync_pre().await;
+        let pre = state.sync_pre(&u.doc).await;
         write_removal(state, u, |vault, doc| vault.remove_all_keys(doc))?;
+        let pre = state.enqueue_upload(pre);
         drop(guard);
         state.upload_saved(pre).await;
         *state.key_removal.lock().expect("key_removal") = None;
@@ -753,12 +759,12 @@ pub(crate) async fn remove(
                 )
                 .to_string());
             }
-            let pre = state.sync_pre().await;
+            let pre = state.sync_pre(&u.doc).await;
             write_removal(state, u, |vault, doc| match &target {
                 Target::Key(c) => vault.remove_key(doc, c, &new_salt, &secrets),
                 Target::Code => vault.remove_recovery(doc, &new_salt, &secrets),
             })
-            .map(|()| pre)
+            .map(|()| state.enqueue_upload(pre))
         }
         .await;
         for (_, s) in &mut secrets {
@@ -841,10 +847,10 @@ pub(crate) async fn confirm_code(
     let pre = {
         let mut guard = state.inner.lock().await;
         let u = guard.as_mut().ok_or(locked())?;
-        let pre = state.sync_pre().await;
+        let pre = state.sync_pre(&u.doc).await;
         state.extend_lineage(&mut u.doc);
         u.vault.add_recovery(&u.doc, &code).map_err(save_err)?;
-        pre
+        state.enqueue_upload(pre)
     };
     *state.recovery_new.lock().expect("recovery_new") = None;
     // The base copies stay: the code does not change the data key, so they can still be read.
@@ -877,9 +883,9 @@ pub(crate) async fn reset_keys(
             )
             .into());
         }
-        let pre = state.sync_pre().await;
+        let pre = state.sync_pre(&u.doc).await;
         write_removal(state, u, |vault, doc| vault.remove_all_keys(doc))?;
-        pre
+        state.enqueue_upload(pre)
     };
     state.upload_saved(pre).await;
     *state.key_removal.lock().expect("key_removal") = None;
@@ -1592,13 +1598,23 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("Wrong password for this backup"), "{e}");
-        // After the key list changes an older backup with a key cannot be read.
-        add(&state, b.clone(), pin("1234"), "B", quiet())
+        // A spare key does not cut the older backups off, and a removed key does.
+        let two = add(&state, b.clone(), pin("1234"), "B", quiet())
             .await
             .unwrap();
+        crate::maintenance::read_backup(&state, 1, PASS.into())
+            .await
+            .unwrap();
+        remove(&state, a.clone(), &two.keys[1].id, pin("1234"), quiet())
+            .await
+            .unwrap();
+        // No. 1 is now the version with both keys.
         let e = crate::maintenance::read_backup(&state, 1, PASS.into())
             .await
             .unwrap_err();
-        assert!(e.contains("a different list of security keys"), "{e}");
+        assert!(
+            e.contains("before a security key or the recovery code was removed"),
+            "{e}"
+        );
     }
 }

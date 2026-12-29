@@ -466,8 +466,8 @@ pub async fn request_quit(app: tauri::AppHandle) {
     crate::present::notify_quit_question(&app).await;
 }
 
-/// Closes the sessions, finishes the uploads to the sync folder and ends the program. The window
-/// disappears at once, because a slow folder may hold the end back for a few seconds.
+/// Closes the sessions, finishes the saves and the uploads to the sync folder and ends the program.
+/// The window disappears at once, because a slow folder may hold the end back for a few seconds.
 async fn quit_now(app: &tauri::AppHandle, state: &AppState) {
     prepare_quit(app, state).await;
     app.exit(0);
@@ -480,7 +480,7 @@ pub async fn prepare_quit(app: &tauri::AppHandle, state: &AppState) {
         let _ = w.hide();
     }
     close_all_sessions(state).await;
-    state.finish_uploads().await;
+    state.finish_work().await;
     // `app.exit` does not wait for download tasks: we remove their temporary files ourselves.
     ssh::remove_partial_downloads();
 }
@@ -558,12 +558,13 @@ pub async fn change_password(
     if keyed && !tokio::task::block_in_place(|| u.vault.check_password(&old)).map_err(vault_err)? {
         return Err(vault_err(vault::Error::Decrypt));
     }
-    let pre = state.sync_pre().await;
+    let pre = state.sync_pre(&u.doc).await;
     // Argon2 (about 64 MiB) takes long to compute: `block_in_place` does not stop other tokio
     // tasks.
     state.extend_lineage(&mut u.doc);
     tokio::task::block_in_place(|| u.vault.change_password(&new, &u.doc)).map_err(vault_err)?;
     crate::maintenance::drop_old_bases(&state);
+    let pre = state.enqueue_upload(pre);
     drop(guard);
     state.upload_saved(pre).await;
     state.log("master password changed");
