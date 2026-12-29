@@ -69,9 +69,10 @@
     if (!id) return;
     const known = dirs.get(path);
     if (!force && known && known.status !== 'error') return;
-    // Re-reading a loaded directory keeps the old list until the server replies, so that the tree
-    // does not flicker with a "Loading" row.
-    if (known?.status !== 'ok') dirs.set(path, { status: 'loading' });
+    // Re-reading a directory keeps the old list, or the old error (the way to the current directory
+    // may lead through one that cannot be read), until the server replies, so that the tree does
+    // not flicker with a "Loading" row after every command in the terminal.
+    if (!known || !force) dirs.set(path, { status: 'loading' });
     try {
       const r = await api.remoteList(id, path);
       const shown = dirs.get(path);

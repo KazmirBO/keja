@@ -26,7 +26,8 @@
   const SHOWN = 5;
 
   let picker: HTMLInputElement;
-  let plan = $state<{ files: File[]; dir: string; loading: boolean; error: string; invalid: boolean } | null>(null);
+  /** `given`: the directory the window opened with (`targetDir`). */
+  let plan = $state<{ files: File[]; dir: string; given: string; loading: boolean; error: string; invalid: boolean } | null>(null);
   let conflict = $state<{ name: string; dir: string; answer: (c: Conflict) => void } | null>(null);
   let progress = $state<(Progress & { started: number; now: number }) | null>(null);
   /** The user stopped the upload: the bar says so until the server has let go of the file. */
@@ -53,13 +54,13 @@
   export function start(files: File[], dir: string | null = null) {
     if (!files.length || !ready()) return;
     const remembered = dir ?? lastDir(hostId);
-    plan = { files, dir: remembered ?? '', loading: remembered === null, error: '', invalid: false };
+    plan = { files, dir: remembered ?? '', given: remembered ?? '', loading: remembered === null, error: '', invalid: false };
     if (remembered !== null) return;
     const id = sessionId!;
     api
       .sftpHome(id)
       .then((home) => {
-        if (plan && plan.loading) plan = { ...plan, dir: home, loading: false };
+        if (plan && plan.loading) plan = { ...plan, dir: home, given: home, loading: false };
       })
       .catch((e) => {
         if (plan) plan = { ...plan, loading: false, error: String(e) };
@@ -85,7 +86,7 @@
 
   async function send() {
     if (!plan || plan.loading || plan.error) return;
-    const dir = targetDir(plan.dir);
+    const dir = targetDir(plan.dir, plan.given);
     if (!dir) {
       plan = { ...plan, invalid: true };
       return;

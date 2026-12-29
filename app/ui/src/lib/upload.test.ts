@@ -127,13 +127,13 @@ describe('runUploads', () => {
 });
 
 describe('target directory', () => {
-  it('keeps the spaces that belong to a name', () => {
-    expect(targetDir('/srv/a ')).toBe('/srv/a ');
-    expect(targetDir('  /srv/a')).toBe('/srv/a');
-    expect(targetDir(' ~/x')).toBe('~/x');
-    expect(targetDir(' data')).toBe(' data');
-    expect(targetDir('  ')).toBeNull();
-    expect(targetDir('')).toBeNull();
+  it('keeps the spaces that belong to a name and drops those of a pasted path', () => {
+    expect(targetDir('/srv/a ', '/srv/a ')).toBe('/srv/a ');
+    expect(targetDir('/srv/www ', '/home/u')).toBe('/srv/www');
+    expect(targetDir('  /srv/a', '/home/u')).toBe('/srv/a');
+    expect(targetDir(' ~/x', '')).toBe('~/x');
+    expect(targetDir('  ', '/home/u')).toBeNull();
+    expect(targetDir('', '')).toBeNull();
   });
 
   it('gives the path of the files panel', () => {

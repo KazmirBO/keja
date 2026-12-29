@@ -183,11 +183,12 @@ export function hasFiles(data: DataTransfer | null): boolean {
 }
 
 /**
- * Target directory from the form field; `null` for an empty one. Spaces at the end are part of a name
- * on the server (`/srv/a ` is not `/srv/a`), and those before `/` or `~` cannot be.
+ * Target directory from the form field; `null` for an empty one. `given` is what the field started
+ * with: a path from the server is used exactly, because spaces at the end are part of a name there
+ * (`/srv/a ` is not `/srv/a`). A path typed or pasted loses them: they come from copying it.
  */
-export function targetDir(text: string): string | null {
-  const dir = /^\s*[/~]/.test(text) ? text.trimStart() : text;
+export function targetDir(text: string, given: string): string | null {
+  const dir = text === given ? text : text.trim();
   return dir.trim() ? dir : null;
 }
 
