@@ -1426,14 +1426,8 @@ impl Vault {
         for n in (1..gap).rev() {
             rename(&backup_path(&self.path, n), &backup_path(&self.path, n + 1))?;
         }
-        // A hard link keeps the current file as the newest backup without copying it and without a
-        // half-written backup after a failure: the file is always replaced through `rename`, never
-        // written in place. A file system without links gets a copy.
-        let bak1 = backup_path(&self.path, 1);
-        if fs::hard_link(&self.path, &bak1).is_err() {
-            fs::copy(&self.path, &bak1)?;
-        }
-        Ok(())
+        // After a failure number 1 is free, so the next attempt does not move the backups again.
+        days::link_or_copy(&self.path, &backup_path(&self.path, 1))
     }
 
     /// Whether `.bak1` has exactly the same content as the current file. A read error (e.g. `.bak1`

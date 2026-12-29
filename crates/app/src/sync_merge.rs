@@ -2,8 +2,8 @@
 //! whole version.
 //!
 //! The base is a version from which both sides were made: the newest of the copies of the last
-//! synchronized versions (`sync::read_bases`) that is among the earlier files of both documents
-//! (`model::lineage`). The very last synchronized version is not enough: with Syncthing the other
+//! synchronized versions (`sync::read_bases`) and of the backups that is among the earlier files of
+//! both documents (`model::lineage`). The very last synchronized version is not enough: with Syncthing the other
 //! computer may never have seen it, and against such a base our own last changes would look like
 //! removals made there. Without a common version the base is an empty document: everything either
 //! side has is kept, and the user chooses the version of every item that differs. All versions are
@@ -165,6 +165,26 @@ fn read_remote_doc(u: &Unlocked, data: &[u8]) -> Result<Document, String> {
     doc
 }
 
+/// The newest version kept here that is among the earlier files of both documents. An hour of editing
+/// makes more uploads than there are base copies, so the backups and the daily copies count too: a
+/// version that the other computer started from is often the one from before the first save of the
+/// day. A copy made with another key does not open; it is skipped like one from another history.
+fn common_version(state: &AppState, u: &Unlocked, remote: &Document) -> Option<Document> {
+    let mut found: Vec<(usize, Vec<u8>)> = sync::read_bases(&state.path)
+        .into_iter()
+        .chain(crate::maintenance::read_backup_files(&state.path))
+        .filter_map(|copy| {
+            let hash = sync::hash_bytes(&copy);
+            let place = u.doc.lineage.place(&hash)?;
+            remote.lineage.contains(&hash).then_some((place, copy))
+        })
+        .collect();
+    found.sort_by_key(|(place, _)| std::cmp::Reverse(*place));
+    found
+        .iter()
+        .find_map(|(_, copy)| u.vault.read_bytes::<Document>(copy).ok().flatten())
+}
+
 /// Reads and checks the three versions. `local` and `remote` are the bytes of the two files read
 /// for this decision, `base` the base hash from the configuration.
 fn inputs(
@@ -189,17 +209,10 @@ fn inputs(
     // A version made from ours is a conflict only because of the keys (`compare`): nothing changed
     // here since.
     let made_from_ours = remote_doc.lineage.contains(&local_hash);
-    // A copy made with another key does not open; it is skipped like one from another history.
     let base_doc = if made_from_ours {
         Some(u.doc.clone())
     } else {
-        sync::read_bases(&state.path).iter().find_map(|copy| {
-            let hash = sync::hash_bytes(copy);
-            let in_both = u.doc.lineage.contains(&hash) && remote_doc.lineage.contains(&hash);
-            in_both
-                .then(|| u.vault.read_bytes::<Document>(copy).ok().flatten())
-                .flatten()
-        })
+        common_version(state, u, &remote_doc)
     };
     Ok(Inputs {
         common: base_doc.is_some(),
@@ -735,6 +748,12 @@ mod tests {
         });
         add_host(&state, "ours").await;
         sync::forget_base(&state.path).unwrap();
+        for n in 1..=crate::config::MAX_BACKUPS {
+            let _ = std::fs::remove_file(vault::backup_file(&state.path, n));
+        }
+        for day in vault::day_files(&state.path) {
+            std::fs::remove_file(vault::day_file(&state.path, day)).unwrap();
+        }
         let p = plan_in(&state, &remote, Some(&base)).await.unwrap();
         assert!(!p.common);
         assert_eq!(p.plan.conflicts.len(), 1, "changed there only, but asked");
@@ -1000,6 +1019,161 @@ mod tests {
         let kept = open_keyed(&first.path);
         assert_eq!(kept.vault.keys().len(), 1);
         assert_eq!(kept.doc.tree.hosts.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_day_of_saves_does_not_push_out_the_version_common_to_both_computers() {
+        let (a, remote, _) = in_sync("many-saves").await;
+        let old = add_host(&a, "old").await;
+        let gone = add_host(&a, "gone").await;
+        let base = sync::file_hash(&sync::remote_path(&remote)).unwrap();
+        upload(&a, &remote, base.as_deref()).await;
+        let b = second_computer(&a, &remote).await;
+        // The daily copy is the version from before today's first save, as on the next morning.
+        for day in vault::day_files(&a.path) {
+            std::fs::remove_file(vault::day_file(&a.path, day)).unwrap();
+        }
+        // More saves than base copies and backups, each one uploaded.
+        a.mutate(|d| d.tree.remove_host(gone).map(|_| ()).map_err(err))
+            .await
+            .unwrap();
+        for n in 0..sync::BASE_COPIES + crate::config::MAX_BACKUPS {
+            add_host(&a, &format!("a{n}")).await;
+        }
+        rename(&b, old, "renamed-on-b").await;
+        tool_keeps(&b, &a);
+        assert_eq!(status(&a).await, "conflict");
+        let (folder, base) = folder_of(&a);
+        let p = plan_in(&a, &folder, base.as_deref()).await.unwrap();
+        assert!(p.common);
+        assert_eq!(p.plan.conflicts, []);
+        let hashes = (p.local.as_str(), p.remote.as_str());
+        merge_in(&a, &folder, base.as_deref(), Vec::new(), hashes)
+            .await
+            .unwrap();
+        let guard = a.inner.lock().await;
+        let tree = &guard.as_ref().unwrap().doc.tree;
+        assert_eq!(tree.host(old).unwrap().name, "renamed-on-b");
+        assert!(tree.host(gone).is_none(), "removed here, unchanged there");
+    }
+
+    /// The program closed and started again: the file and the configuration from the disk.
+    async fn restarted(state: AppState) -> AppState {
+        state.save_config().unwrap();
+        let path = state.path.clone();
+        drop(state);
+        let (vault, doc) = Vault::open::<Document>(&path, &secret()).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(Unlocked { vault, doc });
+        state
+    }
+
+    /// What the owner does before the work: starts the program and downloads a newer version when
+    /// the folder has one. Anything that would ask a question fails the test.
+    async fn begin(state: AppState, newer: bool) -> AppState {
+        let state = restarted(state).await;
+        let seen = view(&state).await;
+        assert_eq!(seen["review"], false);
+        assert_eq!(seen["error"], serde_json::Value::Null);
+        let expected = if newer { "remote_changes" } else { "in_sync" };
+        assert_eq!(seen["status"], expected);
+        if !newer {
+            return state;
+        }
+        let (folder, base) = folder_of(&state);
+        let run = crate::maintenance::sync_pull_locked(&state, &folder, base.as_deref(), None)
+            .await
+            .unwrap();
+        assert!(state.inner.lock().await.is_none(), "downloaded");
+        state.config.lock().unwrap().sync_base = run.new_base;
+        let state = restarted(state).await;
+        assert_eq!(status(&state).await, "in_sync");
+        state
+    }
+
+    #[tokio::test]
+    async fn a_week_of_work_on_two_computers_asks_nothing_and_loses_nothing() {
+        let (work, remote, _) = in_sync("week").await;
+        // An old file: its list of earlier versions is full.
+        work.mutate(|d| {
+            d.tree
+                .add_host("first", "10.0.0.1", Protocol::Ssh, None)
+                .map_err(err)
+        })
+        .await
+        .unwrap();
+        {
+            let mut guard = work.inner.lock().await;
+            let u = guard.as_mut().unwrap();
+            for n in 0..600 {
+                u.doc
+                    .lineage
+                    .push(&sync::hash_bytes(format!("{n}").as_bytes()));
+            }
+            work.extend_lineage(&mut u.doc);
+            u.vault.save(&u.doc).unwrap();
+        }
+        std::fs::copy(&work.path, sync::remote_path(&remote)).unwrap();
+        let mut home = second_computer(&work, &remote).await;
+        let mut work = work;
+        let mut expected = vec!["first".to_owned()];
+        let mut home_changed = false;
+        for day in 0..7 {
+            work = begin(work, home_changed).await;
+            for n in 0..[3, 1, 0, 14, 2, 0, 5][day] {
+                let name = format!("work-{day}-{n}");
+                add_host(&work, &name).await;
+                expected.push(name);
+                assert_eq!(status(&work).await, "in_sync");
+                if n % 2 == 0 {
+                    // The tool is slow and carries only some of the versions during the day.
+                    tool_keeps(&work, &home);
+                }
+            }
+            let work_changed = [true, true, false, true, true, false, true][day];
+            if day == 1 {
+                // An earlier version restored in the backups window goes on as the newest one.
+                crate::maintenance::restore_in(&work, 1, secret().into())
+                    .await
+                    .unwrap();
+                expected.pop();
+            }
+            if day == 4 {
+                // The folder is away for one save; the next one takes both changes.
+                let (folder, _) = folder_of(&work);
+                let away = folder.with_extension("away");
+                std::fs::rename(&folder, &away).unwrap();
+                add_host(&work, "without-the-folder").await;
+                std::fs::rename(&away, &folder).unwrap();
+                assert_eq!(status(&work).await, "local_changes");
+                add_host(&work, "with-the-folder").await;
+                assert_eq!(status(&work).await, "in_sync");
+                expected.extend(["without-the-folder", "with-the-folder"].map(String::from));
+            }
+            tool_keeps(&work, &home);
+
+            home = begin(home, work_changed).await;
+            home_changed = day % 2 == 0;
+            for n in 0..if home_changed { 2 } else { 0 } {
+                let name = format!("home-{day}-{n}");
+                add_host(&home, &name).await;
+                expected.push(name);
+                assert_eq!(status(&home).await, "in_sync");
+            }
+            tool_keeps(&home, &work);
+        }
+        work = begin(work, home_changed).await;
+        expected.sort_unstable();
+        for state in [&work, &home] {
+            let (_, doc) = Vault::open::<Document>(&state.path, &secret()).unwrap();
+            let mut names: Vec<String> = doc.tree.hosts.iter().map(|h| h.name.clone()).collect();
+            names.sort_unstable();
+            assert_eq!(names, expected);
+            assert_eq!(conflict_copies(state).len(), 0);
+            for file in std::fs::read_dir(folder_of(state).0).unwrap() {
+                assert_eq!(file.unwrap().file_name(), "hosts.mrm", "nothing else there");
+            }
+        }
     }
 
     #[test]

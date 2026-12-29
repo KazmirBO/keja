@@ -955,6 +955,15 @@ fn day_numbers(path: &std::path::Path) -> impl Iterator<Item = usize> {
         .filter(|&n| n > MAX_BACKUPS)
 }
 
+/// Contents of all the backups, for the common version of a merge. One that cannot be read is left
+/// out.
+pub(crate) fn read_backup_files(path: &std::path::Path) -> Vec<Vec<u8>> {
+    (0..=MAX_BACKUPS)
+        .chain(day_numbers(path))
+        .filter_map(|n| sync::read_capped(&backup_path(path, n).0).ok().flatten())
+        .collect()
+}
+
 fn backups_of(path: &std::path::Path) -> Vec<BackupInfo> {
     let mut out = Vec::new();
     for n in (0..=MAX_BACKUPS).chain(day_numbers(path)) {
