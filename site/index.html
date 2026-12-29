@@ -185,7 +185,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
 
 <section class="band alt" id="features"><div class="in">
   <h2>Everything for a day of remote work</h2>
-  <p class="lead">One window for the servers you log in to over SSH, the Windows machines you reach over RDP, VNC desktops and FTP servers, with the user, domain, password and bastion set once per folder instead of once per host. VNC, FTP, port forwards, command snippets, RDP through a bastion and import from other programs come with 0.2.2, for now a pre-release.</p>
+  <p class="lead">One window for the servers you log in to over SSH, the Windows machines you reach over RDP, VNC desktops and FTP servers, with the user, domain, password and bastion set once per folder instead of once per host. VNC, FTP, port forwards, command snippets, RDP through a bastion, import from other programs and updating from the program window come with 0.2.2, for now a pre-release.</p>
   <div class="feat" id="feat"></div>
 </div></section>
 
@@ -242,10 +242,13 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
       <li>RDP connections to Remote Desktop Services servers and long sessions on Windows</li>
       <li>TLS fallback for older Windows servers, from Windows</li>
       <li>YubiKey challenge-response for KeePassXC over RDP</li>
+      <li>Opening a hosts file with a FIDO2 key redirected through RDP</li>
       <li>Custom tree order and pre-release notifications</li>
     </ul></div>
     <div><h3>Waiting for a real-world check</h3><ul>
-      <li>FIDO2 and smart card redirection with a real key or reader</li>
+      <li>Opening a hosts file with a FIDO2 key plugged into the same Windows computer</li>
+      <li>Installing an update from the program window</li>
+      <li>Signing in to websites with a FIDO2 key redirected through RDP, smart cards in a redirected reader</li>
       <li>H.264 decoding on a real graphics card and server</li>
       <li>TLS fallback for older Windows servers on Linux and macOS</li>
       <li>FTP and VNC with real servers</li>
@@ -271,7 +274,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
 const R=/*@RELEASES@*/[];
 // One line per release line (major.minor.patch without -rc), newest first. A line without an entry shows no summary.
 const S={
-"0.2.2":"<strong>VNC hosts</strong>, <strong>FTP and FTPS hosts</strong> and a files tab without a terminal, port forwards and command snippets, RDP through a bastion with sound and scaling, import from OpenSSH, mRemoteNG and <code>.rdp</code> files, merging both versions after a sync conflict, short interface animations and YubiKey challenge-response for KeePassXC on the remote desktop.",
+"0.2.2":"<strong>VNC hosts</strong>, <strong>FTP and FTPS hosts</strong> and a files tab without a terminal, port forwards and command snippets, RDP through a bastion with sound and scaling, import from OpenSSH, mRemoteNG and <code>.rdp</code> files, merging both versions after a sync conflict, short interface animations, a FIDO2 key and YubiKey challenge-response for KeePassXC on the remote desktop, and <strong>updating from the program window</strong>.",
 "0.2.1":"<strong>Hardware acceleration</strong> on by default (H.264 decoded on the GPU, RDP drawn with WebGL), a custom or A-Z tree order, the bundled Iosevka Term font with Nerd Fonts icons, a <strong>macOS disk image</strong>, a more detailed diagnostic log and the fixes of a maintenance and security review.",
 "0.2.0":"<strong>English becomes the main language</strong> of the program, with Polish as the second interface language; the server file panel refreshes after commands.",
 "0.1.3":"One-time codes during SSH login, <strong>search and links in the terminal</strong>, adopting an existing hosts file, the list of trusted keys and the RDP process on a newer IronRDP stack, with fixes for older Windows and RDS servers.",
