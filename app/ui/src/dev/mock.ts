@@ -812,7 +812,10 @@ const handlers: Record<string, Handler> = {
     if (syncView().review && !keep) throw 'The version in the folder may not contain your last changes. Look at the differences and choose which version to keep.';
     const locked = (syncStatus === 'remote_changes' && keep !== 'local') || keep === 'remote';
     syncStatus = 'in_sync';
-    if (locked) unlocked = false;
+    if (locked) {
+      unlocked = false;
+      emitEvent('vault-locked', null);
+    }
     diag.push(`${Math.floor(Date.now() / 1000)} sync (stand-in)`);
     return { view: syncView(), locked };
   },

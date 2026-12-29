@@ -360,7 +360,7 @@
     <KeysPanel />
     <MfaPanel bind:this={mfa} />
   {:else if id === 'sync'}
-    <SyncPanel {onclose} onmerged={takeMergedSettings} />
+    <SyncPanel onmerged={takeMergedSettings} />
   {:else if id === 'transfer'}
     <TransferPanel folder={exportFolder} />
   {:else if id === 'snippets'}

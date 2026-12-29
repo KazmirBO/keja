@@ -332,19 +332,25 @@ pub async fn lock(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(
     Ok(())
 }
 
-/// File lock from any place (command, tray): removes the key from memory, closes the SSH and RDP
-/// sessions together with the trust questions, and at the end emits `vault-locked`, so that the
-/// interface hides the tree and the tabs.
+/// File lock from any place (command, tray): removes the key from memory, emits `vault-locked`, so
+/// that the interface hides the tree and the tabs, and closes the sessions together with the trust
+/// questions.
 pub async fn lock_all(app: &tauri::AppHandle, state: &AppState, log: &str) {
     use tauri::Emitter;
-    lock_and_close(state).await;
-    state.log(log);
-    let _ = app.emit("vault-locked", ());
+    lock_and_close(state, || {
+        state.log(log);
+        let _ = app.emit("vault-locked", ());
+    })
+    .await;
 }
 
-/// `lock_all` without the log entry and the event, so that it can be checked without a window.
-pub(crate) async fn lock_and_close(state: &AppState) {
+/// `lock_all` with its log entry and event as `locked`, so that it can be checked without a window.
+/// `locked` does not wait for the sessions: closing them takes seconds when a server stopped
+/// answering, and until then the terminals would stay on the screen. A later event would also throw
+/// a user who has unlocked the file in the meantime back to the unlock screen.
+pub(crate) async fn lock_and_close(state: &AppState, locked: impl FnOnce()) {
     lock_document(state).await;
+    locked();
     close_all_sessions(state).await;
 }
 
