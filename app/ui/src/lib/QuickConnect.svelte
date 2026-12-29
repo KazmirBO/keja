@@ -3,12 +3,15 @@
   import { openHost, ui } from './store.svelte';
   import { quickResults } from './recent';
   import { t } from './i18n/index.svelte';
+  import { isTopWindow, keepFocus, trackWindow, windowLayer } from './windowStack.svelte';
   import type { HostView } from './api';
 
   let { onclose, onlink }: { onclose: () => void; onlink: (url: string) => void } = $props();
   let query = $state('');
   let index = $state(0);
   let input: HTMLInputElement;
+  let box: HTMLDivElement;
+  const me = trackWindow();
 
   const isLink = $derived(/^(ssh|rdp):\/\//i.test(query.trim()));
   // Without a query the list starts with recently used hosts (`recent.ts`).
@@ -20,12 +23,9 @@
   $effect(() => { if (current) document.getElementById(current)?.scrollIntoView({ block: 'nearest' }); });
   // Focus returns to where it was (e.g. the terminal), unless the chosen host took it over.
   $effect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    const giveBack = keepFocus(me, box);
     input.focus();
-    return () => {
-      const a = document.activeElement;
-      if (!a || a === document.body) previous?.focus?.();
-    };
+    return giveBack;
   });
 
   function choose(h: HostView) {
@@ -33,7 +33,8 @@
     onclose();
   }
   function key(e: KeyboardEvent) {
-    if (e.key === 'Escape') onclose();
+    if (!isTopWindow(me)) return;
+    if (e.key === 'Escape') { e.preventDefault(); onclose(); }
     // The list is walked with the arrows; Tab must not leave the window.
     else if (e.key === 'Tab') e.preventDefault();
     else if (e.key === 'ArrowDown') { e.preventDefault(); index = Math.min(index + 1, results.length - 1); }
@@ -44,8 +45,8 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="backdrop" onmousedown={(e) => e.target === e.currentTarget && onclose()} onkeydown={key}>
-  <div class="box" role="dialog" aria-modal="true" aria-label={t('shell.quick_connect')}>
+<div class="backdrop" style:z-index={windowLayer(me)} onmousedown={(e) => e.target === e.currentTarget && onclose()} onkeydown={key}>
+  <div class="box" bind:this={box} role="dialog" aria-modal="true" aria-label={t('shell.quick_connect')}>
     <div class="search">
       <Icon name="search" size={16} />
       <input bind:this={input} bind:value={query} type="text" role="combobox" aria-expanded="true" aria-controls="qc-results" aria-activedescendant={current} autocomplete="off" placeholder={t('shell.quick.placeholder')} aria-label={t('shell.quick.search_label')} />
@@ -77,7 +78,7 @@
 </div>
 
 <style>
-  .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; justify-content: center; padding-top: 12vh; z-index: 60; }
+  .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; justify-content: center; padding-top: 12vh; }
   .backdrop { animation: qc-fade var(--dur-fast) var(--ease-out); }
   .box { width: min(560px, 94vw); height: fit-content; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-window); box-shadow: var(--shadow-float); overflow: hidden; }
   .search { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--border); }

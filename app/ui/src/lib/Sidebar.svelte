@@ -639,7 +639,7 @@
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   .star { color: var(--text-muted); display: inline-flex; }
   /* Note preview: like a menu (panel, border, shadow), read only; it does not capture the mouse. */
-  .peek { animation: fade-in var(--dur-fast) var(--ease-out); position: fixed; z-index: 60; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
+  .peek { animation: fade-in var(--dur-fast) var(--ease-out); position: fixed; z-index: 40; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
   .peek-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
   .peek-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .peek-addr { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
