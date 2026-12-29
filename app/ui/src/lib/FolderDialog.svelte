@@ -9,6 +9,7 @@
   import { keyImportError, refresh, ui } from './store.svelte';
   import { errorTab, formContents, numberFieldError, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
   import { descendantIds } from './tree';
+  import { folderChoices } from './transfer';
 
   let { folder, defaultParent = null, onclose }: { folder: FolderView | null; defaultParent?: Id | null; onclose: () => void } = $props();
 
@@ -100,7 +101,7 @@
             <label for="k-parent">{t('hosts.folder.parent')}</label>
             <select id="k-parent" bind:value={parent}>
               <option value={null}>{t('hosts.host.root')}</option>
-              {#each folders.filter((f) => !blocked.has(f.id)) as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
+              {#each folderChoices(folders).filter((f) => !blocked.has(f.id)) as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
             </select>
           </div>
           <p class="form-note">{t('hosts.folder.inherit_note')}</p>

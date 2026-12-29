@@ -9,6 +9,7 @@
   import { t } from './i18n/index.svelte';
   import { keyImportError, refresh, ui } from './store.svelte';
   import { errorTab, formContents, numberFieldError, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
+  import { folderChoices } from './transfer';
 
   export interface Prefill { protocol: Protocol; address: string; port: number | null; username: string | null; domain: string | null }
   let { host, copy = null, defaultFolder = null, prefill = null, onclose }: {
@@ -142,7 +143,7 @@
               <label for="h-folder">{t('hosts.host.folder')}</label>
               <select id="h-folder" bind:value={folder}>
                 <option value={null}>{t('hosts.host.root')}</option>
-                {#each folders as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
+                {#each folderChoices(folders) as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
               </select>
             </div>
           </div>
