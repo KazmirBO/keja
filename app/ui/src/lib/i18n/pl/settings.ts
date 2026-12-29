@@ -77,7 +77,7 @@ export const settings = {
   'settings.tools.update_newer': 'Dostępna jest nowa wersja {version} (masz {current}).',
   'settings.tools.update_current': 'Masz najnowszą wersję ({current}).',
   'settings.tools.update_error': 'Nie udało się sprawdzić wersji: brak połączenia z api.github.com albo serwer odmówił odpowiedzi.',
-  'settings.tools.updates_note': 'Program tylko informuje o nowym wydaniu i niczego sam nie pobiera. Zmiana obowiązuje po zapisaniu ustawień.',
+  'settings.tools.updates_note': 'Program tylko informuje o nowym wydaniu. Pobiera je i instaluje dopiero po kliknięciu przycisku aktualizacji. Zmiana obowiązuje po zapisaniu ustawień.',
   'settings.mfa.title': 'Kody jednorazowe przy otwieraniu pliku (TOTP)',
   'settings.mfa.intro': 'Po haśle głównym program pyta jeszcze o kod z aplikacji uwierzytelniającej w telefonie. To zabezpieczenie otwierania pliku w programie, a nie część szyfrowania: kto ma plik i zna hasło główne, odszyfruje go innym narzędziem. Wersje programu starsze niż ta nie otworzą pliku z włączonymi kodami. Działania w tej sekcji wykonują się od razu.',
   'settings.mfa.enabled_notice': 'Kody jednorazowe są włączone.',

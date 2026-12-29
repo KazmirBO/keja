@@ -56,6 +56,17 @@ The checksum finds a damaged download; a package replaced in the release is foun
 
 When the window stays blank (on Linux usually the NVIDIA driver with WebKitGTK), start Keja with `WEBKIT_DISABLE_DMABUF_RENDERER=1` or set `"hardware_acceleration": false` in `config.json` in the data directory.
 
+### Updating
+
+When there is a newer version, "Update to ..." appears at the bottom of the window, in Settings, Tools and in About. After a click Keja downloads the package from the GitHub release, checks it against the SHA-256 checksum given by GitHub and installs it. When sessions are open, it asks first, because the restart disconnects them.
+
+- **Windows**: the installer runs with a progress bar only and starts Keja again.
+- **Debian, Ubuntu**: `apt-get` installs the package after the system asks for the administrator password (`pkexec`), then Keja starts again.
+- **Gentoo**: Portage owns the files, so Keja only shows the `emerge` command to copy.
+- **macOS**: Keja opens the downloaded disk image, and you drag the program to Applications.
+
+A copy built from source or unpacked by hand gets a link to the releases page. The checksum finds a damaged download, not a package replaced in the release; to be sure of that, download it yourself and check the attestation as above.
+
 ## First run
 
 On the first run you set the master password (at least 8 characters). It cannot be recovered: without it the hosts file cannot be decrypted. If you already have a hosts file from another computer, choose "I already have a hosts file..." and point at its `hosts.mrm`; the program copies it to the data directory and asks for its password, without changing the file you pointed at.
@@ -71,7 +82,7 @@ The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/
 - Host keys and RDP and FTPS certificates are remembered, with a warning when one changes. The same private address behind two bastions counts as two servers.
 - The RDP clipboard works only while the session view has focus and can be turned off for a host or folder, or for all of them in Settings. A server that redirects a security key can use it only then too.
 - The session log, if you turn it on, writes the terminal output in plain text to the `logs` directory. The diagnostic log leaves secrets out, but it names hosts, addresses and logins; "Copy for a report" replaces them with markers.
-- The only connection Keja makes on its own is a check for new releases on `api.github.com` after start. It sends no data from the program, downloads nothing and can be turned off in Settings, Tools.
+- The only connection Keja makes on its own is a check for new releases on `api.github.com` after start. It sends no data from the program, downloads nothing and can be turned off in Settings, Tools. A new version is downloaded only after you click "Update to ..." at the bottom of the window (see [Updating](#updating)).
 
 ## Status
 
@@ -81,7 +92,7 @@ Checked in everyday use: SSH sessions (also through a bastion), RDP with NLA and
 
 Waiting for a real-world check: FIDO2 and smart card redirection with a real key or reader, H.264 decoding on a real graphics card and server, the TLS fallback for older Windows servers on Linux and macOS, FTP and VNC with real servers, Kerberos with a real KDC, SSH and RDP sessions on macOS.
 
-Out of scope: editing files on the server and changing their permissions, X11 and agent forwarding. Not done yet: multiple monitors in RDP, registration of link schemes on Windows, automatic updates.
+Out of scope: editing files on the server and changing their permissions, X11 and agent forwarding. Not done yet: multiple monitors in RDP, registration of link schemes on Windows.
 
 ## Importing hosts from CSV
 

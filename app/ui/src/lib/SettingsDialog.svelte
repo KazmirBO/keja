@@ -19,7 +19,7 @@
   import { CATEGORIES, type SettingsCategory } from './settings/categories';
   import { SCHEMES } from './terminalThemes';
   import { binding } from './shortcuts';
-  import { applyTheme, notify, offerOldCopies, refresh, ui } from './store.svelte';
+  import { applyTheme, notify, offerOldCopies, refresh, startUpdate, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
   import { fetchUpdate, parseVersion } from './updateCheck';
   import { rebaseSettings } from './settings/rebase';
@@ -87,6 +87,10 @@
     } else {
       updateState = { busy: false, text: t('settings.tools.update_error'), newer: false, error: true };
     }
+  }
+
+  function update(version: string) {
+    startUpdate(version, guard() !== null);
   }
 
   async function openReleases() {
@@ -200,7 +204,7 @@
 {:else if tool === 'diagnostics'}
   <DiagnosticsDialog onclose={() => (tool = null)} />
 {:else if tool === 'about'}
-  <AboutDialog onclose={() => (tool = null)} />
+  <AboutDialog onclose={() => (tool = null)} onupdate={update} />
 {:else if tool === 'trusted'}
   <TrustedKeysDialog onclose={() => (tool = null)} />
 {/if}
@@ -386,8 +390,12 @@
           </span>
         {/if}
       </div>
-      {#if updateState?.newer}
-        <button type="button" class="btn compact" onclick={openReleases}><Icon name="download" size={14} /> {t('shell.about.releases')}</button>
+      {#if updateState?.newer && ui.update}
+        {@const version = ui.update}
+        <div class="tools">
+          <button type="button" class="btn compact" onclick={() => update(version)}><Icon name="download" size={14} /> {t('shell.update.button', { version })}</button>
+          <button type="button" class="btn compact" onclick={openReleases}><Icon name="link" size={14} /> {t('shell.about.releases')}</button>
+        </div>
         {#if releasesError}<p class="form-note" role="alert">{releasesError}</p>{/if}
       {/if}
     {/if}

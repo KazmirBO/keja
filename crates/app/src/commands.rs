@@ -467,6 +467,12 @@ pub async fn request_quit(app: tauri::AppHandle) {
 /// Closes the sessions, finishes the uploads to the sync folder and ends the program. The window
 /// disappears at once, because a slow folder may hold the end back for a few seconds.
 async fn quit_now(app: &tauri::AppHandle, state: &AppState) {
+    prepare_quit(app, state).await;
+    app.exit(0);
+}
+
+/// Everything that has to end before the process does (also before an update replaces its files).
+pub async fn prepare_quit(app: &tauri::AppHandle, state: &AppState) {
     use tauri::Manager;
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -475,7 +481,6 @@ async fn quit_now(app: &tauri::AppHandle, state: &AppState) {
     state.finish_uploads().await;
     // `app.exit` does not wait for download tasks: we remove their temporary files ourselves.
     ssh::remove_partial_downloads();
-    app.exit(0);
 }
 
 /// The interface's answer to the question about quitting the program.
@@ -508,6 +513,7 @@ pub async fn reset_after_reload(state: &AppState) {
     // from the password.
     crate::mfa::clear(state);
     crate::hwkey::clear(state);
+    crate::updates::cancel(state);
     let closed = close_all_sessions(state).await;
     if closed > 0 {
         state.log(format!("interface reloaded: sessions closed ({closed})"));

@@ -25,6 +25,7 @@
   import TrustDialog from './lib/TrustDialog.svelte';
   import ServerPrompt from './lib/ServerPrompt.svelte';
   import Unlock from './lib/Unlock.svelte';
+  import UpdateDialog from './lib/UpdateDialog.svelte';
   import { allowedWithModal, binding, isReloadKey, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
   import { edgeScrollSpeed } from './lib/tree';
@@ -32,7 +33,7 @@
   import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
   import { displayName } from './lib/remoteTree';
-  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
+  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, startUpdate, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -522,6 +523,10 @@
         {#if ui.layout}
           <span>{ui.zoomed ? t('shell.split.status_zoomed', { n: paneList.length }) : t('shell.split.status', { n: paneList.length })}</span>
         {/if}
+        {#if ui.update}
+          {@const version = ui.update}
+          <button class="update" onclick={() => startUpdate(version)}><Icon name="download" size={14} /> {t('shell.update.button', { version })}</button>
+        {/if}
         <button class="bell" aria-label={t('shell.app.notifications_count', { n: ui.history.length })} title={t('shell.notifications')} onclick={() => (dialog = { kind: 'notices' })}>
           <Icon name="bell" size={14} />
           {#if ui.history.length}<span>{ui.history.length}</span>{/if}
@@ -555,6 +560,9 @@
         <button class="btn primary" type="button" onclick={() => { openHost(d.host); dialog = null; }}>{t('shell.connect')}</button>
       {/snippet}
     </Modal>
+  {/if}
+  {#if ui.updating}
+    <UpdateDialog version={ui.updating.version} unsaved={ui.updating.unsaved} onclose={() => (ui.updating = null)} />
   {/if}
   {#if ui.oldCopies}
     <OldCopiesDialog />
@@ -698,6 +706,10 @@
   .welcome p { margin: 0; }
   kbd { font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-badge); padding: 1px 5px; background: var(--surface); }
   .status { height: 26px; background: var(--panel); border-top: 1px solid var(--border); display: flex; gap: 16px; align-items: center; padding: 0 12px; flex-shrink: 0; }
+  .status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .update { margin-left: auto; flex-shrink: 0; display: inline-flex; gap: 6px; align-items: center; height: 20px; padding: 0 8px; border: 1px solid var(--accent); border-radius: var(--radius-control); background: none; color: var(--text); font: inherit; white-space: nowrap; }
+  .update:hover { background: var(--hover); }
+  .update + .bell { margin-left: 0; }
   .bell { margin-left: auto; min-width: 26px; background: none; border: none; display: inline-flex; gap: 4px; align-items: center; justify-content: center; color: var(--text-muted); padding: 0 4px; height: 100%; }
   .bell:hover { color: var(--text); }
   .toast { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); z-index: 80; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 10px 14px; box-shadow: var(--shadow-float); display: flex; gap: 8px; align-items: center; max-width: 90vw; animation: toast-in var(--dur) var(--ease-out); }

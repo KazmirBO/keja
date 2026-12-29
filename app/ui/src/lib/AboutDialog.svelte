@@ -7,7 +7,7 @@
   import { t } from './i18n/index.svelte';
   import { RELEASES_URL } from './updateCheck';
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { onclose, onupdate }: { onclose: () => void; onupdate: (version: string) => void } = $props();
   let version = $state('0.1.0');
   let openError = $state('');
 
@@ -37,8 +37,9 @@
     <p class="muted">{t('shell.about.version', { version })}</p>
     {#if ui.update}
       <p class="update" role="status"><Icon name="info" size={14} /> {t('shell.about.update', { version: ui.update })}</p>
+      <button type="button" class="btn compact" onclick={() => ui.update && onupdate(ui.update)}><Icon name="download" size={14} /> {t('shell.update.button', { version: ui.update })}</button>
     {/if}
-    <button type="button" class="btn compact" onclick={openReleases}><Icon name="download" size={14} /> {t('shell.about.releases')}</button>
+    <button type="button" class="btn compact" onclick={openReleases}><Icon name="link" size={14} /> {t('shell.about.releases')}</button>
     <p class="muted small mono">{RELEASES_URL}</p>
     {#if openError}<p class="small" role="alert">{openError}</p>{/if}
     <p>{t('shell.about.summary')}</p>

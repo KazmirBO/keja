@@ -1,5 +1,5 @@
-// Checking whether there is a newer release of the program on GitHub. Information only: it
-// downloads nothing.
+// Checking whether there is a newer release of the program on GitHub. The check itself downloads
+// nothing; after a click the backend downloads and installs the package (`UpdateDialog.svelte`).
 
 /** List of releases in the GitHub API (the repository is public, so without authentication). */
 export const RELEASES_API = 'https://api.github.com/repos/KazmirBO/keja/releases?per_page=30';
