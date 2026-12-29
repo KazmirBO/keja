@@ -344,7 +344,7 @@ const F=[
  ["term","SSH terminal","xterm.js with WebGL, keys from the hosts file, a path or the agent, bastion chains, one-time codes at login, legacy algorithms for old devices, saved port forwards and search with every match highlighted."],
  ["files","Files on the server","A slide-out SFTP panel that follows the terminal's directory, or a files tab of its own, also for FTP hosts over explicit FTPS. Upload by dropping, download whole folders, rename and delete."],
  ["mon","RDP in a tab","NLA, also through a bastion, a resolution that follows the window or scaling, sound, full screen, capture of system keys, a clipboard with files and images, and FIDO2 and smart card redirection on Windows."],
- ["eye","VNC in a tab","TigerVNC, TightVNC, x11vnc, a Raspberry Pi or macOS Screen Sharing, with the VNC password or a macOS account, directly or through a bastion."],
+ ["eye","VNC in a tab","TigerVNC, TightVNC, x11vnc or macOS Screen Sharing, with the VNC password or a macOS account, directly or through a bastion."],
  ["bolt","Hardware acceleration","RDP over the graphics pipeline with H.264 decoded on the graphics card through GStreamer on Linux or Media Foundation on Windows, and WebGL drawing of the image and the terminal."],
  ["split","Split screen","Up to four sessions side by side or stacked, by dragging a tab onto the session area, with zoom on a single pane."],
  ["list","Command snippets","Commands kept in the hosts file and sent to one terminal, every pane of the split screen or chosen sessions at once."],
@@ -355,7 +355,7 @@ const F=[
 $('feat').innerHTML=F.map(([i,h,p])=>`<div><h3>${I[i]}${h}</h3><p>${p}</p></div>`).join('');
 
 // security facts, kept in step with the Security section of README.md
-const X=[["Argon2id","derives the key from your master password"],["XChaCha20-Poly1305","encrypts the whole hosts file"],["FIDO2 hmac-secret","optional hardware key as part of the encryption, up to 4 keys"],["TOTP","optional one-time code before the file opens, with backup codes"],["5 to 20 backups","rotated on every save, restorable from the program"],["Keys and certificates","SSH host keys and RDP and FTPS certificates remembered, with a warning when one changes"]];
+const X=[["Argon2id","derives the key from your master password"],["XChaCha20-Poly1305","encrypts the whole hosts file"],["FIDO2 hmac-secret","optional hardware key as part of the encryption, up to 4 keys"],["TOTP","optional one-time code before the file opens, with backup codes"],["Up to 20 backups","rotated on every save (5 by default), restorable from the program"],["Keys and certificates","SSH host keys and RDP and FTPS certificates remembered, with a warning when one changes"]];
 $('facts').innerHTML=X.map(([b,s])=>`<div><b>${b}</b><span>${s}</span></div>`).join('');
 
 $('stack').innerHTML=[["Rust","backend"],["Tauri 2","shell"],["Svelte 5","interface"],["xterm.js","terminal"],["russh","SSH and SFTP"],["IronRDP","RDP"],["suppaftp","FTP"],["GStreamer","H.264 on Linux"]].map(([a,b])=>`<span>${a}<small>${b}</small></span>`).join('');

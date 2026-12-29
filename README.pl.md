@@ -84,7 +84,7 @@ Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/de
 - Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie. Ten sam adres prywatny za dwoma bastionami to dwa różne serwery.
 - Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć dla hosta albo katalogu, a w Ustawieniach dla wszystkich. Serwer z przekierowanym kluczem bezpieczeństwa też może go użyć tylko wtedy.
 - Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs`. Dziennik diagnostyczny pomija sekrety, ale zawiera nazwy, adresy i loginy; "Kopiuj do zgłoszenia" zamienia je na znaczniki.
-- Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia. Nową wersję program pobiera dopiero po kliknięciu "Zaktualizuj do ..." na dole okna (zobacz [Aktualizacja](#aktualizacja)).
+- Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia. Nową wersję program pobiera dopiero po kliknięciu "Zaktualizuj do ..." (zobacz [Aktualizacja](#aktualizacja)).
 
 ## Stan
 
@@ -162,7 +162,7 @@ cargo build -p app --features custom-protocol
 ./target/debug/keja
 ```
 
-- RDP działa w osobnym procesie (`tools/rdp`, własny workspace Cargo), bo zależności IronRDP nie mieszczą się w jednym `Cargo.lock` z biblioteką SSH. Aplikacja potrzebuje jego kopii w `crates/app/binaries`, także do `cargo clippy` i `cargo test` całego workspace. Na Windows plik ma rozszerzenie `.exe`.
+- RDP działa w osobnym procesie (`tools/rdp`, własny workspace Cargo), żeby awaria albo limit pamięci dotyczyły jednej sesji, a nie całej aplikacji. Aplikacja potrzebuje jego kopii w `crates/app/binaries`, także do `cargo clippy` i `cargo test` całego workspace. Na Windows plik ma rozszerzenie `.exe`.
 - Cecha `custom-protocol` wbudowuje interfejs w binarkę. Bez niej okno ładuje `http://localhost:1420` i potrzebuje działającego `pnpm --dir app/ui dev`.
 - Po zmianie interfejsu powtórz `pnpm --dir app/ui build` i budowę aplikacji, a po zmianie procesu RDP jego budowę.
 
@@ -197,7 +197,7 @@ Sam interfejs działa w przeglądarce bez Tauri i bez prawdziwych połączeń: `
 | `crates/app` | aplikacja Tauri: polecenia, sesje, schowek, zasobnik |
 | `app/ui` | interfejs (Svelte 5, xterm.js) |
 | `tools/rdp` | proces RDP na IronRDP i sonda diagnostyczna |
-| `design` | tokeny wizualne, ikony, plansze projektowe i zrzuty ekranu |
+| `design` | ikony, plansze projektowe i zrzuty ekranu |
 | `site` | [strona programu](https://kazmirbo.github.io/keja/) na GitHub Pages |
 
 Architektura i pułapki są opisane w [CLAUDE.md](CLAUDE.md), napisanym dla asystenta programistycznego, ale przydatnym także ludziom.

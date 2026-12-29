@@ -82,7 +82,7 @@ The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/
 - Host keys and RDP and FTPS certificates are remembered, with a warning when one changes. The same private address behind two bastions counts as two servers.
 - The RDP clipboard works only while the session view has focus and can be turned off for a host or folder, or for all of them in Settings. A server that redirects a security key can use it only then too.
 - The session log, if you turn it on, writes the terminal output in plain text to the `logs` directory. The diagnostic log leaves secrets out, but it names hosts, addresses and logins; "Copy for a report" replaces them with markers.
-- The only connection Keja makes on its own is a check for new releases on `api.github.com` after start. It sends no data from the program, downloads nothing and can be turned off in Settings, Tools. A new version is downloaded only after you click "Update to ..." at the bottom of the window (see [Updating](#updating)).
+- The only connection Keja makes on its own is a check for new releases on `api.github.com` after start. It sends no data from the program, downloads nothing and can be turned off in Settings, Tools. A new version is downloaded only after you click "Update to ..." (see [Updating](#updating)).
 
 ## Status
 
@@ -160,7 +160,7 @@ cargo build -p app --features custom-protocol
 ./target/debug/keja
 ```
 
-- RDP runs in a separate process (`tools/rdp`, its own Cargo workspace), because the IronRDP dependencies do not fit into one `Cargo.lock` with the SSH library. The application needs its copy in `crates/app/binaries`, also for `cargo clippy` and `cargo test` of the whole workspace. On Windows the file has the `.exe` extension.
+- RDP runs in a separate process (`tools/rdp`, its own Cargo workspace), so that a crash or a memory limit concerns one session and not the whole application. The application needs its copy in `crates/app/binaries`, also for `cargo clippy` and `cargo test` of the whole workspace. On Windows the file has the `.exe` extension.
 - The `custom-protocol` feature embeds the interface in the binary. Without it the window loads `http://localhost:1420` and needs a running `pnpm --dir app/ui dev`.
 - After a change of the interface repeat `pnpm --dir app/ui build` and the build of the application, after a change of the RDP process its build.
 
@@ -195,7 +195,7 @@ The interface alone runs in a browser without Tauri and without real connections
 | `crates/app` | the Tauri application: commands, sessions, clipboard, tray |
 | `app/ui` | interface (Svelte 5, xterm.js) |
 | `tools/rdp` | the RDP process on IronRDP and a diagnostic probe |
-| `design` | visual tokens, icons, design boards and screenshots |
+| `design` | icons, design boards and screenshots |
 | `site` | the [website](https://kazmirbo.github.io/keja/) on GitHub Pages |
 
 Architecture and pitfalls are described in [CLAUDE.md](CLAUDE.md), written for a coding assistant but useful to people too.
