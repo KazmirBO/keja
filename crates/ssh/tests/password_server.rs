@@ -134,7 +134,8 @@ async fn failed_login_names_user_and_methods() {
                 (user.as_str(), offered.as_str(), tried.as_str()),
                 (USER, "password", "password")
             );
-            assert!(*password_possible && !*dropped);
+            // The "none" request and the wrong password are the two attempts the server allows.
+            assert!(*password_possible && *dropped);
         }
         other => panic!("{other:?}"),
     }

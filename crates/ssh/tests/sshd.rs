@@ -124,6 +124,9 @@ fn start_agent(
         Command::new(agent)
             .args(["-D", "-a"])
             .arg(&sock)
+            // Nobody confirms the use of a key added with `ssh-add -c`.
+            .env("SSH_ASKPASS", "/bin/false")
+            .env_remove("DISPLAY")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -222,6 +225,7 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
     // parallel, each with its own sshd). Our sshd then exits right away, and the readiness check
     // would connect to the neighboring test's server, which later disappears. That is why sshd must
     // also stay alive for a moment after a successful connection; otherwise we try a new port.
+    let errors = dir.join("sshd.err");
     let start = |port: u16| {
         Command::new(&sshd)
             .arg("-D")
@@ -249,7 +253,7 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
             .arg(format!("AuthorizedKeysFile={}", authorized.display()))
             .args(sshd_options.iter().flat_map(|o| ["-o", o]))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&errors).unwrap())
             .spawn()
             .ok()
     };
@@ -286,7 +290,12 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
         }
         let _ = child.wait();
     }
-    assert!(ready, "sshd did not start (last port {port})");
+    // E.g. as root without /run/sshd: "Missing privilege separation directory".
+    assert!(
+        ready,
+        "sshd did not start (last port {port}): {}",
+        std::fs::read_to_string(&errors).unwrap_or_default()
+    );
     let good_agent = start_agent(&dir, "good", &[good], &mut guard, &add, &agent);
     let bad_agent = start_agent(&dir, "bad", &[bad], &mut guard, &add, &agent);
     let many_bad_agent = start_agent(&dir, "many_bad", &bads, &mut guard, &add, &agent);
@@ -834,6 +843,138 @@ async fn agent_after_rejected_key() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
+/// Adds keys to a running agent with the given options of `ssh-add`.
+fn add_to_agent(sock: &Path, args: &[&std::ffi::OsStr]) {
+    run(Command::new(find("ssh-add").unwrap())
+        .args(args)
+        .env("SSH_AUTH_SOCK", sock));
+}
+
+/// The agent refuses to sign with its first key (like a confirmation the user rejects or a security
+/// key that is not plugged in): the next key and the next method still get their turn.
+#[tokio::test]
+async fn refused_signature_does_not_end_the_login() {
+    let Some(env) = setup() else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let mut guard = Guard(Vec::new());
+    let agent = find("ssh-agent").unwrap();
+    let add = find("ssh-add").unwrap();
+    let bad = [env.key_path("bad")];
+    let sock = start_agent(&env.dir, "refusing", &bad, &mut guard, &add, &agent);
+    add_to_agent(&sock, &["-c".as_ref(), env.key_path("rsa").as_os_str()]);
+    let methods = || vec![Auth::AgentSocket(sock.clone())];
+
+    let err = connect_one(&env, methods()).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::AuthFailed { tried, .. } if tried.contains("refused to sign, keys: 1")),
+        "{err:?}"
+    );
+    let (stored, info) = env.stored_key("ecdsa_p8");
+    let next = [methods(), vec![stored]].concat();
+    assert_eq!(
+        connect_one(&env, next).await.unwrap(),
+        AuthUsed::StoredKey(info)
+    );
+    add_to_agent(&sock, &[env.key_path("good").as_os_str()]);
+    let (verifier, _) = accept_all();
+    let session = Session::connect(&[hop(&env, methods())], verifier)
+        .await
+        .unwrap();
+    assert!(matches!(session.auth_used(), [AuthUsed::Agent(_)]));
+    // The log says why the first key was passed over.
+    assert!(
+        session.notes().iter().any(|n| n.contains("did not sign")),
+        "{:?}",
+        session.notes()
+    );
+    session.disconnect().await;
+}
+
+/// A key limited to one server (`ssh-add -h`): the agent shows it only to a connection bound to that
+/// server.
+#[tokio::test]
+async fn key_limited_to_a_destination_works_only_there() {
+    let (Some(env), Some(other)) = (setup(), setup()) else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let known = env.dir.join("known");
+    let host = std::fs::read_to_string(env.dir.join("host.pub")).unwrap();
+    std::fs::write(&known, format!("here {host}")).unwrap();
+    let mut guard = Guard(Vec::new());
+    let agent = find("ssh-agent").unwrap();
+    let add = find("ssh-add").unwrap();
+    let bad = [env.key_path("bad")];
+    let sock = start_agent(&env.dir, "limited", &bad, &mut guard, &add, &agent);
+    let limited = env.key_path("good");
+    let added = Command::new(&add)
+        .args(["-h", "here", "-H"])
+        .args([&known, &limited])
+        .env("SSH_AUTH_SOCK", &sock)
+        .output()
+        .unwrap();
+    if !added.status.success() {
+        return eprintln!("skipped: ssh-add without -h");
+    }
+    let used = connect_one(&env, vec![Auth::AgentSocket(sock.clone())]).await;
+    assert!(matches!(used, Ok(AuthUsed::Agent(_))), "{used:?}");
+    // Another server that would take the same key.
+    std::fs::copy(
+        env.dir.join("authorized_keys"),
+        other.dir.join("authorized_keys"),
+    )
+    .unwrap();
+    let used = connect_one(&other, vec![Auth::AgentSocket(sock)]).await;
+    assert!(matches!(used, Err(Error::AuthFailed { .. })), "{used:?}");
+}
+
+/// A key of a type the program does not know (`ssh-ed448` of gpg-agent) in front of a good one.
+#[tokio::test]
+async fn unknown_key_type_in_the_agent_is_passed_over() {
+    /// SSH_AGENT_IDENTITIES_ANSWER.
+    const IDENTITIES: u8 = 12;
+    fn put(out: &mut Vec<u8>, text: &[u8]) {
+        out.extend((text.len() as u32).to_be_bytes());
+        out.extend(text);
+    }
+    let Some(env) = setup() else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let real = env.good_agent.clone();
+    let sock = env.dir.join("odd.sock");
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let Ok(mut agent) = tokio::net::UnixStream::connect(&real).await else {
+                return;
+            };
+            tokio::spawn(async move {
+                while let Some(request) = read_agent_msg(&mut client).await {
+                    write_agent_msg(&mut agent, &request).await;
+                    let Some(mut answer) = read_agent_msg(&mut agent).await else {
+                        return;
+                    };
+                    if answer[0] == IDENTITIES {
+                        let count = u32::from_be_bytes(answer[1..5].try_into().unwrap()) + 1;
+                        let mut key = Vec::new();
+                        put(&mut key, b"ssh-ed448");
+                        put(&mut key, &[1; 57]);
+                        let mut longer = vec![IDENTITIES];
+                        longer.extend(count.to_be_bytes());
+                        put(&mut longer, &key);
+                        put(&mut longer, b"odd");
+                        longer.extend(&answer[5..]);
+                        answer = longer;
+                    }
+                    write_agent_msg(&mut client, &answer).await;
+                }
+            });
+        }
+    });
+    let used = connect_one(&env, vec![Auth::AgentSocket(sock)]).await;
+    assert!(matches!(used, Ok(AuthUsed::Agent(_))), "{used:?}");
+}
+
 /// An agent with six bad keys must not use up all attempts before the key from a file: without the
 /// reserve sshd (MaxAuthTries 6) would disconnect before trying it.
 #[tokio::test]
@@ -1066,6 +1207,16 @@ async fn login_command_is_sent_after_shell_opens() {
     shell.send_line("echo MRM-$((40+2))").unwrap();
     read_until(&mut rx, "MRM-42").await;
     assert!(shell.send_line("ls\nrm").is_err());
+    shell.close().await.unwrap();
+    // The line ends like the Enter key, which the PTY above turned into a new line.
+    let bytes = "stty raw -echo; echo ready; head -c 4 | od -An -c";
+    let (shell, mut rx) = session
+        .open_command(ssh::DEFAULT_TERM, 100, 30, bytes)
+        .await
+        .unwrap();
+    read_until(&mut rx, "ready").await;
+    shell.send_line("abc").unwrap();
+    read_until(&mut rx, "a   b   c  \\r").await;
     shell.close().await.unwrap();
     session.disconnect().await;
     let _ = std::fs::remove_dir_all(&env.dir);
