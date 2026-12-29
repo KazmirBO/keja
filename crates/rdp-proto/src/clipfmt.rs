@@ -168,11 +168,16 @@ pub fn cf_html_to_html(data: &[u8]) -> Option<String> {
         let line = text.lines().take(12).find_map(|l| l.strip_prefix(name))?;
         line.trim().parse().ok()
     };
-    // Offsets that point into the header (some programs leave them at zero) are wrong too.
-    let html_start = data.iter().position(|&b| b == b'<').unwrap_or(0);
+    // Offsets that point into the header (some programs leave them at zero) are wrong too. The
+    // fragment itself may start with plain text, so the first `<` is no sign of its beginning.
+    let header_end = ["StartFragment:", "EndFragment:"]
+        .iter()
+        .filter_map(|name| data.windows(name.len()).position(|w| w == name.as_bytes()))
+        .max()
+        .unwrap_or(0);
     if let (Some(s), Some(e)) = (field("StartFragment:"), field("EndFragment:"))
         && s < e
-        && s >= html_start
+        && s > header_end
         && e <= data.len()
         && let Ok(frag) = std::str::from_utf8(&data[s..e])
     {
@@ -504,6 +509,14 @@ mod tests {
                 "{start}..{end}"
             );
         }
+        // Correct offsets of a fragment that starts with text and has no markers: nothing is lost.
+        let header = "StartFragment:0000000050\r\nEndFragment:0000000064\r\n";
+        assert_eq!(header.len(), 50);
+        let data = format!("{header}text <b>x</b>\n");
+        assert_eq!(
+            cf_html_to_html(data.as_bytes()).as_deref(),
+            Some("text <b>x</b>\n")
+        );
         // A fragment that really is empty stays empty.
         assert_eq!(cf_html_to_html(&html_to_cf_html("")).as_deref(), Some(""));
     }
