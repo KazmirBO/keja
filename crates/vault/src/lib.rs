@@ -700,20 +700,25 @@ pub fn stale_tmp(path: &Path, age: std::time::Duration) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `fs::rename` that waits a moment on Windows for a program that holds one of the files open (an
-/// antivirus, a sync client): there the rename is refused until the file is closed.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    for wait in [50, 100, 150] {
-        match fs::rename(from, to) {
-            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
-                std::thread::sleep(std::time::Duration::from_millis(wait));
+/// Runs a file operation again for a moment when another program holds the file open on Windows (an
+/// antivirus, a sync client): there it is refused until the file is closed.
+fn patiently<T>(op: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    if cfg!(windows) {
+        for wait in [50, 100, 150] {
+            match op() {
+                // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                }
+                done => return done,
             }
-            done => return done,
         }
     }
-    fs::rename(from, to)
+    op()
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    patiently(|| fs::rename(from, to))
 }
 
 /// Reads the whole file if it is not larger than `MAX_FILE`. The read itself also enforces the
@@ -1421,7 +1426,7 @@ impl Vault {
             .unwrap_or(self.backups);
         let last = backup_path(&self.path, gap);
         if last.exists() {
-            fs::remove_file(&last)?;
+            patiently(|| fs::remove_file(&last))?;
         }
         for n in (1..gap).rev() {
             rename(&backup_path(&self.path, n), &backup_path(&self.path, n + 1))?;
