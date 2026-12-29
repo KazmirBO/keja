@@ -1518,11 +1518,15 @@ pub fn ssh_write(state: State<'_, AppState>, request: Request<'_>) -> Result<(),
     let live = live(&state, id)?;
     let shell = live.shell.as_ref().ok_or_else(no_terminal)?;
     shell.write(data.clone()).map_err(|e| {
+        if !matches!(e, ssh::Error::WriteBacklog) {
+            return e.to_string();
+        }
         // The server is not receiving data (the write queue is full): a log entry once per session.
-        if matches!(e, ssh::Error::WriteBacklog) && shell.first_backlog_report() {
+        if shell.first_backlog_report() {
             state.log(format!("SSH: {}: {e}", live.name));
         }
-        e.to_string()
+        // The prefix tells the interface that the typed or pasted text was dropped.
+        format!("WRITE_BACKLOG:{e}")
     })
 }
 

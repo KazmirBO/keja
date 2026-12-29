@@ -20,6 +20,8 @@
   import { droppedFiles, hasFiles } from './upload';
   import { decodeOsc7, linkHintParts } from './remoteTree';
   import { hasControl, sanitizePaste } from './paste';
+  import { watchSelection } from './selectionMouse';
+  import { isMac } from './platform';
   import { busyOutside, releaseFocusInside } from './focus';
   import { t, tn } from './i18n/index.svelte';
 
@@ -409,6 +411,8 @@
     // The addon also refreshes the matches after new output, so the counter follows the buffer.
     const resultsSub = search.onDidChangeResults(({ resultIndex, resultCount }) => {
       searchResults = searchText ? { index: resultIndex + 1, count: resultCount } : null;
+      // The text looked for in vain may have been printed since.
+      if (resultCount > 0) searchMiss = false;
     });
     // http and https addresses in plain text.
     term.loadAddon(new WebLinksAddon(activateLink, { hover: (_e, uri) => (linkHint = uri), leave: () => (linkHint = null) }));
@@ -459,29 +463,32 @@
       files?.promptSeen();
       return true;
     });
+    // Input dropped because the server does not receive it is reported once, not at every key; the
+    // next time after some input has gone through again.
+    let dropped = false;
+    const write = (id: string, bytes: Uint8Array) => void sshWrite(id, bytes).then((taken) => {
+      if (!taken && !dropped && !disposed) notify(t('shell.term.input_dropped', { host: hostName }), true);
+      dropped = !taken;
+    });
     term.onData((s) => {
       if (!sessionId) return;
-      void sshWrite(sessionId, encoder.encode(s));
+      write(sessionId, encoder.encode(s));
       // Enter usually ends a command that may have changed files: the panel refreshes the list
       // after it.
       if (s.includes('\r') || s.includes('\n')) files?.commandSent();
     });
-    term.onBinary((s) => sessionId && void sshWrite(sessionId, Uint8Array.from(s, (c) => c.charCodeAt(0))));
+    term.onBinary((s) => sessionId && write(sessionId, Uint8Array.from(s, (c) => c.charCodeAt(0))));
 
-    // Copy on select: after the mouse button is released, when there is a selection. A selection often
-    // ends outside the terminal, so the release is awaited in the whole document. Searching stops
+    // Copy on select: after the left button is released, when there is a selection. Searching stops
     // following the output meanwhile: its refresh would replace the text selected by the user.
-    const onMouseMove = (e: MouseEvent) => { if (e.buttons & 1) pauseSearch(); };
-    const onMouseUp = () => {
-      document.removeEventListener('mousemove', onMouseMove);
-      if (!term?.hasSelection()) return;
-      pauseSearch();
-      if (opts.copyOnSelect) copySelection();
-    };
-    const onMouseDown = () => {
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp, { once: true });
-    };
+    const stopSelection = watchSelection(el, document, {
+      drag: pauseSearch,
+      done: () => {
+        if (!term?.hasSelection()) return;
+        pauseSearch();
+        if (opts.copyOnSelect) copySelection();
+      },
+    });
     // Paste with the right button: the backend reads the text (the browser clipboard may be
     // blocked).
     const onContext = (e: MouseEvent) => {
@@ -505,13 +512,10 @@
       const clean = sanitizePaste(e.clipboardData.getData('text/plain'));
       if (clean) term?.paste(clean);
     };
-    el.addEventListener('mousedown', onMouseDown, true);
     el.addEventListener('contextmenu', onContext, true);
     el.addEventListener('paste', onPaste, true);
     stopOpts = () => {
-      el.removeEventListener('mousedown', onMouseDown, true);
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
+      stopSelection();
       el.removeEventListener('contextmenu', onContext, true);
       el.removeEventListener('paste', onPaste, true);
     };
@@ -688,7 +692,7 @@
   {#if linkHint !== null && status === 'connected'}
     {@const parts = linkHintParts(linkHint)}
     <div class="link-hint" aria-hidden="true" style:max-width={filesOpen ? 'calc(100% - var(--files-w) - 16px)' : 'calc(100% - 16px)'}>
-      <span class="how">{t('shell.term.link_hint')}</span>
+      <span class="how">{t(isMac() ? 'shell.term.link_hint_mac' : 'shell.term.link_hint')}</span>
       <span class="host">{parts.head}</span><span class="rest">{parts.tail}</span>
     </div>
   {/if}

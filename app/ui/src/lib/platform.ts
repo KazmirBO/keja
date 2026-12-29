@@ -7,6 +7,11 @@ export function isWindows(userAgent: string = typeof navigator === 'undefined' ?
   return /\bWindows\b/i.test(userAgent);
 }
 
+/** Whether the interface runs on macOS. */
+export function isMac(userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): boolean {
+  return /\bMacintosh\b/i.test(userAgent);
+}
+
 /** Whether the engine is Chromium (WebView2), not WebKit (Linux, macOS). */
 export function isChromium(userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): boolean {
   return /\bChrome\//.test(userAgent);
