@@ -25,8 +25,8 @@ const MAX_FILES: usize = 5000;
 pub fn local_too_large() -> String {
     let [text, html, image] = limits();
     lang::tr!(
-        "The local clipboard is too large for the session (limits: text {text} MiB, HTML {html} MiB, image {image} MiB).",
-        "Zawartość lokalnego schowka jest za duża dla sesji (limity: tekst {text} MiB, HTML {html} MiB, obraz {image} MiB)."
+        "The local clipboard is too large for the session (limits: text {text} MiB, HTML {html} MiB, image {image} MiB uncompressed).",
+        "Zawartość lokalnego schowka jest za duża dla sesji (limity: tekst {text} MiB, HTML {html} MiB, obraz {image} MiB bez kompresji)."
     )
 }
 
@@ -34,8 +34,8 @@ pub fn local_too_large() -> String {
 pub fn remote_too_large() -> String {
     let [text, html, image] = limits();
     lang::tr!(
-        "The clipboard of the remote session is too large (limits: text {text} MiB, HTML {html} MiB, image {image} MiB).",
-        "Zawartość schowka zdalnej sesji jest za duża (limity: tekst {text} MiB, HTML {html} MiB, obraz {image} MiB)."
+        "The clipboard of the remote session is too large (limits: text {text} MiB, HTML {html} MiB, image {image} MiB uncompressed).",
+        "Zawartość schowka zdalnej sesji jest za duża (limity: tekst {text} MiB, HTML {html} MiB, obraz {image} MiB bez kompresji)."
     )
 }
 
@@ -878,6 +878,11 @@ impl ClipSync {
     pub fn close(&self) -> bool {
         // Data being set right now is set first.
         let _last = self.last.lock().expect("clip");
+        // The files left on the clipboard can keep this state for hours: the contents of the
+        // clipboard go now, together with the session.
+        *self.announced.lock().expect("clip") = None;
+        *self.pending.lock().expect("clip") = None;
+        self.remote.lock().expect("clip").cancel();
         let mut downloads = self.downloads.lock().expect("clip");
         downloads.closed = true;
         if downloads.used.is_empty() {
@@ -1253,8 +1258,11 @@ mod tests {
         let (on_clipboard, files) = download(&sync);
         assert_eq!(put(&sync, files, Ok(())), Put::Done);
         let (late, late_files) = download(&sync);
+        assert!(sync.announce(|| Some(text("secret"))).message.is_some());
         let (late_files, late_number) = number(sync.arrived(late_files));
         assert!(sync.close(), "the files on the clipboard are left");
+        // The contents announced to the server do not stay in memory with them.
+        assert!(sync.announced.lock().unwrap().is_none());
         assert!(on_clipboard.join("a").exists());
         assert!(!late.exists());
         // Files whose directory is already gone do not go to the clipboard.
