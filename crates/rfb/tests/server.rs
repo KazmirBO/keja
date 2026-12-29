@@ -266,6 +266,23 @@ async fn a_large_update_is_shown_piece_by_piece() {
 }
 
 #[tokio::test]
+async fn a_long_update_already_received_leaves_time_for_others() {
+    let (mut client, mut server) = connected(4, 2).await;
+    // Copies take few bytes and as much work as the server likes, so the reader must not do all of
+    // them in one go: the session could not even be closed meanwhile.
+    let count = 180u16;
+    let mut msg = vec![0, 0];
+    msg.extend(count.to_be_bytes());
+    for _ in 0..count {
+        msg.extend(rect(0, 0, 4, 1, 1));
+        msg.extend([0, 0, 0, 1]);
+    }
+    server.write_all(&msg).await.unwrap();
+    assert_eq!(client.next().await.unwrap(), Progress::Started);
+    assert!(answer(&mut client).await);
+}
+
+#[tokio::test]
 async fn an_update_counts_as_changed_also_after_its_pixels_were_taken() {
     let (mut client, mut server) = connected(4, 2).await;
     let mut msg = vec![0, 0, 0, 2];

@@ -58,6 +58,9 @@ where
             }
             from.read_u8().await?;
             for _ in 0..from.read_u16().await? {
+                // A few bytes may move the whole desktop, and what is already in the buffer is read
+                // without waiting, so a closed session would otherwise go on for minutes.
+                tokio::task::coop::consume_budget().await;
                 rectangle(from, zrle, shared).await?;
             }
             {
