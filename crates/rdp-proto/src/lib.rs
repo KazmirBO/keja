@@ -151,7 +151,7 @@ pub enum ToWorker {
         x: u16,
         y: u16,
     },
-    /// 0 left, 1 middle, 2 right.
+    /// 0 left, 1 middle, 2 right, 3 and 4 the side buttons.
     MouseButton {
         button: u8,
         down: bool,
@@ -188,8 +188,8 @@ pub enum ToWorker {
         num: bool,
         scroll: bool,
     },
-    /// The interface lost its image (a lost WebGL context): ask the server to draw the whole
-    /// desktop again.
+    /// The interface lost its image (a lost WebGL context): the process sends the whole desktop
+    /// again, without asking the server.
     Refresh,
     /// The view of the session gained or lost the focus. Without it the server cannot reach the
     /// security key of the user (a WebAuthn operation, challenge-response).

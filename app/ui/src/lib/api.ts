@@ -567,7 +567,7 @@ export type RdpCommand =
   | { t: 'visible'; visible: boolean }
   /** State of the lock keys on this computer. */
   | { t: 'locks'; caps: boolean; num: boolean; scroll: boolean }
-  /** The interface lost its image (a lost WebGL context): the server is to send the whole desktop. */
+  /** The interface lost its image (a lost WebGL context): the process sends the whole desktop again. */
   | { t: 'refresh' };
 
 /** RDP image: 8 header bytes (x, y, width, height as u16 LE), then RGBA. */
