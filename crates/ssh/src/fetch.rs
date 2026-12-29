@@ -17,7 +17,7 @@ use russh_sftp::client::fs::File;
 use russh_sftp::protocol::FileType;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::sftp::{Sftp, describe, is_no_such_file, server_answered, temp_name};
+use crate::sftp::{Sftp, describe, is_no_such_file, join, server_answered, temp_name};
 use crate::{Error, Result};
 
 /// The most items (files and directories) in one download.
@@ -43,7 +43,8 @@ pub enum TreeKind {
 pub struct TreeItem {
     pub rel: Vec<String>,
     pub kind: TreeKind,
-    pub size: u64,
+    /// `None` when the server did not say (and for a directory).
+    pub size: Option<u64>,
 }
 
 /// The result of a scan: what exactly will be downloaded. A parent directory always comes before
@@ -56,8 +57,10 @@ pub struct Tree {
     pub name: String,
     pub kind: TreeKind,
     pub items: Vec<TreeItem>,
-    /// Total size of the files.
+    /// Total size of the files, without the `unsized_files`.
     pub size: u64,
+    /// Files whose size the server did not say.
+    pub unsized_files: usize,
     pub files: usize,
     pub dirs: usize,
     /// Symbolic links skipped inside the directory.
@@ -69,6 +72,15 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// Counts one more file.
+    pub fn add_file(&mut self, size: Option<u64>) {
+        self.files += 1;
+        match size {
+            Some(size) => self.size = self.size.saturating_add(size),
+            None => self.unsized_files += 1,
+        }
+    }
+
     /// Full path of the item on the server.
     pub fn remote_path(&self, item: &TreeItem) -> String {
         let mut p = self.root.trim_end_matches('/').to_string();
@@ -200,6 +212,7 @@ impl Sftp {
             kind: TreeKind::File,
             items: Vec::new(),
             size: 0,
+            unsized_files: 0,
             files: 0,
             dirs: 0,
             skipped_links: 0,
@@ -208,8 +221,7 @@ impl Sftp {
         };
         match meta.file_type() {
             FileType::File => {
-                tree.size = meta.size.unwrap_or(0);
-                tree.files = 1;
+                tree.add_file(meta.size);
                 return Ok(tree);
             }
             FileType::Dir => tree.kind = TreeKind::Dir,
@@ -242,7 +254,7 @@ impl Sftp {
                 &TreeItem {
                     rel: rel.clone(),
                     kind: TreeKind::Dir,
-                    size: 0,
+                    size: None,
                 },
             );
             let budget = MAX_SCAN_ENTRIES.saturating_sub(seen);
@@ -269,10 +281,35 @@ impl Sftp {
             tree.skipped_other += read.bad + read.extra;
             let mut children = Vec::new();
             for e in read.items {
-                let meta = e.attrs;
+                let mut meta = e.attrs;
+                let mut kind = meta.file_type();
+                let mut unconfirmed = false;
+                // As in `plan_removal`: some servers fill the attributes of READDIR from stat
+                // (following a link) or leave out the permissions, so a directory is confirmed with
+                // lstat. Without it a link would lead out of the tree or in a circle.
+                if matches!(kind, FileType::Dir | FileType::Other) {
+                    match self.inner.symlink_metadata(join(&dir, &e.name)).await {
+                        Ok(m) => (kind, meta) = (m.file_type(), m),
+                        // Gone in the meantime.
+                        Err(e) if is_no_such_file(&e) => continue,
+                        // Not known what it is: a directory stays on the list, but nobody enters it.
+                        Err(e) if server_answered(&e) => {
+                            if kind == FileType::Dir {
+                                unconfirmed = true;
+                            }
+                        }
+                        Err(e) => {
+                            return Err(Error::Sftp(lang::tr!(
+                                "reading the directory: {}",
+                                "odczyt katalogu: {}",
+                                describe(&e)
+                            )));
+                        }
+                    }
+                }
                 let mut child = rel.clone();
                 child.push(e.name);
-                if matches!(meta.file_type(), FileType::Dir | FileType::File) {
+                if matches!(kind, FileType::Dir | FileType::File) {
                     path_bytes += child.iter().map(String::len).sum::<usize>();
                     if path_bytes > MAX_SCAN_PATH_BYTES {
                         return Err(Error::Sftp(
@@ -284,7 +321,7 @@ impl Sftp {
                         ));
                     }
                 }
-                match meta.file_type() {
+                match kind {
                     FileType::Dir => {
                         if child.len() > MAX_FETCH_DEPTH {
                             return Err(Error::Sftp(lang::tr!(
@@ -296,18 +333,20 @@ impl Sftp {
                         tree.items.push(TreeItem {
                             rel: child.clone(),
                             kind: TreeKind::Dir,
-                            size: 0,
+                            size: None,
                         });
-                        children.push(child);
+                        if unconfirmed {
+                            tree.unreadable += 1;
+                        } else {
+                            children.push(child);
+                        }
                     }
                     FileType::File => {
-                        let size = meta.size.unwrap_or(0);
-                        tree.files += 1;
-                        tree.size = tree.size.saturating_add(size);
+                        tree.add_file(meta.size);
                         tree.items.push(TreeItem {
                             rel: child,
                             kind: TreeKind::File,
-                            size,
+                            size: meta.size,
                         });
                     }
                     FileType::Symlink => tree.skipped_links += 1,
@@ -495,7 +534,8 @@ async fn wait_cancel(cancel: &AtomicBool) {
 }
 
 /// Margin above the size from the scan by which a file may grow during the download (e.g. a log). A
-/// server that sends more than it declared will not fill the disk.
+/// server that sends more than it declared will not fill the disk. A size that was not declared
+/// (`None` where it is used) gives no limit: the user was told about it before the download.
 fn read_limit(expected: u64) -> u64 {
     expected
         .saturating_add(expected / 4)
@@ -511,6 +551,9 @@ pub struct FetchOutcome {
     pub renamed: usize,
     /// Files skipped because they could not be opened on the server (e.g. no permissions).
     pub unreadable: usize,
+    /// Files and directories skipped because their names cannot be made into local ones
+    /// (`local_name`), or because they are in such a directory.
+    pub unnamed: usize,
     pub cancelled: bool,
 }
 
@@ -556,7 +599,7 @@ pub async fn fetch_to<S: FetchSource>(
         windows,
         done: FetchOutcome::default(),
         last: Instant::now(),
-        budget: read_limit(tree.size),
+        budget: (tree.unsized_files == 0).then(|| read_limit(tree.size)),
     };
     let res = run.all(tree, target).await;
     run.done.cancelled = run.cancelled();
@@ -579,7 +622,8 @@ struct Copy<'a, S: FetchSource> {
     last: Instant,
     /// Most bytes of the whole download: the margin of `read_limit` once for the whole tree, not
     /// for every file, so a server whose files all grow a little cannot fill the disk either.
-    budget: u64,
+    /// `None` when the size of some file is not known.
+    budget: Option<u64>,
 }
 
 impl<S: FetchSource> Copy<'_, S> {
@@ -606,7 +650,8 @@ impl<S: FetchSource> Copy<'_, S> {
             ));
         }
         if tree.kind == TreeKind::File {
-            self.file(&tree.root, target, tree.size).await?;
+            let size = (tree.unsized_files == 0).then_some(tree.size);
+            self.file(&tree.root, target, size).await?;
             self.report(true);
             return Ok(());
         }
@@ -632,9 +677,11 @@ impl<S: FetchSource> Copy<'_, S> {
             // Parent directory skipped (a name that cannot be reproduced): we skip the contents
             // too.
             let Some(parent) = dirs.get(parent_rel).cloned() else {
+                self.done.unnamed += 1;
                 continue;
             };
             let Some(name) = local_name(&raw[0], self.windows) else {
+                self.done.unnamed += 1;
                 continue;
             };
             let dir = item.kind == TreeKind::Dir;
@@ -673,13 +720,13 @@ impl<S: FetchSource> Copy<'_, S> {
     }
 
     /// Copies one file to `path` through a temporary file next to it; `expected` is the size from
-    /// the scan. A file that cannot be opened on the server is skipped and counted; any other error
+    /// the scan, if known. A file that cannot be opened on the server is skipped and counted; any other error
     /// stops the copying.
     async fn file(
         &mut self,
         remote: &str,
         path: &Path,
-        expected: u64,
+        expected: Option<u64>,
     ) -> std::result::Result<(), Fail> {
         // Opening and reading wait for the server up to 60 s; cancellation does not wait for them
         // to end.
@@ -718,7 +765,10 @@ impl<S: FetchSource> Copy<'_, S> {
         // The guard removes the temporary file in every case: after an error, cancellation, panic
         // and an abandoned task, and after naming with a hard link the redundant second name.
         let temp = TempFile::new(temp_path);
-        let res = match self.copy(&mut src, out, path, read_limit(expected)).await {
+        let res = match self
+            .copy(&mut src, out, path, expected.map(read_limit))
+            .await
+        {
             Ok(true) => place(&temp.0, path).await.map(|()| true),
             Ok(false) => Ok(false),
             Err(e) => Err(e),
@@ -737,7 +787,7 @@ impl<S: FetchSource> Copy<'_, S> {
         src: &mut S::File,
         mut out: tokio::fs::File,
         path: &Path,
-        limit: u64,
+        limit: Option<u64>,
     ) -> std::result::Result<bool, Fail> {
         let write_err = |e: std::io::Error| {
             fail(
@@ -770,7 +820,7 @@ impl<S: FetchSource> Copy<'_, S> {
                 break;
             }
             copied += n as u64;
-            if copied > limit {
+            if limit.is_some_and(|limit| copied > limit) {
                 return Err(fail(
                     "file larger than in the scan",
                     lang::tr!(
@@ -780,7 +830,8 @@ impl<S: FetchSource> Copy<'_, S> {
                     ),
                 ));
             }
-            if self.done.bytes.saturating_add(n as u64) > self.budget {
+            let total = self.done.bytes.saturating_add(n as u64);
+            if self.budget.is_some_and(|budget| total > budget) {
                 return Err(fail(
                     "download larger than in the scan",
                     lang::pick(
@@ -950,6 +1001,7 @@ mod tests {
             kind: TreeKind::Dir,
             items: Vec::new(),
             size: 0,
+            unsized_files: 0,
             files: 0,
             dirs: 0,
             skipped_links: 0,
@@ -960,7 +1012,7 @@ mod tests {
             tree.remote_path(&TreeItem {
                 rel: rel.iter().map(|p| p.to_string()).collect(),
                 kind: TreeKind::Dir,
-                size: 0,
+                size: None,
             })
         };
         assert_eq!(path(&[]), "/");

@@ -697,7 +697,7 @@ const handlers: Record<string, Handler> = {
     const token = crypto.randomUUID();
     if (remoteFiles.has(p)) {
       downloads.set(token, { name, size: remoteFiles.get(p)!, files: 1, cancelled: false, started: false });
-      return { token, name, kind: 'file', files: 1, dirs: 0, size: remoteFiles.get(p), skipped_links: 0, skipped_other: 0, unreadable: 0, default_path: unique(`/home/user/Downloads/${name}`) };
+      return { token, name, kind: 'file', files: 1, dirs: 0, size: remoteFiles.get(p), unsized_files: 0, skipped_links: 0, skipped_other: 0, unreadable: 0, default_path: unique(`/home/user/Downloads/${name}`) };
     }
     if (!remoteDirs.has(p)) throw `SFTP: ${path}: no such file or directory`;
     const inside = (q: string) => p === '/' || q.startsWith(`${p}/`);
@@ -706,7 +706,7 @@ const handlers: Record<string, Handler> = {
     const dirs = [...remoteDirs].filter((q) => q !== p && inside(q)).length;
     const links = [...remoteLinks.keys()].filter(inside).length;
     downloads.set(token, { name, size, files: files.length, cancelled: false, started: false });
-    return { token, name, kind: 'dir', files: files.length, dirs, size, skipped_links: links, skipped_other: 0, unreadable: 0, default_path: unique(`/home/user/Downloads/${name}`) };
+    return { token, name, kind: 'dir', files: files.length, dirs, size, unsized_files: 0, skipped_links: links, skipped_other: 0, unreadable: 0, default_path: unique(`/home/user/Downloads/${name}`) };
   },
   download_start: ({ token, target, onEvent }) => {
     const d = downloads.get(token);
@@ -721,14 +721,14 @@ const handlers: Record<string, Handler> = {
     const tick = () => {
       if (d.cancelled) {
         downloads.delete(token);
-        send({ t: 'done', path, files: Math.floor((d.files * step) / steps), renamed: 0, unreadable: 0, cancelled: true });
+        send({ t: 'done', path, files: Math.floor((d.files * step) / steps), renamed: 0, unreadable: 0, unnamed: 0, cancelled: true });
         return;
       }
       step++;
       if (step >= steps) {
         downloads.delete(token);
         localTaken.add(path);
-        send({ t: 'done', path, files: d.files, renamed: 0, unreadable: 0, cancelled: false });
+        send({ t: 'done', path, files: d.files, renamed: 0, unreadable: 0, unnamed: 0, cancelled: false });
         diag.push(`${Math.floor(Date.now() / 1000)} SFTP: stand-in: ${d.files} files (${d.size} B), downloaded`);
         return;
       }
@@ -743,6 +743,7 @@ const handlers: Record<string, Handler> = {
     d.cancelled = true;
     if (!d.started) downloads.delete(token);
   },
+  scan_cancel: () => {},
   remote_list: async ({ id, path }) => {
     if (!sessions.has(id)) throw 'The session no longer exists.';
     if (new URLSearchParams(location.search).get('sftp') === 'none') throw 'The server does not offer SFTP (no sftp subsystem)';

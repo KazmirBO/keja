@@ -77,9 +77,17 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<Plan, String> {
     })
 }
 
-/// Connects a files tab to an FTP host. Without a saved password (and not anonymous) the error has
-/// the `NEEDS_PASSWORD:` prefix, and the interface asks and calls again with `password`, which is
-/// not saved.
+/// Whether to ask for a password after a failed login: the server refused the saved one (or none, for
+/// an account that may be a real one). Asked once per attempt (`asked`), and never for an anonymous
+/// login, where the password means nothing.
+fn password_may_help(e: &ftp::Error, user: &str, asked: bool) -> bool {
+    let nobody = user.is_empty() || user.eq_ignore_ascii_case("anonymous");
+    matches!(e, ftp::Error::PasswordRejected(..)) && !asked && !nobody
+}
+
+/// Connects a files tab to an FTP host. Without a saved password (and not anonymous) or when the
+/// server rejects it the error has the `NEEDS_PASSWORD:` prefix, and the interface asks and calls
+/// again with `password`, which is not saved.
 #[tauri::command]
 pub async fn connect_ftp(
     app: AppHandle,
@@ -123,6 +131,7 @@ pub async fn connect_ftp(
         state.log(format!("FTP: connecting to {who} (explicit FTPS)"));
     }
     let known = (plan.host.clone(), plan.port);
+    let user = plan.username.clone();
     let peer = Peer::new(plan.name.clone(), plan.host.clone(), plan.port, &[]);
     let params = ftp::Params {
         host: plan.host,
@@ -162,7 +171,13 @@ pub async fn connect_ftp(
                     return Err(tls_gone_message(&host));
                 }
             }
-            return Err(crate::files::FileErr::from(e).message);
+            let ask = password_may_help(&e, &user, asked);
+            let message = crate::files::FileErr::from(e).message;
+            return Err(if ask {
+                format!("NEEDS_PASSWORD:{message}")
+            } else {
+                message
+            });
         }
     };
     state.log(format!(
@@ -279,6 +294,19 @@ mod tests {
         assert!(anonymous("Anonymous"));
         assert!(anonymous("ftp"));
         assert!(!anonymous("deploy"));
+    }
+
+    #[test]
+    fn only_a_refused_password_is_asked_for_and_once() {
+        let refused = ftp::Error::PasswordRejected("h:21".into(), "Login incorrect.".into());
+        assert!(password_may_help(&refused, "deploy", false));
+        assert!(password_may_help(&refused, "ftp", false));
+        assert!(!password_may_help(&refused, "deploy", true));
+        assert!(!password_may_help(&refused, "", false));
+        assert!(!password_may_help(&refused, "Anonymous", false));
+        // The user name was refused, or the server is full.
+        let user = ftp::Error::AuthFailed("h:21".into(), "No such user.".into(), Some(530));
+        assert!(!password_may_help(&user, "deploy", false));
     }
 
     #[test]

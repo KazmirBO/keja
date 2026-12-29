@@ -393,12 +393,15 @@ export const api = {
   remoteMkdir: (id: string, dir: string, name: string) => call<string>('remote_mkdir', { id, dir, name }),
   /** Gives the entry `path` the name `name` in the same directory; returns the new path. */
   remoteRename: (id: string, path: string, name: string) => call<string>('remote_rename', { id, path, name }),
-  /** Counts what removing `path` would remove (the numbers for the question). */
-  remoteRemoveScan: (id: string, path: string) => call<RemovalPlan>('remote_remove_scan', { id, path }),
+  /** Counts what removing `path` would remove (the numbers for the question). `scan` is an identifier
+   *  for `scanCancel`. */
+  remoteRemoveScan: (id: string, path: string, scan: string) => call<RemovalPlan>('remote_remove_scan', { id, path, scan }),
   /** Removes `path` when it still has the confirmed numbers of items. */
   remoteRemove: (id: string, path: string, files: number, dirs: number) => call<void>('remote_remove', { id, path, files, dirs }),
-  /** Scans a file or directory on the server before a download. */
-  downloadPrepare: (id: string, path: string) => call<DownloadPlan>('download_prepare', { id, path }),
+  /** Scans a file or directory on the server before a download; `scan` as in `remoteRemoveScan`. */
+  downloadPrepare: (id: string, path: string, scan: string) => call<DownloadPlan>('download_prepare', { id, path, scan }),
+  /** Ends a walk over a directory whose window was closed. */
+  scanCancel: (scan: string) => call<void>('scan_cancel', { scan }),
   downloadCancel: (token: string) => call<void>('download_cancel', { token }),
 };
 
@@ -410,6 +413,8 @@ export interface DownloadPlan {
   files: number;
   dirs: number;
   size: number;
+  /** Files whose size the server did not say (not counted in `size`). */
+  unsized_files: number;
   skipped_links: number;
   skipped_other: number;
   unreadable: number;
@@ -418,7 +423,7 @@ export interface DownloadPlan {
 
 export type DownloadEvent =
   | { t: 'progress'; bytes: number; files: number }
-  | { t: 'done'; path: string; files: number; renamed: number; unreadable: number; cancelled: boolean }
+  | { t: 'done'; path: string; files: number; renamed: number; unreadable: number; unnamed: number; cancelled: boolean }
   | { t: 'error'; message: string; files: number; path: string };
 
 /** Starts a download: an error means nothing was created (e.g. the path is taken); the rest

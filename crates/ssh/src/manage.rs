@@ -12,7 +12,9 @@
 use russh_sftp::protocol::FileType;
 
 use crate::fetch::{MAX_FETCH_DEPTH, MAX_FETCH_ITEMS};
-use crate::sftp::{MAX_DIR_LEN, Sftp, describe, is_no_such_file, join, valid_file_name};
+use crate::sftp::{
+    MAX_DIR_LEN, Sftp, describe, is_no_such_file, join, server_answered, valid_file_name,
+};
 use crate::{Error, Result};
 
 /// The most directory entries read in one removal plan, including the skipped ones (names that
@@ -100,6 +102,34 @@ impl Sftp {
         }
     }
 
+    /// Whether the directory has an entry with exactly this name. A listing that was cut gives an
+    /// error, because the name may be in the rest.
+    async fn listed(&self, dir: &str, name: &str) -> Result<bool> {
+        let read = self
+            .read_dir_limited(dir, MAX_PLAN_ENTRIES, MAX_PLAN_ENTRIES)
+            .await
+            .map_err(|e| {
+                Error::Sftp(lang::tr!(
+                    "reading the directory: {}",
+                    "odczyt katalogu: {}",
+                    describe(&e)
+                ))
+            })?;
+        if read.items.iter().any(|i| i.name == name) {
+            return Ok(true);
+        }
+        if read.truncated || read.extra > 0 {
+            return Err(Error::Sftp(
+                lang::pick(
+                    "the directory is too large to check the name",
+                    "katalog jest za duży, żeby sprawdzić nazwę",
+                )
+                .into(),
+            ));
+        }
+        Ok(false)
+    }
+
     /// Creates the directory `name` in the directory `dir` (an absolute path). Returns the path of
     /// the new directory.
     pub async fn make_dir(&self, dir: &str, name: &str) -> Result<String> {
@@ -128,6 +158,9 @@ impl Sftp {
     /// Gives the file, directory or link `path` the name `new_name` in the same directory. A name
     /// that is already taken gives `Error::NameTaken` (SFTP version 3 does not say whether a rename
     /// replaces the target, so it is checked before). Returns the new path.
+    ///
+    /// A server that does not tell letter case apart (OpenSSH on Windows and macOS) finds the entry
+    /// itself under a name that differs only in case, so there the listing of the directory decides.
     pub async fn rename_entry(&self, path: &str, new_name: &str) -> Result<String> {
         if !valid_file_name(new_name) {
             return Err(Error::InvalidFileName);
@@ -138,14 +171,28 @@ impl Sftp {
         if name == new_name {
             return Ok(target);
         }
+        let failed = |e| Error::Sftp(lang::tr!("rename: {}", "zmiana nazwy: {}", describe(&e)));
+        let mut itself = false;
         if self.taken(&target).await? {
-            return Err(Error::NameTaken(new_name.to_string()));
+            itself = name.to_lowercase() == new_name.to_lowercase()
+                && !self.listed(dir, new_name).await?;
+            if !itself {
+                return Err(Error::NameTaken(new_name.to_string()));
+            }
         }
-        self.inner
-            .rename(path, target.as_str())
-            .await
-            .map_err(|e| Error::Sftp(lang::tr!("rename: {}", "zmiana nazwy: {}", describe(&e))))?;
-        Ok(target)
+        match self.inner.rename(path, target.as_str()).await {
+            Ok(()) => Ok(target),
+            // OpenSSH renames a file through a hard link, which cannot be made under the name of the
+            // file itself. The other rename replaces a file, but here there is no other file.
+            Err(e) if itself && server_answered(&e) => {
+                match self.inner.posix_rename(path, target.as_str()).await {
+                    Ok(true) => Ok(target),
+                    Ok(false) => Err(failed(e)),
+                    Err(e) => Err(failed(e)),
+                }
+            }
+            Err(e) => Err(failed(e)),
+        }
     }
 
     /// Counts what removing `path` would remove. A directory is walked to the bottom (links inside

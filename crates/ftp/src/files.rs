@@ -9,6 +9,8 @@
 //! it cannot take all the memory.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use suppaftp::FtpError;
 use suppaftp::Status;
@@ -17,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     Client, Entry, EntryKind, Error, Listing, MAX_ENTRIES, OP_TIMEOUT, Result, Stream, Transfer,
-    Tree, TreeItem, TreeKind, code, describe, is_broken, op_err, timed,
+    Tree, TreeItem, TreeKind, code, describe, is_broken, left_text, op_err, timed,
 };
 
 /// The most bytes of one listing.
@@ -28,6 +30,8 @@ const MAX_LIST_LINES: usize = 100_000;
 const MAX_LINK_CHECKS: usize = 200;
 /// The most bytes in the relative paths of all items of a scan.
 const MAX_SCAN_PATH_BYTES: usize = 64 << 20;
+/// How long to wait for the reason after the server closed the data connection of an upload.
+const REASON_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -42,7 +46,8 @@ enum Kind {
 struct Item {
     name: String,
     kind: Kind,
-    size: u64,
+    /// `None` when the server did not say.
+    size: Option<u64>,
     /// Unix permissions, when the listing has them.
     mode: Option<u32>,
 }
@@ -91,6 +96,8 @@ fn plain_line(line: &str) -> String {
 /// that are not a usable entry (names that cannot be a name in a directory).
 struct DirRead {
     path: String,
+    /// `path` comes from the server (`PWD`), and not only from the request.
+    confirmed: bool,
     items: Vec<Item>,
     bad: usize,
     /// The listing was longer than the limits.
@@ -182,7 +189,7 @@ fn parse_mlsd(line: &str) -> Option<std::result::Result<Item, ()>> {
         },
     };
     let mut kind = None;
-    let mut size = 0;
+    let mut size = None;
     let mut mode = None;
     for fact in facts.split(';') {
         let Some((key, value)) = fact.split_once('=') else {
@@ -203,7 +210,7 @@ fn parse_mlsd(line: &str) -> Option<std::result::Result<Item, ()>> {
                     _ => Kind::Other,
                 });
             }
-            "size" => size = value.parse().unwrap_or(0),
+            "size" => size = value.parse().ok(),
             "unix.mode" => mode = u32::from_str_radix(&value, 8).ok().map(|m| m & 0o777),
             _ => {}
         }
@@ -219,10 +226,53 @@ fn parse_mlsd(line: &str) -> Option<std::result::Result<Item, ()>> {
     }
 }
 
-/// Parses one line of a listing; `None` for lines that are not entries (`total 12`, the current
+/// The blanks between the columns of an `ls` line and the name. The library cuts all of them, also
+/// those that begin the name.
+fn ls_gap(line: &str) -> Option<&str> {
+    ls_mode(line)?;
+    let mut rest = line;
+    // The permissions, the links, the owner, the group, the size and three columns of the date.
+    for _ in 0..8 {
+        rest = rest.trim_start();
+        rest = &rest[rest.find(char::is_whitespace)?..];
+    }
+    Some(&rest[..rest.len() - rest.trim_start().len()])
+}
+
+/// How many blanks stand before every name of an `ls` listing: the fewest in any of its lines, so a
+/// server that writes two everywhere does not get a space added to every name.
+fn ls_separator(lines: &[String]) -> usize {
+    let gaps = lines.iter().filter_map(|l| ls_gap(l));
+    gaps.map(|g| g.chars().count()).min().unwrap_or(0)
+}
+
+/// The column in which the name starts in the DOS format of IIS, after a size aligned to the right
+/// or `<DIR>` with blanks.
+const DOS_NAME_COLUMN: usize = 39;
+
+/// The spaces that begin the name in a line of the DOS format; empty when its columns are not those
+/// of IIS, because then nobody knows how many of the blanks are only alignment.
+fn dos_name_blanks(line: &str) -> &str {
+    let Some((columns, name)) = line.split_at_checked(DOS_NAME_COLUMN) else {
+        return "";
+    };
+    let known = columns
+        .strip_suffix(' ')
+        .is_some_and(|c| c.ends_with(|c: char| c.is_ascii_digit()))
+        || columns
+            .strip_suffix("          ")
+            .is_some_and(|c| c.ends_with("<DIR>"));
+    if known {
+        &name[..name.len() - name.trim_start().len()]
+    } else {
+        ""
+    }
+}
+
+/// Parses one line of a listing; `separator` from `ls_separator`. `None` for lines that are not entries (`total 12`, the current
 /// and the parent directory) and `Some(Err)` for a line that is not understood or has a name that
 /// cannot be used, so that a check of a name never takes an unread entry for a free name.
-fn parse_line(line: &str, mlsd: bool) -> Option<std::result::Result<Item, ()>> {
+fn parse_line(line: &str, mlsd: bool, separator: usize) -> Option<std::result::Result<Item, ()>> {
     if mlsd {
         return parse_mlsd(line);
     }
@@ -239,10 +289,19 @@ fn parse_line(line: &str, mlsd: bool) -> Option<std::result::Result<Item, ()>> {
     } else {
         line
     };
-    let Ok(file) = ListParser::parse_posix(&line).or_else(|_| ListParser::parse_dos(&line)) else {
+    let (file, blanks) = if let Ok(file) = ListParser::parse_posix(&line) {
+        let gap = ls_gap(&line).unwrap_or("");
+        let name_at = gap
+            .char_indices()
+            .nth(separator)
+            .map_or(gap.len(), |(i, _)| i);
+        (file, &gap[name_at..])
+    } else if let Ok(file) = ListParser::parse_dos(&line) {
+        (file, dos_name_blanks(&line))
+    } else {
         return Some(Err(()));
     };
-    let name = file.name().to_string();
+    let name = format!("{blanks}{}", file.name());
     if name == "." || name == ".." {
         return None;
     }
@@ -261,7 +320,7 @@ fn parse_line(line: &str, mlsd: bool) -> Option<std::result::Result<Item, ()>> {
     Some(Ok(Item {
         name,
         kind,
-        size: file.size() as u64,
+        size: Some(file.size() as u64),
         mode: ls_mode(&line),
     }))
 }
@@ -390,7 +449,9 @@ async fn read_dir(s: &mut Stream, cl: &Client, dir: &str) -> Result<DirRead> {
     if !enter(s, target, dir).await? {
         return Err(Error::NotADirectory(dir.to_string()));
     }
-    let path = pwd(s, target).await?.unwrap_or_else(|| dir.to_string());
+    let reported = pwd(s, target).await?;
+    let confirmed = reported.is_some();
+    let path = reported.unwrap_or_else(|| dir.to_string());
     let mlsd = cl.mlsd();
     let (lines, truncated) = if mlsd {
         read_lines(s, cl, "MLSD").await?
@@ -399,8 +460,9 @@ async fn read_dir(s: &mut Stream, cl: &Client, dir: &str) -> Result<DirRead> {
     };
     let mut items = Vec::new();
     let mut bad = 0;
+    let separator = if mlsd { 0 } else { ls_separator(&lines) };
     for line in &lines {
-        match parse_line(line, mlsd) {
+        match parse_line(line, mlsd, separator) {
             Some(Ok(item)) => items.push(item),
             Some(Err(())) => bad += 1,
             None => {}
@@ -408,6 +470,7 @@ async fn read_dir(s: &mut Stream, cl: &Client, dir: &str) -> Result<DirRead> {
     }
     Ok(DirRead {
         path,
+        confirmed,
         items,
         bad,
         truncated,
@@ -467,24 +530,24 @@ async fn probe(s: &mut Stream, cl: &Client, path: &str, name: &str) -> Result<Pr
                         name: name.to_string(),
                         ..i
                     },
-                    None => item(Kind::Other, 0),
+                    None => item(Kind::Other, None),
                 }));
             }
             Err(e) if code(&e) == Some(550) => return Ok(Probe::Free),
             // The reply came, but in a form the library does not understand: the name exists.
-            Err(FtpError::BadResponse) => return Ok(Probe::Taken(item(Kind::Other, 0))),
+            Err(FtpError::BadResponse) => return Ok(Probe::Taken(item(Kind::Other, None))),
             Err(e) if is_broken(&e) => return Err(op_err(target, "MLST", &e)),
             Err(_) => {}
         }
     }
     match timed(target, s.size(path)).await? {
-        Ok(n) => return Ok(Probe::Taken(item(Kind::File, n as u64))),
-        Err(FtpError::BadResponse) => return Ok(Probe::Taken(item(Kind::File, 0))),
+        Ok(n) => return Ok(Probe::Taken(item(Kind::File, Some(n as u64)))),
+        Err(FtpError::BadResponse) => return Ok(Probe::Taken(item(Kind::File, None))),
         Err(e) if is_broken(&e) => return Err(op_err(target, "SIZE", &e)),
         Err(_) => {}
     }
     if enter(s, target, path).await? {
-        return Ok(Probe::Taken(item(Kind::Dir, 0)));
+        return Ok(Probe::Taken(item(Kind::Dir, None)));
     }
     Ok(Probe::Unknown)
 }
@@ -521,13 +584,18 @@ fn dir_named(name: &str) -> Error {
     ))
 }
 
+/// The place of a directory without trailing `/`.
+fn bare(path: &str) -> &str {
+    match path.trim_end_matches('/') {
+        "" => "/",
+        p => p,
+    }
+}
+
 /// A subdirectory reached in a walk must be the directory itself: a server that reports a link to
 /// a directory as a directory would otherwise lead the walk into the target of the link.
 fn same_dir(expected: &str, reported: &str) -> bool {
-    let expected = match expected.trim_end_matches('/') {
-        "" => "/",
-        e => e,
-    };
+    let expected = bare(expected);
     expected == reported || expected.to_lowercase() == reported.to_lowercase()
 }
 
@@ -554,10 +622,23 @@ pub struct RemovalPlan {
     items: Vec<(String, bool)>,
 }
 
-async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
+/// Stops a walk that nobody waits for any more. Asked between two commands, so the connection stays
+/// usable.
+fn go_on(cl: &Client, cancel: &AtomicBool) -> Result<()> {
+    if cl.is_closed() {
+        return Err(Error::Closed);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
+}
+
+async fn plan(s: &mut Stream, cl: &Client, path: &str, cancel: &AtomicBool) -> Result<RemovalPlan> {
     let path = checked_path(path)?;
     let (parent, name) = split(path);
-    let Some(item) = find(s, cl, parent, name).await? else {
+    let above = read_dir(s, cl, parent).await?;
+    let Some(item) = find_in(s, cl, &above, name).await? else {
         return Err(Error::Server(lang::tr!(
             "{name}: no such file or directory",
             "{name}: nie ma takiego pliku ani katalogu"
@@ -596,21 +677,33 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
     };
     // Depth-first; a directory is added after its contents (`Leave`).
     enum Step {
-        Enter(String, usize),
+        Enter {
+            dir: String,
+            depth: usize,
+            /// Where the server must say it is inside: the name in the parent directory as `PWD`
+            /// gave it, because the path from the interface may lead through links.
+            expected: String,
+        },
         Leave(String),
     }
     let mut path_bytes = 0usize;
-    let mut stack = vec![Step::Enter(path.to_string(), 0)];
+    let mut stack = vec![Step::Enter {
+        dir: path.to_string(),
+        depth: 0,
+        expected: join(&above.path, name),
+    }];
     while let Some(step) = stack.pop() {
-        if cl.is_closed() {
-            return Err(Error::Closed);
-        }
+        go_on(cl, cancel)?;
         match step {
             Step::Leave(dir) => {
                 plan.dirs += 1;
                 plan.items.push((dir, true));
             }
-            Step::Enter(dir, depth) => {
+            Step::Enter {
+                dir,
+                depth,
+                expected,
+            } => {
                 let read = read_dir(s, cl, &dir).await.map_err(|e| match e {
                     Error::NotADirectory(_) => Error::Server(lang::tr!(
                         "reading the directory: {}",
@@ -619,7 +712,15 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
                     )),
                     e => e,
                 })?;
-                if depth > 0 && !same_dir(&dir, &read.path) {
+                // Without `PWD` nobody knows whether this is a link shown as a directory. The
+                // letter case counts too: `Logs` may be a link to `logs` next to it.
+                if !read.confirmed {
+                    return Err(Error::Server(lang::tr!(
+                        "the server does not say what {dir} really is (PWD), nothing was removed",
+                        "serwer nie podaje, czym naprawdę jest {dir} (PWD), nic nie usunięto"
+                    )));
+                }
+                if bare(&expected) != read.path {
                     return Err(Error::Server(lang::tr!(
                         "{dir} leads to another directory (a link?), nothing was removed",
                         "{dir} prowadzi do innego katalogu (dowiązanie?), nic nie usunięto"
@@ -628,7 +729,16 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
                 if read.truncated {
                     return Err(too_many());
                 }
-                if read.bad > 0 || read.items.iter().any(|i| i.kind == Kind::Other) {
+                // A name outside UTF-8 comes with U+FFFD in place of its bytes, and two equal names
+                // are not what the server really has: the server would not find such a file, and the
+                // directory would be left half emptied.
+                let mut names = HashSet::new();
+                let unusable = |i: &Item| {
+                    i.kind == Kind::Other
+                        || i.name.contains('\u{FFFD}')
+                        || !names.insert(i.name.clone())
+                };
+                if read.bad > 0 || read.items.iter().any(unusable) {
                     return Err(Error::Server(
                         lang::pick(
                             "the directory has names that cannot be removed one by one",
@@ -640,9 +750,10 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
                 stack.push(Step::Leave(dir.clone()));
                 for item in read.items {
                     let child = join(&dir, &item.name);
+                    let expected = join(&read.path, &item.name);
                     // Inside the loop: one listing may have a hundred thousand names, each with the
                     // whole path of its directory.
-                    path_bytes += child.len();
+                    path_bytes += child.len() + expected.len();
                     if path_bytes > MAX_SCAN_PATH_BYTES
                         || plan.items.len() + stack.len() >= ssh::MAX_FETCH_ITEMS
                     {
@@ -656,7 +767,11 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str) -> Result<RemovalPlan> {
                                 ssh::MAX_FETCH_DEPTH
                             )));
                         }
-                        stack.push(Step::Enter(child, depth + 1));
+                        stack.push(Step::Enter {
+                            dir: child,
+                            depth: depth + 1,
+                            expected,
+                        });
                     } else {
                         plan.files += 1;
                         plan.items.push((child, false));
@@ -757,10 +872,10 @@ impl Client {
     }
 
     /// Counts what removing `path` would remove (a directory with all its contents; a link only
-    /// itself).
-    pub async fn plan_removal(&self, path: &str) -> Result<RemovalPlan> {
+    /// itself). Setting `cancel` ends the walk with `Error::Cancelled`.
+    pub async fn plan_removal(&self, path: &str, cancel: &AtomicBool) -> Result<RemovalPlan> {
         let mut c = self.control().await?;
-        let res = plan(c.stream(), self, path).await;
+        let res = plan(c.stream(), self, path, cancel).await;
         c.check(res)
     }
 
@@ -771,7 +886,7 @@ impl Client {
         let target = c.target.to_string();
         let s = c.stream();
         let res = async {
-            let plan = plan(s, self, path).await?;
+            let plan = plan(s, self, path, &AtomicBool::new(false)).await?;
             if plan.files != files || plan.dirs != dirs {
                 return Err(Error::Server(
                     lang::pick(
@@ -791,21 +906,46 @@ impl Client {
                     return Err(Error::Closed);
                 }
                 let r = if *dir {
-                    timed(&target, s.rmdir(item)).await?
+                    timed(&target, s.rmdir(item)).await
                 } else {
-                    timed(&target, s.rm(item)).await?
+                    timed(&target, s.rm(item)).await
                 };
-                if let Err(e) = r {
-                    let err = op_err(&target, "", &e);
-                    if matches!(err, Error::Lost(..)) {
-                        return Err(err);
+                // The last command may have worked although its reply did not arrive.
+                let lost = |reason: String| {
+                    Error::Lost(
+                        target.clone(),
+                        lang::tr!(
+                            "{reason}; at least {done} of {total} items were removed",
+                            "{reason}; usunięto co najmniej {done} z {total} elementów"
+                        ),
+                    )
+                };
+                let e = match r {
+                    Ok(Ok(())) => continue,
+                    Err(_) => {
+                        return Err(lost(
+                            lang::pick(
+                                "the server did not answer in time",
+                                "serwer nie odpowiedział w czasie",
+                            )
+                            .into(),
+                        ));
                     }
-                    return Err(Error::Server(lang::tr!(
-                        "removal stopped after {done} of {total} items: {}",
-                        "usuwanie przerwane po {done} z {total} elementów: {}",
-                        crate::describe(&e)
-                    )));
+                    Ok(Err(e)) if is_broken(&e) => return Err(lost(describe(&e))),
+                    Ok(Err(e)) => e,
+                };
+                // Already gone (removed from outside in the meantime): the goal is reached.
+                match gone(s, self, item).await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(Error::Lost(_, reason)) => return Err(lost(reason)),
+                    Err(e) => return Err(e),
                 }
+                return Err(Error::Server(lang::tr!(
+                    "removal stopped after {done} of {total} items: {}",
+                    "usuwanie przerwane po {done} z {total} elementów: {}",
+                    describe(&e)
+                )));
             }
             Ok(plan)
         }
@@ -815,10 +955,12 @@ impl Client {
 
     /// Scans the file or directory `path` before a download (the same limits and rules as
     /// `ssh::Sftp::scan`: a link pointed at directly is followed, links inside are skipped).
-    pub async fn scan(&self, path: &str) -> Result<Tree> {
+    /// Setting `cancel` ends the walk with `Error::Cancelled`, so that it does not hold the control
+    /// connection for nothing.
+    pub async fn scan(&self, path: &str, cancel: &AtomicBool) -> Result<Tree> {
         let path = plain_path(path)?;
         let mut c = self.control().await?;
-        let res = scan_in(c.stream(), self, path).await;
+        let res = scan_in(c.stream(), self, path, cancel).await;
         c.check(res)
     }
 
@@ -859,6 +1001,14 @@ impl Client {
                 .filter(|i| i.kind == Kind::File)
                 .and_then(|i| i.mode);
             let refused = |e: FtpError| op_err(&target, lang::pick("upload", "wysyłka"), &e);
+            // The whole file would travel only to be refused its name at the end, and the account
+            // may also have no right to remove it afterwards.
+            if !free && self.no_rename() {
+                return Err(Error::Server(lang::tr!(
+                    "this server does not let the account rename files, so {name} cannot be replaced; the old file is untouched",
+                    "ten serwer nie pozwala temu kontu zmieniać nazw plików, więc nie da się zastąpić {name}; stary plik zostaje bez zmian"
+                )));
+            }
             // Straight under its name goes only a file whose name was just found free.
             let direct = join(&dir, name);
             if free && self.no_rename() {
@@ -904,6 +1054,19 @@ impl Client {
             written: 0,
         })
     }
+}
+
+/// Whether the item `path` that the server refused to remove is surely not there any more.
+async fn gone(s: &mut Stream, cl: &Client, path: &str) -> Result<bool> {
+    let (dir, name) = split(path);
+    let there = match find(s, cl, dir, name).await {
+        Ok(item) => item.is_some(),
+        Err(e) if e.breaks_connection() => return Err(e),
+        Err(_) => true,
+    };
+    // As before the removal: a directory in use may be refused.
+    let _ = timed(cl.target(), s.cwd("/")).await?;
+    Ok(!there)
 }
 
 /// Finds `name` in the directory `dir` without a listing when `MLST` has proved itself.
@@ -954,7 +1117,7 @@ async fn list_in(s: &mut Stream, cl: &Client, dir: &str) -> Result<Listing> {
         entries.push(Entry {
             name: item.name,
             kind,
-            size: (kind == EntryKind::File).then_some(item.size),
+            size: item.size.filter(|_| kind == EntryKind::File),
         });
     }
     Ok(Listing {
@@ -964,7 +1127,7 @@ async fn list_in(s: &mut Stream, cl: &Client, dir: &str) -> Result<Listing> {
     })
 }
 
-async fn scan_in(s: &mut Stream, cl: &Client, path: &str) -> Result<Tree> {
+async fn scan_in(s: &mut Stream, cl: &Client, path: &str, cancel: &AtomicBool) -> Result<Tree> {
     let target = cl.target();
     let name = match last_part(path) {
         "" => lang::pick("root-directory", "katalog-glowny").to_string(),
@@ -976,6 +1139,7 @@ async fn scan_in(s: &mut Stream, cl: &Client, path: &str) -> Result<Tree> {
         kind: TreeKind::Dir,
         items: Vec::new(),
         size: 0,
+        unsized_files: 0,
         files: 0,
         dirs: 0,
         skipped_links: 0,
@@ -996,17 +1160,33 @@ async fn scan_in(s: &mut Stream, cl: &Client, path: &str) -> Result<Tree> {
                 "{checked}: nie ma takiego pliku ani katalogu"
             ))
         })?;
-        tree.root = checked.to_string();
-        tree.kind = TreeKind::File;
-        tree.files = 1;
-        tree.size = match item.kind {
+        let size = match item.kind {
             Kind::File => item.size,
+            Kind::Dir => {
+                return Err(Error::Server(lang::tr!(
+                    "{checked}: the server does not let this account into the directory",
+                    "{checked}: serwer nie wpuszcza tego konta do katalogu"
+                )));
+            }
+            Kind::Other => {
+                return Err(Error::Server(
+                    lang::pick(
+                        "this is not a regular file or a directory",
+                        "to nie jest zwykły plik ani katalog",
+                    )
+                    .into(),
+                ));
+            }
             // The size of a link is that of the link; the server tells the size of the target.
-            _ => match timed(target, s.size(checked)).await? {
-                Ok(n) => n as u64,
-                Err(_) => 0,
+            Kind::Link => match timed(target, s.size(checked)).await? {
+                Ok(n) => Some(n as u64),
+                Err(e) if is_broken(&e) => return Err(op_err(target, "SIZE", &e)),
+                Err(_) => None,
             },
         };
+        tree.root = checked.to_string();
+        tree.kind = TreeKind::File;
+        tree.add_file(size);
         return Ok(tree);
     }
     let too_many = || {
@@ -1019,13 +1199,11 @@ async fn scan_in(s: &mut Stream, cl: &Client, path: &str) -> Result<Tree> {
     let mut path_bytes = 0usize;
     let mut stack: Vec<Vec<String>> = vec![Vec::new()];
     while let Some(rel) = stack.pop() {
-        if cl.is_closed() {
-            return Err(Error::Closed);
-        }
+        go_on(cl, cancel)?;
         let dir = tree.remote_path(&TreeItem {
             rel: rel.clone(),
             kind: TreeKind::Dir,
-            size: 0,
+            size: None,
         });
         let read = match read_dir(s, cl, &dir).await {
             Ok(r) => r,
@@ -1077,13 +1255,12 @@ async fn scan_in(s: &mut Stream, cl: &Client, path: &str) -> Result<Tree> {
                     tree.items.push(TreeItem {
                         rel: child.clone(),
                         kind: TreeKind::Dir,
-                        size: 0,
+                        size: None,
                     });
                     children.push(child);
                 }
                 Kind::File => {
-                    tree.files += 1;
-                    tree.size = tree.size.saturating_add(item.size);
+                    tree.add_file(item.size);
                     tree.items.push(TreeItem {
                         rel: child,
                         kind: TreeKind::File,
@@ -1143,6 +1320,31 @@ impl Upload {
         &self.target
     }
 
+    /// The error of a data connection that the server closed during the upload. The reason (a full
+    /// disk, a quota) comes on the control connection.
+    async fn stopped(&mut self, e: &std::io::Error) -> Error {
+        let target = self.client.target().to_string();
+        if let Some(conn) = self.conn.as_mut() {
+            let done = [Status::ClosingDataConnection, Status::RequestedFileActionOk];
+            // Not `Transfer::finish`: over TLS it gives the error of the closed connection instead
+            // of the reply.
+            let reply = tokio::time::timeout(REASON_TIMEOUT, conn.read_response_in(&done)).await;
+            let reason = match reply {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) if code(&e).is_some() && !is_broken(&e) => Some(e),
+                _ => return Error::Lost(target, e.to_string()),
+            };
+            // The transfer has had its reply, and the library would wait for another one before the
+            // next command, so the temporary file needs a new connection.
+            self.stream = None;
+            self.conn = self.client.take_conn().await.ok();
+            if let Some(e) = reason {
+                return op_err(&target, lang::pick("upload", "wysyłka"), &e);
+            }
+        }
+        Error::Lost(target, e.to_string())
+    }
+
     /// Sends the next chunk.
     pub async fn write(&mut self, data: &[u8]) -> Result<()> {
         let target = self.client.target().to_string();
@@ -1151,7 +1353,7 @@ impl Upload {
         };
         match tokio::time::timeout(OP_TIMEOUT, stream.write_all(data)).await {
             Err(_) => Err(Error::Timeout(target)),
-            Ok(Err(e)) => Err(Error::Lost(target, e.to_string())),
+            Ok(Err(e)) => Err(self.stopped(&e).await),
             Ok(Ok(())) => {
                 self.written += data.len() as u64;
                 Ok(())
@@ -1165,17 +1367,31 @@ impl Upload {
     /// appeared in the meantime stays and the upload is `Error::FileExists`.
     pub async fn finish(mut self) -> Result<()> {
         let target = self.client.target().to_string();
-        let (Some(mut stream), Some(mut conn)) = (self.stream.take(), self.conn.take()) else {
+        // Closed here and not only in `Transfer::finish`, so that the reason of a server that has
+        // stopped the upload is not lost (`stopped`).
+        if let Some(stream) = self.stream.as_mut() {
+            let closing = async {
+                stream.flush().await?;
+                stream.shutdown().await
+            };
+            match tokio::time::timeout(OP_TIMEOUT, closing).await {
+                Err(_) => return Err(Error::Timeout(target)),
+                Ok(Err(e)) => {
+                    let err = self.stopped(&e).await;
+                    if !err.breaks_connection() {
+                        self.abort().await;
+                    }
+                    return Err(err);
+                }
+                Ok(Ok(())) => {}
+            }
+        }
+        let (Some(stream), Some(mut conn)) = (self.stream.take(), self.conn.take()) else {
             return Err(Error::Closed);
         };
         // The temporary file stays when it is the only copy of the data that is left.
         let mut keep_temp = false;
         let mut res = async {
-            match tokio::time::timeout(OP_TIMEOUT, stream.flush()).await {
-                Err(_) => return Err(Error::Timeout(target.clone())),
-                Ok(Err(e)) => return Err(Error::Lost(target.clone(), e.to_string())),
-                Ok(Ok(())) => {}
-            }
             timed(&target, stream.finish())
                 .await?
                 .map_err(|e| op_err(&target, lang::pick("upload", "wysyłka"), &e))?;
@@ -1247,11 +1463,20 @@ impl Upload {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
                     let err = op_err(&target, lang::pick("overwrite", "nadpisanie"), &e);
-                    return Err(if err.breaks_connection() {
-                        lost(err)
-                    } else {
-                        err
-                    });
+                    if err.breaks_connection() {
+                        return Err(lost(err));
+                    }
+                    // Neither rename worked. When the server refuses even to begin with the file
+                    // that was just sent, this account may not rename anything, and the next
+                    // replacement is refused before the file is sent.
+                    let begin = format!("RNFR {}", self.temp);
+                    let begin = conn.custom_command(begin, &[Status::RequestFilePending]);
+                    match timed(&target, begin).await? {
+                        Err(e) if is_broken(&e) => return Err(op_err(&target, "RNFR", &e)),
+                        Err(_) => self.client.set_no_rename(),
+                        Ok(_) => {}
+                    }
+                    return Err(err);
                 }
                 Err(e) => return Err(lost(e)),
             }
@@ -1288,8 +1513,17 @@ impl Upload {
             Err(e) if !e.breaks_connection() => {
                 if !keep_temp {
                     let removed = matches!(timed(&target, conn.rm(&self.temp)).await, Ok(Ok(())));
-                    if let Error::NoRename(_, _, left) = e {
-                        *left = !removed;
+                    match e {
+                        Error::NoRename(_, _, left) => *left = !removed,
+                        // Every other reason names the file too.
+                        _ if !removed => {
+                            let text = match &*e {
+                                Error::Server(text) => text.clone(),
+                                e => e.to_string(),
+                            };
+                            *e = Error::Server(text + &left_text(&self.temp));
+                        }
+                        _ => {}
                     }
                 }
                 self.client.put_conn(conn);
@@ -1440,7 +1674,7 @@ mod tests {
 
     #[test]
     fn listing_lines_are_parsed() {
-        let mlsd = |l| parse_line(l, true);
+        let mlsd = |l| parse_line(l, true, 0);
         assert!(mlsd("type=cdir;modify=20201019151930; /home/u").is_none());
         assert!(mlsd("type=pdir;modify=20201019151930; /home").is_none());
         let d = mlsd("type=dir;modify=20201019151930;UNIX.mode=0755; my dir")
@@ -1452,13 +1686,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             (f.name.as_str(), f.kind, f.size),
-            ("a;b.txt", Kind::File, 42)
+            ("a;b.txt", Kind::File, Some(42))
         );
-        let ls = |l| parse_line(l, false);
+        let ls = |l| parse_line(l, false, 1);
         assert!(ls("total 12").is_none());
         for dots in [".", ".."] {
             let line = format!("drwxr-xr-x    2 0        0            4096 Dec 22 10:00 {dots}");
-            assert!(parse_line(&line, false).is_none());
+            assert!(parse_line(&line, false, 1).is_none());
         }
         let f = ls("-rwxr-x---+   1 0        0               5 Dec 22 10:00 acl.sh")
             .unwrap()
@@ -1477,7 +1711,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (f.name.as_str(), f.kind, f.size),
-            ("notes.txt", Kind::File, 12)
+            ("notes.txt", Kind::File, Some(12))
         );
         let l = ls("lrwxrwxrwx    1 0        0               4 Dec 17 10:00 www -> /srv")
             .unwrap()
@@ -1490,8 +1724,29 @@ mod tests {
     }
 
     #[test]
+    fn blanks_before_a_name_belong_to_it() {
+        let ls = |name: &str| format!("-rw-r--r--    1 0        0        5 Dec 22  2025{name}");
+        let name = |l: &str, separator| parse_line(l, false, separator).unwrap().unwrap().name;
+        let lines = [ls("  a"), ls("   b")];
+        assert_eq!(ls_separator(&lines), 2);
+        assert_eq!(name(&lines[0], 2), "a");
+        assert_eq!(name(&lines[1], 2), " b");
+        assert_eq!(name(&lines[0], 1), " a");
+        // The columns of IIS are known, those of another server are not.
+        for (line, want) in [
+            ("12-17-26  10:00AM                 1234  a.txt", " a.txt"),
+            ("12-17-26  10:00AM                 1234 a.txt", "a.txt"),
+            ("12-17-2026  10:00AM       <DIR>           dir", " dir"),
+            ("12-17-26  10:00AM       <DIR>          dir", "dir"),
+            ("04-08-14  03:09PM 403   readme.txt", "readme.txt"),
+        ] {
+            assert_eq!(name(line, 0), want, "{line}");
+        }
+    }
+
+    #[test]
     fn unread_listing_lines_are_counted() {
-        let mlsd = |l| parse_line(l, true);
+        let mlsd = |l| parse_line(l, true, 0);
         let l = mlsd("type=OS.unix=slink:/srv/www;UNIX.mode=0777; www")
             .unwrap()
             .unwrap();
@@ -1501,14 +1756,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             (f.name.as_str(), f.kind, f.size),
-            ("odd mode", Kind::File, 7)
+            ("odd mode", Kind::File, Some(7))
         );
         let tty = mlsd("type=OS.unix=chr-13/29; tty").unwrap().unwrap();
         assert_eq!((tty.name.as_str(), tty.kind), ("tty", Kind::Other));
         assert!(matches!(mlsd("size=3; no type"), Some(Err(()))));
         assert!(matches!(mlsd("no facts at all"), Some(Err(()))));
         assert!(matches!(
-            parse_line("a line in an unknown format", false),
+            parse_line("a line in an unknown format", false, 1),
             Some(Err(()))
         ));
     }

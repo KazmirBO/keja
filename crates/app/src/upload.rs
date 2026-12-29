@@ -12,8 +12,11 @@
 //! File names and paths do not go to the diagnostic log, only the host and the size.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use std::future::Future;
 
 use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
@@ -35,6 +38,9 @@ pub struct Pending {
     started: Instant,
     /// `None` after finishing or aborting (a command that comes later gets an error).
     upload: tokio::sync::Mutex<Option<crate::files::Upload>>,
+    /// Somebody waits to abort the upload: the chunk being sent holds the lock above and gives up.
+    stopped: AtomicBool,
+    stop: tokio::sync::Notify,
 }
 
 pub type Uploads = Mutex<HashMap<Uuid, Arc<Pending>>>;
@@ -109,9 +115,11 @@ fn pending(state: &AppState, upload: Uuid) -> Result<Arc<Pending>, String> {
         .expect("uploads")
         .get(&upload)
         .cloned()
-        .ok_or_else(|| {
-            lang::pick("The upload was interrupted.", "Wysyłka została przerwana.").to_string()
-        })
+        .ok_or_else(interrupted)
+}
+
+fn interrupted() -> String {
+    lang::pick("The upload was interrupted.", "Wysyłka została przerwana.").to_string()
 }
 
 /// Aborts the upload and removes it from the map (the temporary file disappears from the server if
@@ -121,6 +129,7 @@ fn pending(state: &AppState, upload: Uuid) -> Result<Arc<Pending>, String> {
 async fn abort(state: &AppState, upload: Uuid) {
     let p = state.uploads.lock().expect("uploads").get(&upload).cloned();
     if let Some(p) = p {
+        p.stop();
         let mut guard = p.upload.lock().await;
         if let Some(up) = guard.take() {
             up.abort().await;
@@ -147,6 +156,35 @@ impl Pending {
     pub fn session(&self) -> Uuid {
         self.session
     }
+
+    /// Ends the wait for the chunk being sent, which on a slow link or with a silent server may take
+    /// a minute. The upload must be aborted afterwards, because part of the chunk may have gone.
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.stop.notify_waiters();
+    }
+
+    /// Ends when somebody wants to abort the upload.
+    async fn stopping(&self) {
+        // Made before the check: it also gets a `stop` that comes between the two.
+        let stop = self.stop.notified();
+        if !self.stopped.load(Ordering::SeqCst) {
+            stop.await;
+        }
+    }
+
+    /// Runs one write, unless the upload is being aborted. The error has the message and the text
+    /// for the log.
+    async fn unless_stopped<T>(
+        &self,
+        write: impl Future<Output = Result<T, crate::files::FileErr>>,
+    ) -> Result<T, (String, &'static str)> {
+        tokio::select! {
+            biased;
+            () = self.stopping() => Err((interrupted(), "cancelled")),
+            res = write => res.map_err(|e| (e.message, e.log)),
+        }
+    }
 }
 
 /// The longest abort of the uploads of a session being closed. A server that stopped answering must
@@ -162,6 +200,7 @@ pub async fn abort_pending(uploads: Vec<Arc<Pending>>) {
     }
     let _ = tokio::time::timeout(ABORT_TIMEOUT, async {
         for p in uploads {
+            p.stop();
             let up = p.upload.lock().await.take();
             if let Some(up) = up {
                 up.abort().await;
@@ -202,6 +241,8 @@ pub async fn upload_start(
         size,
         started: Instant::now(),
         upload: tokio::sync::Mutex::new(Some(upload)),
+        stopped: AtomicBool::new(false),
+        stop: tokio::sync::Notify::new(),
     });
     state.uploads.lock().expect("uploads").insert(key, p);
     // A session closed during `begin_upload` (tab, file lock) did not clean up this upload.
@@ -231,17 +272,14 @@ pub async fn upload_chunk(state: State<'_, AppState>, request: Request<'_>) -> R
     let p = pending(&state, key)?;
     let res = {
         let mut guard = p.upload.lock().await;
-        let up = guard.as_mut().ok_or(lang::pick(
-            "The upload was interrupted.",
-            "Wysyłka została przerwana.",
-        ))?;
+        let up = guard.as_mut().ok_or_else(interrupted)?;
         if up.written() + data.len() as u64 > p.size {
             Err((
                 lang::pick("The file changed while it was being uploaded (it is longer than at the start).", "Plik zmienił się w trakcie wysyłania (jest dłuższy niż na początku).").to_string(),
                 "file longer than at the start",
             ))
         } else {
-            up.write(data).await.map_err(|e| (e.message, e.log))
+            p.unless_stopped(up.write(data)).await
         }
     };
     if let Err((_, log)) = &res {
@@ -290,12 +328,7 @@ async fn finish_locked(
     p: &Pending,
     up: Option<crate::files::Upload>,
 ) -> Result<(), (String, Option<&'static str>)> {
-    let up = up.ok_or_else(|| {
-        (
-            lang::pick("The upload was interrupted.", "Wysyłka została przerwana.").to_string(),
-            None,
-        )
-    })?;
+    let up = up.ok_or_else(|| (interrupted(), None))?;
     if up.written() != p.size {
         up.abort().await;
         return Err((
@@ -307,7 +340,21 @@ async fn finish_locked(
             None,
         ));
     }
-    up.finish().await.map_err(|e| (e.message, Some(e.log)))
+    up.finish()
+        .await
+        .map_err(|e| (appeared(e.message), Some(e.log)))
+}
+
+/// The error of a file that appeared under the name during the upload, as a sentence: at this point
+/// the interface cannot ask whether to replace it (`EXISTS`).
+fn appeared(message: String) -> String {
+    match message.strip_prefix(EXISTS) {
+        Some(name) => lang::tr!(
+            "The file {name} appeared on the server during the upload; it was not replaced.",
+            "Plik {name} powstał na serwerze w trakcie wysyłania; nie został zastąpiony."
+        ),
+        None => message,
+    }
 }
 
 /// Aborts the upload at the interface's request (cancel, closing a tab). An unknown upload is not
@@ -336,5 +383,42 @@ mod tests {
             message(&ssh::Error::Sftp("write: x".into())),
             "SFTP: write: x"
         );
+    }
+
+    #[test]
+    fn a_file_that_appeared_is_a_sentence() {
+        let text = appeared(format!("{EXISTS}a.txt"));
+        assert!(text.contains("a.txt") && !text.contains(EXISTS), "{text}");
+        assert_eq!(appeared("other".into()), "other");
+    }
+
+    #[tokio::test]
+    async fn stopping_an_upload_does_not_wait_for_the_server() {
+        let p = Arc::new(Pending {
+            session: Uuid::new_v4(),
+            host: String::new(),
+            proto: "FTP",
+            size: 0,
+            started: Instant::now(),
+            upload: tokio::sync::Mutex::new(None),
+            stopped: AtomicBool::new(false),
+            stop: tokio::sync::Notify::new(),
+        });
+        assert_eq!(p.unless_stopped(async { Ok(7) }).await, Ok(7));
+        let (p2, silent) = (p.clone(), std::future::pending::<Result<(), _>>());
+        let chunk = tokio::spawn(async move {
+            let _lock = p2.upload.lock().await;
+            p2.unless_stopped(silent).await
+        });
+        while p.upload.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+        let aborting = abort_pending(vec![p.clone()]);
+        aborting.await;
+        let ended = tokio::time::timeout(Duration::from_secs(30), chunk).await;
+        assert!(ended.expect("the chunk gives up").unwrap().is_err());
+        // Also a chunk that comes later.
+        let late = p.unless_stopped(std::future::pending::<Result<(), _>>());
+        assert!(late.await.is_err());
     }
 }
