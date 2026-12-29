@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultSettings, emptyFields, type FolderView, type HostView } from './api';
+import { FONT_SAMPLE } from './glyphAtlas';
 import { FONT_STACKS, fontStack, loadTerminalFont, terminalOptions } from './terminalOptions';
 
 const folder = (id: string, parent: string | null, patch: Partial<ReturnType<typeof emptyFields>> = {}): FolderView => ({
@@ -62,7 +63,7 @@ describe('fontStack', () => {
 describe('loadTerminalFont', () => {
   const fakeFonts = (fail = false) => {
     const asked: string[] = [];
-    const set = { load: (font: string) => (asked.push(font), fail ? Promise.reject(new Error('x')) : Promise.resolve([])) };
+    const set = { load: (font: string, text?: string) => (asked.push(text === FONT_SAMPLE ? font : `${font} without the sample`), fail ? Promise.reject(new Error('x')) : Promise.resolve([])) };
     return { asked, set: set as unknown as FontFaceSet };
   };
 

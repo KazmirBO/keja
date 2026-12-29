@@ -31,16 +31,28 @@ export function clearAllGlyphAtlases(): void {
   for (const owner of owners) owner.clearTextureAtlas();
 }
 
+// A character from a file of the font that is not loaded yet starts the loading and goes to the atlas
+// in the fallback font. This covers what `FONT_SAMPLE` leaves out and the second family of the stack.
+globalThis.document?.fonts?.addEventListener('loadingdone', clearAllGlyphAtlases);
+
+/**
+ * The bundled JetBrains Mono comes in files by script, and `FontFaceSet` without a text means only the
+ * Latin one. One character of each script used in terminals: basic Latin, Latin with diacritics
+ * (Polish letters), Cyrillic, Greek.
+ */
+export const FONT_SAMPLE = 'aąжΩ';
+
 /**
  * The regular and the bold face of the first family of the stack are already available, so
  * waiting for the font and clearing the atlas are not needed. `FontFaceSet.check` also gives
- * `true` for a font that has no face to load (system or generic family).
+ * `true` for a font that has no face to load (system or generic family), and Chromium also when only
+ * the file with the Latin letters is there; the rest then reports itself with `loadingdone`.
  */
 export function fontReady(fontFamily: string, fontSize: number, fonts: FontFaceSet | undefined = globalThis.document?.fonts): boolean {
   const first = fontFamily.split(',')[0].trim();
   if (!fonts || !first) return true;
   try {
-    return fonts.check(`${fontSize}px ${first}`) && fonts.check(`bold ${fontSize}px ${first}`);
+    return fonts.check(`${fontSize}px ${first}`, FONT_SAMPLE) && fonts.check(`bold ${fontSize}px ${first}`, FONT_SAMPLE);
   } catch {
     return false;
   }

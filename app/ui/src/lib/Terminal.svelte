@@ -121,13 +121,14 @@
   // A bundled font loads on first use, and until then xterm measures the cell and fills its glyph
   // atlas with the fallback font (other width, empty boxes in place of icons). After loading the
   // atlas is cleared and the terminal fitted again. A font that is already loaded (the next tab)
-  // needs neither. The atlas is shared with the other tabs, so it is cleared in all of them
-  // (`glyphAtlas.ts`).
+  // needs neither, but its files for other scripts may still be missing, so loading is asked for
+  // every time (nothing happens when they are there). The atlas is shared with the other tabs, so
+  // it is cleared in all of them (`glyphAtlas.ts`).
   let destroyed = false;
   function redrawWhenFontLoaded(fontFamily: string, fontSize: number) {
-    if (fontReady(fontFamily, fontSize)) return;
+    const ready = fontReady(fontFamily, fontSize);
     void loadTerminalFont(fontFamily, fontSize).then(() => {
-      if (destroyed || !term || term.options.fontFamily !== fontFamily || term.options.fontSize !== fontSize) return;
+      if (ready || destroyed || !term || term.options.fontFamily !== fontFamily || term.options.fontSize !== fontSize) return;
       clearAllGlyphAtlases();
       refit();
     });
