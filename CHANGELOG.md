@@ -2,6 +2,25 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc16 - 2026-12-29
+
+A pre-release, the sixteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc15, a recovery code for the hosts file and changes in adding a security key on Windows. The changes were checked by the tests; they were not yet checked with a real key.
+
+### Changes
+
+- Recovery code: a hosts file with a security key (FIDO2) can have a code of 28 characters, which replaces a lost or unavailable key. The master password is still required. Create it in Settings, Security: it is shown once and saved after you type back its last group. When unlocking, "Use the recovery code" is in the step that asks for the key. The code can also remove all the lost keys at once. Changing the password keeps the code; removing the code or any key ends it.
+- **Update Keja on every computer before you create a code.** Older versions refuse to open a file with one. Files without a code open as before.
+- Security keys (FIDO2, Windows): adding a key could end with a message that the key does not support hmac-secret, although it does. Keja now asks Windows for a passkey stored on the key, because otherwise Windows leaves hmac-secret out. Such a passkey takes one of the places on the key and stays there after the key is removed from the file, or after an attempt that failed halfway.
+- RDP, security keys (WebAuthn, Windows): a key plugged into your computer can also be added to a hosts file on the remote desktop. Both computers need this version, and the redirection of security keys has to be turned on for the host.
+- Diagnostic log: adding a security key has entries with the result of each step, the time and the code Windows returned, and a registration through RDP says whether the remote desktop asked for hmac-secret.
+
+### Packages
+
+- `keja_0.2.2-rc16_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc16_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc16_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc15 - 2026-12-29
 
 A pre-release, the fifteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc14 and updating from the program window. The download was checked with a real release; the installation itself was not yet checked on any system. This version still has to be installed by hand: the button works from the next release on.
