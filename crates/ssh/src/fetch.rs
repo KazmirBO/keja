@@ -873,7 +873,22 @@ async fn place(temp: &Path, path: &Path) -> std::result::Result<(), Fail> {
     if path_taken(path) {
         return Err(taken());
     }
-    tokio::fs::rename(temp, path).await.map_err(|e| {
+    let mut renamed = tokio::fs::rename(temp, path).await;
+    if cfg!(windows) {
+        // An antivirus may still hold the new file open, and then the rename is refused.
+        for wait in [50, 100, 150] {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+            if !matches!(&renamed, Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            if path_taken(path) {
+                return Err(taken());
+            }
+            renamed = tokio::fs::rename(temp, path).await;
+        }
+    }
+    renamed.map_err(|e| {
         fail(
             format!("renaming: {}", e.kind()),
             lang::tr!(

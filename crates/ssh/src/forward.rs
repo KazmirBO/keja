@@ -291,6 +291,15 @@ async fn listen(bind: &str, port: u16) -> Result<(TcpListener, u16), String> {
     let listener = TcpListener::bind(SocketAddr::new(ip, port))
         .await
         .map_err(|e| {
+            // WSAEACCES: Windows reserves ranges of ports for Hyper-V, WSL and Docker.
+            if cfg!(windows) && e.raw_os_error() == Some(10013) {
+                return lang::tr!(
+                    "cannot listen on {}:{}: Windows has reserved this port or another program holds it; choose another one",
+                    "nie można nasłuchiwać na {}:{}: Windows zarezerwował ten port albo zajmuje go inny program; wybierz inny",
+                    ip,
+                    port
+                );
+            }
             lang::tr!(
                 "cannot listen on {}:{}: {}",
                 "nie można nasłuchiwać na {}:{}: {}",
