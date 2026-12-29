@@ -194,6 +194,8 @@ struct Inner {
     /// The account may not rename (a drop box, anonymous FTP): new files go straight under their
     /// names.
     no_rename: AtomicBool,
+    /// The server refuses even to begin a rename (`RNFR`), so no file can be replaced.
+    no_replace: AtomicBool,
 }
 
 /// Readable description of an error of the FTP library.
@@ -436,6 +438,7 @@ impl Client {
                 plain_list: AtomicBool::new(false),
                 mlst_proven: AtomicBool::new(false),
                 no_rename: AtomicBool::new(false),
+                no_replace: AtomicBool::new(false),
             }),
         })
     }
@@ -589,6 +592,14 @@ impl Client {
 
     pub(crate) fn set_no_rename(&self) {
         self.inner.no_rename.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn no_replace(&self) -> bool {
+        self.inner.no_replace.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_no_replace(&self) {
+        self.inner.no_replace.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn plain_list(&self) -> bool {

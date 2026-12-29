@@ -1775,6 +1775,57 @@ async fn sftp_fetches_trees_to_local_disk() {
     session.disconnect().await;
 }
 
+/// Empty files, files of `/proc` (which say that they are empty), two transfers at once and an upload
+/// cut by a lost connection.
+#[tokio::test]
+async fn sftp_transfers_unusual_files_and_two_at_once() {
+    use std::sync::atomic::AtomicBool;
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let sftp = session.open_sftp().await.unwrap();
+    let out = env.dir.join("unusual");
+    std::fs::create_dir(&out).unwrap();
+    let dir = out.display().to_string();
+    let never = AtomicBool::new(false);
+    let fetch = async |from: &str, to: &str| {
+        let tree = sftp.scan(from).await.unwrap();
+        let to = out.join(to);
+        let done = ssh::fetch_to(&sftp, &tree, &to, &never, &|_, _| {}, false).await;
+        assert_eq!(done.unwrap().files, 1);
+        std::fs::read(to).unwrap()
+    };
+    upload(&sftp, &dir, "empty", false, b"").await;
+    upload(&sftp, &dir, "full", false, b"content").await;
+    upload(&sftp, &dir, "full", true, b"").await;
+    assert_eq!(std::fs::read(out.join("full")).unwrap(), b"");
+    let empty = format!("{dir}/empty");
+    assert_eq!(fetch(&empty, "copy").await, b"");
+    if let Ok(version) = std::fs::read("/proc/version") {
+        assert_eq!(fetch("/proc/version", "version").await, version);
+    }
+
+    // Two uploads of the same new name and a download between them: the later name is refused and
+    // nothing is mixed up.
+    let (a, b) = (vec![1u8; 3_000_000], vec![2u8; 3_000_000]);
+    let mut first = sftp.begin_upload(&dir, "same", false).await.unwrap();
+    let mut second = sftp.begin_upload(&dir, "same", false).await.unwrap();
+    let (x, y, got) = tokio::join!(first.write(&a), second.write(&b), fetch(&empty, "copy2"));
+    assert!(x.is_ok() && y.is_ok() && got.is_empty());
+    first.finish().await.unwrap();
+    let e = second.finish().await.unwrap_err();
+    assert!(matches!(e, ssh::Error::FileExists(_)), "{e}");
+    assert_eq!(std::fs::read(out.join("same")).unwrap(), a);
+    assert!(leftovers(&out).is_empty());
+
+    // A replacement whose connection is lost halfway leaves the old file as it was.
+    let mut cut = sftp.begin_upload(&dir, "same", true).await.unwrap();
+    cut.write(&b).await.unwrap();
+    session.disconnect().await;
+    assert!(cut.finish().await.is_err());
+    assert_eq!(std::fs::read(out.join("same")).unwrap(), a);
+}
+
 /// A server that knows only ECDH on NIST curves (e.g. a network device or a system in FIPS mode):
 /// until now the connection ended with "No common Kex algorithm".
 #[tokio::test]
