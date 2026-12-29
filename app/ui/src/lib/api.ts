@@ -224,6 +224,9 @@ export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; ha
   /** Saved language choice (`en` or `pl`); `null` when the user has not chosen yet. */
   language: string | null }
 export interface QuitRequest { sessions: number }
+/** How this copy of the program can be updated; `command` only for `portage`. */
+export interface UpdateMethod { kind: 'installer' | 'deb' | 'portage' | 'dmg' | 'page'; command: string | null }
+export interface UpdateProgress { bytes: number; total: number }
 export interface LinkView {
   protocol: Protocol; host: string; port: number | null; username: string | null;
   /** Port from the link or the default for the protocol (the backend decides). */
@@ -314,6 +317,11 @@ export const api = {
   /** Tells the backend which language the interface runs in (without saving a choice). */
   uiLanguage: (language: string) => call<void>('ui_language', { language }),
   openReleasesPage: () => call<void>('open_releases_page'),
+  updateMethod: () => call<UpdateMethod>('update_method'),
+  updateCancel: () => call<void>('update_cancel'),
+  /** Installs the downloaded package. `restarting`: the program ends and starts again; `opened`: the
+   *  disk image is open and the user moves the program. */
+  updateInstall: () => call<'restarting' | 'opened'>('update_install'),
   /** Opens an http(s) link from the terminal in the system browser (the backend checks it). */
   openLink: (address: string) => call<void>('open_link', { address }),
   setRdpClipboard: (enabled: boolean) => call<void>('set_rdp_clipboard', { enabled }),
@@ -409,6 +417,17 @@ export async function downloadStart(token: string, target: string, onEvent: (e: 
   channel.onmessage = onEvent;
   try {
     await invoke<void>('download_start', { token, target, onEvent: channel });
+  } catch (e) {
+    throw typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
+  }
+}
+
+/** Downloads and checks the package of a newer release; resolves when it is ready to install. */
+export async function updateDownload(version: string, onEvent: (e: UpdateProgress) => void): Promise<void> {
+  const channel = new Channel<UpdateProgress>();
+  channel.onmessage = onEvent;
+  try {
+    await invoke<void>('update_download', { version, onEvent: channel });
   } catch (e) {
     throw typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
   }

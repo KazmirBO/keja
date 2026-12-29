@@ -130,6 +130,8 @@ pub struct AppState {
     pub uploads: crate::upload::Uploads,
     /// Prepared and running downloads over SFTP (`download.rs`).
     pub downloads: crate::download::Downloads,
+    /// A newer release being downloaded or waiting for the installation (`updates.rs`).
+    pub updates: crate::updates::Updates,
     /// Capture of system keys by an RDP session (at most one at a time).
     pub keys: crate::keys::Grabs,
     /// Interface reload counter. A connection that started before a reload and finished after it
@@ -298,6 +300,7 @@ impl AppState {
             ssh_flow: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
+            updates: crate::updates::Updates::default(),
             keys: crate::keys::Grabs::default(),
             reloads: AtomicU64::new(0),
             attempts: Mutex::new(HashSet::new()),

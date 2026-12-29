@@ -58,6 +58,17 @@ Suma kontrolna wykrywa uszkodzone pobranie; podmianę pakietu w wydaniu wykrywa 
 
 Gdy okno zostaje puste (na Linuksie zwykle sterownik NVIDIA z WebKitGTK), uruchom Keja z `WEBKIT_DISABLE_DMABUF_RENDERER=1` albo ustaw `"hardware_acceleration": false` w `config.json` w katalogu danych.
 
+### Aktualizacja
+
+Gdy jest nowsza wersja, na dole okna, w Ustawieniach, Narzędzia i w "O programie" pojawia się "Zaktualizuj do ...". Po kliknięciu Keja pobiera pakiet z wydania na GitHubie, sprawdza go sumą SHA-256 podaną przez GitHuba i instaluje. Gdy są otwarte sesje, najpierw pyta, bo ponowne uruchomienie je rozłącza.
+
+- **Windows**: instalator pokazuje tylko pasek postępu i uruchamia Keję ponownie.
+- **Debian, Ubuntu**: pakiet instaluje `apt-get`, gdy system zapyta o hasło administratora (`pkexec`), a potem Keja uruchamia się ponownie.
+- **Gentoo**: pliki należą do Portage, więc Keja pokazuje tylko komendę `emerge` do skopiowania.
+- **macOS**: Keja otwiera pobrany obraz dysku, a program przeciągasz do Aplikacji.
+
+Kopia zbudowana ze źródeł albo rozpakowana ręcznie dostaje odnośnik do strony wydań. Suma kontrolna wykrywa uszkodzone pobranie, a nie podmianę pakietu w wydaniu; żeby mieć tę pewność, pobierz pakiet samodzielnie i sprawdź atestację jak wyżej.
+
 ## Pierwsze uruchomienie
 
 Przy pierwszym uruchomieniu ustawiasz hasło główne (co najmniej 8 znaków). Nie da się go odzyskać: bez niego pliku hostów nie można odszyfrować. Jeśli masz już plik z hostami z innego komputera, wybierz "Mam już plik z hostami..." i wskaż jego `hosts.mrm`; program kopiuje go do katalogu danych i pyta o jego hasło, nie zmieniając wskazanego pliku.
@@ -73,7 +84,7 @@ Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/de
 - Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie. Ten sam adres prywatny za dwoma bastionami to dwa różne serwery.
 - Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć dla hosta albo katalogu, a w Ustawieniach dla wszystkich. Serwer z przekierowanym kluczem bezpieczeństwa też może go użyć tylko wtedy.
 - Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs`. Dziennik diagnostyczny pomija sekrety, ale zawiera nazwy, adresy i loginy; "Kopiuj do zgłoszenia" zamienia je na znaczniki.
-- Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia.
+- Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia. Nową wersję program pobiera dopiero po kliknięciu "Zaktualizuj do ..." na dole okna (zobacz [Aktualizacja](#aktualizacja)).
 
 ## Stan
 
@@ -83,7 +94,7 @@ Sprawdzone w codziennym użyciu: sesje SSH (także przez bastion), RDP z NLA i r
 
 Czeka na sprawdzenie w praktyce: przekierowanie FIDO2 i kart inteligentnych z prawdziwym kluczem albo czytnikiem, dekodowanie H.264 na prawdziwej karcie graficznej i serwerze, zapasowy TLS dla starszych serwerów Windows na Linuksie i macOS, FTP i VNC z prawdziwymi serwerami, Kerberos z prawdziwym KDC, sesje SSH i RDP na macOS.
 
-Poza zakresem: edycja plików na serwerze i zmiana ich uprawnień, przekierowanie X11 i agenta. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows, automatyczne aktualizacje.
+Poza zakresem: edycja plików na serwerze i zmiana ich uprawnień, przekierowanie X11 i agenta. Jeszcze niezrobione: wiele monitorów w RDP, rejestracja schematów linków w Windows.
 
 ## Import listy hostów z CSV
 

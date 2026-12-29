@@ -27,6 +27,7 @@ mod state;
 mod sync_merge;
 mod transfer;
 mod tray;
+mod updates;
 mod upload;
 mod vnc_sessions;
 mod window;
@@ -111,6 +112,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&dir)?;
     // Files downloaded through the RDP clipboard in earlier runs are no longer needed.
     let _ = std::fs::remove_dir_all(dir.join("clip"));
+    // The package of an update that has just been installed. An installer that is still ending keeps
+    // its file on Windows; the next start removes it.
+    let _ = std::fs::remove_dir_all(updates::dir(&dir));
     let state = state::AppState::new(dir.join("hosts.mrm"));
     // The saved language choice applies from the start to backend messages too. Without a
     // choice it stays English until the interface reports the system language
@@ -307,6 +311,10 @@ fn main() {
             maintenance::set_language,
             maintenance::ui_language,
             maintenance::open_releases_page,
+            updates::update_method,
+            updates::update_download,
+            updates::update_cancel,
+            updates::update_install,
             maintenance::open_link,
             maintenance::resolve_link,
             maintenance::take_pending_link,

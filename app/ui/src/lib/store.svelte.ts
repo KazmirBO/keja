@@ -48,6 +48,9 @@ export const ui = $state({
   sync: null as SyncView | null,
   /** Number of a newer release found at startup, or null. */
   update: null as string | null,
+  /** The update window (`UpdateDialog.svelte`): the version to install and whether another window
+   *  holds changes that the restart would lose. */
+  updating: null as { version: string; unsaved: boolean } | null,
   /** Hardware acceleration as it was at startup (the window takes a change only after a restart):
    *  without it the views skip WebGL, the terminal draws through the DOM and RDP on a 2D canvas. */
   gpu: true,
@@ -156,6 +159,11 @@ async function checkUpdates() {
   }
 }
 
+/** Opens the update window, which starts at once unless there is something to ask about. */
+export function startUpdate(version: string, unsaved = false) {
+  ui.updating ??= { version, unsaved };
+}
+
 export async function afterUnlock() {
   await refresh();
   ui.phase = 'unlocked';
@@ -187,6 +195,7 @@ export function onLocked() {
   ui.quitConfirm = null;
   ui.lockConfirm = null;
   ui.oldCopies = null;
+  ui.updating = null;
   ui.tabs = [];
   ui.activeTab = null;
   ui.layout = null;

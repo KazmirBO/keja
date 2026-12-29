@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/rdp-proto", "crates/vault", "crates/model", "crates/ssh", "crates/rdp", "crates/sync", "crates/keygrab", "crates/fido", "crates/lang", "crates/ftp", "crates/rfb"]
+members = ["crates/app", "crates/rdp-proto", "crates/vault", "crates/model", "crates/ssh", "crates/rdp", "crates/sync", "crates/keygrab", "crates/fido", "crates/lang", "crates/ftp", "crates/rfb", "crates/update"]
 
 # tools/rdp (the RDP process and the rdp-probe tool) has its own workspace and Cargo.lock, so that the
 # IronRDP stack stays out of the application.

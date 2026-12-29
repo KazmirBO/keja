@@ -944,6 +944,28 @@ const handlers: Record<string, Handler> = {
     if (params.get('update') === 'nobrowser') throw 'Could not open the browser. Address of the releases page: https://github.com/KazmirBO/keja/releases';
     diag.push(`${Math.floor(Date.now() / 1000)} opened the releases page (stand-in)`);
   },
+  // `?update_method=deb|portage|dmg|page` picks how the copy was installed, `?update_fail=1` breaks
+  // the download.
+  update_method: () => {
+    const kind = params.get('update_method') ?? 'installer';
+    return { kind, command: kind === 'portage' ? 'emaint sync -r overlay && emerge --ask --update --oneshot net-misc/keja-bin' : null };
+  },
+  update_download: async ({ onEvent }) => {
+    const send = nextIndexSender(onEvent.id);
+    const total = 13_591_623;
+    updateStopped = false;
+    for (let i = 1; i <= 10; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      if (updateStopped) throw 'The download was interrupted.';
+      if (i === 5 && params.get('update_fail') === '1') throw 'Could not download from GitHub: connection reset';
+      send({ bytes: Math.floor((total * i) / 10), total });
+    }
+  },
+  update_cancel: () => { updateStopped = true; },
+  update_install: () => {
+    diag.push(`${Math.floor(Date.now() / 1000)} update installed (stand-in)`);
+    return params.get('update_method') === 'dmg' ? 'opened' : 'restarting';
+  },
   open_link: ({ address }) => {
     if (!/^https?:\/\/[^\s]+$/i.test(String(address))) throw 'only http:// and https:// addresses open in the browser';
     diag.push(`${Math.floor(Date.now() / 1000)} opened a link from the terminal (stand-in)`);
@@ -1004,6 +1026,7 @@ let logSessions = false;
 let backupCount = 5;
 // `?update=1` turns on the new version check in the stand-in (a test substitutes the GitHub
 // response).
+let updateStopped = false;
 let checkUpdates = params.has('update');
 let prereleaseUpdates = params.has('rc');
 const diag: string[] = [`${Math.floor(Date.now() / 1000)} hosts file unlocked (stand-in)`];
