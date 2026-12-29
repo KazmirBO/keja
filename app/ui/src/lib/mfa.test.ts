@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { setLanguage } from './i18n/index.svelte';
-import { groupSecret, keyStep, looksLikeCode, looksLikeCodeGroup, looksLikeRecoveryCode, pinMode, pinReady, touchLabel, unlockStep } from './mfa';
+import { afterRefusal, expiredCode, groupSecret, keyStep, looksLikeCode, looksLikeCodeGroup, pinMode, pinReady, touchLabel, unlockStep } from './mfa';
 
 // The expected texts here are in Polish (also the Polish plural forms), and the default language is
 // English.
@@ -55,12 +55,29 @@ describe('recovery code', () => {
     expect(keyStep('system,recovery')).toEqual({ pin: 'system', supported: true, recovery: true });
     expect(keyStep('none,recovery')).toEqual({ pin: 'app', supported: false, recovery: true });
   });
-  it('accepts a complete code in any notation', () => {
-    const code = '60RK-4CSM-6MV3-EE1S-C5H6-6S35-CSE2';
-    for (const ok of [code, code.toLowerCase(), code.replaceAll('-', ' '), code.replaceAll('-', ''), code.replaceAll('0', 'o')]) {
-      expect(looksLikeRecoveryCode(ok)).toBe(true);
-    }
-    for (const bad of ['', code.slice(1), `${code}0`, code.replace('K', 'U'), 'AAAQE-AYEAU', '123456']) expect(looksLikeRecoveryCode(bad)).toBe(false);
+  it('a typed code waits for the password to be corrected', () => {
+    const wrongPassword = unlockStep('KEY_EXPIRED:Wrong master password or damaged file.');
+    expect(afterRefusal('recovery', wrongPassword, true)).toEqual({ step: 'password', keepCode: true });
+    expect(afterRefusal('password', unlockStep('NEEDS_KEY:system,recovery'), true)).toEqual({ step: 'recovery', keepCode: true });
+    expect(afterRefusal('recovery', unlockStep('KEY_BAD:typo'), true)).toEqual({ step: 'recovery', keepCode: true });
+  });
+  it('the code goes away on every other way', () => {
+    // Another file without a code, the one-time code after the recovery code, an error that is not about the password.
+    expect(afterRefusal('password', unlockStep('NEEDS_KEY:system'), true)).toEqual({ step: 'key', keepCode: false });
+    expect(afterRefusal('recovery', unlockStep('NEEDS_TOTP:x'), true)).toEqual({ step: 'code', keepCode: false });
+    expect(afterRefusal('recovery', unlockStep('something'), true)).toEqual({ step: 'password', keepCode: false });
+  });
+  it('the ordinary steps without a typed code', () => {
+    expect(afterRefusal('password', unlockStep('NEEDS_KEY:app,recovery'), false)).toEqual({ step: 'key', keepCode: false });
+    expect(afterRefusal('password', unlockStep('NEEDS_KEY:none,recovery'), false)).toEqual({ step: 'recovery', keepCode: false });
+    expect(afterRefusal('key', unlockStep('KEY_BAD:x'), false)).toEqual({ step: 'key', keepCode: false });
+    expect(afterRefusal('key', unlockStep('KEY_EXPIRED:x'), false)).toEqual({ step: 'password', keepCode: false });
+    expect(afterRefusal('code', unlockStep('TOTP_BAD:x'), false)).toEqual({ step: 'code', keepCode: false });
+    expect(afterRefusal('code', unlockStep('TOTP_EXPIRED:x'), false)).toEqual({ step: 'password', keepCode: false });
+  });
+  it('tells an expired code from a mistyped group', () => {
+    expect(expiredCode('CODE_EXPIRED:The code has expired.')).toBe('The code has expired.');
+    expect(expiredCode('This is not the last group of the code.')).toBeNull();
   });
   it('recognizes one group', () => {
     for (const ok of ['CSE2', ' cse2 ', 'O1L0']) expect(looksLikeCodeGroup(ok)).toBe(true);

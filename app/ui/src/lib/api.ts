@@ -274,6 +274,8 @@ export const api = {
   /** A new recovery code to show once; `recoveryConfirm` with its last group saves it. */
   recoveryBegin: () => call<string>('recovery_begin'),
   recoveryConfirm: (lastGroup: string) => call<KeyStatus>('recovery_confirm', { lastGroup }),
+  /** Drops a shown code that will not be confirmed. */
+  recoveryCancel: () => call<void>('recovery_cancel'),
   /** Removes all keys, confirmed with the recovery code (lost keys). */
   recoveryResetKeys: (code: string) => call<KeyStatus>('recovery_reset_keys', { code }),
   lock: () => call<void>('lock'),

@@ -75,12 +75,38 @@ export function keyStep(message: string): { pin: PinMode; supported: boolean; re
   return { pin: pinMode(mode), supported: mode !== 'none', recovery: marks.includes('recovery') };
 }
 
+/** The steps of the unlock screen. */
+export type Step = 'password' | 'key' | 'recovery' | 'code';
+
 /**
- * Whether the text has the length and the characters of a recovery code (28 without the hyphens).
- * O, I and L are read as digits; a typo is caught by the backend with the checksum.
+ * Where the unlock screen goes after the backend refused to open the file, and whether the typed
+ * recovery code stays in memory. A wrong master password shows only together with the code, so the
+ * code waits for the next try instead of being typed again; any other way drops it.
  */
-export function looksLikeRecoveryCode(text: string): boolean {
-  return /^[0-9A-TV-Z]{28}$/i.test(text.replace(/[\s-]/g, ''));
+export function afterRefusal(step: Step, next: UnlockStep, hasCode: boolean): { step: Step; keepCode: boolean } {
+  switch (next.kind) {
+    case 'needs_key': {
+      const { supported, recovery } = keyStep(next.message);
+      const back = recovery && hasCode;
+      return { step: back || !supported ? 'recovery' : 'key', keepCode: back };
+    }
+    case 'needs_code':
+      return { step: 'code', keepCode: false };
+    case 'bad_key':
+      return { step, keepCode: step === 'recovery' };
+    case 'bad_code':
+      return { step, keepCode: false };
+    case 'start_over':
+      return { step: 'password', keepCode: step === 'recovery' && hasCode };
+    case 'error':
+      return { step: 'password', keepCode: step === 'password' && hasCode };
+  }
+}
+
+/** Text of an error after which the recovery code on the screen can no longer be confirmed; `null` for any other one. */
+export function expiredCode(err: unknown): string | null {
+  const text = String(err);
+  return text.startsWith('CODE_EXPIRED:') ? text.slice('CODE_EXPIRED:'.length) : null;
 }
 
 /** Whether the text can be the last group of a recovery code. */

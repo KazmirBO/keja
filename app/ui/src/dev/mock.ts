@@ -287,11 +287,12 @@ const handlers: Record<string, Handler> = {
     return RECOVERY_CODE;
   },
   recovery_confirm: ({ lastGroup }) => {
-    if (!recoveryShown) throw 'The code has expired and was not saved. Create a new one.';
+    if (!recoveryShown) throw 'CODE_EXPIRED:The code has expired and was not saved. Create a new one.';
     if (plainCode(lastGroup) !== RECOVERY_CODE.slice(-4)) throw 'This is not the last group of the code. Check what you wrote down.';
     recoveryShown = false; recoveryOn = true;
     return keyStatus();
   },
+  recovery_cancel: () => { recoveryShown = false; },
   recovery_reset_keys: ({ code }) => {
     if (plainCode(code) !== plainCode(RECOVERY_CODE)) throw 'The recovery code is incomplete or has a typo. It has 28 characters in seven groups.';
     hwKeys = []; recoveryOn = false; keyRemoval = null;
@@ -1086,6 +1087,8 @@ function askServer(q: { host: string; port: number; username: string; name: stri
   });
 }
 
+/** Manual trial of a lock from the tray: `mockLock()` in the console. */
+(globalThis as any).mockLock = () => { unlocked = pendingKey = false; emitEvent('vault-locked', null); };
 /** Manual trial of the quit question: `mockQuit()` in the console. */
 (globalThis as any).mockQuit = () => emitEvent('quit-requested', { sessions: sessions.size });
 

@@ -18,6 +18,7 @@ export const unlock = {
   'unlock.touch_key_step': 'Touch the key ({step} of {of})...',
   'unlock.use_recovery': 'Use the recovery code',
   'unlock.recovery_label': 'Recovery code',
+  'unlock.recovery_kept': 'The recovery code you typed is kept for a few minutes: enter the password and you will go back to it.',
   'unlock.back_to_key': 'Back to the security key',
   'unlock.back_to_password': 'Back to password',
   'unlock.code_label': 'Code from the app or a backup code',
