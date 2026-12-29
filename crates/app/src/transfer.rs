@@ -559,8 +559,14 @@ async fn import_as(
     }
     if report.inherit_password_total > 0 {
         state.log(format!(
-            "import: {} added hosts use a password saved on a local folder or in the default settings",
+            "import: {} added or moved hosts use a password saved on a local folder or in the default settings",
             report.inherit_password_total
+        ));
+    }
+    if report.bastions_moved > 0 {
+        state.log(format!(
+            "import: the file changed the address of {} bastions",
+            report.bastions_moved
         ));
     }
     if skipped > 0 {

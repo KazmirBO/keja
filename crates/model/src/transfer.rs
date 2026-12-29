@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, Fields, Folder, Host, Id, Protocol, TrustedKey, Unknown};
+use crate::{Document, Fields, Folder, Host, Id, Protocol, Source, Tree, TrustedKey, Unknown};
 
 /// Version of the package format.
 pub const FORMAT: u32 = 1;
@@ -753,8 +753,11 @@ pub struct Report {
     /// Updated hosts whose address or protocol the file changed and whose port forwards were
     /// therefore switched off, so that the session does not open them to another server.
     pub forwards_disabled: usize,
-    /// Added hosts that sign in with a password saved on a local folder or in the default settings
-    /// (at most `MAX_LISTED`).
+    /// Updated hosts whose address the file changed and which other hosts use as their bastion, so
+    /// those hosts, with their saved passwords, connect through another server now.
+    pub bastions_moved: usize,
+    /// Hosts that sign in with a password saved on a local folder or in the default settings, and
+    /// did not before: the added ones and the ones the file moved (at most `MAX_LISTED`).
     pub inherit_password: Vec<Inheriting>,
     /// How many such hosts there are.
     pub inherit_password_total: usize,
@@ -775,12 +778,7 @@ fn clear_rdp_auth(f: &mut Fields) {
     f.rdp_smartcard = None;
 }
 
-/// Whether a host in the folder `folder` with its own fields `own` (already after the import, so
-/// only from the file) will use, when connecting, a password, SSH key or key path from outside the
-/// file. As in `Tree::resolve` the value comes from the nearest level that has it. From outside the
-/// file are the value of a local folder, of a folder from the package for which the import left the
-/// local value of this category (it is not in `from_file` or the category is not chosen), and of
-/// the default settings of the tree (a package does not have them).
+/// Whether the fields have one kind of a secret.
 type Has = fn(&Fields) -> bool;
 
 /// Fields of the folders this import set (new and updated), as they are in the package.
@@ -791,6 +789,58 @@ struct FromFile<'a> {
 
 const HAS_PASSWORD: Has = |f| f.password.is_some();
 
+/// Where a host in the folder `folder` with its own fields `own` has the value from.
+fn source_of(
+    has: Has,
+    folders: &[Folder],
+    defaults: &Fields,
+    folder_at: &HashMap<Id, usize>,
+    folder: Option<Id>,
+    own: &Fields,
+) -> Source {
+    if has(own) {
+        return Source::Host;
+    }
+    let mut seen = HashSet::new();
+    let mut cur = folder;
+    // A cycle will reject the whole import further on (`folder_depths`), here it is enough not to
+    // loop on it.
+    while let Some(f) = cur
+        .filter(|id| seen.insert(*id))
+        .and_then(|id| folder_at.get(&id))
+        .map(|&i| &folders[i])
+    {
+        if has(&f.fields) {
+            return Source::Folder(f.id);
+        }
+        cur = f.parent;
+    }
+    if has(defaults) {
+        Source::Defaults
+    } else {
+        Source::Builtin
+    }
+}
+
+/// Where the password of a host in the tree comes from.
+fn password_source(tree: &Tree, folder_at: &HashMap<Id, usize>, h: &Host) -> Source {
+    let (own, folder) = (&h.fields, h.folder);
+    source_of(
+        HAS_PASSWORD,
+        &tree.folders,
+        &tree.defaults,
+        folder_at,
+        folder,
+        own,
+    )
+}
+
+/// Whether a host in the folder `folder` with its own fields `own` (already after the import, so
+/// only from the file) will use, when connecting, a password, SSH key or key path from outside the
+/// file. As in `Tree::resolve` the value comes from the nearest level that has it. From outside the
+/// file are the value of a local folder, of a folder from the package for which the import left the
+/// local value of this category (it is not in `from_file` or the category is not chosen), and of
+/// the default settings of the tree (a package does not have them).
 fn inherits_local_secret(
     folders: &[Folder],
     defaults: &Fields,
@@ -801,32 +851,18 @@ fn inherits_local_secret(
     secrets: &[(Has, bool)],
 ) -> bool {
     secrets.iter().any(|&(has, taken)| {
-        if has(own) {
-            return false;
-        }
-        let mut seen = HashSet::new();
-        let mut cur = folder;
-        while let Some(id) = cur {
-            // A cycle will reject the whole import further on (`folder_depths`), here it is enough
-            // not to loop on it.
-            let Some(&i) = folder_at.get(&id) else {
-                break;
-            };
-            if !seen.insert(id) {
-                break;
-            }
-            let f = &folders[i];
-            if has(&f.fields) {
-                // An overlay leaves the local value where the file has none.
-                return !(taken
+        match source_of(has, folders, defaults, folder_at, folder, own) {
+            Source::Host | Source::Builtin => false,
+            // An overlay leaves the local value where the file has none.
+            Source::Folder(id) => {
+                !(taken
                     && from_file
                         .fields
                         .get(&id)
-                        .is_some_and(|file| !from_file.overlay || has(file)));
+                        .is_some_and(|file| !from_file.overlay || has(file)))
             }
-            cur = f.parent;
+            Source::Defaults => true,
         }
-        has(defaults)
     })
 }
 
@@ -983,6 +1019,27 @@ pub fn import(
     };
     let known_folders = doc.tree.folders.len();
     let known_hosts = doc.tree.hosts.len();
+    // Where the known hosts have their password from, before an update moves them.
+    let password_from: Vec<Source> = doc
+        .tree
+        .hosts
+        .iter()
+        .map(|h| password_source(&doc.tree, &folder_at, h))
+        .collect();
+    // Hosts that will be in the document. A bastion of the file that is not among them leaves an
+    // updated item with its own one.
+    let bastions: HashSet<Id> = host_at
+        .keys()
+        .copied()
+        .chain(pkg.hosts.iter().map(|h| h.id))
+        .collect();
+    let mut moved: HashSet<Id> = HashSet::new();
+    let keep_jump = |fields: &mut Fields, before: &Fields, dropped: &mut usize| {
+        if fields.jump_host.is_some_and(|j| !bastions.contains(&j)) {
+            fields.jump_host = before.jump_host.filter(|j| bastions.contains(j));
+            *dropped += 1;
+        }
+    };
     let add_folders = adds_folders(
         pkg,
         pkg.hosts
@@ -1006,6 +1063,7 @@ pub fn import(
                     local.position = None;
                 }
                 local.fields = mix(&local.fields, &f.fields, parts, pkg.overlay);
+                keep_jump(&mut local.fields, &before.fields, &mut report.jumps_dropped);
                 if *local == before {
                     report.unchanged += 1;
                 } else {
@@ -1098,6 +1156,9 @@ pub fn import(
                 }
                 local.name = h.name.trim().to_owned();
                 if !keep_address {
+                    if !local.address.eq_ignore_ascii_case(address) {
+                        moved.insert(h.id);
+                    }
                     local.address = address.to_owned();
                     local.protocol = h.protocol;
                 }
@@ -1123,6 +1184,7 @@ pub fn import(
                         local.fields.port = h.fields.port;
                     }
                 }
+                keep_jump(&mut local.fields, &before.fields, &mut report.jumps_dropped);
                 if *local == before {
                     report.unchanged += 1;
                 } else {
@@ -1191,8 +1253,13 @@ pub fn import(
         }
     }
 
-    // After the folders are in place: which new hosts use a password the user saved.
-    for h in &doc.tree.hosts[known_hosts..] {
+    // After the folders are in place: which hosts use a password the user saved, and did not use
+    // the same one before the import.
+    for (i, h) in doc.tree.hosts.iter().enumerate() {
+        let before = password_from.get(i);
+        if before.is_some_and(|b| *b == password_source(&doc.tree, &folder_at, h)) {
+            continue;
+        }
         if inherits_local_secret(
             &doc.tree.folders,
             &doc.tree.defaults,
@@ -1211,10 +1278,9 @@ pub fn import(
 
     // A bastion that does not exist after the merge disappears from the items that come from the
     // package.
-    let hosts: HashSet<Id> = doc.tree.hosts.iter().map(|h| h.id).collect();
     let pkg_hosts: HashSet<Id> = pkg.hosts.iter().map(|h| h.id).collect();
     let mut drop_missing = |fields: &mut Fields| {
-        if fields.jump_host.is_some_and(|j| !hosts.contains(&j)) {
+        if fields.jump_host.is_some_and(|j| !bastions.contains(&j)) {
             fields.jump_host = None;
             report.jumps_dropped += 1;
         }
@@ -1235,6 +1301,14 @@ pub fn import(
     {
         drop_missing(&mut h.fields);
     }
+
+    let t = &doc.tree;
+    let used: HashSet<Id> = std::iter::once(&t.defaults)
+        .chain(t.folders.iter().map(|f| &f.fields))
+        .chain(t.hosts.iter().map(|h| &h.fields))
+        .filter_map(|f| f.jump_host)
+        .collect();
+    report.bastions_moved = moved.intersection(&used).count();
 
     if parts.trusted_keys {
         let plan = plan_trusted(doc, pkg);
@@ -2634,5 +2708,153 @@ mod tests {
                 (Protocol::Ssh, "PC.example")
             ]
         );
+    }
+
+    /// The same file imported again changes nothing and reports nothing changed, whatever the user
+    /// chose the first time.
+    #[test]
+    fn importing_the_same_file_again_changes_nothing() {
+        use crate::import::{mremoteng, rdp_file, ssh_config};
+        let s = sample();
+        let mut src = s.doc.clone();
+        // A bastion from outside the exported folder is missing from the file.
+        src.tree.folders[1].fields.jump_host = Some(s.loose);
+        let config = "Host *\n User adm\nHost gw\n HostName gw.example\n Port 2222\nHost web\n ProxyJump gw\n KexAlgorithms +diffie-hellman-group1-sha1\n IdentityFile ~/.ssh/id\n";
+        let list = "\u{feff}sep=;\r\nNazwa;Adres;Protokół;Katalog\r\n\"SRV \"\"A\"\"\";a.example;RDP;Firma/Łódź\r\nb;b.example;ssh;\r\n";
+        let flat = "name,address,protocol\nb,b.example,vnc\n";
+        let xml = r#"<Connections Name="C" EncryptionEngine="AES" BlockCipherMode="GCM" KdfIterations="1000">
+            <Node Name="Site" Type="Container" Id="1" Username="adm" Domain="CORP" Port="2222">
+            <Node Name="s" Type="Connection" Protocol="SSH2" Hostname="s.example" Id="2" InheritPort="true" InheritUsername="true" Descr="note"/>
+            </Node><Node Name="r" Type="Connection" Protocol="RDP" Hostname="r.example" Id="3" Port="3390"/></Connections>"#;
+        let rdp = "full address:s:r.example:3390\r\nusername:s:CORP\\\\jan\r\nuse multimon:i:1\r\n";
+        let files = [
+            ("mrmx", export(&s.doc, None, Parts::ALL).unwrap()),
+            (
+                "mrmx folder",
+                export(&src, Some(s.prod), Parts::ALL).unwrap(),
+            ),
+            (
+                "ssh_config",
+                ssh_config::package(config.as_bytes()).unwrap().package,
+            ),
+            ("csv", crate::csv::package_from_csv(list).unwrap()),
+            ("flat csv", crate::csv::package_from_csv(flat).unwrap()),
+            (
+                "mremoteng",
+                mremoteng::package(xml.as_bytes(), "").unwrap().package,
+            ),
+            (
+                "rdp",
+                rdp_file::package(rdp.as_bytes(), Some("r.rdp"))
+                    .unwrap()
+                    .package,
+            ),
+        ];
+        let no_route = Parts {
+            route: false,
+            passwords: false,
+            ..Parts::ALL
+        };
+        for (what, pkg) in files {
+            for first in [Existing::Skip, Existing::Update] {
+                for parts in [Parts::ALL, no_route, Parts::default()] {
+                    let mut doc = Document::default();
+                    let r = import(&mut doc, &pkg, parts, first).unwrap();
+                    assert_eq!(r.hosts_added, pkg.hosts.len(), "{what}");
+                    let before = doc.clone();
+                    for again in [Existing::Skip, Existing::Update] {
+                        let r = import(&mut doc, &pkg, parts, again).unwrap();
+                        assert_eq!(doc, before, "{what}");
+                        let changed = r.hosts_added
+                            + r.hosts_updated
+                            + r.folders_added
+                            + r.folders_updated
+                            + r.trusted_added
+                            + r.trusted_conflicts
+                            + r.secrets_cleared
+                            + r.addresses_kept
+                            + r.inherit_password_total;
+                        assert_eq!(changed, 0, "{what}: {r:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bastion_missing_from_the_list_does_not_take_away_the_local_one() {
+        let s = sample();
+        let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+        for f in &mut pkg.folders {
+            f.fields.jump_host = Some(Id::new_v4());
+        }
+        let db = pkg.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        db.fields.jump_host = Some(Id::new_v4());
+        let mut doc = s.doc.clone();
+        let i = doc.tree.hosts.iter().position(|h| h.id == s.db).unwrap();
+        doc.tree.hosts[i].fields.jump_host = Some(s.bastion);
+        let before = doc.clone();
+        let r = import(&mut doc, &pkg, Parts::ALL, Existing::Update).unwrap();
+        assert_eq!(doc, before);
+        assert_eq!((r.jumps_dropped, r.hosts_updated), (3, 0));
+    }
+
+    #[test]
+    fn a_new_address_of_a_bastion_is_reported() {
+        let s = sample();
+        let mut doc = s.doc.clone();
+        let mut pkg = export(&s.doc, None, Parts::ALL).unwrap();
+        for h in &mut pkg.hosts {
+            h.address = format!("new-{}", h.address);
+        }
+        let route = Parts {
+            route: false,
+            ..Parts::ALL
+        };
+        // Three hosts moved, the folder uses one of them as its bastion.
+        let r = import(&mut doc, &pkg, route, Existing::Update).unwrap();
+        assert_eq!((r.hosts_updated, r.bastions_moved), (3, 1));
+        let r = import(&mut doc, &pkg, route, Existing::Update).unwrap();
+        assert_eq!(r.bastions_moved, 0);
+    }
+
+    /// A host the file moves into a folder with a saved password gets that password, although it is
+    /// not new.
+    #[test]
+    fn known_hosts_moved_to_a_saved_password_are_listed() {
+        let s = sample();
+        let mut doc = s.doc.clone();
+        let vip = doc.tree.add_folder("Vip", None).unwrap();
+        let labs = doc.tree.add_folder("Labs", None).unwrap();
+        let inner = doc
+            .tree
+            .add_host("inner", "inner.example", Protocol::Ssh, Some(labs))
+            .unwrap();
+        let at = |doc: &Document, id: Id| doc.tree.folders.iter().position(|f| f.id == id).unwrap();
+        let i = at(&doc, vip);
+        doc.tree.folders[i].fields.password = Some("vip-pass".into());
+        let i = at(&doc, s.company);
+        doc.tree.folders[i].fields.password = Some("company-pass".into());
+
+        let mut file = doc.clone();
+        file.tree.move_host(s.loose, Some(vip)).unwrap();
+        // `db` has a password of its own, `bastion` goes from one saved password to another.
+        file.tree.move_host(s.db, Some(vip)).unwrap();
+        file.tree.move_host(s.bastion, Some(vip)).unwrap();
+        file.tree.move_folder(labs, Some(vip)).unwrap();
+        let mut pkg = export(&file, None, Parts::ALL).unwrap();
+        // Its folder moves, also when the file does not hold the host.
+        pkg.hosts.retain(|h| h.id != inner);
+        let parts = Parts {
+            passwords: false,
+            ..Parts::ALL
+        };
+        let r = import(&mut doc, &pkg, parts, Existing::Update).unwrap();
+        let mut names: Vec<_> = r.inherit_password.iter().map(|i| i.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["bastion", "desktop", "inner"]);
+        assert_eq!(r.inherit_password_total, 3);
+        let r = import(&mut doc, &pkg, parts, Existing::Update).unwrap();
+        assert_eq!(r.inherit_password_total, 0);
     }
 }

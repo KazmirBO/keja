@@ -24,7 +24,7 @@ export interface ImportSummary {
   inherit_password: InheritingHost[];
   inherit_password_total: number;
 }
-/** A new host that uses a password saved on a local folder or in the default settings. */
+/** A host that uses a password saved on a local folder or in the default settings. */
 export interface InheritingHost { name: string; address: string }
 export interface ImportReport {
   folders_added: number; folders_updated: number;
@@ -39,7 +39,10 @@ export interface ImportReport {
   addresses_kept: number;
   /** Hosts whose port forwards were switched off, because the file changed the address. */
   forwards_disabled: number;
-  /** Added hosts that sign in with a saved local password (the first ones) and their number. */
+  /** Hosts used as a bastion whose address the file changed. */
+  bastions_moved: number;
+  /** Hosts that now sign in with a saved local password, added or moved by the file (the first
+   *  ones), and their number. */
   inherit_password: InheritingHost[];
   inherit_password_total: number;
 }
@@ -232,5 +235,6 @@ export function reportText(r: ImportReport): string {
   if (r.secrets_cleared) out.push(t('data.transfer.report_secrets_cleared', { n: r.secrets_cleared }));
   if (r.addresses_kept) out.push(t('data.transfer.report_addresses_kept', { n: r.addresses_kept }));
   if (r.forwards_disabled) out.push(t('data.transfer.report_forwards_disabled', { n: r.forwards_disabled }));
+  if (r.bastions_moved) out.push(t('data.transfer.report_bastions_moved', { n: r.bastions_moved }));
   return out.length ? out.join(' ') : t('data.transfer.report_nothing');
 }
