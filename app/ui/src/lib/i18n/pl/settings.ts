@@ -142,7 +142,7 @@ export const settings = {
   'settings.recovery.reset_hint': 'Plik otworzy wtedy samo hasło główne i dodasz nowe klucze. Jeśli masz jeszcze któryś z kluczy, usuń z listy wyżej tylko ten zgubiony.',
   'settings.recovery.reset_done': 'Usunięto wszystkie klucze sprzętowe i kod odzyskiwania. Plik otwiera samo hasło główne.',
   'settings.shortcuts.hint': 'Kliknij „Zmień” i naciśnij nową kombinację. Esc anuluje. Przypisany skrót działa także w sesjach, więc ta kombinacja przestaje docierać do zdalnej powłoki i pulpitu (poza trybem przechwytywania klawiszy RDP). Zmiany zapisuje przycisk Zapisz.',
-  'settings.shortcuts.err_modifier': 'Skrót musi zawierać Ctrl, Alt albo Meta (albo być klawiszem funkcyjnym).',
+  'settings.shortcuts.err_modifier': 'Skrót musi zawierać Ctrl, Alt albo Meta (albo być klawiszem funkcyjnym). Ctrl razem z Alt odpada, bo w Windows to to samo co AltGr, którym pisze się np. ł.',
   'settings.shortcuts.err_scancode': 'Tego klawisza nie da się użyć do zwolnienia klawiszy: zdalny pulpit nie ma dla niego kodu klawisza. Wybierz inny, np. klawisz funkcyjny F1-F12.',
   'settings.shortcuts.err_conflict': 'Skrót {combo} jest już przypisany do akcji: {action}. Naciśnij inną kombinację albo Esc. Żeby użyć tego skrótu tutaj, najpierw zmień albo wyłącz go w tamtej akcji.',
   'settings.shortcuts.err_default_taken': 'Domyślny skrót {combo} jest teraz przypisany do akcji: {action}. Najpierw zmień albo wyłącz go w tamtej akcji.',

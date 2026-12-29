@@ -105,7 +105,7 @@
         <span>{a.label}</span>
         <span class="right">
           <kbd class:capturing={capturing === a.id} class:none={capturing !== a.id && !binding(settings, a.id)}>{capturing === a.id ? t('settings.shortcuts.capturing') : binding(settings, a.id) || t('settings.shortcuts.none')}</kbd>
-          <button type="button" class="btn compact" onclick={(e) => start(e, a.id)}>{t('settings.shortcuts.change')}</button>
+          <button type="button" class="btn compact" aria-label={`${t('settings.shortcuts.change')}: ${a.label}`} onclick={(e) => start(e, a.id)}>{t('settings.shortcuts.change')}</button>
           <button type="button" class="icon-btn" aria-label={t('settings.shortcuts.disable_aria', { name: a.label })} title={t('settings.shortcuts.disable_title')} disabled={REQUIRED_ACTIONS.has(a.id) || !binding(settings, a.id)} onclick={() => disable(a.id)}>
             <Icon name="close" size={14} />
           </button>

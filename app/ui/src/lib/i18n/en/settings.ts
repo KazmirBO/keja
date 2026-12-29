@@ -141,7 +141,7 @@ export const settings = {
   'settings.recovery.reset_hint': 'The master password alone opens the file then, and you can add new keys. If you still have one of the keys, remove only the lost one from the list above.',
   'settings.recovery.reset_done': 'All security keys and the recovery code have been removed. The master password alone opens the file.',
   'settings.shortcuts.hint': 'Click "Change" and press the new combination. Esc cancels. An assigned shortcut also works inside sessions, so that combination no longer reaches the remote shell or desktop (except in RDP key capture mode). Changes are saved with the Save button.',
-  'settings.shortcuts.err_modifier': 'A shortcut must include Ctrl, Alt or Meta (or be a function key).',
+  'settings.shortcuts.err_modifier': 'A shortcut must include Ctrl, Alt or Meta (or be a function key). Ctrl with Alt is not accepted, because on Windows it is the same as AltGr, which types letters such as ł.',
   'settings.shortcuts.err_scancode': 'This key cannot be used to release keys: the remote desktop has no key code for it. Choose another, e.g. a function key F1-F12.',
   'settings.shortcuts.err_conflict': 'The shortcut {combo} is already assigned to: {action}. Press another combination or Esc. To use this shortcut here, first change or turn it off for that action.',
   'settings.shortcuts.err_default_taken': 'The default shortcut {combo} is now assigned to the action: {action}. Change or turn it off there first.',
