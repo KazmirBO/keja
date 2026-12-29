@@ -3,6 +3,7 @@
 //! files over SFTP.
 
 use std::future::Future;
+use std::io::ErrorKind;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,12 +13,14 @@ use russh::client::{self, Handle};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::AgentClient;
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{AgentAuthError, ChannelMsg, Disconnect, SendError, Signer};
+use russh::{AgentAuthError, ChannelMsg, ChannelOpenFailure, Disconnect, SendError, Signer};
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
+mod dial;
 mod explicit_ec;
 mod keys;
+pub use dial::{DialError, connect_tcp};
 pub use keys::{KeyError, KeyInfo, MAX_KEY_TEXT, SecretKey, import_key, parse_key, read_key_file};
 mod fetch;
 pub use fetch::{
@@ -46,8 +49,15 @@ pub const MAX_AUTH_ATTEMPTS: usize = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{}", lang::tr!("cannot connect to {0}", "nie można połączyć z {0}", .0))]
-    Connect(String),
+    /// The name has no address (`lookup`), nothing answered under it or the connection broke during
+    /// the key exchange. The text of the system stays out of the message (it comes in the language
+    /// of the system); `log_text` has the kind and the code of the error.
+    #[error("{}", connect_text(.target, *.lookup, .error))]
+    Connect {
+        target: String,
+        lookup: bool,
+        error: std::io::Error,
+    },
     #[error("{}", lang::tr!("the SSH agent is unavailable: {0}", "agent SSH jest niedostępny: {0}", .0))]
     AgentUnavailable(String),
     #[error("{}", lang::tr!("the SSH agent has no keys", "agent SSH nie ma żadnych kluczy"))]
@@ -108,8 +118,17 @@ pub enum Error {
     PromptCancelled(String),
     /// The bastion did not open the forwarded connection to the target (forwarding refused by the
     /// server, e.g. `AllowTcpForwarding no`, or the target unreachable from the bastion).
-    #[error("{}", lang::tr!("the bastion {bastion} did not open a connection to {target} (port forwarding refused or the host unreachable from the bastion)", "bastion {bastion} nie otworzył połączenia z {target} (przekierowanie portów odrzucone albo host nieosiągalny z bastionu)"))]
-    Forward { bastion: String, target: String },
+    #[error("{}", forward_text(.bastion, .target, .reason))]
+    Forward {
+        bastion: String,
+        target: String,
+        /// What the bastion gave as the reason, if it answered at all.
+        reason: Option<ChannelOpenFailure>,
+    },
+    /// Logging in to a bastion failed. Separate from the same error of the target, for which the
+    /// program can ask the user for a password.
+    #[error("{}", bastion_text(.host, .error))]
+    Bastion { host: String, error: Box<Error> },
     /// The local end of a tunnel could not be opened.
     #[error("{}", lang::tr!("cannot open the local end of the tunnel: {0}", "nie można otworzyć lokalnego końca tunelu: {0}", .0))]
     Tunnel(String),
@@ -122,6 +141,70 @@ impl From<russh::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+fn connect_text(target: &str, lookup: bool, error: &std::io::Error) -> String {
+    use std::io::ErrorKind as Kind;
+    if lookup {
+        return lang::tr!(
+            "cannot find the address of {target} (check the host name, the DNS server and the VPN)",
+            "nie można ustalić adresu {target} (sprawdź nazwę hosta, serwer DNS i VPN)"
+        );
+    }
+    match error.kind() {
+        Kind::ConnectionRefused => lang::tr!(
+            "{target} refused the connection (nothing listens on this port or a firewall blocks it)",
+            "{target} odrzuca połączenie (nic nie nasłuchuje na tym porcie albo blokuje je zapora)"
+        ),
+        Kind::HostUnreachable | Kind::NetworkUnreachable | Kind::NetworkDown => lang::tr!(
+            "no route to {target} (check the network and the VPN)",
+            "brak trasy do {target} (sprawdź sieć i VPN)"
+        ),
+        _ => lang::tr!(
+            "cannot connect to {target}",
+            "nie można połączyć z {target}"
+        ),
+    }
+}
+
+fn forward_text(bastion: &str, target: &str, reason: &Option<ChannelOpenFailure>) -> String {
+    match reason {
+        Some(ChannelOpenFailure::AdministrativelyProhibited) => lang::tr!(
+            "the bastion {bastion} does not allow a connection to {target} (port forwarding is turned off or limited on it)",
+            "bastion {bastion} nie pozwala na połączenie z {target} (przekierowanie portów jest na nim wyłączone albo ograniczone)"
+        ),
+        Some(ChannelOpenFailure::ConnectFailed) => lang::tr!(
+            "the bastion {bastion} could not connect to {target}",
+            "bastion {bastion} nie mógł połączyć się z {target}"
+        ),
+        _ => lang::tr!(
+            "the bastion {bastion} did not open a connection to {target} (port forwarding refused or the host unreachable from the bastion)",
+            "bastion {bastion} nie otworzył połączenia z {target} (przekierowanie portów odrzucone albo host nieosiągalny z bastionu)"
+        ),
+    }
+}
+
+fn bastion_text(host: &str, error: &Error) -> String {
+    if error.password_may_help() {
+        lang::tr!(
+            "bastion {host}: {error}. The program asks for a password only for the target host, so check the login data saved with the bastion",
+            "bastion {host}: {error}. Program pyta o hasło tylko dla hosta docelowego, więc sprawdź dane logowania zapisane przy bastionie"
+        )
+    } else {
+        format!("bastion {host}: {error}")
+    }
+}
+
+/// Error of a refused `direct-tcpip` channel.
+fn forward_refused(bastion: String, target: String, e: russh::Error) -> Error {
+    Error::Forward {
+        bastion,
+        target,
+        reason: match e {
+            russh::Error::ChannelOpenFailure(reason) => Some(reason),
+            _ => None,
+        },
+    }
+}
 
 fn shell_closed_text() -> String {
     lang::pick(
@@ -258,6 +341,26 @@ impl Error {
             } => *password_possible,
             _ => false,
         }
+    }
+
+    /// The message for the diagnostic log: with the kind and the code of the system error behind a
+    /// failed connection, without the text of the system (its language varies).
+    pub fn log_text(&self) -> String {
+        let cause = match self {
+            Error::Bastion { host, error } => {
+                return format!("bastion {host}: {}", error.log_text());
+            }
+            Error::Connect { error, .. } => match error.raw_os_error() {
+                Some(code) => format!("{:?}, os error {code}", error.kind()),
+                None => format!("{:?}", error.kind()),
+            },
+            Error::Forward {
+                reason: Some(reason),
+                ..
+            } => format!("{reason:?}"),
+            _ => return self.to_string(),
+        };
+        format!("{self} [{cause}]")
     }
 }
 
@@ -684,22 +787,31 @@ fn config(legacy: bool, gex: bool, keepalive: Option<Duration>) -> Arc<client::C
     })
 }
 
-/// Servers ("host:port") with which group-exchange failed in this run of the program. Further
+/// Servers (`route`) with which group-exchange failed in this run of the program. Further
 /// connections skip this exchange right away, without a wasted first attempt (a retry after a
 /// password question too).
 static GEX_FAILED: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-fn gex_failed(target: &str) -> bool {
+/// The way to the last of `hops`: private addresses repeat, so behind another bastion the same
+/// address is another server.
+fn route(hops: &[Hop]) -> String {
+    hops.iter()
+        .map(|h| format!("{}:{}", h.host, h.port))
+        .collect::<Vec<_>>()
+        .join(" -> ")
+}
+
+fn gex_failed(route: &str) -> bool {
     GEX_FAILED
         .lock()
-        .map(|set| set.contains(target))
+        .map(|set| set.contains(route))
         .unwrap_or(false)
 }
 
-fn remember_gex_failed(target: &str) {
+fn remember_gex_failed(route: &str) {
     if let Ok(mut set) = GEX_FAILED.lock() {
-        set.insert(target.to_owned());
+        set.insert(route.to_owned());
     }
 }
 
@@ -1366,17 +1478,19 @@ enum Dialed {
     KexFailed,
 }
 
-/// Sets up a connection to one hop: directly or through a `direct-tcpip` channel through the
-/// last of the hops already connected. `gex: false` skips group-exchange in the key exchange.
+/// Sets up a connection to the last of `hops`: directly or through a `direct-tcpip` channel of the
+/// hop before it, the last of the ones already `connected`. `gex: false` skips group-exchange in
+/// the key exchange.
 async fn dial(
     connected: &[Handle<Client>],
-    hop: &Hop,
+    hops: &[Hop],
     verifier: &HostKeyVerifier,
     asking: &Arc<AtomicBool>,
     remote: &Arc<forward::RemoteForwards>,
     limit: Duration,
     gex: bool,
 ) -> Result<Dialed> {
+    let hop = hops.last().expect("at least one hop");
     let (rej_tx, rej_rx) = oneshot::channel();
     let handler = Client {
         host: hop.host.clone(),
@@ -1392,9 +1506,23 @@ async fn dial(
     let connecting = async {
         match connected.last() {
             None => {
-                let tcp = tokio::net::TcpStream::connect((hop.host.as_str(), hop.port))
+                let tcp = connect_tcp(&hop.host, hop.port)
                     .await
-                    .map_err(|_| Error::Connect(target.clone()))?;
+                    .map_err(|e| match e {
+                        DialError::Lookup(error) => Error::Connect {
+                            target: hop.host.clone(),
+                            lookup: true,
+                            error,
+                        },
+                        DialError::Connect(error) if error.kind() == ErrorKind::TimedOut => {
+                            Error::Timeout(target.clone())
+                        }
+                        DialError::Connect(error) => Error::Connect {
+                            target: target.clone(),
+                            lookup: false,
+                            error,
+                        },
+                    })?;
                 let _ = tcp.set_nodelay(true);
                 // As long as `keepalive_max` unanswered keepalives; without keepalive the user wants
                 // the session to outlast a silent network.
@@ -1406,7 +1534,11 @@ async fn dial(
                 let ch = prev
                     .channel_open_direct_tcpip(hop.host.clone(), hop.port as u32, "127.0.0.1", 0)
                     .await
-                    .map_err(|_| Error::Connect(target.clone()))?;
+                    .map_err(|e| {
+                        let bastion = &hops[connected.len() - 1];
+                        let bastion = format!("{}:{}", bastion.host, bastion.port);
+                        forward_refused(bastion, target.clone(), e)
+                    })?;
                 let (ch, hold) = link::Link::new(ch.into_stream(), None);
                 Ok((client::connect_stream(cfg, ch, handler).await, hold))
             }
@@ -1424,7 +1556,11 @@ async fn dial(
     }
     match e {
         russh::Error::KexInit => Ok(Dialed::KexFailed),
-        russh::Error::IO(_) => Err(Error::Connect(target)),
+        russh::Error::IO(error) => Err(Error::Connect {
+            target,
+            lookup: false,
+            error,
+        }),
         russh::Error::NoCommonAlgo { kind, theirs, .. } => {
             Err(no_common(target, hop.legacy, &kind, &theirs))
         }
@@ -1684,9 +1820,16 @@ impl Session {
             // without it: the list stays in the same order, only without group-exchange, that is
             // the server gets the best fixed group it knows. The error arises before the host key
             // is checked, so the trust question does not appear twice.
-            let skip_gex = gex_failed(&target);
+            let route = route(&hops[..=i]);
+            let skip_gex = gex_failed(&route);
             let (mut handle, hold) = match dial(
-                &handles, hop, &verifier, &asking, &remote, limit, !skip_gex,
+                &handles,
+                &hops[..=i],
+                &verifier,
+                &asking,
+                &remote,
+                limit,
+                !skip_gex,
             )
             .await?
             {
@@ -1700,9 +1843,19 @@ impl Session {
                 }
                 Dialed::KexFailed if skip_gex => return Err(kex_failed(&target)),
                 Dialed::KexFailed => {
-                    match dial(&handles, hop, &verifier, &asking, &remote, limit, false).await {
+                    match dial(
+                        &handles,
+                        &hops[..=i],
+                        &verifier,
+                        &asking,
+                        &remote,
+                        limit,
+                        false,
+                    )
+                    .await
+                    {
                         Ok(Dialed::Connected(handle, hold)) => {
-                            remember_gex_failed(&target);
+                            remember_gex_failed(&route);
                             notes.push(format!(
                                 "{target}: group-exchange key exchange failed (the server gave a DH group that is too small or aborted it), connected with a fixed DH group"
                             ));
@@ -1722,9 +1875,11 @@ impl Session {
                 .await
                 .unwrap_or_else(|| Err(Error::Timeout(target.clone())))
                 .map_err(|e| {
-                    // For a clear error with a bastion.
                     if i + 1 < hops.len() {
-                        Error::Protocol(format!("bastion {}: {e}", hop.host))
+                        Error::Bastion {
+                            host: target.clone(),
+                            error: Box::new(e),
+                        }
                     } else {
                         e
                     }
@@ -1961,6 +2116,65 @@ mod tests {
                     .iter()
                     .position(|x| *x == "diffie-hellman-group1-sha1")
         );
+    }
+
+    #[test]
+    fn group_exchange_memory_tells_the_ways_to_an_address_apart() {
+        let hop = |host: &str| Hop {
+            host: host.into(),
+            port: 22,
+            username: String::new(),
+            methods: Vec::new(),
+            legacy: false,
+            keepalive: None,
+        };
+        let (a, b, inner) = (hop("gw-a"), hop("gw-b"), hop("10.0.0.5"));
+        let way = route(&[a, inner.clone()]);
+        remember_gex_failed(&way);
+        assert!(gex_failed(&way));
+        assert!(!gex_failed(&route(&[b, inner.clone()])));
+        assert!(!gex_failed(&route(&[inner])));
+    }
+
+    #[test]
+    fn a_failed_connection_names_the_cause_without_the_text_of_the_system() {
+        let connect = |lookup, kind| Error::Connect {
+            target: "srv".into(),
+            lookup,
+            error: std::io::Error::new(kind, "system text"),
+        };
+        for (e, en, pl) in [
+            (
+                connect(true, ErrorKind::Other),
+                "cannot find the address",
+                "nie można ustalić adresu",
+            ),
+            (
+                connect(false, ErrorKind::ConnectionRefused),
+                "refused",
+                "odrzuca",
+            ),
+            (
+                connect(false, ErrorKind::HostUnreachable),
+                "no route",
+                "brak trasy",
+            ),
+            (
+                connect(false, ErrorKind::ConnectionReset),
+                "cannot connect",
+                "nie można połączyć",
+            ),
+        ] {
+            let polish = lang::with(lang::Lang::Pl, || e.to_string());
+            assert!(
+                e.to_string().contains(en) && polish.contains(pl),
+                "{e} / {polish}"
+            );
+            let log = e.log_text();
+            assert!(!log.contains("system text"), "{log}");
+        }
+        let log = connect(false, ErrorKind::ConnectionReset).log_text();
+        assert!(log.ends_with("[ConnectionReset]"), "{log}");
     }
 
     #[test]

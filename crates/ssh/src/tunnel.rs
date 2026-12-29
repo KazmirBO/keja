@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::{Client, Error, Result, Session};
+use crate::{Client, Error, Result, Session, forward_refused};
 
 /// Most connections one tunnel accepts during its life. The RDP process connects once, and a second
 /// time when the TLS handshake falls back to the system library; the limit leaves room for that and
@@ -92,10 +92,7 @@ async fn open_direct(
     let channel = tokio::time::timeout(limit, opening)
         .await
         .map_err(|_| Error::Timeout(target.clone()))?
-        .map_err(|_| Error::Forward {
-            bastion: bastion.to_owned(),
-            target,
-        })?;
+        .map_err(|e| forward_refused(bastion.to_owned(), target, e))?;
     Ok(channel.into_stream())
 }
 

@@ -343,7 +343,7 @@ pub async fn connect_vnc(
 /// Opens the TCP connection to the server. The error is an entry for the log and a message for the
 /// user.
 async fn dial(host: &str, port: u16) -> Result<tokio::net::TcpStream, (String, String)> {
-    let connecting = tokio::net::TcpStream::connect((host, port));
+    let connecting = ssh::connect_tcp(host, port);
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
         .await
         .map_err(|_| {
