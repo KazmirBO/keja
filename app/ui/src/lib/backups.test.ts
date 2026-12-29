@@ -20,7 +20,8 @@ describe('daily copy', () => {
   });
 
   it('keeps its day in every time zone', () => {
-    for (const zone of ['Pacific/Honolulu', 'UTC', 'Pacific/Auckland']) {
+    // UTC goes last: on Windows the zone set last stays after the variable is removed.
+    for (const zone of ['Pacific/Honolulu', 'Pacific/Auckland', 'UTC']) {
       vi.stubEnv('TZ', zone);
       expect(describeBackup(day).title, zone).toContain('29');
     }
