@@ -21,7 +21,7 @@ pub enum DialError {
     /// The name has no address.
     #[error("{0}")]
     Lookup(io::Error),
-    /// No address accepted the connection; the error comes from the last one.
+    /// No address accepted the connection (see `clearer`).
     #[error("{0}")]
     Connect(io::Error),
 }
@@ -54,12 +54,36 @@ where
     let Some((last, earlier)) = addrs.split_last() else {
         return Err(DialError::Lookup(io::ErrorKind::NotFound.into()));
     };
+    let mut why: Option<io::Error> = None;
     for addr in earlier {
-        if let Ok(Ok(got)) = tokio::time::timeout(wait, connect(*addr)).await {
-            return Ok(got);
-        }
+        let error = match tokio::time::timeout(wait, connect(*addr)).await {
+            Ok(Ok(got)) => return Ok(got),
+            Ok(Err(e)) => e,
+            Err(_) => io::ErrorKind::TimedOut.into(),
+        };
+        why = Some(clearer(why, error));
     }
-    connect(*last).await.map_err(DialError::Connect)
+    connect(*last)
+        .await
+        .map_err(|e| DialError::Connect(clearer(why, e)))
+}
+
+/// The error that says more about the server. On a computer without IPv6 its IPv6 address fails at
+/// once with "no route", which must not hide a refusal or a silence of the IPv4 one; a refusal says
+/// more than a silence. Between equal ones the later address counts.
+fn clearer(earlier: Option<io::Error>, later: io::Error) -> io::Error {
+    let weight = |e: &io::Error| match e.kind() {
+        io::ErrorKind::HostUnreachable
+        | io::ErrorKind::NetworkUnreachable
+        | io::ErrorKind::NetworkDown
+        | io::ErrorKind::AddrNotAvailable => 0,
+        io::ErrorKind::TimedOut => 1,
+        _ => 2,
+    };
+    match earlier {
+        Some(e) if weight(&e) > weight(&later) => e,
+        _ => later,
+    }
 }
 
 #[cfg(test)]
@@ -70,11 +94,12 @@ mod tests {
         SocketAddr::from(([127, 0, 0, 1], n))
     }
 
-    /// Address 1 never answers, 2 refuses, the others answer with their own number.
+    /// Address 1 never answers, 2 refuses, 3 has no route, the others answer with their own number.
     async fn fake(a: SocketAddr) -> io::Result<u16> {
         match a.port() {
             1 => std::future::pending().await,
             2 => Err(io::ErrorKind::ConnectionRefused.into()),
+            3 => Err(io::ErrorKind::NetworkUnreachable.into()),
             n => Ok(n),
         }
     }
@@ -92,12 +117,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_error_of_the_last_address_is_reported() {
-        let got = first_to_answer(&[addr(1), addr(2)], WAIT, fake).await;
-        assert!(
-            matches!(&got, Err(DialError::Connect(e)) if e.kind() == io::ErrorKind::ConnectionRefused),
-            "{got:?}"
-        );
+    async fn the_error_that_says_more_is_reported() {
+        use io::ErrorKind as Kind;
+        for (ports, kind) in [
+            (&[1, 2][..], Kind::ConnectionRefused),
+            (&[2, 1, 2], Kind::ConnectionRefused),
+            // IPv4 first, then IPv6 on a computer without it.
+            (&[2, 3], Kind::ConnectionRefused),
+            (&[1, 3], Kind::TimedOut),
+            (&[3, 3], Kind::NetworkUnreachable),
+        ] {
+            let addrs: Vec<_> = ports.iter().map(|p| addr(*p)).collect();
+            let got = first_to_answer(&addrs, WAIT, fake).await;
+            assert!(
+                matches!(&got, Err(DialError::Connect(e)) if e.kind() == kind),
+                "{ports:?}: {got:?}"
+            );
+        }
         let none = first_to_answer(&[], WAIT, fake).await;
         assert!(matches!(none, Err(DialError::Lookup(_))), "{none:?}");
     }
