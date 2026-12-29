@@ -4,9 +4,10 @@
 //! values are resolved the way `ssh` does it: the blocks are read from the top, a block applies when
 //! one of its patterns matches the alias and none of its negated patterns does, and the first value
 //! obtained for a keyword wins (so `Host *` at the end gives defaults). Options before the first
-//! `Host` apply to every host. `Match` blocks are skipped, because their conditions (the user, the
-//! command, the network) cannot be evaluated here, and `Include` is skipped, because the program
-//! gets only the content of one file; both are counted.
+//! `Host` apply to every host. Names and patterns are compared with the letter case, as in `ssh`.
+//! `Match all` is the same as `Host *`; other `Match` blocks are skipped, because their conditions
+//! (the user, the command, the network) cannot be evaluated here, and `Include` is skipped, because
+//! the program gets only the content of one file; both are counted.
 //!
 //! Taken: `HostName` (also with `%h`), `Port`, `User`, the first `IdentityFile` (absolute or from
 //! the home directory, without tokens), `ProxyJump` (the last hop, when it is another host of the
@@ -40,7 +41,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 struct Block {
-    /// `None` for a `Match` block, which never applies.
+    /// `None` for a `Match` block that never applies.
     patterns: Option<Vec<String>>,
     options: Vec<(String, Vec<String>)>,
 }
@@ -100,7 +101,7 @@ fn split_line(line: &str) -> Option<(String, Vec<String>)> {
     Some((keyword, args))
 }
 
-/// Pattern of `ssh_config` in lower case: `*` any text, `?` one character.
+/// Pattern of `ssh_config`: `*` any text, `?` one character.
 fn glob(p: &[char], t: &[char]) -> bool {
     // Iterative matching with a return point for the last `*`.
     let (mut pi, mut ti) = (0, 0);
@@ -127,13 +128,13 @@ fn is_pattern(s: &str) -> bool {
     s.contains(['*', '?', '!'])
 }
 
-/// A pattern in lower case; a negated one with `true`.
+/// A pattern; a negated one with `true`.
 type Pattern = (bool, Vec<char>);
 
 /// Which blocks apply to an alias. Blocks with only plain names are found by the name; the others
 /// are matched one by one.
 struct Matcher {
-    /// Name (lower case) -> blocks without patterns that hold it, in order.
+    /// Name -> blocks without patterns that hold it, in order.
     plain: HashMap<String, Vec<usize>>,
     /// Blocks with at least one pattern.
     patterns: Vec<(usize, Vec<Pattern>)>,
@@ -158,13 +159,13 @@ impl Matcher {
                     .iter()
                     .map(|p| {
                         let (neg, p) = p.strip_prefix('!').map_or((false, &p[..]), |p| (true, p));
-                        (neg, p.to_lowercase().chars().collect())
+                        (neg, p.chars().collect())
                     })
                     .collect();
                 m.patterns.push((i, patterns));
             } else {
                 for name in names {
-                    let at = m.plain.entry(name.to_lowercase()).or_default();
+                    let at = m.plain.entry(name.clone()).or_default();
                     if at.last() != Some(&i) {
                         at.push(i);
                     }
@@ -185,8 +186,8 @@ impl Matcher {
         (patterns as u64).saturating_mul(chars as u64)
     }
 
-    /// Blocks that apply to the alias (lower case), in the order of the file: a positive pattern
-    /// matches and no negated one does.
+    /// Blocks that apply to the alias, in the order of the file: a positive pattern matches and no
+    /// negated one does.
     fn blocks(&self, alias: &str) -> Vec<usize> {
         let text: Vec<char> = alias.chars().collect();
         let mut out = self.plain.get(alias).cloned().unwrap_or_default();
@@ -358,7 +359,8 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
                 options: Vec::new(),
             }),
             "match" => blocks.push(Block {
-                patterns: None,
+                patterns: matches!(&args[..], [a] if a.eq_ignore_ascii_case("all"))
+                    .then(|| vec!["*".into()]),
                 options: Vec::new(),
             }),
             "include" => includes += 1,
@@ -377,7 +379,7 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
     }
 
     // Aliases in the order of their first appearance, without repetitions (case-insensitive, like
-    // the matching).
+    // the identifiers).
     let mut aliases = Vec::new();
     let mut seen = HashSet::new();
     // The files an `Include` names are not read, so the user learns that something is missing.
@@ -416,7 +418,7 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
     let mut jumps_lost = 0usize;
     for alias in &aliases {
         let mut values: HashMap<&str, &Vec<String>> = HashMap::new();
-        for i in matcher.blocks(&alias.to_lowercase()) {
+        for i in matcher.blocks(alias) {
             for (k, v) in &blocks[i].options {
                 // `ProxyJump` and `ProxyCommand` are one choice: the first of them in the file
                 // wins (only `ProxyJump none` leaves a later `ProxyCommand` in force).
@@ -798,10 +800,11 @@ Host web
     #[test]
     fn helpers() {
         let glob = |p: &str, t: &str| {
-            let lower = |s: &str| s.to_lowercase().chars().collect::<Vec<_>>();
-            super::glob(&lower(p), &lower(t))
+            let chars = |s: &str| s.chars().collect::<Vec<_>>();
+            super::glob(&chars(p), &chars(t))
         };
-        assert!(glob("*.internal", "web.INTERNAL"));
+        assert!(glob("*.internal", "web.internal"));
+        assert!(!glob("*.internal", "web.INTERNAL"));
         assert!(glob("db-??", "db-01"));
         assert!(!glob("db-??", "db-1"));
         assert!(glob("*", ""));
@@ -894,7 +897,26 @@ Host web
             let h = c.package.hosts.iter().find(|h| h.name == name).unwrap();
             (h.fields.username.clone(), h.fields.port)
         };
-        assert_eq!(of("WEB"), (Some("first".into()), Some(2222)));
+        assert_eq!(of("WEB"), (Some("first".into()), None));
         assert_eq!(of("web2"), (None, Some(1)));
+    }
+
+    /// Checked with `ssh -G` of OpenSSH 9.6: names are compared with the letter case, and
+    /// `Match all` covers every host.
+    #[test]
+    fn letter_case_and_match_all_work_like_in_ssh() {
+        let c = package(
+            b"Host Prod\nUser one\nHost prod\nUser two\nHost db.CORP DB\nMatch host db.CORP\nUser no\nMatch All\nPort 2222\nHost *.corp prod* db\nPort 23\nUser corp\n",
+        )
+        .unwrap();
+        // The first spelling stands for both, because the identifier does not depend on the case.
+        assert_eq!(c.package.hosts.len(), 3);
+        for (name, user) in [("Prod", Some("one")), ("db.CORP", None), ("DB", None)] {
+            let h = by_name(&c, name);
+            assert_eq!(h.fields.username.as_deref(), user, "{name}");
+            assert_eq!(h.fields.port, Some(2222), "{name}");
+        }
+        // Only the conditional block and the two patterns were left out.
+        assert_eq!(c.skipped, 3);
     }
 }
