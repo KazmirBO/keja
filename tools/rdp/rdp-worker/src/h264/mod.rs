@@ -630,36 +630,34 @@ impl Chain {
     }
 
     /// The current decoder failed too many times: the next one starts and waits for a key frame.
-    /// The last one is kept and started again (a software decoder that fails is almost always a
-    /// damaged stream, not a broken decoder), so the chain never ends up without a decoder while
-    /// AVC is negotiated.
+    /// When no other one starts, it is kept and started again (a software decoder that fails is
+    /// almost always a damaged stream, not a broken decoder), so the chain never ends up without a
+    /// decoder while AVC is negotiated.
     fn switch(&mut self, name: &str, error: &str) {
-        if self.rest.is_empty() {
-            self.shared.log(format!(
-                "H.264 stream {}: decoder {name} failed {} times in a row ({error}), no other decoder, waiting for a key frame",
-                self.stream, self.failures
-            ));
-            self.failures = 0;
-            self.need_key = true;
-            if self.reopened.is_none_or(|at| at.elapsed() >= REOPEN_PAUSE) {
-                self.reopen();
-            }
-            self.shared.want_key_frame();
-            return;
-        }
+        let last = self.rest.is_empty();
         self.shared.log(format!(
-            "H.264 stream {}: decoder {name} failed {} times in a row ({error}), switching to the next one",
-            self.stream, self.failures
+            "H.264 stream {}: decoder {name} failed {} times in a row ({error}), {}",
+            self.stream,
+            self.failures,
+            if last {
+                "no other decoder, waiting for a key frame"
+            } else {
+                "switching to the next one"
+            }
         ));
-        self.shared.mark_failed(name);
-        if let Some((_, backend)) = self.current.take() {
+        self.shared.want_key_frame();
+        if !last && let Some((candidate, backend)) = self.current.take() {
             discard(backend);
+            if self.start_next(&format!("in place of {name}")) {
+                self.shared.mark_failed(name);
+                return;
+            }
+            self.rest.push_front(candidate);
         }
-        if self.start_next(&format!("in place of {name}")) {
-            self.shared.want_key_frame();
-        } else {
-            self.shared
-                .log("H.264: no decoder left, H.264 pictures are skipped".into());
+        self.failures = 0;
+        self.need_key = true;
+        if self.reopened.is_none_or(|at| at.elapsed() >= REOPEN_PAUSE) {
+            self.reopen();
         }
     }
 }
@@ -1069,7 +1067,7 @@ mod tests {
     }
 
     thread_local! {
-        /// How many times the decoders of the test below were opened.
+        /// How many times the decoders of a test were opened.
         static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
@@ -1086,6 +1084,7 @@ mod tests {
                 _ => open_working(""),
             }
         }
+        OPENED.set(0);
         let mut chain = Chain::new(vec![Candidate::new("hw", true, open)], Shared::default());
         for _ in 0..FAILURES_BEFORE_SWITCH + 20 {
             assert!(chain.decode_yuv420(IDR).is_err());
@@ -1094,6 +1093,34 @@ mod tests {
         chain.reopened = None;
         assert!(chain.decode_yuv420(IDR).is_ok());
         assert_eq!(OPENED.get(), 3);
+    }
+
+    #[test]
+    fn a_failed_decoder_stays_when_no_other_one_starts() {
+        // The first instance is dead for good, the next one works; the software decoder is
+        // registered in the system, but does not start.
+        fn open(_: &str) -> Result<Box<dyn Backend>, String> {
+            OPENED.set(OPENED.get() + 1);
+            if OPENED.get() == 1 {
+                open_failing("")
+            } else {
+                open_working("")
+            }
+        }
+        OPENED.set(0);
+        let shared = Shared::default();
+        let list = vec![
+            Candidate::new("gpu", true, open),
+            Candidate::new("cpu", false, open_missing),
+        ];
+        let mut chain = Chain::new(list.clone(), shared.clone());
+        for _ in 0..FAILURES_BEFORE_SWITCH {
+            assert!(chain.decode_yuv420(IDR).is_err());
+        }
+        assert!(shared.take_key_frame());
+        assert!(chain.decode_yuv420(IDR).is_ok());
+        // The next surfaces do not lose the only decoder that starts.
+        assert!(Chain::new(list, shared).wait_until_ready());
     }
 
     #[test]
