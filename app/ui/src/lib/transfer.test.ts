@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyFields, type FolderView } from './api';
 import { setLanguage } from './i18n/index.svelte';
-import { PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat, partsForExisting, reportText, summaryText, trustNotes, type ImportReport, type Parts } from './transfer';
+import { PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat, inheritedAbove, partsForExisting, reportText, summaryText, trustNotes, type ImportReport, type Parts } from './transfer';
 
 // The expected texts here are in Polish (also the Polish plural forms), and the default language is
 // English.
@@ -33,6 +33,11 @@ describe('defaultParts', () => {
     expect(partsForExisting(update, all(true), 'skip')).toEqual(start);
     expect(partsForExisting(update, all(false), 'skip').route).toBe(false);
   });
+  it('says that the way to the server in an update concerns only the items already on the list', () => {
+    const labelled = PARTS.filter((p) => p.updateLabel);
+    expect(labelled.map((p) => p.id)).toEqual(PARTS.filter((p) => p.update).map((p) => p.id));
+    expect(labelled[0].updateLabel).toMatch('nowe hosty zawsze dostają je z pliku');
+  });
   it('warns only about what the file has', () => {
     expect(trustNotes(all(false), 'update')).toEqual([]);
     expect(trustNotes({ ...all(false), route: true }, 'skip')).toEqual([]);
@@ -58,6 +63,26 @@ describe('folderChoices', () => {
   });
 });
 
+describe('inheritedAbove', () => {
+  const withFields = (f: FolderView, fields: Partial<FolderView['fields']>): FolderView => ({ ...f, fields: { ...f.fields, ...fields } });
+  const tree = [
+    withFields(folder('top', 'Top', null), { username: 'admin', port: 2222, has_password: true, ssh_legacy: false }),
+    withFields(folder('mid', 'Mid', 'top'), { jump_host: 'gw' }),
+    withFields(folder('leaf', 'Leaf', 'mid'), { port: 22 }),
+  ];
+  it('names the chosen categories set above the exported folder', () => {
+    expect(inheritedAbove(tree, 'leaf', all(true))).toEqual(['usernames', 'passwords', 'route']);
+    expect(inheritedAbove(tree, 'mid', all(true))).toEqual(['usernames', 'passwords', 'options', 'route']);
+    expect(inheritedAbove(tree, 'leaf', { ...all(true), passwords: false })).toEqual(['usernames', 'route']);
+  });
+  it('is empty for the whole list, a top folder and folders without settings above', () => {
+    expect(inheritedAbove(tree, null, all(true))).toEqual([]);
+    expect(inheritedAbove(tree, 'top', all(true))).toEqual([]);
+    expect(inheritedAbove([folder('a', 'A', null), folder('b', 'B', 'a')], 'b', all(true))).toEqual([]);
+    expect(inheritedAbove([folder('a', 'A', 'b'), folder('b', 'B', 'a')], 'b', all(true))).toEqual([]);
+  });
+});
+
 describe('importFormat', () => {
   it('recognizes a CSV list by the extension, regardless of case', () => {
     expect(importFormat('servers.csv')).toBe('csv');
@@ -65,6 +90,16 @@ describe('importFormat', () => {
     expect(importFormat('hosts.mrmx')).toBe('mrmx');
     expect(importFormat('list.csv.mrmx')).toBe('mrmx');
     expect(importFormat('no-extension')).toBe('mrmx');
+  });
+
+  it('recognizes a CSV list by its header', () => {
+    const of = (s: string) => importFormat('servers.txt', new TextEncoder().encode(s));
+    expect(of('name,address,protocol\na,a.example,ssh')).toBe('csv');
+    expect(of('\ufeff\r\n"Nazwa"; "Adres"; Protokół\r\n')).toBe('csv');
+    expect(of('sep=;\nname;host;protocol\n')).toBe('csv');
+    expect(of('Host name address\n  User a,b\n')).toBe('ssh_config');
+    expect(of('# name, address\nHost web\n')).toBe('ssh_config');
+    expect(of('')).toBe('ssh_config');
   });
 
   it('recognizes files of other programs by their content', () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { api } from '../api';
   import Icon from '../Icon.svelte';
   import Modal from '../Modal.svelte';
@@ -26,6 +27,7 @@
   /** The import itself runs. It writes the hosts file, so the window waits for it; reading the file
    *  changes nothing, so the window can be closed meanwhile. */
   let importing = $state(false);
+  let passwordField = $state<HTMLInputElement>();
 
   /** What the file was recognized as. */
   const kind = $derived(({
@@ -60,6 +62,9 @@
     } finally {
       busy = false;
     }
+    // The field was disabled while the file was read and so lost the focus, or it has just appeared.
+    await tick();
+    passwordField?.focus();
   }
 
   // Files other than an export file have no password (an mRemoteNG file asks for its master
@@ -118,16 +123,16 @@
 {/snippet}
 
 <Modal title={t('data.import_dialog.title')} {onclose} width={560} dismissible={!importing}>
-  <p class="file"><Icon name="file-text" size={14} /> <span class="mono">{name}</span> <span class="muted kind">{kind}</span></p>
+  <p class="file"><Icon name="file-text" size={14} /> <span class="mono">{name}</span> {#if summary || !error || step === 'password'}<span class="muted kind">{kind}</span>{/if}</p>
   {#if step === 'password'}
     <p class="note muted">{t(format === 'mremoteng' ? 'data.import_dialog.mrng_password_note' : 'data.import_dialog.password_note')}</p>
     <div class="field">
       <label for="imp-pw">{t(format === 'mremoteng' ? 'data.import_dialog.mrng_password' : 'data.transfer_panel.file_password')}</label>
-      <input id="imp-pw" type="password" bind:value={password} autocomplete="off" disabled={busy} onkeydown={enter(preview)} />
+      <input id="imp-pw" type="password" bind:this={passwordField} bind:value={password} autocomplete="off" disabled={busy} onkeydown={enter(preview)} />
     </div>
   {:else if step === 'preview'}
     {#if !summary}
-      <p class="note muted">{t('data.import_dialog.reading')}</p>
+      {#if !error}<p class="note muted">{t('data.import_dialog.reading')}</p>{/if}
     {:else}
       <div class="state" role="status">
         <Icon name="info" size={20} />
@@ -136,12 +141,18 @@
       {#if summary.skipped}
         <p class="form-note">{t('data.import_dialog.skipped', { n: summary.skipped })}</p>
       {/if}
+      {#if summary.jumps_lost}
+        <p class="form-note">{t('data.import_dialog.jumps_lost', { n: summary.jumps_lost })}</p>
+      {/if}
       {#if available.length}
         <fieldset class="parts">
           <legend>{t('data.transfer_panel.import_parts')}</legend>
           {#each available as p (p.id)}
-            <label class="check"><input type="checkbox" bind:checked={parts[p.id]} /><span>{p.label}</span></label>
+            <label class="check"><input type="checkbox" bind:checked={parts[p.id]} /><span>{existing === 'update' ? (p.updateLabel ?? p.label) : p.label}</span></label>
           {/each}
+          {#if summary.password_from_folder && parts.passwords}
+            <p class="form-note">{t('data.import_dialog.password_from_folder', { n: summary.password_from_folder })}</p>
+          {/if}
           {#if warnings.length}
             <div class="form-note warn">
               {t('data.transfer_panel.trust_warning')}
