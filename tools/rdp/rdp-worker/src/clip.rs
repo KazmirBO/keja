@@ -2004,6 +2004,7 @@ mod tests {
     }
 
     /// The list the library sends to the server for these descriptors.
+    #[cfg(unix)]
     fn files_on_the_wire(descs: Vec<FileDescriptor>) -> Vec<FileDescriptor> {
         let (mut channel, _events) = ready_channel();
         channel.lib.initiate_file_copy(descs).unwrap();

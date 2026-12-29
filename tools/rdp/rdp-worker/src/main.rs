@@ -749,7 +749,7 @@ fn run(
                     .into()
                 }));
             }
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            Err(e) if silent_server(&e) => {
                 flush_all(&image, &mut dirty, &mut pointer);
                 return Err(anyhow::Error::new(e).context(lang::pick(
                     "the connection was lost (the server does not answer)",
@@ -1737,6 +1737,13 @@ fn is_pending_read(e: &io::Error) -> bool {
 fn no_data_yet(e: &io::Error, pending_reads: u32) -> bool {
     e.kind() == io::ErrorKind::WouldBlock
         || (is_pending_read(e) && pending_reads < MAX_PENDING_READS)
+}
+
+/// Whether the system gave up a connection whose other side stopped answering. Windows reports it
+/// also as WSAENETRESET (the keepalive probes) and WSAECONNABORTED (data nobody acknowledged).
+fn silent_server(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::TimedOut
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(10052 | 10053)))
 }
 
 fn set_polling(framed: &mut Framed) -> io::Result<()> {

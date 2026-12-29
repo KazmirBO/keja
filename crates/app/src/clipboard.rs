@@ -491,6 +491,16 @@ fn write_files(c: &mut arboard::Clipboard, paths: &[PathBuf]) -> Result<(), arbo
             return Err(arboard::Error::ConversionFailure);
         }
         c.clear()?;
+        // Programs that watch the clipboard open it right after it was emptied, and the library waits
+        // for them only 25 ms: giving up now would leave the user with an empty clipboard.
+        for _ in 0..10 {
+            match c.set().file_list(paths) {
+                Err(arboard::Error::ClipboardOccupied) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                done => return done,
+            }
+        }
     }
     c.set().file_list(paths)
 }
