@@ -35,6 +35,12 @@ export function backupCountError(n: unknown): string | null {
   return intInRange(n, 1, 20) ? null : t('hosts.validation.backup_count');
 }
 
+/** The settings to save: an invalid name of the custom font is dropped when another font is chosen,
+ *  because its field is hidden then and the error could not be corrected. */
+export function withoutHiddenFont(s: Settings): Settings {
+  return s.terminal_font !== 'custom' && !validFontFamily(s.terminal_font_custom) ? { ...s, terminal_font_custom: '' } : s;
+}
+
 /**
  * Checks the whole copy of the settings; returns the first error and the category the field lies
  * in.

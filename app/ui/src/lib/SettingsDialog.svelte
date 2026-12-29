@@ -20,7 +20,7 @@
   import { SCHEMES } from './terminalThemes';
   import { binding } from './shortcuts';
   import { applyTheme, notify, offerOldCopies, refresh, startUpdate, ui } from './store.svelte';
-  import { backupCountError, passwordChangeError, settingsError } from './validation';
+  import { backupCountError, passwordChangeError, settingsError, withoutHiddenFont } from './validation';
   import { fetchUpdate, parseVersion } from './updateCheck';
   import { rebaseSettings } from './settings/rebase';
 
@@ -144,6 +144,7 @@
     e.preventDefault();
     error = '';
     invalid = null;
+    settings = withoutHiddenFont(settings);
     const bad = settingsError(settings);
     if (bad) return fail(bad.category, bad.message);
     if (local) {
