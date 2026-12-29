@@ -197,8 +197,9 @@ impl Source {
         package_in(&body, &wanted, &name)
     }
 
-    /// Downloads a package to a new file and checks its size and checksum. A file that failed the
-    /// check is removed. `progress` gets the number of bytes so far.
+    /// Downloads a package to a new file and checks its size and checksum. A file that is not
+    /// complete and correct is removed, also after an error and when the caller stops waiting.
+    /// `progress` gets the number of bytes so far.
     pub async fn fetch(
         &self,
         version: &str,
@@ -215,11 +216,14 @@ impl Source {
         if !answer.status().is_success() {
             return Err(Error::Status(answer.status().as_u16()));
         }
+        // Declared before `file`, so the file is closed first (Windows does not remove an open one).
+        let mut partial = Partial(None);
         let mut file = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
             .await?;
+        partial.0 = Some(path);
         let mut hash = Sha256::new();
         let mut done = 0u64;
         while let Some(chunk) = answer.chunk().await? {
@@ -235,10 +239,22 @@ impl Source {
         file.sync_all().await?;
         drop(file);
         if done != package.size || hash.finalize()[..] != package.sha256[..] {
-            let _ = tokio::fs::remove_file(path).await;
             return Err(Error::Digest);
         }
+        partial.0 = None;
         Ok(())
+    }
+}
+
+/// Removes the file of a download that did not end well: what is left of it takes room on a disk
+/// that may just have run out of it.
+struct Partial<'a>(Option<&'a Path>);
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -485,6 +501,44 @@ mod tests {
                 .await;
             assert!(matches!(res, Err(Error::Digest)), "{res:?}");
             assert!(!path.exists());
+        }
+    }
+
+    /// The server gives a half of the package and then breaks the connection or falls silent.
+    #[tokio::test]
+    async fn an_interrupted_download_leaves_no_file() {
+        let dir = Dir::new("broken");
+        for silent in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 4096]).await;
+                let head = b"HTTP/1.1 200 OK\r\ncontent-length: 100000\r\n\r\n";
+                socket.write_all(head).await.unwrap();
+                socket.write_all(&[7u8; 50_000]).await.unwrap();
+                if silent {
+                    std::future::pending::<()>().await;
+                }
+            });
+            let path = dir.0.join("p.deb");
+            let (some, mut started) = tokio::sync::mpsc::unbounded_channel();
+            let (source, package) = (source(&address), package(&[7u8; 100_000]));
+            let work = source.fetch("0.3.0", &package, &path, |n| {
+                let _ = some.send(n);
+            });
+            if silent {
+                // A cancelled download: `select!` drops the future in the middle.
+                tokio::select! {
+                    r = work => panic!("{r:?}"),
+                    n = started.recv() => assert!(n.is_some()),
+                }
+            } else {
+                let res = work.await;
+                assert!(matches!(res, Err(Error::Network(_))), "{res:?}");
+                assert!(started.recv().await.is_some());
+            }
+            assert!(!path.exists(), "silent: {silent}");
         }
     }
 
