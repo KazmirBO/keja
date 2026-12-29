@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       prerelease:
-        description: Mark as a pre-release
+        description: Mark as a pre-release (on for a version with a hyphen, off for a stable one)
         type: boolean
         default: true
   pull_request:
@@ -94,6 +94,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The program looks at both the mark of the release and the hyphen in its number: a stable
+      # release left marked as a pre-release would not be offered to anyone who does not ask for
+      # pre-releases. Checked before the long build.
+      - name: Pre-release mark
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          version="$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' crates/app/tauri.conf.json | head -n 1)"
+          test -n "$version"
+          expected=false
+          if [[ "$version" == *-* ]]; then expected=true; fi
+          if [ "$PRERELEASE" != "$expected" ]; then
+            echo "::error::Version $version needs \"Mark as a pre-release\" set to $expected, and this run has $PRERELEASE. Start the workflow again with the right choice."
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
@@ -116,11 +133,41 @@ jobs:
           test -n "$version"
           mkdir -p dist
           case "${{ matrix.bundle }}" in
-            deb) cp target/release/bundle/deb/*.deb "dist/keja_${version}_amd64.deb" ;;
+            deb)
+              deb="dist/keja_${version}_amd64.deb"
+              cp target/release/bundle/deb/*.deb "$deb"
+              # Tauri writes the version of the program as it is, and dpkg reads 0.2.2-rc16 as
+              # 0.2.2 with a revision, so newer than 0.2.2: apt would refuse the stable release on
+              # every computer with a pre-release. The version of a stable package gets a suffix
+              # that sorts after the pre-releases and before the next version. Only this field
+              # changes; gzip is what Tauri uses, and the default here (zstd) is not known to every
+              # tool that unpacks the package.
+              if [[ "$version" != *-* ]]; then
+                dir="$(mktemp -d)"
+                dpkg-deb -R "$deb" "$dir/deb"
+                sed -i "s/^Version: .*/Version: ${version}+stable/" "$dir/deb/DEBIAN/control"
+                dpkg-deb --root-owner-group -Zgzip -b "$dir/deb" "$deb"
+              fi
+              ;;
             nsis) cp target/release/bundle/nsis/*.exe "dist/keja_${version}_x64-setup.exe" ;;
             dmg) cp target/release/bundle/dmg/*.dmg "dist/keja_${version}_aarch64.dmg" ;;
           esac
           ls -l dist
+      # The package of a stable release must be newer for dpkg than every pre-release of the same
+      # version, and older than the pre-releases of the next one.
+      - name: Check the deb package version
+        if: matrix.bundle == 'deb'
+        shell: bash
+        run: |
+          version="$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' crates/app/tauri.conf.json | head -n 1)"
+          packed="$(dpkg-deb -f dist/*.deb Version)"
+          echo "Version: $packed"
+          if [[ "$version" == *-* ]]; then
+            test "$packed" = "$version"
+          else
+            dpkg --compare-versions "$packed" gt "$version-rc99"
+            dpkg --compare-versions "$packed" lt "${version%.*}.$((${version##*.} + 1))-rc1"
+          fi
       # The deb package must declare libudev1 (the binary has NEEDED libudev.so.1), libssl3 (the RDP
       # process has NEEDED libssl.so.3 for the fallback TLS), libasound2 (the RDP process plays the
       # session sound through ALSA) and a libc6 version not lower than the

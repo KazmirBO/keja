@@ -1,5 +1,6 @@
 //! How the running copy was installed, and starting the installation of a downloaded package.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -132,14 +133,28 @@ pub fn start_installer(path: &Path) -> io::Result<()> {
 const PKEXEC: &str = "/usr/bin/pkexec";
 const APT_GET: &str = "/usr/bin/apt-get";
 
+/// Arguments of pkexec that install the package `path`. dpkg reads `0.2.2-rc16` as newer than
+/// `0.2.2`, so without `--allow-downgrades` apt refuses a stable release in place of a pre-release;
+/// that the package is newer has already been checked by the order of the releases (`Source::find`).
+fn deb_args(path: &Path) -> [&OsStr; 5] {
+    [
+        OsStr::new(APT_GET),
+        OsStr::new("install"),
+        OsStr::new("--yes"),
+        OsStr::new("--allow-downgrades"),
+        path.as_os_str(),
+    ]
+}
+
 /// Installs a deb package with apt, which also brings new dependencies; the system asks for the
 /// administrator password (polkit). Waits for the end, so it must not run on a runtime thread.
 /// An error is a text for the user and one for the diagnostic log.
 pub fn install_deb(path: &Path) -> Result<(), (String, String)> {
     let out = Command::new(PKEXEC)
-        .args([APT_GET, "install", "--yes"])
-        .arg(path)
+        .args(deb_args(path))
         .stdin(Stdio::null())
+        // Nobody reads it, and a pipe would break under dpkg when the program is closed meanwhile.
+        .stdout(Stdio::null())
         .output()
         .map_err(|e| (deb_error(None, ""), e.to_string()))?;
     if out.status.success() {
@@ -248,6 +263,14 @@ mod tests {
         root.file("usr/bin/pkexec", "");
         assert_eq!(linux(Path::new(EXE), &root.0), Method::Deb);
         assert_eq!(linux(Path::new("/opt/keja"), &root.0), Method::Page);
+    }
+
+    #[test]
+    fn apt_may_replace_a_pre_release_with_the_stable_release() {
+        let args = deb_args(Path::new("/data/keja_0.2.2_amd64.deb"));
+        assert_eq!(args[..2], ["/usr/bin/apt-get", "install"]);
+        assert!(args.contains(&OsStr::new("--allow-downgrades")));
+        assert_eq!(args[4], "/data/keja_0.2.2_amd64.deb");
     }
 
     #[test]
