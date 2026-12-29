@@ -470,12 +470,6 @@ export function sshWrite(id: string, data: Uint8Array): Promise<void> {
   return invoke<void>('ssh_write', data, { headers: { 'x-session': id } }).catch(() => {});
 }
 
-/**
- * Connects a terminal tab. `cli` opens the CLI console of an RDP host: SSH to the same address with
- * the port and shell from the `cli_port` and `cli_shell` fields (OpenSSH server on Windows). `files`
- * opens a files tab: the same SSH connection without a shell, only SFTP (no data, only the
- * `closed` message when the connection ends).
- */
 /** Connects a files tab of an FTP host. The backend sends no data, only `closed` when the
  *  connection ends; `sshClose` closes it like an SSH session. */
 export async function connectFtp(
@@ -486,6 +480,12 @@ export async function connectFtp(
   return call<string>('connect_ftp', { hostId, password, attempt, onEvent: channel });
 }
 
+/**
+ * Connects a terminal tab. `cli` opens the CLI console of an RDP host: SSH to the same address with
+ * the port and shell from the `cli_port` and `cli_shell` fields (OpenSSH server on Windows). `files`
+ * opens a files tab: the same SSH connection without a shell, only SFTP (no data, only the
+ * `closed` message when the connection ends).
+ */
 export async function connectSsh(
   hostId: Id, cols: number, rows: number, password: string | null, keyPassphrase: string | null, attempt: string,
   onData: (bytes: Uint8Array, done: () => void) => void, onControl: (c: ShellControl) => void,

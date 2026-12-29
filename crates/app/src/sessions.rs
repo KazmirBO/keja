@@ -602,10 +602,10 @@ fn cli_username(user: String, domain: Option<&str>) -> String {
     }
 }
 
-/// Keepalive interval from the settings (seconds); 0 turns it off.
 /// Keepalive of the bastions of a tunnel when the settings turn it off.
 const TUNNEL_KEEPALIVE_SECS: u16 = 30;
 
+/// Keepalive interval from the settings (seconds); 0 turns it off.
 fn keepalive(secs: u16) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs.into()))
 }
@@ -823,13 +823,12 @@ pub(crate) async fn open_tunnel(
             .state::<AppState>()
             .log(format!("SSH tunnel: {log_who}: {entry}"));
     });
-    let tunnel = session
-        .tunnel(host.to_owned(), port, log)
-        .await
-        .map_err(|e| {
-            state.log(format!("SSH tunnel: {who}: {e}"));
-            e.to_string()
-        })?;
+    // A bastion may wait long for a host that is off.
+    let opening = session.tunnel(host.to_owned(), port, log);
+    let tunnel = attempt.run(&state, who, opening).await?.map_err(|e| {
+        state.log(format!("SSH tunnel: {who}: {}", e.log_text()));
+        e.to_string()
+    })?;
     state.log(format!(
         "SSH tunnel: {who}: local port {} forwards to {host}:{port}",
         tunnel.port()
@@ -853,8 +852,9 @@ pub(crate) async fn open_direct(
     }
     let state = app.state::<AppState>();
     let session = tunnel_session(app, bastions, keepalive_secs, who, attempt).await?;
-    let direct = session.direct(host, port).await.map_err(|e| {
-        state.log(format!("SSH tunnel: {who}: {e}"));
+    let opening = session.direct(host, port);
+    let direct = attempt.run(&state, who, opening).await?.map_err(|e| {
+        state.log(format!("SSH tunnel: {who}: {}", e.log_text()));
         e.to_string()
     })?;
     state.log(format!("SSH tunnel: {who}: connected to {host}:{port}"));
