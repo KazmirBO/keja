@@ -7,8 +7,8 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -21,12 +21,37 @@ const HTML_LIMIT: usize = 4 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 32 * 1024 * 1024;
 const MAX_FILES: usize = 5000;
 
+/// Message about contents of the local clipboard the server does not get because of their size.
+pub fn local_too_large() -> String {
+    let [text, html, image] = limits();
+    lang::tr!(
+        "The local clipboard is too large for the session (limits: text {text} MiB, HTML {html} MiB, image {image} MiB).",
+        "Zawartość lokalnego schowka jest za duża dla sesji (limity: tekst {text} MiB, HTML {html} MiB, obraz {image} MiB)."
+    )
+}
+
+/// The same for the remote clipboard.
+pub fn remote_too_large() -> String {
+    let [text, html, image] = limits();
+    lang::tr!(
+        "The clipboard of the remote session is too large (limits: text {text} MiB, HTML {html} MiB, image {image} MiB).",
+        "Zawartość schowka zdalnej sesji jest za duża (limity: tekst {text} MiB, HTML {html} MiB, obraz {image} MiB)."
+    )
+}
+
+/// The limits of text, HTML and an image in MiB.
+fn limits() -> [usize; 3] {
+    [TEXT_LIMIT, HTML_LIMIT, IMAGE_LIMIT].map(|limit| limit / (1024 * 1024))
+}
+
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub text: Option<String>,
     pub html: Option<String>,
     pub image: Option<Rgba>,
     pub files: Vec<PathBuf>,
+    /// Some of the contents were left out because of their size.
+    pub too_large: bool,
 }
 
 impl Snapshot {
@@ -54,6 +79,7 @@ impl Snapshot {
             img.rgba.hash(&mut h);
         }
         self.files.hash(&mut h);
+        self.too_large.hash(&mut h);
         h.finish()
     }
 
@@ -115,68 +141,113 @@ pub enum Item {
 pub enum Outcome {
     Set(Item),
     Fetch(ClipKind),
+    /// No format of the remote clipboard could be used, at least one because of its size.
+    TooLarge,
+    /// No format of the remote clipboard could be used.
+    Unusable,
+    /// Data nobody waits for any more.
     Ignore,
 }
 
-/// Assembles the remote clipboard from several fetches (HTML also needs the fallback text).
+/// Assembles the remote clipboard from several fetches: HTML also needs the fallback text, and when
+/// one format fails (refused, unreadable, too large), the next one of the same contents is taken.
 #[derive(Default)]
 pub struct RemoteAssembler {
-    remote_has_text: bool,
+    /// The kind whose data is on its way.
+    asked: Option<ClipKind>,
+    /// Other kinds of the same contents, the best first.
+    rest: Vec<ClipKind>,
+    /// HTML waiting for the fallback text.
     html: Option<String>,
+    /// A kind that failed was too large.
+    too_large: bool,
 }
 
 impl RemoteAssembler {
     pub fn on_remote(&mut self, kinds: &[ClipKind], files: bool) -> Option<Fetch> {
-        self.html = None;
-        self.remote_has_text = kinds.contains(&ClipKind::Text);
+        *self = Self::default();
         if files {
-            Some(Fetch::Files)
-        } else if kinds.contains(&ClipKind::Image) {
-            Some(Fetch::Kind(ClipKind::Image))
-        } else if kinds.contains(&ClipKind::Html) {
-            Some(Fetch::Kind(ClipKind::Html))
-        } else if kinds.contains(&ClipKind::Text) {
-            Some(Fetch::Kind(ClipKind::Text))
-        } else {
-            None
+            return Some(Fetch::Files);
         }
+        self.rest = [ClipKind::Image, ClipKind::Html, ClipKind::Text]
+            .into_iter()
+            .filter(|kind| kinds.contains(kind))
+            .collect();
+        self.ask_next().map(Fetch::Kind)
+    }
+
+    /// Data still on its way is not needed any more.
+    pub fn cancel(&mut self) {
+        *self = Self::default();
+    }
+
+    fn ask_next(&mut self) -> Option<ClipKind> {
+        self.asked = (!self.rest.is_empty()).then(|| self.rest.remove(0));
+        self.asked
     }
 
     pub fn on_blob(&mut self, kind: ClipKind, data: Vec<u8>) -> Outcome {
-        match kind {
-            ClipKind::Text => {
-                let Ok(text) = String::from_utf8(data) else {
-                    return Outcome::Ignore;
-                };
-                if text.is_empty() || text.len() > TEXT_LIMIT {
-                    return Outcome::Ignore;
-                }
-                match self.html.take() {
-                    Some(html) => Outcome::Set(Item::Html {
-                        html,
-                        alt: Some(text),
-                    }),
-                    None => Outcome::Set(Item::Text(text)),
-                }
-            }
-            ClipKind::Html => {
-                let Ok(html) = String::from_utf8(data) else {
-                    return Outcome::Ignore;
-                };
-                if html.is_empty() || html.len() > HTML_LIMIT {
-                    return Outcome::Ignore;
-                }
-                if self.remote_has_text {
-                    self.html = Some(html);
-                    Outcome::Fetch(ClipKind::Text)
-                } else {
-                    Outcome::Set(Item::Html { html, alt: None })
-                }
-            }
-            ClipKind::Image => match clipfmt::dib_to_rgba(&data) {
-                Some(img) => Outcome::Set(Item::Image(img)),
-                None => Outcome::Ignore,
+        if self.asked != Some(kind) {
+            return Outcome::Ignore;
+        }
+        let limit = match kind {
+            ClipKind::Text => TEXT_LIMIT,
+            ClipKind::Html => HTML_LIMIT,
+            // The process has checked the image.
+            ClipKind::Image => usize::MAX,
+        };
+        let too_large = data.len() > limit;
+        let item = if too_large {
+            None
+        } else if kind == ClipKind::Image {
+            clipfmt::dib_to_rgba(&data).map(Item::Image)
+        } else {
+            let text = String::from_utf8(data).ok().filter(|t| !t.is_empty());
+            text.map(|text| match kind {
+                ClipKind::Html => Item::Html {
+                    html: text,
+                    alt: None,
+                },
+                _ => Item::Text(text),
+            })
+        };
+        let Some(item) = item else {
+            return self.on_failed(kind, too_large);
+        };
+        if let Item::Html { html, .. } = &item
+            && let Some(i) = self.rest.iter().position(|k| *k == ClipKind::Text)
+        {
+            self.rest.remove(i);
+            self.html = Some(html.clone());
+            self.asked = Some(ClipKind::Text);
+            return Outcome::Fetch(ClipKind::Text);
+        }
+        let html = self.html.take();
+        self.cancel();
+        Outcome::Set(match (item, html) {
+            (Item::Text(text), Some(html)) => Item::Html {
+                html,
+                alt: Some(text),
             },
+            (item, _) => item,
+        })
+    }
+
+    /// Data of this kind will not come or cannot be used.
+    pub fn on_failed(&mut self, kind: ClipKind, too_large: bool) -> Outcome {
+        if self.asked != Some(kind) {
+            return Outcome::Ignore;
+        }
+        self.too_large |= too_large;
+        // The HTML is good also without its fallback text.
+        if let Some(html) = self.html.take() {
+            self.cancel();
+            return Outcome::Set(Item::Html { html, alt: None });
+        }
+        match self.ask_next() {
+            Some(kind) => Outcome::Fetch(kind),
+            None if self.too_large => Outcome::TooLarge,
+            None => Outcome::Unusable,
         }
     }
 }
@@ -242,7 +313,7 @@ fn handle_req(cb: &mut Option<arboard::Clipboard>, req: Req) {
             let _ = reply.send(write_item(c, item).map_err(|e| e.to_string()));
         }
         (Req::Files(paths, reply), Some(c)) => {
-            let _ = reply.send(c.set().file_list(&paths).map_err(|e| e.to_string()));
+            let _ = reply.send(write_files(c, &paths).map_err(|e| e.to_string()));
         }
         (Req::Text(reply), Some(c)) => {
             let _ = reply.send(c.get_text().ok());
@@ -317,6 +388,9 @@ struct Seen {
     /// successful read is accepted as known without announcing, so that the server's data does not
     /// come back to it as an echo.
     adopt_next: bool,
+    /// Number of the newest data from the remote session that was set, or that a local change has
+    /// overtaken (`ClipSync::issued`).
+    newest: u64,
 }
 
 impl Seen {
@@ -376,7 +450,11 @@ fn read_snapshot(c: &mut arboard::Clipboard) -> Option<Snapshot> {
     let text = read_format(c.get_text()).ok()?;
     let html = read_format(c.get().html()).ok()?;
     let image = read_format(c.get_image()).ok()?;
+    let too_large = text.as_ref().is_some_and(|t| t.len() > TEXT_LIMIT)
+        || html.as_ref().is_some_and(|h| h.len() > HTML_LIMIT)
+        || image.as_ref().is_some_and(|i| i.bytes.len() > IMAGE_LIMIT);
     Some(Snapshot {
+        too_large,
         text: text.filter(|t| !t.is_empty() && t.len() <= TEXT_LIMIT),
         html: html.filter(|h| !h.is_empty() && h.len() <= HTML_LIMIT),
         image: image
@@ -404,6 +482,19 @@ fn write_item(c: &mut arboard::Clipboard, item: Item) -> Result<(), arboard::Err
     }
 }
 
+fn write_files(c: &mut arboard::Clipboard, paths: &[PathBuf]) -> Result<(), arboard::Error> {
+    // On Windows the library adds the files to what the clipboard already holds, unlike the other
+    // formats and systems: programs would still paste the old text, and the file manager the files
+    // copied before. The clipboard is emptied only when there is something to put on it.
+    if cfg!(windows) {
+        if !paths.iter().any(|p| p.exists()) {
+            return Err(arboard::Error::ConversionFailure);
+        }
+        c.clear()?;
+    }
+    c.set().file_list(paths)
+}
+
 /// Data from the remote clipboard ready to be put on the local clipboard.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ready {
@@ -425,19 +516,73 @@ enum Pending {
 pub enum Resume {
     /// Fetch the deferred remote change.
     Fetch(Fetch),
-    /// Set the ready data.
-    Put(Ready),
+    /// Set the ready data (`ClipSync::put` with this number).
+    Put(Ready, u64),
 }
 
 /// Fate of data that arrived from the remote clipboard (`ClipSync::arrived`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Arrived {
-    /// The window has focus: set now.
-    Apply(Ready),
+    /// The window has focus: set now (`ClipSync::put` with this number).
+    Apply(Ready, u64),
     /// No focus: the data waits for it to return.
     Held,
     /// No focus, and a newer remote change is already waiting: the data is dropped.
     Superseded,
+}
+
+/// Fate of data to be put on the local clipboard (`ClipSync::put`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Put {
+    Done,
+    Failed(String),
+    /// The focus went away in the meantime: the data waits for it to return.
+    Held,
+    /// Something newer has already been put there or copied.
+    Superseded,
+}
+
+/// What a check of the local clipboard found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LocalChange {
+    /// Announcement for the server.
+    pub message: Option<ToWorker>,
+    /// The new contents are too large, so the server does not get them.
+    pub too_large: bool,
+}
+
+/// How many downloads put on the local clipboard stay on the disk: the current one, and the one
+/// before, whose files may still be being pasted.
+const KEPT_DOWNLOADS: usize = 2;
+
+/// Folders with files downloaded from the server, by number.
+#[derive(Default)]
+struct Downloads {
+    next: u32,
+    on_disk: Vec<u32>,
+    /// The folder given to the process whose files have not arrived yet.
+    loading: Option<u32>,
+    /// The folders whose files were put on the local clipboard, the newest first.
+    used: Vec<u32>,
+    /// The session has ended: nothing more goes to the clipboard.
+    closed: bool,
+}
+
+impl Downloads {
+    /// Takes the folders older than `before` that are not kept off the list.
+    fn unused(&mut self, before: u32) -> Vec<u32> {
+        let used = &self.used;
+        self.on_disk
+            .extract_if(.., |n| *n < before && !used.contains(n))
+            .collect()
+    }
+
+    /// Takes the folder of a download that will not be finished off the list.
+    fn unfinished(&mut self) -> Vec<u32> {
+        let gone = self.loading.take();
+        self.on_disk.retain(|n| Some(*n) != gone);
+        gone.into_iter().collect()
+    }
 }
 
 /// Clipboard sync state of one session.
@@ -456,8 +601,13 @@ pub struct ClipSync {
     /// deferring does not miss the return of focus.
     pending: Mutex<Option<Pending>>,
     pub remote: Mutex<RemoteAssembler>,
+    /// Whether the clipboard of the server holds our last announcement.
+    ours: AtomicBool,
+    /// Number of the last data from the remote clipboard that was ready to be set. The data is set
+    /// in separate tasks, so the number says which is newer.
+    issued: AtomicU64,
     download_root: PathBuf,
-    counter: AtomicU32,
+    downloads: Mutex<Downloads>,
 }
 
 impl ClipSync {
@@ -468,40 +618,67 @@ impl ClipSync {
             announced: Mutex::new(None),
             pending: Mutex::new(None),
             remote: Mutex::default(),
+            ours: AtomicBool::new(false),
+            issued: AtomicU64::new(0),
             download_root,
-            counter: AtomicU32::new(0),
+            downloads: Mutex::default(),
         }
     }
 
     /// An announcement, if the local clipboard changed since the last one (blocking, called from
-    /// `spawn_blocking`). An announcement invalidates the deferred remote change: the newer local
-    /// change wins.
-    pub fn local_announcement(&self) -> Option<ToWorker> {
+    /// `spawn_blocking`). An announcement invalidates the deferred remote change and the remote data
+    /// still on its way: the newer local change wins.
+    pub fn local_announcement(&self) -> LocalChange {
+        self.announce(snapshot)
+    }
+
+    fn announce(&self, read: impl FnOnce() -> Option<Snapshot>) -> LocalChange {
         let mut last = self.last.lock().expect("clip");
-        let read = snapshot();
+        let read = read();
         // The read can take seconds: when the window lost focus in the meantime, the contents may
         // come from another program the user switched to, so they wait for focus to return
         // (`last` is not updated, the next read sees them as new).
         if !self.watching.load(Ordering::Relaxed) {
-            return None;
+            return LocalChange::default();
         }
-        let snap = last.observe(read)?;
-        let msg = snap.announcement();
+        let Some(snap) = last.observe(read) else {
+            return LocalChange::default();
+        };
+        let message = snap.announcement();
+        let too_large = snap.too_large && message.is_none();
         *self.announced.lock().expect("clip") = Some(snap);
-        if msg.is_some() {
+        // Contents too large for the server are what the user copied last, too.
+        if message.is_some() || too_large {
             *self.pending.lock().expect("clip") = None;
+            self.remote.lock().expect("clip").cancel();
+            last.newest = self.issued.load(Ordering::Relaxed);
         }
-        msg
+        // Contents that cannot be announced replace the previous ones too: the server would go on
+        // offering those, and every paste there would fail. The clipboard of the server is emptied
+        // only when it holds our announcement.
+        let ours = self.ours.swap(message.is_some(), Ordering::Relaxed);
+        LocalChange {
+            message: message
+                .or_else(|| ours.then_some(ToWorker::ClipAnnounce { kinds: Vec::new() })),
+            too_large,
+        }
     }
 
     /// Forgets the announced snapshot (e.g. after the clipboard is turned off): the server will no
     /// longer get this data.
     pub fn forget_announced(&self) {
         *self.announced.lock().expect("clip") = None;
-        *self.last.lock().expect("clip") = Seen::default();
-        // Remote data waiting for focus would otherwise still be put into the local clipboard
-        // after the clipboard was turned off.
+        // Remote data waiting for focus or on its way would otherwise still be put into the local
+        // clipboard after the clipboard was turned off.
+        *self.last.lock().expect("clip") = Seen {
+            newest: self.issued.load(Ordering::Relaxed),
+            ..Seen::default()
+        };
         *self.pending.lock().expect("clip") = None;
+        self.remote.lock().expect("clip").cancel();
+        self.ours.store(false, Ordering::Relaxed);
+        let gone = self.downloads.lock().expect("clip").unfinished();
+        self.remove_downloads(gone);
     }
 
     /// Answer to the server's request for data: only the announced kinds from the announced
@@ -521,11 +698,17 @@ impl ClipSync {
     /// The remote clipboard changed. With focus returns what to fetch; without focus defers the
     /// change (also in place of ready data deferred earlier: the newer change wins).
     pub fn on_remote(&self, kinds: Vec<ClipKind>, files: bool) -> Option<Fetch> {
+        // The process ended the download of the previous contents before it told about the new ones.
+        let gone = self.downloads.lock().expect("clip").unfinished();
+        self.remove_downloads(gone);
         let mut pending = self.pending.lock().expect("clip");
+        self.ours.store(false, Ordering::Relaxed);
+        let mut remote = self.remote.lock().expect("clip");
         if self.watching.load(Ordering::Relaxed) {
             *pending = None;
-            self.remote.lock().expect("clip").on_remote(&kinds, files)
+            remote.on_remote(&kinds, files)
         } else {
+            remote.cancel();
             *pending = Some(Pending::Changed(kinds, files));
             None
         }
@@ -545,7 +728,7 @@ impl ClipSync {
                 .expect("clip")
                 .on_remote(&kinds, files)
                 .map(Resume::Fetch),
-            Pending::Ready(ready) => Some(Resume::Put(ready)),
+            Pending::Ready(ready) => Some(Resume::Put(ready, self.issue())),
         }
     }
 
@@ -555,9 +738,12 @@ impl ClipSync {
     /// return, without fetching again. A newer remote change deferred in the meantime wins, and
     /// then this data is dropped.
     pub fn arrived(&self, ready: Ready) -> Arrived {
+        if matches!(ready, Ready::Files(_)) {
+            self.downloads.lock().expect("clip").loading = None;
+        }
         let mut pending = self.pending.lock().expect("clip");
         if self.watching.load(Ordering::Relaxed) {
-            return Arrived::Apply(ready);
+            return Arrived::Apply(ready, self.issue());
         }
         if matches!(*pending, Some(Pending::Changed(..))) {
             return Arrived::Superseded;
@@ -566,16 +752,69 @@ impl ClipSync {
         Arrived::Held
     }
 
-    /// Sets an item from the remote clipboard and remembers the fingerprint so as not to send it
-    /// back (blocking).
-    pub fn apply(&self, item: Item) -> SetResult {
-        let mut last = self.last.lock().expect("clip");
-        Self::finish_apply(&mut last, ask(|tx| Req::Item(item, tx)))
+    /// Number for data ready to be set, always given under the lock of `pending`.
+    fn issue(&self) -> u64 {
+        self.issued.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    pub fn apply_files(&self, paths: Vec<PathBuf>) -> SetResult {
+    /// Puts data from the remote clipboard on the local one and remembers the fingerprint so as not
+    /// to send it back (blocking). `number` comes with the data (`Arrived::Apply`, `Resume::Put`).
+    pub fn put(&self, ready: Ready, number: u64) -> Put {
+        self.put_with(ready, number, |ready, last| {
+            let reply = match ready {
+                Ready::Item(item) => ask(|tx| Req::Item(item, tx)),
+                Ready::Files(paths) => ask(|tx| Req::Files(paths, tx)),
+            };
+            Self::finish_apply(last, reply)
+        })
+    }
+
+    fn put_with(
+        &self,
+        ready: Ready,
+        number: u64,
+        set: impl FnOnce(Ready, &mut Seen) -> SetResult,
+    ) -> Put {
         let mut last = self.last.lock().expect("clip");
-        Self::finish_apply(&mut last, ask(|tx| Req::Files(paths, tx)))
+        // Waiting for the lock can take seconds when the system clipboard does not respond.
+        // Meanwhile newer data may have been set or copied locally, or the focus may have gone:
+        // the user would then find old data in place of what they copied in another program.
+        if number <= last.newest {
+            return Put::Superseded;
+        }
+        {
+            let mut pending = self.pending.lock().expect("clip");
+            if !self.watching.load(Ordering::Relaxed) {
+                if pending.is_some() {
+                    return Put::Superseded;
+                }
+                *pending = Some(Pending::Ready(ready));
+                return Put::Held;
+            }
+        }
+        let folder = match &ready {
+            Ready::Files(paths) => paths.first().and_then(|p| self.download_number(p)),
+            Ready::Item(_) => None,
+        };
+        if folder.is_some() && self.downloads.lock().expect("clip").closed {
+            return Put::Superseded;
+        }
+        last.newest = number;
+        if let Err(e) = set(ready, &mut last) {
+            return Put::Failed(e);
+        }
+        if let Some(n) = folder {
+            let gone = {
+                let mut downloads = self.downloads.lock().expect("clip");
+                downloads.used.retain(|used| *used != n);
+                downloads.used.insert(0, n);
+                downloads.used.truncate(KEPT_DOWNLOADS);
+                // Newer folders can belong to a download in progress.
+                downloads.unused(n)
+            };
+            self.remove_downloads(gone);
+        }
+        Put::Done
     }
 
     /// After an attempt to set: the fingerprint only after success. Without an answer from the
@@ -595,21 +834,83 @@ impl ClipSync {
         }
     }
 
-    /// A new directory for downloaded files; the previous one of this session is removed, so that
-    /// they do not grow without end.
+    /// A new directory for downloaded files. The one of a download that did not finish is removed;
+    /// those put on the local clipboard only when newer files have taken their place there (`put`),
+    /// because the new download may still fail, and the files may be being pasted right now.
     pub fn next_download_dir(&self) -> PathBuf {
-        let n = self.counter.fetch_add(1, Ordering::Relaxed);
-        if n > 0 {
-            // Removing up to 5000 files takes time: a separate thread does it, so as not to hold up
-            // the session's event loop (the image). The RDP process has already stopped downloading
-            // to this directory.
-            let old = self.download_root.join((n - 1).to_string());
-            std::thread::spawn(move || {
-                let _ = std::fs::remove_dir_all(old);
-            });
-        }
+        let (n, gone) = {
+            let mut downloads = self.downloads.lock().expect("clip");
+            let gone = downloads.unfinished();
+            let n = downloads.next;
+            downloads.next += 1;
+            downloads.on_disk.push(n);
+            downloads.loading = Some(n);
+            (n, gone)
+        };
+        self.remove_downloads(gone);
         self.download_root.join(n.to_string())
     }
+
+    /// Number of the download directory a path lies in.
+    fn download_number(&self, path: &Path) -> Option<u32> {
+        let rest = path.strip_prefix(&self.download_root).ok()?;
+        rest.components().next()?.as_os_str().to_str()?.parse().ok()
+    }
+
+    /// Removing up to 5000 files takes time: a separate thread does it, so as not to hold up the
+    /// session's event loop (the image). The RDP process has already stopped downloading to these
+    /// directories.
+    fn remove_downloads(&self, numbers: Vec<u32>) {
+        if numbers.is_empty() {
+            return;
+        }
+        let root = self.download_root.clone();
+        std::thread::spawn(move || {
+            for n in numbers {
+                let _ = std::fs::remove_dir_all(root.join(n.to_string()));
+            }
+        });
+    }
+
+    /// The session has ended (blocking): removes the downloaded files that are not on the local
+    /// clipboard. True when some are left, because users close a session and only then paste; they
+    /// are removed with [`Self::remove_leftovers`].
+    pub fn close(&self) -> bool {
+        // Data being set right now is set first.
+        let _last = self.last.lock().expect("clip");
+        let mut downloads = self.downloads.lock().expect("clip");
+        downloads.closed = true;
+        if downloads.used.is_empty() {
+            let _ = std::fs::remove_dir_all(&self.download_root);
+            return false;
+        }
+        for n in downloads.unused(u32::MAX) {
+            let _ = std::fs::remove_dir_all(self.download_root.join(n.to_string()));
+        }
+        true
+    }
+
+    /// Removes the files left after the end of the session, unless the system clipboard still
+    /// points at them or cannot be read (blocking). True when nothing is left.
+    pub fn remove_leftovers(&self) -> bool {
+        let Ok(root) = self.download_root.canonicalize() else {
+            return true;
+        };
+        let Some(snap) = snapshot() else {
+            return false;
+        };
+        if points_into(&snap.files, &root) {
+            return false;
+        }
+        std::fs::remove_dir_all(&root).is_ok()
+    }
+}
+
+/// Whether any of the files lies in the directory `root` (a canonical path).
+fn points_into(files: &[PathBuf], root: &Path) -> bool {
+    files
+        .iter()
+        .any(|f| f.canonicalize().is_ok_and(|f| f.starts_with(root)))
 }
 
 #[cfg(test)]
@@ -723,11 +1024,62 @@ mod tests {
                 alt: Some("x".into())
             })
         );
-        // After assembling, the next text is ordinary text.
+        // Data nobody waits for any more is skipped; the next contents start from scratch.
+        assert_eq!(a.on_blob(ClipKind::Text, b"y".to_vec()), Outcome::Ignore);
+        a.on_remote(&[ClipKind::Text], false);
         assert_eq!(
             a.on_blob(ClipKind::Text, b"y".to_vec()),
             Outcome::Set(Item::Text("y".into()))
         );
+    }
+
+    #[test]
+    fn a_format_that_fails_gives_way_to_the_next_one() {
+        let all = [ClipKind::Text, ClipKind::Html, ClipKind::Image];
+        let mut a = RemoteAssembler::default();
+        // An unsupported image, then HTML over the limit, then text.
+        a.on_remote(&all, false);
+        assert_eq!(
+            a.on_blob(ClipKind::Image, vec![1, 2, 3]),
+            Outcome::Fetch(ClipKind::Html)
+        );
+        assert_eq!(
+            a.on_blob(ClipKind::Html, vec![b'a'; HTML_LIMIT + 1]),
+            Outcome::Fetch(ClipKind::Text)
+        );
+        assert_eq!(
+            a.on_blob(ClipKind::Text, b"t".to_vec()),
+            Outcome::Set(Item::Text("t".into()))
+        );
+        // HTML that came stays also without its text: empty, too large or refused.
+        type Fail = fn(&mut RemoteAssembler) -> Outcome;
+        let failures: [Fail; 3] = [
+            |a| a.on_blob(ClipKind::Text, Vec::new()),
+            |a| a.on_blob(ClipKind::Text, vec![b'a'; TEXT_LIMIT + 1]),
+            |a| a.on_failed(ClipKind::Text, false),
+        ];
+        for fail in failures {
+            a.on_remote(&[ClipKind::Text, ClipKind::Html], false);
+            a.on_blob(ClipKind::Html, b"<b>x</b>".to_vec());
+            assert_eq!(
+                fail(&mut a),
+                Outcome::Set(Item::Html {
+                    html: "<b>x</b>".into(),
+                    alt: None
+                })
+            );
+        }
+        // Nothing is left: the user hears about the size, the log about the rest.
+        a.on_remote(&[ClipKind::Text, ClipKind::Image], false);
+        assert_eq!(
+            a.on_failed(ClipKind::Image, true),
+            Outcome::Fetch(ClipKind::Text)
+        );
+        // An answer to a request of older contents changes nothing.
+        assert_eq!(a.on_failed(ClipKind::Image, false), Outcome::Ignore);
+        assert_eq!(a.on_failed(ClipKind::Text, false), Outcome::TooLarge);
+        a.on_remote(&[ClipKind::Text], false);
+        assert_eq!(a.on_failed(ClipKind::Text, false), Outcome::Unusable);
     }
 
     #[test]
@@ -744,16 +1096,21 @@ mod tests {
     }
 
     #[test]
-    fn bad_blobs_are_ignored() {
+    fn bad_blobs_are_not_used() {
         let mut a = RemoteAssembler::default();
-        a.on_remote(&[ClipKind::Text, ClipKind::Image], false);
-        assert_eq!(a.on_blob(ClipKind::Text, vec![0xff, 0xfe]), Outcome::Ignore);
-        assert_eq!(a.on_blob(ClipKind::Text, Vec::new()), Outcome::Ignore);
-        assert_eq!(
-            a.on_blob(ClipKind::Text, vec![b'a'; TEXT_LIMIT + 1]),
-            Outcome::Ignore
-        );
-        assert_eq!(a.on_blob(ClipKind::Image, vec![1, 2, 3]), Outcome::Ignore);
+        for (kind, data, outcome) in [
+            (ClipKind::Text, vec![0xff, 0xfe], Outcome::Unusable),
+            (ClipKind::Text, Vec::new(), Outcome::Unusable),
+            (
+                ClipKind::Text,
+                vec![b'a'; TEXT_LIMIT + 1],
+                Outcome::TooLarge,
+            ),
+            (ClipKind::Image, vec![1, 2, 3], Outcome::Unusable),
+        ] {
+            a.on_remote(&[kind], false);
+            assert_eq!(a.on_blob(kind, data), outcome);
+        }
     }
 
     #[test]
@@ -764,6 +1121,7 @@ mod tests {
         };
         let dib = snap.data_for(ClipKind::Image);
         let mut a = RemoteAssembler::default();
+        a.on_remote(&[ClipKind::Image], false);
         assert_eq!(
             a.on_blob(ClipKind::Image, dib),
             Outcome::Set(Item::Image(img()))
@@ -815,23 +1173,182 @@ mod tests {
         assert_ne!(a.fingerprint(), c.fingerprint());
     }
 
-    #[test]
-    fn download_dirs_are_unique_and_previous_is_removed() {
-        let root = std::env::temp_dir().join(format!("mrm-dl-{}", std::process::id()));
+    /// A session clipboard with focus and its download directory.
+    fn session(name: &str) -> (ClipSync, PathBuf) {
+        let root = std::env::temp_dir().join(format!("mrm-dl-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let sync = ClipSync::new(root.clone());
-        let first = sync.next_download_dir();
-        std::fs::create_dir_all(&first).unwrap();
-        std::fs::write(first.join("a"), b"x").unwrap();
-        let second = sync.next_download_dir();
-        assert_ne!(first, second);
-        // Removal runs in the background; we wait at most 5 s.
-        let start = std::time::Instant::now();
-        while first.exists() && start.elapsed() < std::time::Duration::from_secs(5) {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        sync.watching.store(true, Ordering::Relaxed);
+        (sync, root)
+    }
+
+    /// Files downloaded by the process to a new directory.
+    fn download(sync: &ClipSync) -> (PathBuf, Ready) {
+        let dir = sync.next_download_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), b"x").unwrap();
+        let files = Ready::Files(vec![dir.join("a")]);
+        (dir, files)
+    }
+
+    fn number(arrived: Arrived) -> (Ready, u64) {
+        match arrived {
+            Arrived::Apply(ready, number) => (ready, number),
+            other => panic!("{other:?}"),
         }
-        assert!(!first.exists(), "the previous directory should be removed");
+    }
+
+    /// Puts data that arrived, without the system clipboard.
+    fn put(sync: &ClipSync, ready: Ready, result: SetResult) -> Put {
+        let (ready, number) = number(sync.arrived(ready));
+        sync.put_with(ready, number, |_, _| result)
+    }
+
+    /// Removal runs in the background.
+    fn wait_until_gone(dir: &Path) {
+        let start = std::time::Instant::now();
+        while dir.exists() && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!dir.exists(), "{} should be removed", dir.display());
+    }
+
+    #[test]
+    fn downloaded_files_stay_until_newer_ones_replace_them_on_the_clipboard() {
+        let (sync, root) = session("kept");
+        let (first, files) = download(&sync);
+        assert_eq!(put(&sync, files, Ok(())), Put::Done);
+        // The next download does not finish (over the limit, interrupted): the files on the
+        // clipboard stay, and what it left goes with the next one.
+        let (broken, _) = download(&sync);
+        let (refused, files) = download(&sync);
+        wait_until_gone(&broken);
+        assert!(first.exists());
+        assert!(matches!(
+            put(&sync, files, Err("busy".into())),
+            Put::Failed(_)
+        ));
+        assert!(first.exists() && refused.exists());
+        // Files put in place of the first ones: the first may still be being pasted.
+        let (second, files) = download(&sync);
+        assert_eq!(put(&sync, files, Ok(())), Put::Done);
+        wait_until_gone(&refused);
+        assert!(first.exists() && second.exists());
+        let (third, files) = download(&sync);
+        assert!(first.exists() && second.exists());
+        assert_eq!(put(&sync, files, Ok(())), Put::Done);
+        wait_until_gone(&first);
+        assert!(second.exists() && third.exists());
+        // New contents of the remote clipboard end a download in progress.
+        let (broken, _) = download(&sync);
+        sync.on_remote(vec![ClipKind::Text], false);
+        wait_until_gone(&broken);
+        assert!(second.exists() && third.exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_end_of_a_session_leaves_only_the_files_from_the_clipboard() {
+        let (sync, root) = session("end");
+        let (on_clipboard, files) = download(&sync);
+        assert_eq!(put(&sync, files, Ok(())), Put::Done);
+        let (late, late_files) = download(&sync);
+        let (late_files, late_number) = number(sync.arrived(late_files));
+        assert!(sync.close(), "the files on the clipboard are left");
+        assert!(on_clipboard.join("a").exists());
+        assert!(!late.exists());
+        // Files whose directory is already gone do not go to the clipboard.
+        let set = |_: Ready, _: &mut Seen| panic!("nothing is set");
+        assert_eq!(sync.put_with(late_files, late_number, set), Put::Superseded);
+        // They are removed only when the clipboard does not point at them.
+        let canonical = root.canonicalize().unwrap();
+        assert!(points_into(&[on_clipboard.join("a")], &canonical));
+        assert!(!points_into(&[std::env::temp_dir()], &canonical));
+        let _ = std::fs::remove_dir_all(root);
+
+        // Without files on the clipboard nothing is left.
+        let (sync, root) = session("end-empty");
+        let _ = download(&sync);
+        assert!(!sync.close());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn data_set_in_separate_tasks_does_not_go_back_in_time() {
+        let (sync, _) = session("order");
+        let item = |t: &str| Ready::Item(Item::Text(t.into()));
+        let set = |_: Ready, _: &mut Seen| Ok(());
+        let never = |_: Ready, _: &mut Seen| panic!("nothing is set");
+        let (a, first) = number(sync.arrived(item("a")));
+        let (b, second) = number(sync.arrived(item("b")));
+        // The task of the newer data got the clipboard first.
+        assert_eq!(sync.put_with(b, second, set), Put::Done);
+        assert_eq!(sync.put_with(a, first, never), Put::Superseded);
+        // A local copy made while the data waited for the clipboard wins too.
+        let (c, third) = number(sync.arrived(item("c")));
+        let change = sync.announce(|| Some(text("local")));
+        assert!(change.message.is_some());
+        assert_eq!(sync.put_with(c, third, never), Put::Superseded);
+        // The focus went away while the data waited: it waits for it to return.
+        let (d, fourth) = number(sync.arrived(item("d")));
+        sync.watching.store(false, Ordering::Relaxed);
+        assert_eq!(sync.put_with(d, fourth, never), Put::Held);
+        sync.watching.store(true, Ordering::Relaxed);
+        let Some(Resume::Put(d, fifth)) = sync.take_pending() else {
+            panic!("the data should wait");
+        };
+        assert_eq!(sync.put_with(d, fifth, set), Put::Done);
+    }
+
+    #[test]
+    fn a_local_copy_cancels_remote_data_on_its_way() {
+        let (sync, _) = session("cancel");
+        sync.on_remote(vec![ClipKind::Text, ClipKind::Html], false);
+        assert!(sync.announce(|| Some(text("local"))).message.is_some());
+        let mut remote = sync.remote.lock().unwrap();
+        let html = b"<b>x</b>".to_vec();
+        assert_eq!(remote.on_blob(ClipKind::Html, html), Outcome::Ignore);
+        assert_eq!(remote.on_failed(ClipKind::Html, false), Outcome::Ignore);
+    }
+
+    #[test]
+    fn contents_that_cannot_be_announced_empty_only_our_announcement() {
+        let (sync, _) = session("empty");
+        let empty = ToWorker::ClipAnnounce { kinds: Vec::new() };
+        let big = || {
+            Some(Snapshot {
+                too_large: true,
+                ..Default::default()
+            })
+        };
+        // The server holds its own clipboard: it stays, the user hears about the size.
+        let change = sync.announce(big);
+        assert_eq!((change.message, change.too_large), (None, true));
+        assert_eq!(sync.announce(big), LocalChange::default(), "said once");
+        // After our announcement the server would offer data that is gone.
+        assert!(sync.announce(|| Some(text("a"))).message.is_some());
+        let change = sync.announce(big);
+        assert_eq!((change.message, change.too_large), (Some(empty), true));
+        let change = sync.announce(|| Some(Snapshot::default()));
+        assert_eq!(change, LocalChange::default(), "already empty");
+        // The server copied something in the meantime.
+        assert!(sync.announce(|| Some(text("b"))).message.is_some());
+        sync.on_remote(vec![ClipKind::Text], false);
+        assert_eq!(sync.announce(big).message, None);
+        // The data the server had for us does not replace what the user has just copied.
+        let blob = |data: &[u8]| {
+            let mut remote = sync.remote.lock().unwrap();
+            remote.on_blob(ClipKind::Text, data.to_vec())
+        };
+        assert_eq!(blob(b"remote"), Outcome::Ignore);
+        // A part that fits is announced as usual.
+        let change = sync.announce(|| {
+            Some(Snapshot {
+                too_large: true,
+                ..text("c")
+            })
+        });
+        assert!(change.message.is_some() && !change.too_large);
     }
 
     #[test]
@@ -888,7 +1405,7 @@ mod tests {
         );
         // With focus the data goes to the clipboard right away.
         let item = || Ready::Item(Item::Text("remote".into()));
-        assert_eq!(sync.arrived(item()), Arrived::Apply(item()));
+        assert_eq!(sync.arrived(item()), Arrived::Apply(item(), 1));
         // The user moved to another program before the server answered: the data waits ready.
         sync.watching.store(false, Ordering::Relaxed);
         assert_eq!(sync.arrived(item()), Arrived::Held);
@@ -898,7 +1415,7 @@ mod tests {
             "without focus the data keeps waiting"
         );
         sync.watching.store(true, Ordering::Relaxed);
-        assert_eq!(sync.take_pending(), Some(Resume::Put(item())));
+        assert_eq!(sync.take_pending(), Some(Resume::Put(item(), 2)));
         assert_eq!(sync.take_pending(), None, "it is set once");
 
         // Files likewise: after focus returns the downloaded paths are set, without a new `Fetch`.
@@ -906,7 +1423,7 @@ mod tests {
         sync.watching.store(false, Ordering::Relaxed);
         assert_eq!(sync.arrived(files()), Arrived::Held);
         sync.watching.store(true, Ordering::Relaxed);
-        assert_eq!(sync.take_pending(), Some(Resume::Put(files())));
+        assert_eq!(sync.take_pending(), Some(Resume::Put(files(), 3)));
     }
 
     #[test]

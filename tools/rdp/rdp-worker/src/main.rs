@@ -131,6 +131,9 @@ const RESIZE_WAIT: Duration = Duration::from_secs(5);
 thread_local! {
     pub(crate) static EMITTED: std::cell::RefCell<Vec<FromWorker>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Clipboard data travels in its own frames.
+    pub(crate) static EMITTED_CLIP: std::cell::RefCell<Vec<(ClipKind, Vec<u8>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
@@ -188,7 +191,9 @@ fn clip_log(mut message: String) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn emit_clip(_kind: ClipKind, _data: &[u8]) {}
+pub(crate) fn emit_clip(kind: ClipKind, data: &[u8]) {
+    EMITTED_CLIP.with(|e| e.borrow_mut().push((kind, data.to_vec())));
+}
 
 #[cfg(not(test))]
 pub(crate) fn emit_clip(kind: ClipKind, data: &[u8]) {
@@ -604,7 +609,7 @@ fn run(
         {
             clip.on_event(ev, &mut stage, &mut |b| link.send(b))?;
         }
-        clip.tick();
+        clip.tick(&mut stage, &mut |b| link.send(b))?;
         link.pump()
             .context(lang::pick("clipboard: write", "schowek: zapis"))?;
 
