@@ -83,19 +83,25 @@ pub fn keep_day(path: &Path) -> io::Result<()> {
     keep_day_as(path, today)
 }
 
+/// Keeps the file at `path` also as `copy`. The file is always replaced through `rename`, never
+/// written in place, so a hard link stays as it is. A file system without links gets a copy; one cut
+/// by a full disk is removed, because it would pass for a backup.
+pub(crate) fn link_or_copy(path: &Path, copy: &Path) -> io::Result<()> {
+    if fs::hard_link(path, copy).is_err()
+        && let Err(e) = fs::copy(path, copy)
+    {
+        let _ = fs::remove_file(copy);
+        return Err(e);
+    }
+    Ok(())
+}
+
 fn keep_day_as(path: &Path, today: u64) -> io::Result<()> {
     let copy = day_file(path, today);
     if copy.exists() || !path.exists() {
         return Ok(());
     }
-    // The file is always replaced through `rename`, so a hard link stays as it is.
-    if fs::hard_link(path, &copy).is_err()
-        && let Err(e) = fs::copy(path, &copy)
-    {
-        // A cut copy would pass for the copy of today at the next save.
-        let _ = fs::remove_file(&copy);
-        return Err(e);
-    }
+    link_or_copy(path, &copy)?;
     let mut days = day_files(path);
     // Days still to come are left by a clock that was set ahead. They go first, so that they do not
     // push out the copy just made.
@@ -184,6 +190,22 @@ mod tests {
         let mut expected: Vec<u64> = (19_994..=20_000).rev().collect();
         expected.push(9_000);
         assert_eq!(day_files(&path), expected);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_cut_by_a_full_disk_does_not_stay() {
+        let dir = std::env::temp_dir().join(format!("keja-days-full-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (path, copy) = (dir.join("hosts.mrm"), dir.join("hosts.mrm.bak1"));
+        fs::write(&path, b"now").unwrap();
+        // The link fails because the name is taken, and every write to the device says "disk full".
+        std::os::unix::fs::symlink("/dev/full", &copy).unwrap();
+        let e = link_or_copy(&path, &copy).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+        assert!(fs::symlink_metadata(&copy).is_err(), "nothing left");
         fs::remove_dir_all(&dir).unwrap();
     }
 
