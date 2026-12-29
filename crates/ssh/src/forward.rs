@@ -11,7 +11,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use russh::client::{self, Handle, Msg};
 use russh::{Channel, ChannelOpenFailure};
@@ -103,8 +103,9 @@ pub struct Forwards {
 
 impl Forwards {
     /// Stops the forwards and asks the server to give up the remote ports (with a time limit).
-    pub async fn close(mut self) {
-        let remote = std::mem::take(&mut self.remote);
+    pub async fn close(self) {
+        // A copy: `Drop` takes the same ports out of the registry.
+        let remote = self.remote.clone();
         let handles = self.handles.clone();
         drop(self);
         if let Some(h) = handles.last() {
@@ -308,7 +309,8 @@ enum Target {
     Socks,
 }
 
-/// Opens a `direct-tcpip` channel from the target of the session to `host:port`.
+/// Opens a `direct-tcpip` channel from the target of the session to `host:port`. The error does not
+/// name the target: with SOCKS it is a site the user visits, and the entry goes to the log.
 async fn open_direct(
     handles: &[Handle<Client>],
     limit: Duration,
@@ -331,9 +333,32 @@ async fn open_direct(
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::ConnectionRefused,
-                format!("the server did not open a connection to {host}:{port}"),
+                "the server did not open the connection",
             )
         })
+}
+
+/// How often the failed connections of a SOCKS proxy go to the log. A browser with blocked sites
+/// makes them all the time, and one entry for each would push everything else out of the log.
+const SOCKS_REPORT: Duration = Duration::from_secs(60);
+
+/// Failed connections of a SOCKS proxy since the last entry in the log.
+#[derive(Default)]
+struct Failures {
+    count: usize,
+    reported: Option<Instant>,
+}
+
+impl Failures {
+    /// Counts one; returns the number to report when an entry is due.
+    fn add(&mut self, now: Instant) -> Option<usize> {
+        self.count += 1;
+        if self.reported.is_some_and(|t| now < t + SOCKS_REPORT) {
+            return None;
+        }
+        self.reported = Some(now);
+        Some(std::mem::take(&mut self.count))
+    }
 }
 
 /// Accepts connections on a local listener and carries each one through its own channel.
@@ -352,6 +377,7 @@ async fn serve_local(
     // Dropping the set (an abort of this task) ends the connections still running.
     let mut conns = JoinSet::new();
     let mut told = false;
+    let failures = Arc::new(Mutex::new(Failures::default()));
     loop {
         tokio::select! {
             Some(_) = conns.join_next(), if !conns.is_empty() => {}
@@ -373,13 +399,23 @@ async fn serve_local(
                     ));
                 }
                 let (handles, target, what, log) = (handles.clone(), target.clone(), what.clone(), log.clone());
+                let failures = failures.clone();
                 conns.spawn(async move {
-                    let result = match target {
-                        Target::Fixed(host, port) => carry(&handles, limit, tcp, &host, port, from).await,
-                        Target::Socks => socks(&handles, limit, tcp, from).await,
-                    };
-                    if let Err(e) = result {
-                        log(format!("forward {what}: connection from {from} ended: {e}"));
+                    match target {
+                        Target::Fixed(host, port) => {
+                            if let Err(e) = carry(&handles, limit, tcp, &host, port, from).await {
+                                log(format!("forward {what}: connection from {from} ended: {e}"));
+                            }
+                        }
+                        Target::Socks => {
+                            let Err(e) = socks(&handles, limit, tcp, from).await else {
+                                return;
+                            };
+                            let due = failures.lock().expect("failures").add(Instant::now());
+                            if let Some(n) = due {
+                                log(format!("forward {what}: failed connections: {n}, the last one: {e}"));
+                            }
+                        }
                     }
                 });
             }
@@ -519,7 +555,11 @@ async fn socks(
             return Err(e);
         }
     };
-    reply(&mut tcp, SOCKS_OK).await?;
+    if let Err(e) = reply(&mut tcp, SOCKS_OK).await {
+        // A dropped channel stays open on the server.
+        let _ = channel.close().await;
+        return Err(e);
+    }
     relay(tcp, channel).await
 }
 
@@ -642,15 +682,28 @@ impl RemoteForwards {
             reply.reject(ChannelOpenFailure::ResourceShortage).await;
             return;
         }
-        reply.accept().await;
+        // The channel opens only once the target answers: the client on the server then sees a
+        // refused connection instead of an open one that says nothing. In a task, because the
+        // caller is the loop of the session. A dropped `reply` refuses too.
         tokio::spawn(async move {
             let work = async {
-                let tcp = tokio::time::timeout(
-                    LOCAL_CONNECT,
-                    TcpStream::connect((host.as_str(), host_port)),
-                )
-                .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connecting timed out"))??;
+                let connecting = TcpStream::connect((host.as_str(), host_port));
+                let connected = tokio::time::timeout(LOCAL_CONNECT, connecting)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "connecting timed out",
+                        ))
+                    });
+                let tcp = match connected {
+                    Ok(tcp) => tcp,
+                    Err(e) => {
+                        reply.reject(ChannelOpenFailure::ConnectFailed).await;
+                        return Err(e);
+                    }
+                };
+                reply.accept().await;
                 let _ = tcp.set_nodelay(true);
                 relay(tcp, channel).await
             };
@@ -682,6 +735,17 @@ mod tests {
         );
         assert_eq!(local_bind("[::1]"), Some("::1".parse().unwrap()));
         assert_eq!(local_bind("example.com"), None);
+    }
+
+    #[test]
+    fn failed_socks_connections_are_reported_once_a_minute() {
+        let mut f = Failures::default();
+        let start = Instant::now();
+        assert_eq!(f.add(start), Some(1));
+        assert_eq!(f.add(start + SOCKS_REPORT / 2), None);
+        assert_eq!(f.add(start + SOCKS_REPORT / 2), None);
+        assert_eq!(f.add(start + SOCKS_REPORT), Some(3));
+        assert_eq!(f.add(start + SOCKS_REPORT), None);
     }
 
     async fn handshake(input: &[u8]) -> (io::Result<Option<SocksRequest>>, Vec<u8>) {

@@ -25,6 +25,7 @@ fn test_password() -> String {
 #[derive(Default)]
 struct Server {
     sessions: std::collections::HashMap<russh::ChannelId, Channel<Msg>>,
+    listeners: std::collections::HashMap<u32, tokio::task::AbortHandle>,
 }
 
 const EXEC_ANSWER: &[u8] = b"still here";
@@ -120,7 +121,7 @@ impl Handler for Server {
         *port = bound;
         let handle = session.handle();
         let address = address.to_owned();
-        tokio::spawn(async move {
+        let listening = tokio::spawn(async move {
             while let Ok((mut tcp, from)) = listener.accept().await {
                 let Ok(channel) = handle
                     .channel_open_forwarded_tcpip(
@@ -139,7 +140,21 @@ impl Handler for Server {
                 });
             }
         });
+        self.listeners.insert(bound, listening.abort_handle());
         Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        _address: &str,
+        port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let listening = self.listeners.remove(&port);
+        if let Some(l) = &listening {
+            l.abort();
+        }
+        Ok(listening.is_some())
     }
 }
 
@@ -327,6 +342,98 @@ async fn a_failed_forward_does_not_stop_the_others() {
     );
     let ok = port_of(&states[3]);
     assert_eq!(echo_through(ok, b"still").await.unwrap(), b"still");
+}
+
+/// The client on the server must see a refused connection, not an open one without an answer.
+#[tokio::test]
+async fn a_remote_forward_to_a_dead_target_closes_the_connection() {
+    let session = connect(server().await).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = listener.local_addr().unwrap().port();
+    drop(listener);
+    let specs = [ForwardSpec::Remote {
+        bind: "127.0.0.1".into(),
+        port: 0,
+        host: "127.0.0.1".into(),
+        host_port: dead,
+    }];
+    let (_forwards, states) = session.forward(&specs, Arc::new(|_| {})).await;
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port_of(&states[0])))
+        .await
+        .unwrap();
+    let mut one = [0u8; 1];
+    let got = tokio::time::timeout(Duration::from_secs(20), client.read(&mut one)).await;
+    assert!(
+        matches!(got, Ok(Ok(0) | Err(_))),
+        "the connection hangs: {got:?}"
+    );
+}
+
+/// After `close` the same remote port can lead somewhere else.
+#[tokio::test]
+async fn a_closed_remote_forward_gives_its_port_up() {
+    let session = connect(server().await).await;
+    let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let to = |host_port| {
+        [ForwardSpec::Remote {
+            bind: "127.0.0.1".into(),
+            port,
+            host: "127.0.0.1".into(),
+            host_port,
+        }]
+    };
+    let (first, states) = session.forward(&to(9), Arc::new(|_| {})).await;
+    port_of(&states[0]);
+    first.close().await;
+    let target = echo_server().await;
+    // The test server gives the port up a moment after its answer.
+    let mut second = session.forward(&to(target), Arc::new(|_| {})).await;
+    for _ in 0..100 {
+        if matches!(second.1[0], ForwardState::Listening { .. }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        second = session.forward(&to(target), Arc::new(|_| {})).await;
+    }
+    let (_second, states) = second;
+    port_of(&states[0]);
+    assert_eq!(echo_through(port, b"second").await.unwrap(), b"second");
+}
+
+#[tokio::test]
+async fn failed_socks_connections_do_not_name_the_target_in_the_log() {
+    let session = connect(server().await).await;
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let entries = log.clone();
+    let specs = [ForwardSpec::Dynamic {
+        bind: "localhost".into(),
+        port: 0,
+    }];
+    let (_forwards, states) = session
+        .forward(
+            &specs,
+            Arc::new(move |e: String| entries.lock().unwrap().push(e)),
+        )
+        .await;
+    // The test server refuses everything except 127.0.0.1.
+    for _ in 0..3 {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port_of(&states[0])))
+            .await
+            .unwrap();
+        let mut request = vec![5, 1, 0, 5, 1, 0, 3, 8];
+        request.extend_from_slice(b"intranet");
+        request.extend_from_slice(&443u16.to_be_bytes());
+        s.write_all(&request).await.unwrap();
+        let mut answer = Vec::new();
+        s.read_to_end(&mut answer).await.unwrap();
+        assert_eq!(answer[..4], [5, 0, 5, 5], "refused");
+    }
+    let log = log.lock().unwrap();
+    assert!(!log.iter().any(|e| e.contains("intranet")), "{log:?}");
+    let failed = log.iter().filter(|e| e.contains("failed connections"));
+    assert_eq!(failed.count(), 1, "{log:?}");
 }
 
 /// A server that sends `total` bytes to every client at once and then keeps the connection open.
