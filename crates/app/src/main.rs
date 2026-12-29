@@ -248,6 +248,7 @@ fn main() {
             hwkey::key_check,
             hwkey::recovery_begin,
             hwkey::recovery_confirm,
+            hwkey::recovery_cancel,
             hwkey::recovery_reset_keys,
             commands::change_password,
             commands::get_doc,
