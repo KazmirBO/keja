@@ -31,6 +31,18 @@ export function clearAllGlyphAtlases(): void {
   for (const owner of owners) owner.clearTextureAtlas();
 }
 
+/**
+ * Makes a terminal measure its cell again after its font has loaded. xterm measures only when the font
+ * option changes or the number of columns or rows does, so a terminal opened with the fallback font
+ * would keep the cell of that font: with a narrower font the text stays spaced out and fewer columns
+ * fit.
+ */
+export function measureCell(term: { options: { fontFamily?: string } }): void {
+  const font = term.options.fontFamily;
+  term.options.fontFamily = 'monospace';
+  term.options.fontFamily = font;
+}
+
 // A character from a file of the font that is not loaded yet starts the loading and goes to the atlas
 // in the fallback font. This covers what `FONT_SAMPLE` leaves out and the second family of the stack.
 globalThis.document?.fonts?.addEventListener('loadingdone', clearAllGlyphAtlases);

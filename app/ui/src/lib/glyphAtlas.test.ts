@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearAllGlyphAtlases, FONT_SAMPLE, fontReady, trackAtlasOwner } from './glyphAtlas';
+import { clearAllGlyphAtlases, FONT_SAMPLE, fontReady, measureCell, trackAtlasOwner } from './glyphAtlas';
 
 function owner() {
   const o = { cleared: 0, clearTextureAtlas: () => void o.cleared++ };
@@ -86,5 +86,26 @@ describe('fontReady', () => {
 
   it('is ready without a font set', () => {
     expect(fontReady("'JetBrains Mono'", 13, undefined)).toBe(true);
+  });
+});
+
+describe('measureCell', () => {
+  it('changes the font of the terminal and sets it back, because xterm measures only on a change', () => {
+    const font = "'Keja Iosevka Term', monospace";
+    let current = font;
+    let measured = 0;
+    const options = {
+      get fontFamily() {
+        return current;
+      },
+      // As in xterm: setting the same value does nothing.
+      set fontFamily(value: string) {
+        if (value !== current) measured++;
+        current = value;
+      },
+    };
+    measureCell({ options });
+    expect(measured).toBeGreaterThan(0);
+    expect(current).toBe(font);
   });
 });

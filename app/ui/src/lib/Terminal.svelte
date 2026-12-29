@@ -10,7 +10,7 @@
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { loadTerminalFont, terminalOptions } from './terminalOptions';
-  import { clearAllGlyphAtlases, fontReady, trackAtlasOwner } from './glyphAtlas';
+  import { clearAllGlyphAtlases, fontReady, measureCell, trackAtlasOwner } from './glyphAtlas';
   import { terminalTheme } from './terminalThemes';
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
@@ -132,6 +132,7 @@
     void loadTerminalFont(fontFamily, fontSize).then(() => {
       if (ready || destroyed || !term || term.options.fontFamily !== fontFamily || term.options.fontSize !== fontSize) return;
       clearAllGlyphAtlases();
+      measureCell(term);
       refit();
     });
   }
@@ -426,7 +427,11 @@
     if (ui.gpu) {
       try {
         const webgl = new WebglAddon();
-        webgl.onContextLoss(() => webgl.dispose());
+        webgl.onContextLoss(() => {
+          webgl.dispose();
+          // The cells of the DOM renderer have another width (WebGL rounds it to whole pixels).
+          refit();
+        });
         term.loadAddon(webgl);
       } catch {
         // the DOM renderer stays
