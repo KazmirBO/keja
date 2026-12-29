@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { setLanguage } from './i18n/index.svelte';
-import { groupSecret, looksLikeCode, pinMode, pinReady, touchLabel, unlockStep } from './mfa';
+import { groupSecret, keyStep, looksLikeCode, looksLikeCodeGroup, looksLikeRecoveryCode, pinMode, pinReady, touchLabel, unlockStep } from './mfa';
 
 // The expected texts here are in Polish (also the Polish plural forms), and the default language is
 // English.
@@ -46,6 +46,25 @@ describe('looksLikeCode', () => {
   });
   it('rejects the rest', () => {
     for (const bad of ['', '12345', '1234567', '12345a', 'AAAQE', 'AAAQE-AYEA1', 'AAAQE-AYEAUX']) expect(looksLikeCode(bad)).toBe(false);
+  });
+});
+
+describe('recovery code', () => {
+  it('reads the key step with and without the code', () => {
+    expect(keyStep('app')).toEqual({ pin: 'app', supported: true, recovery: false });
+    expect(keyStep('system,recovery')).toEqual({ pin: 'system', supported: true, recovery: true });
+    expect(keyStep('none,recovery')).toEqual({ pin: 'app', supported: false, recovery: true });
+  });
+  it('accepts a complete code in any notation', () => {
+    const code = '60RK-4CSM-6MV3-EE1S-C5H6-6S35-CSE2';
+    for (const ok of [code, code.toLowerCase(), code.replaceAll('-', ' '), code.replaceAll('-', ''), code.replaceAll('0', 'o')]) {
+      expect(looksLikeRecoveryCode(ok)).toBe(true);
+    }
+    for (const bad of ['', code.slice(1), `${code}0`, code.replace('K', 'U'), 'AAAQE-AYEAU', '123456']) expect(looksLikeRecoveryCode(bad)).toBe(false);
+  });
+  it('recognizes one group', () => {
+    for (const ok of ['CSE2', ' cse2 ', 'O1L0']) expect(looksLikeCodeGroup(ok)).toBe(true);
+    for (const bad of ['', 'CSE', 'CSE22', 'CSU2']) expect(looksLikeCodeGroup(bad)).toBe(false);
   });
 });
 

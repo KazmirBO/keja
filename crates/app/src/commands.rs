@@ -287,17 +287,19 @@ async fn unlock_from(
     let (mut vault, doc) = match opened {
         Opened::Ready(vault, doc) => (vault, doc),
         Opened::NeedsKey(challenge) => {
-            let Some(key) = key else {
+            // The recovery code opens the file also where the program does not support keys.
+            if key.is_none() && !challenge.has_recovery() {
                 return Err(
                     lang::pick("This file is protected with a security key, and this version of the program does not support such keys on this system.", "Ten plik jest zabezpieczony kluczem sprzętowym, a ta wersja programu nie \
                      obsługuje kluczy sprzętowych na tym systemie.")
                         .into(),
                 );
-            };
+            }
             // The password cannot be checked yet: without the key's secret there is nothing to
             // decrypt with.
+            let step = crate::hwkey::needs_key(key.as_deref(), challenge.has_recovery());
             crate::hwkey::begin(state, challenge);
-            return Err(crate::hwkey::needs_key(key.as_ref()));
+            return Err(step);
         }
     };
     vault.set_backup_count(state.config.lock().expect("config").backup_count);

@@ -20,6 +20,12 @@
 //! decryption needs both the password and one of the security keys. Changing the password does not
 //! need a security key, adding another key does not need the other keys, and removing a key changes
 //! the data key and the salt, so it needs the secrets of the keys that stay.
+//!
+//! Recovery code (flag 2, only together with flag 1). The entry `nonce[24] | wrapped_key[48]` after
+//! the list of keys holds the same data key wrapped with a secret from the code (`RecoveryCode`),
+//! so the code opens the file in place of a security key, still together with the password. Every
+//! change of the data key drops the entry, so removing the code or a security key invalidates the
+//! code. A program from before the recovery code rejects a file with this flag.
 
 use std::fs;
 use std::io::{self, Write};
@@ -35,6 +41,9 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 mod days;
+mod recovery;
+
+pub use recovery::RecoveryCode;
 
 pub use days::{DAYS, civil_date, day_file, day_files, keep_day};
 
@@ -54,6 +63,8 @@ const HEADER_LEN: usize = 4 + 1 + 12 + SALT_LEN + NONCE_LEN;
 const V2_TAIL: usize = 1 + 2;
 /// Version 2 header flag: the extension holds the list of security keys.
 const FLAG_KEYS: u8 = 1;
+/// Version 2 header flag: the data key wrapped with the recovery code follows the list of keys.
+const FLAG_RECOVERY: u8 = 2;
 /// Length of the secret from a security key and of the challenge salt.
 pub const KEY_SECRET_LEN: usize = 32;
 /// Maximum number of registered security keys.
@@ -94,6 +105,8 @@ pub enum Error {
     NeedsKey,
     #[error("{}", lang::tr!("this hardware key does not match the file", "ten klucz sprzętowy nie pasuje do pliku"))]
     KeyRejected,
+    #[error("{}", lang::tr!("this recovery code does not match the file", "ten kod odzyskiwania nie pasuje do pliku"))]
+    CodeRejected,
     #[error("{}", lang::tr!("the list of hardware keys in the file is damaged", "lista kluczy sprzętowych w pliku jest uszkodzona"))]
     BadKeys,
     #[error("{}", lang::tr!("cannot change hardware keys: {}", "nie można zmienić kluczy sprzętowych: {}", .0))]
@@ -175,14 +188,40 @@ struct KeySlot {
     wrapped: [u8; WRAP_LEN],
 }
 
-/// List of security keys from the header: the shared challenge salt and the entries.
+/// The data key wrapped with the recovery code.
 #[derive(Clone, PartialEq, Eq)]
+struct RecoverySlot {
+    nonce: [u8; NONCE_LEN],
+    wrapped: [u8; WRAP_LEN],
+}
+
+/// List of security keys from the header: the shared challenge salt, the entries and the recovery
+/// code.
+#[derive(Clone)]
 struct KeySection {
     salt: [u8; KEY_SECRET_LEN],
     slots: Vec<KeySlot>,
+    recovery: Option<RecoverySlot>,
+}
+
+/// Whether both files have the same list of security keys, and so the same data key. The recovery
+/// code does not count: creating it changes neither the list nor the data key.
+fn same_list(a: Option<&KeySection>, b: Option<&KeySection>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.salt == b.salt && a.slots == b.slots,
+        _ => false,
+    }
 }
 
 impl KeySection {
+    fn flags(&self) -> u8 {
+        match self.recovery {
+            Some(_) => FLAG_KEYS | FLAG_RECOVERY,
+            None => FLAG_KEYS,
+        }
+    }
+
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&self.salt);
@@ -195,12 +234,17 @@ impl KeySection {
             out.push(s.name.len() as u8);
             out.extend_from_slice(s.name.as_bytes());
         }
+        if let Some(r) = &self.recovery {
+            out.extend_from_slice(&r.nonce);
+            out.extend_from_slice(&r.wrapped);
+        }
         out
     }
 
     /// Reads the list from the header extension. The data comes from an untrusted file, so every
-    /// length is checked and not a single byte may remain after the last entry.
-    fn parse(ext: &[u8]) -> Result<Self> {
+    /// length is checked and not a single byte may remain after the last entry. `recovery` says
+    /// whether the entry of the recovery code follows the keys.
+    fn parse(ext: &[u8], recovery: bool) -> Result<Self> {
         fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
             if rest.len() < n {
                 return Err(Error::BadKeys);
@@ -243,10 +287,22 @@ impl KeySection {
                 wrapped,
             });
         }
+        let recovery = if recovery {
+            Some(RecoverySlot {
+                nonce: take(&mut rest, NONCE_LEN)?.try_into().expect("nonce"),
+                wrapped: take(&mut rest, WRAP_LEN)?.try_into().expect("key"),
+            })
+        } else {
+            None
+        };
         if !rest.is_empty() {
             return Err(Error::BadKeys);
         }
-        Ok(Self { salt, slots })
+        Ok(Self {
+            salt,
+            slots,
+            recovery,
+        })
     }
 
     fn infos(&self) -> Vec<KeyInfo> {
@@ -294,52 +350,70 @@ fn wrapping_key(secret: &[u8; KEY_SECRET_LEN], salt: &[u8; KEY_SECRET_LEN]) -> Z
     key
 }
 
-/// Wraps the data key with the secret of a security key. The credential identifier is the AAD, so
-/// an entry cannot be attached to a different credential.
+/// Key that wraps the data key, derived from the recovery code. The code is random and long enough
+/// for HKDF alone, without a slow function as for a password.
+fn recovery_key(code: &RecoveryCode, salt: &[u8; KEY_SECRET_LEN]) -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(Some(salt), code.secret())
+        .expand(b"mrm-recovery-wrap-v1", key.as_mut())
+        .expect("32 bytes is a valid HKDF output length");
+    key
+}
+
+/// AAD of the entry of the recovery code (an entry of a security key has its credential there).
+const RECOVERY_AAD: &[u8] = b"mrm-recovery";
+
+/// Wraps the data key with the key `by`. The `aad` binds an entry to its place: for a security key
+/// it is the credential identifier, so an entry cannot be attached to a different credential.
 fn wrap_data_key(
-    secret: &[u8; KEY_SECRET_LEN],
-    salt: &[u8; KEY_SECRET_LEN],
-    credential: &[u8],
+    by: &[u8; 32],
+    aad: &[u8],
     data_key: &[u8; 32],
 ) -> Result<([u8; NONCE_LEN], [u8; WRAP_LEN])> {
     let nonce = random::<NONCE_LEN>()?;
-    let cipher = XChaCha20Poly1305::new_from_slice(wrapping_key(secret, salt).as_ref())
-        .map_err(|_| Error::Encrypt)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(by).map_err(|_| Error::Encrypt)?;
     let wrapped = cipher
-        .encrypt(
-            &XNonce::from(nonce),
-            Payload {
-                msg: data_key,
-                aad: credential,
-            },
-        )
+        .encrypt(&XNonce::from(nonce), Payload { msg: data_key, aad })
         .map_err(|_| Error::Encrypt)?;
     Ok((nonce, wrapped.try_into().map_err(|_| Error::Encrypt)?))
 }
 
-/// Unwraps the data key; a wrong secret (a different security key or a different PIN) gives
-/// `KeyRejected`.
+/// Unwraps the data key; `None` for a wrong key `by` (a different security key, PIN or code).
 fn unwrap_data_key(
-    secret: &[u8; KEY_SECRET_LEN],
-    salt: &[u8; KEY_SECRET_LEN],
-    slot: &KeySlot,
-) -> Result<Zeroizing<[u8; 32]>> {
-    let cipher = XChaCha20Poly1305::new_from_slice(wrapping_key(secret, salt).as_ref())
-        .map_err(|_| Error::KeyRejected)?;
+    by: &[u8; 32],
+    aad: &[u8],
+    nonce: &[u8; NONCE_LEN],
+    wrapped: &[u8; WRAP_LEN],
+) -> Option<Zeroizing<[u8; 32]>> {
+    let cipher = XChaCha20Poly1305::new_from_slice(by).ok()?;
     let plain = Zeroizing::new(
         cipher
-            .decrypt(
-                &XNonce::from(slot.nonce),
-                Payload {
-                    msg: &slot.wrapped,
-                    aad: &slot.credential,
-                },
-            )
-            .map_err(|_| Error::KeyRejected)?,
+            .decrypt(&XNonce::from(*nonce), Payload { msg: wrapped, aad })
+            .ok()?,
     );
     let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&plain);
-    Ok(key)
+    Some(key)
+}
+
+impl KeySection {
+    /// Data key unwrapped with the secret of the security key with the given credential.
+    fn open_key(
+        &self,
+        credential: &[u8],
+        secret: &[u8; KEY_SECRET_LEN],
+    ) -> Option<Zeroizing<[u8; 32]>> {
+        let slot = self.slots.iter().find(|s| s.credential == credential)?;
+        let by = wrapping_key(secret, &self.salt);
+        unwrap_data_key(&by, &slot.credential, &slot.nonce, &slot.wrapped)
+    }
+
+    /// Data key unwrapped with the recovery code.
+    fn open_recovery(&self, code: &RecoveryCode) -> Option<Zeroizing<[u8; 32]>> {
+        let slot = self.recovery.as_ref()?;
+        let by = recovery_key(code, &self.salt);
+        unwrap_data_key(&by, RECOVERY_AAD, &slot.nonce, &slot.wrapped)
+    }
 }
 
 /// Open file: it holds the key, so saving does not need another KDF run.
@@ -408,13 +482,29 @@ impl KeyChallenge {
         credential: &[u8],
         secret: &[u8; KEY_SECRET_LEN],
     ) -> Result<(Vault, T)> {
-        let section = self.section();
-        let slot = section
-            .slots
-            .iter()
-            .find(|s| s.credential == credential)
+        let data_key = self
+            .section()
+            .open_key(credential, secret)
             .ok_or(Error::KeyRejected)?;
-        let data_key = unwrap_data_key(secret, &section.salt, slot)?;
+        self.open_with(data_key)
+    }
+
+    /// Whether the file can also be opened with a recovery code.
+    pub fn has_recovery(&self) -> bool {
+        self.section().recovery.is_some()
+    }
+
+    /// Finishes opening with the recovery code in place of a security key. `CodeRejected` means a
+    /// code of another file or one that is no longer valid, and `Decrypt` as in `finish`.
+    pub fn finish_recovery<T: DeserializeOwned>(&self, code: &RecoveryCode) -> Result<(Vault, T)> {
+        let data_key = self
+            .section()
+            .open_recovery(code)
+            .ok_or(Error::CodeRejected)?;
+        self.open_with(data_key)
+    }
+
+    fn open_with<T: DeserializeOwned>(&self, data_key: Zeroizing<[u8; 32]>) -> Result<(Vault, T)> {
         let key = content_key(&self.pass_key, &data_key, &self.header.salt);
         let doc = decrypt(&key, &self.data, &self.header)?;
         Ok((
@@ -426,7 +516,7 @@ impl KeyChallenge {
                 kdf: self.header.kdf,
                 backups: DEFAULT_BACKUPS,
                 protected: true,
-                keys: Some(section.clone()),
+                keys: Some(self.section().clone()),
                 data_key: Some(data_key),
             },
             doc,
@@ -474,7 +564,7 @@ fn encode_header(
     h.extend_from_slice(nonce);
     if version == FORMAT_PROTECTED {
         let ext = keys.map(KeySection::encode).unwrap_or_default();
-        h.push(if keys.is_some() { FLAG_KEYS } else { 0 });
+        h.push(keys.map_or(0, KeySection::flags));
         h.extend_from_slice(&(ext.len() as u16).to_le_bytes());
         h.extend_from_slice(&ext);
     }
@@ -787,11 +877,12 @@ impl Vault {
                 KeySection {
                     salt: *salt,
                     slots: Vec::new(),
+                    recovery: None,
                 },
                 Zeroizing::new(random::<32>()?),
             ),
         };
-        let (nonce, wrapped) = wrap_data_key(secret, &section.salt, credential, &data_key)?;
+        let (nonce, wrapped) = wrap_data_key(&wrapping_key(secret, salt), credential, &data_key)?;
         section.slots.push(KeySlot {
             credential: credential.to_vec(),
             name: name.to_owned(),
@@ -810,7 +901,7 @@ impl Vault {
     /// key and a new salt (the removed key will no longer unwrap anything that encrypts new
     /// versions), so `remaining` must hold, for every key that stays, its secret for `new_salt`.
     /// Removing the last key turns this factor off: the content key goes back to the key from the
-    /// password.
+    /// password. The recovery code stops working in both cases.
     pub fn remove_key<T: Serialize>(
         &mut self,
         doc: &T,
@@ -824,10 +915,11 @@ impl Vault {
                 "plik nie ma kluczy sprzętowych",
             ))
         })?;
-        let kept: Vec<&KeySlot> = section
+        let kept: Vec<KeySlot> = section
             .slots
             .iter()
             .filter(|s| s.credential != credential)
+            .cloned()
             .collect();
         if kept.len() == section.slots.len() {
             return Err(Error::KeyRequest(lang::pick(
@@ -836,14 +928,33 @@ impl Vault {
             )));
         }
         if kept.is_empty() {
-            let key = self.pass_key.clone();
-            self.write_state(&key, &self.salt, None, doc, true)?;
-            self.key = key;
-            self.keys = None;
-            self.data_key = None;
-            return Ok(());
+            return self.remove_all_keys(doc);
         }
-        if *new_salt == section.salt {
+        self.rotate_data_key(doc, kept, new_salt, remaining)
+    }
+
+    /// Removes every security key together with the recovery code and saves the file: the master
+    /// password alone opens it again. It needs no secrets, so the caller has to check that the user
+    /// still has the factor (a key or the recovery code).
+    pub fn remove_all_keys<T: Serialize>(&mut self, doc: &T) -> Result<()> {
+        let key = self.pass_key.clone();
+        self.write_state(&key, &self.salt, None, doc, true)?;
+        self.key = key;
+        self.keys = None;
+        self.data_key = None;
+        Ok(())
+    }
+
+    /// Saves the file with a new data key and a new challenge salt, wrapped for the keys `kept`.
+    /// The recovery code is dropped: nobody but its owner can wrap the new data key with it.
+    fn rotate_data_key<T: Serialize>(
+        &mut self,
+        doc: &T,
+        kept: Vec<KeySlot>,
+        new_salt: &[u8; KEY_SECRET_LEN],
+        remaining: &[(Vec<u8>, [u8; KEY_SECRET_LEN])],
+    ) -> Result<()> {
+        if self.key_salt() == Some(*new_salt) {
             return Err(Error::KeyRequest(lang::pick(
                 "the salt must be new",
                 "sól musi być nowa",
@@ -861,17 +972,18 @@ impl Vault {
                         "brak sekretu klucza, który zostaje",
                     ))
                 })?;
-            let (nonce, wrapped) = wrap_data_key(secret, new_salt, &slot.credential, &data_key)?;
+            let (nonce, wrapped) =
+                wrap_data_key(&wrapping_key(secret, new_salt), &slot.credential, &data_key)?;
             slots.push(KeySlot {
-                credential: slot.credential.clone(),
-                name: slot.name.clone(),
                 nonce,
                 wrapped,
+                ..slot
             });
         }
         let section = KeySection {
             salt: *new_salt,
             slots,
+            recovery: None,
         };
         let key = content_key(&self.pass_key, &data_key, &self.salt);
         self.write_state(&key, &self.salt, Some(&section), doc, true)?;
@@ -879,6 +991,65 @@ impl Vault {
         self.keys = Some(section);
         self.data_key = Some(data_key);
         Ok(())
+    }
+
+    /// Whether a recovery code opens this file.
+    pub fn has_recovery(&self) -> bool {
+        self.keys.as_ref().is_some_and(|k| k.recovery.is_some())
+    }
+
+    /// Whether this recovery code opens the file.
+    pub fn recovery_matches(&self, code: &RecoveryCode) -> bool {
+        self.keys
+            .as_ref()
+            .and_then(|k| k.open_recovery(code))
+            .is_some()
+    }
+
+    /// Adds a recovery code to a file with security keys and saves the file. Like adding a key, it
+    /// keeps the data key and needs no keys. An existing code has to be removed first: replacing
+    /// only the entry would leave the old code working for whoever has an older copy of the file.
+    pub fn add_recovery<T: Serialize>(&mut self, doc: &T, code: &RecoveryCode) -> Result<()> {
+        let (Some(section), Some(data_key)) = (&self.keys, &self.data_key) else {
+            return Err(Error::KeyRequest(lang::pick(
+                "the file has no hardware keys",
+                "plik nie ma kluczy sprzętowych",
+            )));
+        };
+        if section.recovery.is_some() {
+            return Err(Error::KeyRequest(lang::pick(
+                "the file already has a recovery code",
+                "plik ma już kod odzyskiwania",
+            )));
+        }
+        let (nonce, wrapped) =
+            wrap_data_key(&recovery_key(code, &section.salt), RECOVERY_AAD, data_key)?;
+        let mut section = section.clone();
+        section.recovery = Some(RecoverySlot { nonce, wrapped });
+        self.write_state(&self.key, &self.salt, Some(&section), doc, true)?;
+        self.keys = Some(section);
+        Ok(())
+    }
+
+    /// Removes the recovery code and saves the file. The file gets a new data key, so that the code
+    /// together with an older copy does not open new versions; as in `remove_key`, `remaining` must
+    /// hold the secret of every security key for `new_salt`.
+    pub fn remove_recovery<T: Serialize>(
+        &mut self,
+        doc: &T,
+        new_salt: &[u8; KEY_SECRET_LEN],
+        remaining: &[(Vec<u8>, [u8; KEY_SECRET_LEN])],
+    ) -> Result<()> {
+        let kept = match &self.keys {
+            Some(section) if section.recovery.is_some() => section.slots.clone(),
+            _ => {
+                return Err(Error::KeyRequest(lang::pick(
+                    "the file has no recovery code",
+                    "plik nie ma kodu odzyskiwania",
+                )));
+            }
+        };
+        self.rotate_data_key(doc, kept, new_salt, remaining)
     }
 
     /// Decrypts another file with the given password, e.g. a backup. A file without security keys
@@ -891,7 +1062,7 @@ impl Vault {
         let pass_key = derive_key(password.as_bytes(), &h.salt, h.kdf)?;
         let key = match (&h.keys, &self.keys, &self.data_key) {
             (None, _, _) => pass_key,
-            (Some(theirs), Some(ours), Some(data_key)) if theirs == ours => {
+            (Some(theirs), Some(ours), Some(data_key)) if same_list(Some(theirs), Some(ours)) => {
                 content_key(&pass_key, data_key, &h.salt)
             }
             _ => return Err(Error::NeedsKey),
@@ -899,12 +1070,23 @@ impl Vault {
         decrypt(&key, &data, &h)
     }
 
-    /// Whether the file needs exactly the same password and security keys as this one. `false` means
-    /// a copy from before the password or the list of keys changed, which still opens with what
-    /// protected the file then. An error means a file that cannot be opened at all.
+    /// Whether the file needs the same password and security keys as this one and has no recovery
+    /// code that this one does not have. `false` means a copy from before the password, the list of
+    /// keys or the code changed, which still opens with what protected the file then. A copy from
+    /// before the code was created counts as the same: nothing more opens it. An error means a file
+    /// that cannot be opened at all.
     pub fn protected_alike(&self, file: &Path) -> Result<bool> {
-        let h = parse_header(&read_limited(file)?)?;
-        Ok(h.salt == self.salt && h.keys == self.keys)
+        self.protected_alike_bytes(&read_limited(file)?)
+    }
+
+    /// `protected_alike` for file content already read into memory.
+    pub fn protected_alike_bytes(&self, data: &[u8]) -> Result<bool> {
+        let h = parse_header(data)?;
+        let code = |k: &Option<KeySection>| k.as_ref().and_then(|k| k.recovery.clone());
+        let theirs = code(&h.keys);
+        Ok(h.salt == self.salt
+            && same_list(h.keys.as_ref(), self.keys.as_ref())
+            && (theirs.is_none() || theirs == code(&self.keys)))
     }
 
     /// Whether the given password is the current master password. Compares the key derived from the
@@ -926,10 +1108,7 @@ impl Vault {
             return false;
         };
         section
-            .slots
-            .iter()
-            .find(|s| s.credential == credential)
-            .and_then(|slot| unwrap_data_key(secret, &section.salt, slot).ok())
+            .open_key(credential, secret)
             .is_some_and(|unwrapped| *unwrapped == **data_key)
     }
 
@@ -939,14 +1118,15 @@ impl Vault {
 
     /// Content key that can check a file with the header `h`, or `None` when there is nothing to
     /// check it with. The same salt and the same list of security keys mean the content key from
-    /// memory. The same salt and a file without security keys (e.g. a version from before a key was
-    /// added, which keeps the salt) mean the key from the password alone, also in memory. A
-    /// different salt or a different list of keys in the file: nothing to check it with.
+    /// memory (also when only one of them has a recovery code). The same salt and a file without
+    /// security keys (e.g. a version from before a key was added, which keeps the salt) mean the
+    /// key from the password alone, also in memory. A different salt or a different list of keys in
+    /// the file: nothing to check it with.
     fn key_for(&self, h: &Header) -> Option<&[u8; 32]> {
         if h.salt != self.salt {
             return None;
         }
-        if h.keys == self.keys {
+        if same_list(h.keys.as_ref(), self.keys.as_ref()) {
             Some(&self.key)
         } else if h.keys.is_none() {
             Some(&self.pass_key)
@@ -1187,7 +1367,7 @@ fn parse_header_as(magic: &[u8; 4], data: &[u8]) -> Result<Header> {
             ]));
             // An unknown flag describes an encryption factor that this version does not know:
             // opening such a file would be wrong, and saving it would lose that data.
-            if flags & !FLAG_KEYS != 0 {
+            if flags & !(FLAG_KEYS | FLAG_RECOVERY) != 0 {
                 return Err(Error::UnsupportedFeatures);
             }
             let start = HEADER_LEN + V2_TAIL;
@@ -1195,9 +1375,11 @@ fn parse_header_as(magic: &[u8; 4], data: &[u8]) -> Result<Header> {
                 return Err(Error::Truncated);
             }
             let keys = if flags & FLAG_KEYS != 0 {
-                Some(KeySection::parse(&data[start..start + ext])?)
-            } else if ext != 0 {
-                // An extension without a flag that would describe it.
+                let recovery = flags & FLAG_RECOVERY != 0;
+                Some(KeySection::parse(&data[start..start + ext], recovery)?)
+            } else if ext != 0 || flags != 0 {
+                // An extension without a flag that would describe it, or a recovery code without
+                // the keys it stands in for.
                 return Err(Error::UnsupportedFeatures);
             } else {
                 None
@@ -2334,9 +2516,13 @@ mod tests {
         write(&unflagged);
         assert!(matches!(open(), Err(Error::UnsupportedFeatures)));
         let mut future = good.clone();
-        future[HEADER_LEN] = FLAG_KEYS | 2;
+        future[HEADER_LEN] = FLAG_KEYS | 4;
         write(&future);
         assert!(matches!(open(), Err(Error::UnsupportedFeatures)));
+        // The flag of the recovery code without its entry.
+        future[HEADER_LEN] = FLAG_KEYS | FLAG_RECOVERY;
+        write(&future);
+        assert!(matches!(open(), Err(Error::BadKeys)));
         // An export package with a list of keys is rejected.
         let mut as_export = good.clone();
         as_export[..4].copy_from_slice(EXPORT_MAGIC);
@@ -2350,6 +2536,184 @@ mod tests {
             open_with_key(&p, "main-pass", 1, b"cred-a").unwrap().1,
             doc(1)
         );
+    }
+
+    /// File with one key ("cred-a" on device 1) and a recovery code.
+    fn with_recovery(p: &Tmp) -> (Vault, RecoveryCode) {
+        let mut v = Vault::create(p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let code = RecoveryCode::generate().unwrap();
+        assert!(matches!(
+            v.add_recovery(&doc(1), &code),
+            Err(Error::KeyRequest(_))
+        ));
+        let salt = Vault::new_key_salt().unwrap();
+        let secret = device_secret(1, b"cred-a", &salt);
+        v.add_key(&doc(1), "Key", b"cred-a", &salt, &secret)
+            .unwrap();
+        assert!(!v.has_recovery() && !v.recovery_matches(&code));
+        v.add_recovery(&doc(2), &code).unwrap();
+        (v, code)
+    }
+
+    fn open_with_code(p: &Tmp, password: &str, code: &RecoveryCode) -> Result<(Vault, Doc)> {
+        match Vault::open_step::<Doc>(p, password)? {
+            Opened::Ready(..) => panic!("the file does not require a key"),
+            Opened::NeedsKey(ch) => ch.finish_recovery(code),
+        }
+    }
+
+    #[test]
+    fn recovery_code_opens_the_file_in_place_of_a_key() {
+        let p = tmp("recovery");
+        let (mut v, code) = with_recovery(&p);
+        assert!(v.has_recovery() && v.recovery_matches(&code));
+        // The password alone is not enough, and neither is the code with a wrong password.
+        assert!(matches!(
+            Vault::open::<Doc>(&p, "main-pass"),
+            Err(Error::NeedsKey)
+        ));
+        assert!(matches!(
+            open_with_code(&p, "other-pass", &code),
+            Err(Error::Decrypt)
+        ));
+        let other = RecoveryCode::generate().unwrap();
+        assert!(!v.recovery_matches(&other));
+        assert!(matches!(
+            open_with_code(&p, "main-pass", &other),
+            Err(Error::CodeRejected)
+        ));
+        // The typed code works like the generated one, and the key still opens the file.
+        let typed = RecoveryCode::parse(&code.text()).unwrap();
+        let (by_code, read) = open_with_code(&p, "main-pass", &typed).unwrap();
+        assert_eq!(read, doc(2));
+        assert_eq!(
+            open_with_key(&p, "main-pass", 1, b"cred-a").unwrap().1,
+            doc(2)
+        );
+        // A second code needs the first one removed.
+        assert!(matches!(
+            v.add_recovery(&doc(2), &other),
+            Err(Error::KeyRequest(_))
+        ));
+        // A vault opened with the code saves a file that keeps both ways in, and so does a change
+        // of the password or a new key.
+        by_code.save(&doc(3)).unwrap();
+        let (mut v, _) = open_with_key(&p, "main-pass", 1, b"cred-a").unwrap();
+        v.change_password("new-pass", &doc(4)).unwrap();
+        let salt = v.key_salt().unwrap();
+        let secret = device_secret(2, b"cred-b", &salt);
+        v.add_key(&doc(5), "Second", b"cred-b", &salt, &secret)
+            .unwrap();
+        assert_eq!(open_with_code(&p, "new-pass", &code).unwrap().1, doc(5));
+        assert_eq!(
+            open_with_key(&p, "new-pass", 2, b"cred-b").unwrap().1,
+            doc(5)
+        );
+    }
+
+    #[test]
+    fn removing_the_code_or_a_key_invalidates_the_code() {
+        let p = tmp("recovery-removal");
+        let (mut v, code) = with_recovery(&p);
+        let old_data_key = v.data_key.clone().unwrap();
+        let salt = Vault::new_key_salt().unwrap();
+        let secret = |device, cred: &[u8], salt| (cred.to_vec(), device_secret(device, cred, salt));
+        // Every key that stays has to give its secret for a new salt; a failure changes nothing.
+        assert!(matches!(
+            v.remove_recovery(&doc(3), &salt, &[]),
+            Err(Error::KeyRequest(_))
+        ));
+        let same = v.key_salt().unwrap();
+        assert!(matches!(
+            v.remove_recovery(&doc(3), &same, &[secret(1, b"cred-a", &same)]),
+            Err(Error::KeyRequest(_))
+        ));
+        assert!(v.recovery_matches(&code));
+        v.remove_recovery(&doc(3), &salt, &[secret(1, b"cred-a", &salt)])
+            .unwrap();
+        assert!(!v.has_recovery());
+        assert!(*v.data_key.clone().unwrap() != *old_data_key);
+        assert!(matches!(
+            open_with_code(&p, "main-pass", &code),
+            Err(Error::CodeRejected)
+        ));
+        assert_eq!(
+            open_with_key(&p, "main-pass", 1, b"cred-a").unwrap().1,
+            doc(3)
+        );
+        assert!(matches!(
+            v.remove_recovery(&doc(3), &same, &[]),
+            Err(Error::KeyRequest(_))
+        ));
+
+        // Removing a key while another one stays.
+        let b = device_secret(2, b"cred-b", &salt);
+        v.add_key(&doc(4), "Second", b"cred-b", &salt, &b).unwrap();
+        v.add_recovery(&doc(4), &code).unwrap();
+        let salt = Vault::new_key_salt().unwrap();
+        let stays = [secret(2, b"cred-b", &salt)];
+        v.remove_key(&doc(5), b"cred-a", &salt, &stays).unwrap();
+        assert!(!v.has_recovery() && !v.recovery_matches(&code));
+        assert!(matches!(
+            open_with_code(&p, "main-pass", &code),
+            Err(Error::CodeRejected)
+        ));
+
+        // Turning the keys off removes the code as well.
+        v.add_recovery(&doc(6), &code).unwrap();
+        v.remove_all_keys(&doc(7)).unwrap();
+        assert!(v.keys().is_empty() && !v.has_recovery());
+        assert_eq!(Vault::open::<Doc>(&p, "main-pass").unwrap().1, doc(7));
+        assert_eq!(fs::read(&p).unwrap()[4], FORMAT_VERSION);
+    }
+
+    #[test]
+    fn files_with_and_without_the_code_are_recognised() {
+        let p = tmp("recovery-files");
+        let (mut v, _) = with_recovery(&p);
+        // The copy from before the code has the same data key: it reads with the key from memory,
+        // and nothing more opens it than the current file.
+        let before = p.dir.join("before.mrm");
+        fs::copy(backup_file(&p, 1), &before).unwrap();
+        let with_code = p.dir.join("with-code.mrm");
+        fs::copy(&*p, &with_code).unwrap();
+        assert_eq!(v.verify_file(&before).unwrap(), Verified::SameKey);
+        assert_eq!(v.read_file::<Doc>(&before).unwrap(), Some(doc(1)));
+        assert_eq!(v.open_sibling::<Doc>(&before, "main-pass").unwrap(), doc(1));
+        assert!(v.protected_alike(&before).unwrap() && v.protected_alike(&with_code).unwrap());
+        // Seen from the vault without the code, the file with a code has one more way in.
+        let earlier = Tmp {
+            dir: p.dir.join("earlier"),
+            file: before,
+        };
+        let (older, _) = open_with_key(&earlier, "main-pass", 1, b"cred-a").unwrap();
+        assert!(!older.protected_alike(&with_code).unwrap());
+        assert_eq!(older.read_file::<Doc>(&with_code).unwrap(), Some(doc(2)));
+        // After the code is removed the copies that still open with it are outdated.
+        let salt = Vault::new_key_salt().unwrap();
+        let stays = [(b"cred-a".to_vec(), device_secret(1, b"cred-a", &salt))];
+        v.remove_recovery(&doc(3), &salt, &stays).unwrap();
+        assert!(!v.protected_alike(&with_code).unwrap());
+        // Changing the entry of the code breaks the authentication of the content, and a flag of
+        // the code without keys is refused.
+        let good = fs::read(&with_code).unwrap();
+        let ext_len = usize::from(u16::from_le_bytes([
+            good[HEADER_LEN + 1],
+            good[HEADER_LEN + 2],
+        ]));
+        let mut changed = good.clone();
+        changed[HEADER_LEN + V2_TAIL + ext_len - 1] ^= 1;
+        fs::write(&p, &changed).unwrap();
+        assert!(matches!(
+            open_with_key(&p, "main-pass", 1, b"cred-a"),
+            Err(Error::Decrypt)
+        ));
+        let mut alone = good.clone();
+        alone[HEADER_LEN] = FLAG_RECOVERY;
+        assert!(matches!(
+            validate_bytes(&alone),
+            Err(Error::UnsupportedFeatures)
+        ));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Copies of the hosts file that still open with an earlier master password or without the current
-//! list of security keys: backups, daily copies and the copies left by sync conflicts, on this
+//! Copies of the hosts file that still open with an earlier master password, with an earlier recovery
+//! code or without the current list of security keys: backups, daily copies and the copies left by sync conflicts, on this
 //! computer and in the sync folder. After the password or the keys change the interface lists them
 //! and offers to remove them, because whoever knows the old password can still open them.
 
