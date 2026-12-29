@@ -53,7 +53,7 @@
     loadRescue();
     const timer = setTimeout(() => (entering = false), 600);
     // A lock (e.g. from the tray) drops what waits in the backend, so also what was typed here for it.
-    const unlisten = listen('vault-locked', backToPassword);
+    const unlisten = listen('vault-locked', () => { leaveKey(); backToPassword(); });
     return () => {
       clearTimeout(timer);
       void unlisten.then((f) => f()).catch(() => {});
@@ -192,17 +192,30 @@
     }
   }
 
+  // The key step waits for a touch, and a key that went silent may hold it for minutes: the
+  // recovery code can be chosen meanwhile. The number tells the answer to a step already left.
+  let keyTry = 0;
+  let waitingKey = $state(false);
+
+  function leaveKey() {
+    if (!waitingKey) return;
+    keyTry += 1;
+    waitingKey = busy = false;
+  }
+
   async function submitKey() {
-    busy = true;
+    const mine = ++keyTry;
+    busy = waitingKey = true;
     try {
       await api.unlockKey(keyPin === 'app' ? pin : null);
       pin = '';
       step = 'password';
       await afterUnlock();
     } catch (err) {
-      refused(err);
+      // The key touched after all opens the file, or takes it to the code step.
+      if (mine === keyTry || unlockStep(err).kind === 'needs_code') refused(err);
     } finally {
-      busy = false;
+      if (mine === keyTry) busy = waitingKey = false;
     }
   }
 
@@ -222,6 +235,7 @@
 
   /** Switches between the key and the recovery code; the password is already with the backend. */
   function switchStep(to: 'key' | 'recovery') {
+    leaveKey();
     step = to;
     pin = recovery = '';
     error = '';
@@ -307,7 +321,7 @@
         {busy ? t('unlock.touch_key') : t('unlock.use_key')}
       </button>
       {#if hasRecovery}
-        <button type="button" class="btn back" disabled={busy} onclick={() => switchStep('recovery')}>{t('unlock.use_recovery')}</button>
+        <button type="button" class="btn back" disabled={busy && !waitingKey} onclick={() => switchStep('recovery')}>{t('unlock.use_recovery')}</button>
       {/if}
       <button type="button" class="btn back" disabled={busy} onclick={backToPassword}>{t('unlock.back_to_password')}</button>
     {:else if step === 'recovery'}

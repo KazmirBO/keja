@@ -80,7 +80,7 @@ export const settings = {
   'settings.tools.update_error': 'Could not check the version: no connection to api.github.com or the server refused to answer.',
   'settings.tools.updates_note': 'The program only reports a new release. It downloads and installs one only after you click the update button. The change takes effect after you save the settings.',
   'settings.mfa.title': 'One-time codes when opening the file (TOTP)',
-  'settings.mfa.intro': 'After the master password, the program also asks for a code from an authenticator app on your phone. This protects opening the file in the program and is not part of the encryption: anyone who has the file and knows the master password can decrypt it with another tool. Program versions older than this one cannot open a file with codes turned on. Actions in this section take effect immediately.',
+  'settings.mfa.intro': 'After the master password, the program also asks for a code from an authenticator app on your phone. This protects opening the file in the program and is not part of the encryption: anyone who has the file and knows the master password can decrypt it with another tool. Program versions older than 0.1.1 cannot open a file with codes turned on. Actions in this section take effect immediately.',
   'settings.mfa.enabled_notice': 'One-time codes are turned on.',
   'settings.mfa.disabled_notice': 'One-time codes are turned off.',
   'settings.mfa.copied': 'Copied {what}.',
