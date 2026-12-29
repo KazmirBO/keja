@@ -19,7 +19,7 @@ pub(crate) struct LogCap {
 }
 
 impl LogCap {
-    pub(crate) fn new(prefix: &'static str, limit: u32) -> Self {
+    pub(crate) const fn new(prefix: &'static str, limit: u32) -> Self {
         Self {
             prefix,
             limit,

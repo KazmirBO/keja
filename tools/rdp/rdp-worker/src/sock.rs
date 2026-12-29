@@ -19,6 +19,23 @@ const WRITE_RETRY: Duration = Duration::from_millis(1);
 /// The most data waiting for the system in polling mode.
 const MAX_PENDING: usize = 1024 * 1024;
 
+/// The server sent nothing within the time limit of a blocking read. Without it the error would be
+/// the one of the system: "Resource temporarily unavailable" outside Windows.
+#[derive(Debug)]
+pub(crate) struct NoAnswer(Duration);
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let seconds = self.0.as_secs();
+        f.write_str(&lang::tr!(
+            "the server did not answer within {seconds} s",
+            "serwer nie odpowiedział w ciągu {seconds} s"
+        ))
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
 #[derive(Debug)]
 pub(crate) struct Sock {
     tcp: TcpStream,
@@ -49,8 +66,8 @@ impl Sock {
     }
 
     /// Hands waiting data to the system, as much as it accepts now. An error of a connection that
-    /// takes nothing for `write_timeout` is not of the kind `TimedOut`, which on a read means only
-    /// that there is no data.
+    /// takes nothing for `write_timeout` is not of the kind `TimedOut`, which means that the system
+    /// gave the connection up.
     pub(crate) fn push(&mut self) -> io::Result<()> {
         while self.sent < self.pending.len() {
             match self.tcp.write(&self.pending[self.sent..]) {
@@ -101,8 +118,15 @@ impl Read for Sock {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.nonblocking {
             self.push()?;
+            return self.tcp.read(buf);
         }
-        self.tcp.read(buf)
+        self.tcp.read(buf).map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => match self.tcp.read_timeout() {
+                Ok(Some(limit)) => io::Error::new(io::ErrorKind::TimedOut, NoAnswer(limit)),
+                _ => e,
+            },
+            _ => e,
+        })
     }
 }
 
@@ -251,10 +275,8 @@ mod tests {
         let mut buf = [0u8; 4];
         let started = Instant::now();
         let err = sock.read(&mut buf).unwrap_err();
-        assert!(matches!(
-            err.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-        ));
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(err.get_ref().is_some_and(|e| e.is::<NoAnswer>()));
         assert!(started.elapsed() >= Duration::from_millis(40));
     }
 }
