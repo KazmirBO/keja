@@ -630,15 +630,28 @@ fn expand_key_path(path: &str) -> Result<std::path::PathBuf, String> {
     }
 }
 
+/// What `build_hop` makes of a plan.
+struct Built {
+    hop: Hop,
+    /// A note about a key file that is not used.
+    skipped: Option<String>,
+    /// The question about the passphrase of a key file whose key the agent has: it is asked only
+    /// when the login without the file fails.
+    passphrase: Option<String>,
+}
+
 /// Builds the list of methods in this order: key from the hosts file, key file, agent, saved
-/// password. `one_time_password` concerns only the target and replaces all its methods.
+/// password. `one_time_password` concerns only the target and replaces all its methods. `agent_has`
+/// tells whether the agent has the key with the given fingerprint; it is asked only about an
+/// encrypted key file of the target, before the question about the passphrase.
 fn build_hop(
     plan: HopPlan,
     target: bool,
     one_time_password: Option<&str>,
     key_passphrase: Option<&str>,
     keepalive: Option<Duration>,
-) -> Result<(Hop, Option<String>), String> {
+    agent_has: &dyn Fn(&str) -> bool,
+) -> Result<Built, String> {
     let HopPlan {
         name,
         host,
@@ -661,15 +674,16 @@ fn build_hop(
         keepalive,
     };
     if let (true, Some(pw)) = (target, one_time_password) {
-        return Ok((
-            hop(vec![Auth::Password(Arc::new(Zeroizing::new(
-                pw.to_owned(),
-            )))]),
-            None,
-        ));
+        let password = Auth::Password(Arc::new(Zeroizing::new(pw.to_owned())));
+        return Ok(Built {
+            hop: hop(vec![password]),
+            skipped: None,
+            passphrase: None,
+        });
     }
     let mut methods = Vec::new();
     let mut skipped = None;
+    let mut passphrase = None;
     if let Some(k) = stored_key {
         let key = ssh::parse_key(&k, None).map_err(|e| {
             lang::tr!(
@@ -717,34 +731,75 @@ fn build_hop(
         } else {
             None
         };
-        let key = ssh::parse_key(&text, pass).map_err(|e| match (e, target) {
-            (ssh::KeyError::NeedsPassphrase, true) => {
-                lang::tr!("NEEDS_KEY_PASSPHRASE:Key {p} is encrypted. Enter its passphrase.", "NEEDS_KEY_PASSPHRASE:Klucz {p} jest zaszyfrowany. Podaj jego hasło.")
+        let needs = lang::tr!(
+            "NEEDS_KEY_PASSPHRASE:Key {p} is encrypted. Enter its passphrase.",
+            "NEEDS_KEY_PASSPHRASE:Klucz {p} jest zaszyfrowany. Podaj jego hasło."
+        );
+        match ssh::parse_key(&text, pass) {
+            Ok(key) => methods.push(Auth::Key {
+                key,
+                origin: KeyOrigin::File(p),
+            }),
+            // A bastion gets no questions about its key. The agent may have the same key, and when
+            // nothing else works either, the message of the failure carries this note.
+            Err(ssh::KeyError::NeedsPassphrase | ssh::KeyError::WrongPassphrase) if !target => {
+                skipped = Some(lang::tr!(
+                    "skipped key {p} of bastion {name}: it is encrypted. Add it to the SSH agent, or import it into the hosts file",
+                    "pominięto klucz {p} bastionu {name}: jest zaszyfrowany. Dodaj go do agenta SSH albo zaimportuj do pliku z hostami"
+                ));
             }
-            (ssh::KeyError::WrongPassphrase, true) => {
-                lang::tr!("NEEDS_KEY_PASSPHRASE:Wrong passphrase for key {p}. Try again.", "NEEDS_KEY_PASSPHRASE:Nieprawidłowe hasło klucza {p}. Spróbuj ponownie.")
+            Err(ssh::KeyError::NeedsPassphrase) => {
+                let in_agent = key_passphrase.is_none()
+                    && ssh::encrypted_key_info(&text).is_some_and(|k| agent_has(&k.fingerprint));
+                if !in_agent {
+                    return Err(needs);
+                }
+                passphrase = Some(needs);
             }
-            (ssh::KeyError::NeedsPassphrase | ssh::KeyError::WrongPassphrase, false) => lang::tr!(
-                "Key {p} of bastion {name} is encrypted. Import it into the hosts file or use the SSH agent.", "Klucz {p} bastionu {name} jest zaszyfrowany. Zaimportuj go do pliku z hostami albo użyj agenta SSH."
-            ),
-            (ssh::KeyError::Invalid(d), _) => {
-                lang::tr!("File {p} does not contain a supported private key: {d}", "Plik {p} nie zawiera obsługiwanego klucza prywatnego: {d}")
+            Err(ssh::KeyError::WrongPassphrase) => {
+                return Err(lang::tr!(
+                    "NEEDS_KEY_PASSPHRASE:Wrong passphrase for key {p}. Try again.",
+                    "NEEDS_KEY_PASSPHRASE:Nieprawidłowe hasło klucza {p}. Spróbuj ponownie."
+                ));
             }
-            (ssh::KeyError::TooLarge, _) => lang::tr!("Key file {p} is too large (the limit is 64 KiB).", "Plik klucza {p} jest za duży (limit 64 KiB)."),
-            (ssh::KeyError::Unreadable(d), _) => {
-                lang::tr!("Cannot read key file {p}: {d}", "Nie można odczytać pliku klucza {p}: {d}")
+            Err(ssh::KeyError::Invalid(d)) => {
+                return Err(lang::tr!(
+                    "File {p} does not contain a supported private key: {d}",
+                    "Plik {p} nie zawiera obsługiwanego klucza prywatnego: {d}"
+                ));
             }
-        })?;
-        methods.push(Auth::Key {
-            key,
-            origin: KeyOrigin::File(p),
-        });
+            Err(ssh::KeyError::TooLarge) => {
+                return Err(lang::tr!(
+                    "Key file {p} is too large (the limit is 64 KiB).",
+                    "Plik klucza {p} jest za duży (limit 64 KiB)."
+                ));
+            }
+            Err(ssh::KeyError::Unreadable(d)) => {
+                return Err(lang::tr!(
+                    "Cannot read key file {p}: {d}",
+                    "Nie można odczytać pliku klucza {p}: {d}"
+                ));
+            }
+        }
     }
     methods.push(Auth::Agent);
     if let Some(pw) = password {
         methods.push(Auth::Password(Arc::new(pw)));
     }
-    Ok((hop(methods), skipped))
+    Ok(Built {
+        hop: hop(methods),
+        skipped,
+        passphrase,
+    })
+}
+
+/// Whether the target was reached but did not let the user in.
+fn login_failed(e: &ssh::Error) -> bool {
+    use ssh::Error as E;
+    matches!(
+        e,
+        E::AuthFailed { .. } | E::AgentUnavailable(_) | E::NoIdentities | E::AgentTimeout
+    )
 }
 
 /// Takes out of the plans the key files on network shares that the user of this computer has not
@@ -879,13 +934,14 @@ pub(crate) async fn connect_bastions(
     let built = tokio::task::spawn_blocking(move || {
         plans
             .into_iter()
-            .map(|plan| build_hop(plan, false, None, None, keepalive))
+            .map(|plan| build_hop(plan, false, None, None, keepalive, &|_| false))
             .collect::<Result<Vec<_>, _>>()
     })
     .await
     .map_err(|e| e.to_string())?
     .inspect_err(|e| state.log(format!("SSH tunnel: {who}: {e}")))?;
-    let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) = built.into_iter().unzip();
+    let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) =
+        built.into_iter().map(|b| (b.hop, b.skipped)).unzip();
     let skipped: Vec<String> = refused
         .into_iter()
         .chain(skipped.into_iter().flatten())
@@ -918,7 +974,7 @@ pub(crate) async fn connect_bastions(
             Ok(session)
         }
         Err(e) => {
-            state.log(format!("SSH tunnel: {who}: {e}"));
+            state.log(format!("SSH tunnel: {who}: {}", e.log_text()));
             let reason = if skipped.is_empty() {
                 e.to_string()
             } else {
@@ -1150,6 +1206,9 @@ pub async fn connect_ssh(
     let built = tokio::task::spawn_blocking(move || {
         let key_passphrase = key_passphrase.map(Zeroizing::new);
         let password = password.map(Zeroizing::new);
+        // This closure runs on a thread for blocking work, so it may wait for the agent.
+        let runtime = tokio::runtime::Handle::current();
+        let agent_has = |fingerprint: &str| runtime.block_on(ssh::agent_has_key(fingerprint));
         plans
             .into_iter()
             .enumerate()
@@ -1160,13 +1219,14 @@ pub async fn connect_ssh(
                     password.as_deref().map(String::as_str),
                     key_passphrase.as_deref().map(String::as_str),
                     keepalive,
+                    &agent_has,
                 )
             })
             .collect::<Result<Vec<_>, _>>()
     })
     .await
     .map_err(|e| e.to_string())?
-    .inspect_err(|e| {
+    .inspect_err(|e: &String| {
         if !e.starts_with("NEEDS_KEY_PASSPHRASE:") {
             state.log(format!("SSH: {who}: {e}"));
         } else if let Some(reason) = e.strip_prefix("NEEDS_KEY_PASSPHRASE:") {
@@ -1180,7 +1240,20 @@ pub async fn connect_ssh(
             }
         }
     })?;
-    let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) = built.into_iter().unzip();
+    let mut hops = Vec::new();
+    let mut skipped = Vec::new();
+    // Set only for the target.
+    let mut key_question = None;
+    for b in built {
+        hops.push(b.hop);
+        skipped.push(b.skipped);
+        key_question = b.passphrase;
+    }
+    if key_question.is_some() {
+        state.log(format!(
+            "SSH: {who}: the key file is encrypted, the SSH agent has the same key and will be used"
+        ));
+    }
     let skipped: Vec<String> = refused
         .into_iter()
         .chain(skipped.into_iter().flatten())
@@ -1218,7 +1291,12 @@ pub async fn connect_ssh(
     let session = match attempt.run(&state, &who, connecting).await? {
         Ok(s) => s,
         Err(e) => {
-            state.log(format!("SSH: {who}: {e}"));
+            state.log(format!("SSH: {who}: {}", e.log_text()));
+            // The agent had the key of the encrypted file, but it did not sign: the file is left.
+            if let Some(question) = key_question.filter(|_| login_failed(&e)) {
+                state.log(format!("SSH: {who}: the key file needs a passphrase"));
+                return Err(question);
+            }
             // No agent, no keys or the keys rejected: the frontend will ask for the password and
             // try again. A server that does not accept a password (neither directly nor through
             // keyboard-interactive) gets no question, because the password would not be sent
@@ -2104,7 +2182,8 @@ mod tests {
         pw: Option<&str>,
         kp: Option<&str>,
     ) -> Result<(Hop, Option<String>), String> {
-        build_hop(plan, target, pw, kp, Some(ssh::DEFAULT_KEEPALIVE))
+        let keepalive = Some(ssh::DEFAULT_KEEPALIVE);
+        build_hop(plan, target, pw, kp, keepalive, &|_| false).map(|b| (b.hop, b.skipped))
     }
 
     #[test]
@@ -2214,11 +2293,49 @@ mod tests {
         };
         let e = hop4(p(), true, None, None).unwrap_err();
         assert!(e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
-        let e = hop4(p(), false, None, Some("key-phrase")).unwrap_err();
-        assert!(!e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
-        assert!(e.contains("of bastion") && e.contains("SSH agent"), "{e}");
+        // On a bastion the file is left out with a note, and the agent gets its turn.
+        let (hop, skipped) = hop4(p(), false, None, Some("key-phrase")).unwrap();
+        assert!(matches!(hop.methods.as_slice(), [Auth::Agent]));
+        let note = skipped.unwrap();
+        assert!(
+            note.contains("of bastion") && note.contains("SSH agent"),
+            "{note}"
+        );
         let (ok, _) = hop4(p(), true, None, Some("key-phrase")).unwrap();
         assert_eq!(ok.methods.len(), 2);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn encrypted_key_of_the_agent_is_asked_about_only_later() {
+        let d = dir("agent");
+        let Some(k) = keygen(&d, "k", "key-phrase") else {
+            return;
+        };
+        let text = std::fs::read_to_string(&k).unwrap();
+        let known = ssh::parse_key(&text, Some("key-phrase")).unwrap().info();
+        let build = |passphrase: Option<&str>, agent_has: &dyn Fn(&str) -> bool| {
+            let p = HopPlan {
+                key_path: Some(k.to_string_lossy().into_owned()),
+                ..plan()
+            };
+            build_hop(p, true, None, passphrase, None, agent_has)
+        };
+        let b = build(None, &|f| f == known.fingerprint).unwrap();
+        assert!(matches!(b.hop.methods.as_slice(), [Auth::Agent]));
+        assert_eq!(b.skipped, None);
+        let question = b.passphrase.unwrap();
+        assert!(question.starts_with("NEEDS_KEY_PASSPHRASE:"), "{question}");
+        // The agent has other keys: the question comes at once.
+        assert!(build(None, &|_| false).is_err());
+        // With a passphrase from the user the file is used, whatever the agent has.
+        let b = build(Some("key-phrase"), &|_| true).unwrap();
+        assert!(matches!(
+            b.hop.methods.as_slice(),
+            [Auth::Key { .. }, Auth::Agent]
+        ));
+        assert_eq!(b.passphrase, None);
+        assert!(build(Some(""), &|_| true).is_err());
         std::fs::remove_dir_all(&d).ok();
     }
 
