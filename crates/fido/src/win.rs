@@ -4,9 +4,9 @@
 //! The system itself shows the window asking for the PIN and a touch of the key, so the program
 //! does not see the PIN. The structure versions are matched to the oldest API that knows the needed
 //! fields (the `webauthn.h` header): registration options in version 3 (API 1, the hmac-secret
-//! extension as `BOOL`), read options in version 6 and the result in version 3 (API 4, the salts
-//! and the hmac-secret secret). A system older than API 4 cannot return the secret, so
-//! `WinKey::new` returns `None` then.
+//! extension as `BOOL`) or 6 (API 6, the explicit switch of PRF), read options in version 6 and the
+//! result in version 3 (API 4, the salts and the hmac-secret secret). A system older than API 4
+//! cannot return the secret, so `WinKey::new` returns `None` then.
 
 use std::ffi::c_void;
 use std::ptr::{from_mut, null, null_mut};
@@ -38,9 +38,13 @@ use crate::{Authenticator, Error, PinEntry, RP_ID, SECRET_LEN, Secret, prf_salt,
 const MIN_API: u32 = 4;
 /// Structure versions that correspond to the fields we use.
 const MAKE_OPTIONS_VERSION: u32 = 3;
+/// Registration options with `bEnablePrf`, and the oldest API that knows them.
+const MAKE_OPTIONS_WITH_PRF: u32 = 6;
+const API_WITH_PRF: u32 = 6;
 const GET_OPTIONS_VERSION: u32 = 6;
 const ASSERTION_WITH_HMAC_SECRET: u32 = 3;
 const ATTESTATION_WITH_EXTENSIONS: u32 = 2;
+const ATTESTATION_WITH_PRF: u32 = 5;
 /// `WEBAUTHN_ATTESTATION_CONVEYANCE_PREFERENCE_NONE`: we do not check the attestation of the
 /// manufacturer.
 const ATTESTATION_NONE: u32 = 1;
@@ -52,6 +56,11 @@ const E_TIMEOUT: HRESULT = 0x800705B4_u32 as HRESULT;
 /// `E_ABORT`: a cancelled window in a remote desktop session whose client redirects the key with
 /// the IronRDP library (Keja up to 0.2.2-rc12 among them).
 const E_ABORT: HRESULT = 0x80004004_u32 as HRESULT;
+/// `NTE_TOKEN_KEYSET_STORAGE_FULL`: no room for another credential on the key.
+const E_KEY_FULL: HRESULT = 0x80090023_u32 as HRESULT;
+/// The hmac-secret extension turned on, in the authenticator data of a registration: the CBOR text
+/// "hmac-secret" (11 bytes) and the value `true`.
+const HMAC_SECRET_ON: &[u8] = b"\x6bhmac-secret\xf5";
 /// The "user verified" bit in the authenticator data (the flags byte after the RP ID hash).
 const FLAG_UV: u8 = 0x04;
 
@@ -110,6 +119,13 @@ fn map_hr(hr: HRESULT) -> Error {
             lang::pick(
                 "the system or the key rejected the operation",
                 "system albo klucz odrzucił operację",
+            )
+            .into(),
+        ),
+        E_KEY_FULL => Error::Other(
+            lang::pick(
+                "the key has no room for another passkey",
+                "na kluczu nie ma miejsca na kolejny klucz dostępu",
             )
             .into(),
         ),
@@ -234,7 +250,12 @@ impl Authenticator for WinKey {
         // SAFETY: a structure of numbers and pointers only; zeros are valid "none" values.
         let mut options: WEBAUTHN_AUTHENTICATOR_MAKE_CREDENTIAL_OPTIONS =
             unsafe { std::mem::zeroed() };
-        options.dwVersion = MAKE_OPTIONS_VERSION;
+        options.dwVersion = if self.api >= API_WITH_PRF {
+            options.bEnablePrf = 1;
+            MAKE_OPTIONS_WITH_PRF
+        } else {
+            MAKE_OPTIONS_VERSION
+        };
         options.dwTimeoutMilliseconds = TIMEOUT_MS;
         // In a registration this list is the excluded credentials: a key that has one of them
         // refuses.
@@ -251,7 +272,9 @@ impl Authenticator for WinKey {
             pExtensions: &mut ext,
         };
         options.dwAuthenticatorAttachment = WEBAUTHN_AUTHENTICATOR_ATTACHMENT_CROSS_PLATFORM;
-        options.bRequireResidentKey = 0;
+        // The system leaves hmac-secret out, without an error, unless the credential is to be
+        // stored on the key (a comment in `winhello.c` of libfido2 says the same).
+        options.bRequireResidentKey = 1;
         options.dwUserVerificationRequirement = WEBAUTHN_USER_VERIFICATION_REQUIREMENT_REQUIRED;
         options.dwAttestationConveyancePreference = ATTESTATION_NONE;
 
@@ -284,16 +307,23 @@ impl Authenticator for WinKey {
         let (id, enabled) = unsafe {
             let att = &*out;
             let id = copy(att.pbCredentialId, att.cbCredentialId);
-            let enabled = att.dwVersion >= ATTESTATION_WITH_EXTENSIONS
-                && hmac_secret_enabled(&att.Extensions);
+            // The answer of the key itself counts too: in a remote desktop session the system
+            // gets nothing but it.
+            let auth_data = copy(att.pbAuthenticatorData, att.cbAuthenticatorData);
+            let enabled = (att.dwVersion >= ATTESTATION_WITH_EXTENSIONS
+                && hmac_secret_enabled(&att.Extensions))
+                || (att.dwVersion >= ATTESTATION_WITH_PRF && att.bPrfEnabled != 0)
+                || auth_data
+                    .windows(HMAC_SECRET_ON.len())
+                    .any(|part| part == HMAC_SECRET_ON);
             WebAuthNFreeCredentialAttestation(out);
             (id, enabled)
         };
         if !enabled {
             return Err(Error::Unsupported(
                 lang::pick(
-                    "the key does not support hmac-secret",
-                    "klucz nie obsługuje hmac-secret",
+                    "hmac-secret was not turned on: the key does not support it or the remote desktop client does not pass it on",
+                    "hmac-secret nie został włączony: klucz go nie obsługuje albo klient pulpitu zdalnego go nie przekazuje",
                 )
                 .into(),
             ));
