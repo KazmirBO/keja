@@ -9,6 +9,7 @@
   import AboutDialog from './AboutDialog.svelte';
   import TrustedKeysDialog from './TrustedKeysDialog.svelte';
   import LanguageSelect from './LanguageSelect.svelte';
+  import { withoutHiddenFont } from './validation';
   import { t } from './i18n/index.svelte';
   import SyncPanel from './settings/SyncPanel.svelte';
   import ShortcutsPanel from './settings/ShortcutsPanel.svelte';
@@ -20,7 +21,7 @@
   import { SCHEMES } from './terminalThemes';
   import { binding } from './shortcuts';
   import { applyTheme, notify, offerOldCopies, refresh, startUpdate, ui } from './store.svelte';
-  import { backupCountError, passwordChangeError, settingsError, withoutHiddenFont } from './validation';
+  import { backupCountError, passwordChangeError, settingsError } from './validation';
   import { fetchUpdate, parseVersion } from './updateCheck';
   import { rebaseSettings } from './settings/rebase';
 
