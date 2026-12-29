@@ -235,14 +235,15 @@
     if (ui.phase !== 'unlocked') return;
     const action = matchAppAction(ui.doc?.settings, e);
     if (!action) return;
+    // With a modal window open only the file lock works. Other keys belong to the window,
+    // also when held: Ctrl+Delete in its text field may be somebody's shortcut.
+    if (modalOpen() && !allowedWithModal(action)) return;
     // A held key acts once: its repetitions must not close tab after tab or confirm the question
     // about the lock.
     if (e.repeat && !repeatable(action)) {
       e.preventDefault();
       return;
     }
-    // With a modal window open only the file lock works.
-    if (modalOpen() && !allowedWithModal(action)) return;
     e.preventDefault();
     const tabs = ui.tabs;
     const i = tabs.findIndex((t) => t.id === ui.activeTab);
