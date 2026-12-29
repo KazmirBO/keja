@@ -1,7 +1,7 @@
 // Keys of a VNC session: RFB sends X11 keysyms, not scancodes. Keys that do not type a character
 // are mapped by their name, the others by the character they type in the local layout, so the
 // remote side gets the character the user sees on the key.
-import { isModifier, isTap, lostReleases } from './keyEvents';
+import { isLocalKey, isModifier, isTap, lostReleases } from './keyEvents';
 import type { System } from './platform';
 
 /** Modifiers by their position, because the left and the right key have different keysyms. */
@@ -46,7 +46,8 @@ export function keysymFor(code: string, key: string): number | null {
   if (key === 'AltGraph') return BY_KEY.AltGraph;
   const byCode = BY_CODE[code];
   if (byCode !== undefined) return byCode;
-  const named = BY_KEY[key];
+  // WebKitGTK names F13 to F24 only by their position.
+  const named = BY_KEY[key] ?? (/^F\d+$/.test(code) ? BY_KEY[code] : undefined);
   if (named !== undefined) return named;
   const chars = Array.from(key);
   if (chars.length !== 1) return null;
@@ -141,6 +142,7 @@ export function createKeyTracker(system: System = 'other') {
      * the interface.
      */
     event(code: string, key: string, down: boolean, time = 0, modifiers: Modifiers = {}): KeyMessage[] | null {
+      if (isLocalKey(code, system)) return null;
       if (system === 'windows' && down && code === 'ControlLeft' && !pressed.has(code)) {
         held ??= time;
         return [];
@@ -181,7 +183,7 @@ export function createKeyTracker(system: System = 'other') {
       if (keysym === null) return before.length ? before : null;
       // Read one by one: the fields of a DOM event are getters, which a spread does not copy.
       const e = { code, shiftKey: modifiers.shiftKey, metaKey: modifiers.metaKey };
-      if (isTap(e, down, system, own !== undefined)) return [...before, press(keysym), release(keysym)];
+      if (isTap(e, down, system)) return [...before, press(keysym), release(keysym)];
       for (const lost of lostReleases(e, down, system, pressed.keys())) {
         before.push(release(pressed.get(lost)!));
         pressed.delete(lost);

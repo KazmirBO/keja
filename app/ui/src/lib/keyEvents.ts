@@ -7,14 +7,20 @@ const MODIFIER = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
 export const isModifier = (code: string): boolean => MODIFIER.test(code);
 
 /**
+ * Whether the key belongs to this computer alone. Windows takes a picture of its own screen on
+ * PrintScreen and tells the window only about the release. Sent to the remote desktop as well, the
+ * key would open the tool for screenshots there, or put the remote picture in the shared clipboard
+ * in place of the local one. With the keys captured the hook sends it and nothing comes here.
+ */
+export const isLocalKey = (code: string, system: System): boolean => system === 'windows' && code === 'PrintScreen';
+
+/**
  * Whether the event stands for a press and a release at once. macOS gives no release of a key
  * pressed together with Cmd, and Caps Lock has one event there for each switch: a press when it goes
- * on, a release when it goes off. Windows reports only the release of PrintScreen (`pressed`:
- * whether its press came after all).
+ * on, a release when it goes off.
  */
-export function isTap(e: { code: string; metaKey?: boolean }, down: boolean, system: System, pressed: boolean): boolean {
-  if (system === 'mac') return e.code === 'CapsLock' || (down && !!e.metaKey && !isModifier(e.code));
-  return system === 'windows' && e.code === 'PrintScreen' && !down && !pressed;
+export function isTap(e: { code: string; metaKey?: boolean }, down: boolean, system: System): boolean {
+  return system === 'mac' && (e.code === 'CapsLock' || (down && !!e.metaKey && !isModifier(e.code)));
 }
 
 /**

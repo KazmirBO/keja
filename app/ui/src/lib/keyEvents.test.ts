@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isTap, lostReleases } from './keyEvents';
+import { isLocalKey, isTap, lostReleases } from './keyEvents';
 import { system } from './platform';
 
 describe('system', () => {
@@ -12,15 +12,23 @@ describe('system', () => {
 
 describe('isTap', () => {
   it('concerns only the events that come without their pair', () => {
-    expect(isTap({ code: 'KeyC', metaKey: true }, true, 'mac', false)).toBe(true);
-    expect(isTap({ code: 'MetaLeft', metaKey: true }, true, 'mac', false)).toBe(false);
-    expect(isTap({ code: 'KeyC', metaKey: false }, true, 'mac', false)).toBe(false);
-    expect(isTap({ code: 'CapsLock' }, false, 'mac', false)).toBe(true);
-    expect(isTap({ code: 'PrintScreen' }, false, 'windows', false)).toBe(true);
-    expect(isTap({ code: 'PrintScreen' }, false, 'windows', true)).toBe(false);
-    for (const down of [true, false]) {
-      for (const code of ['KeyC', 'CapsLock', 'PrintScreen']) expect(isTap({ code, metaKey: true }, down, 'other', false)).toBe(false);
+    expect(isTap({ code: 'KeyC', metaKey: true }, true, 'mac')).toBe(true);
+    expect(isTap({ code: 'MetaLeft', metaKey: true }, true, 'mac')).toBe(false);
+    expect(isTap({ code: 'KeyC', metaKey: false }, true, 'mac')).toBe(false);
+    expect(isTap({ code: 'CapsLock' }, false, 'mac')).toBe(true);
+    for (const system of ['windows', 'other'] as const) {
+      for (const down of [true, false]) {
+        for (const code of ['KeyC', 'CapsLock', 'PrintScreen']) expect(isTap({ code, metaKey: true }, down, system)).toBe(false);
+      }
     }
+  });
+});
+
+describe('isLocalKey', () => {
+  it('leaves PrintScreen to Windows, which takes its own screenshot', () => {
+    expect(isLocalKey('PrintScreen', 'windows')).toBe(true);
+    expect(isLocalKey('PrintScreen', 'other')).toBe(false);
+    expect(isLocalKey('F13', 'windows')).toBe(false);
   });
 });
 

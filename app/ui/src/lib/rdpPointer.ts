@@ -26,6 +26,14 @@ export function pointerCss(p: PointerShape, ratio: number, imageSet: boolean, bi
   return imageSet ? `image-set(url(${bitmap(1)}) ${ratio}x) ${x} ${y}, default` : `url(${bitmap(ratio)}) ${x} ${y}, default`;
 }
 
+/** RDP number of the mouse button of a `mousedown` or `mouseup` event, `null` when it is not sent.
+ * WebKitGTK reports the side buttons as the left one, but without its bit in `buttons`: on the
+ * remote desktop the button "back" would click what is under the pointer. */
+export function rdpButton(e: { button: number; buttons: number }, down: boolean): number | null {
+  if (e.button === 0 && down !== ((e.buttons & 1) === 1)) return null;
+  return e.button >= 0 && e.button <= 4 ? e.button : null;
+}
+
 let imageSet: boolean | undefined;
 
 /** CSS cursor of a remote pointer on a screen with the given ratio of physical to CSS pixels; empty

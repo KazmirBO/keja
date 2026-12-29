@@ -7,13 +7,13 @@
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
   import { desktopFor, pixelAt, shownSize } from './rdpSize';
   import { followDensity } from './density';
-  import { isTap, lostReleases } from './keyEvents';
+  import { isLocalKey, isTap, lostReleases } from './keyEvents';
   import { LockTracker, type Locks } from './rdpLocks';
   import { isChromium, system } from './platform';
   import { inherited } from './tree';
   import { scancodeFor } from './scancodes';
   import { createSerialQueue, grabActive, grabWanted, keyRoute, parseRelease } from './rdpKeys';
-  import { pointerCursor, validPointer, type PointerShape } from './rdpPointer';
+  import { pointerCursor, rdpButton, validPointer, type PointerShape } from './rdpPointer';
   import { createRenderer, type RdpRenderer, type RendererKind } from './rdpCanvas';
   import { binding, matchAction } from './shortcuts';
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
@@ -99,9 +99,8 @@
   function onButton(e: MouseEvent, down: boolean) {
     e.preventDefault();
     canvas.focus();
-    const map: Record<number, number> = { 0: 0, 1: 1, 2: 2, 3: 3, 4: 4 };
-    const button = map[e.button];
-    if (button === undefined) return;
+    const button = rdpButton(e, down);
+    if (button === null) return;
     if (down) buttons.add(button);
     else if (!buttons.delete(button)) return;
     sendLocks(locks.beforeMouse(e));
@@ -136,7 +135,7 @@
 
   function onKey(e: KeyboardEvent, down: boolean) {
     // Without a session the keys stay with the interface: Tab goes to the buttons over the image.
-    if (status !== 'connected') return;
+    if (status !== 'connected' || isLocalKey(e.code, os)) return;
     for (const code of lostReleases(e, down, os, pressed)) {
       pressed.delete(code);
       const sc = scancodeFor(code);
@@ -177,7 +176,7 @@
     }
     e.preventDefault();
     e.stopPropagation();
-    if (isTap(e, down, os, pressed.has(e.code))) {
+    if (isTap(e, down, os)) {
       sendLocks(locks.beforeKey(e));
       send({ t: 'key', ...sc, down: true });
       send({ t: 'key', ...sc, down: false });

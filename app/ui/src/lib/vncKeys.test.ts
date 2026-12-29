@@ -214,11 +214,15 @@ describe('keys reported incompletely', () => {
     expect(createKeyTracker('mac').event('KeyC', 'c', true, 0, new DomEvent())).toEqual([press(0x63), release(0x63)]);
   });
 
-  it('presses PrintScreen on its release on Windows, unless the press came', () => {
-    const keys = createKeyTracker('windows');
-    expect(keys.event('PrintScreen', 'PrintScreen', false)).toEqual([press(0xff61), release(0xff61)]);
-    expect(keys.event('PrintScreen', 'PrintScreen', true)).toEqual([press(0xff61)]);
-    expect(keys.event('PrintScreen', 'PrintScreen', false)).toEqual([release(0xff61)]);
+  it('knows F13 to F24 also by the position alone, as WebKitGTK reports them', () => {
+    expect(keysymFor('F13', 'Unidentified')).toBe(0xffca);
+    expect(keysymFor('F24', 'F24')).toBe(0xffd5);
+    expect(keysymFor('KeyF', 'Unidentified')).toBeNull();
+  });
+
+  it('leaves PrintScreen to Windows, which tells only about the release', () => {
+    expect(createKeyTracker('windows').event('PrintScreen', 'PrintScreen', false)).toBeNull();
+    expect(createKeyTracker().event('PrintScreen', 'PrintScreen', true)).toEqual([press(0xff61)]);
   });
 
   it('leaves no key pressed with Cmd on macOS', () => {
