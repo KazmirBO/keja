@@ -149,22 +149,32 @@ pub struct AppState {
     pub quit_pending: AtomicBool,
     /// Moment of the user's last activity (automatic lock).
     pub activity: Mutex<crate::idle::Activity>,
-    /// One operation on the sync folder at a time (`folder_io`). Held in a blocking thread, never
-    /// in an async task, so a hung folder does not block the tokio runtime.
-    pub sync_io: Arc<Mutex<()>>,
-    /// The folder state check (`sync_status`) is still running: another call every 30 s does not
-    /// add another thread waiting for a hung folder.
-    pub sync_checking: Arc<AtomicBool>,
-    /// Operations on the sync folder started by `folder_io` and not finished yet, the running one
-    /// included. A folder that hangs keeps them all; past `MAX_FOLDER_WAITING` the next operation
-    /// is refused at once instead of adding another blocked thread.
-    pub sync_pending: Arc<AtomicUsize>,
+    /// Access to the sync folder in use (`folder_io`); replaced together with the folder.
+    folder: Mutex<Arc<FolderIo>>,
+    /// When an upload that a save left behind was last sent again (`resend_upload`).
+    resent: Mutex<Option<std::time::Instant>>,
     /// Directories in which commands may create files without asking (`picker::confirm_new_file`):
     /// the ones chosen in the system folder dialog and the ones the user confirmed in the system
     /// question, for the run of the program.
     pub write_dirs: Mutex<HashSet<PathBuf>>,
     /// Uploads to the sync folder in the background; empty until `open_uploads`.
     uploads_after_save: std::sync::OnceLock<UploadQueue>,
+}
+
+/// Access to one sync folder. Setting another folder makes a new one, so operations that hang in the
+/// old folder (a network share that is gone) do not hold up the new one.
+#[derive(Default)]
+pub struct FolderIo {
+    /// One operation on the folder at a time. Held in a blocking thread, never in an async task, so
+    /// a hung folder does not block the tokio runtime.
+    one: Mutex<()>,
+    /// Operations started by `folder_io` and not finished yet, the running one included. A folder
+    /// that hangs keeps them all; past `MAX_FOLDER_WAITING` the next operation is refused at once
+    /// instead of adding another blocked thread.
+    pending: AtomicUsize,
+    /// The check of the folder state (`sync_status`) in progress. The next one waits for it as a
+    /// task, so the checks every 30 s do not add threads waiting for a hung folder.
+    pub checking: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Most operations on the sync folder that may wait for it at the same time (`folder_io`).
@@ -193,6 +203,14 @@ struct UploadQueue {
     /// How many are waiting, the running one included.
     left: tokio::sync::watch::Sender<usize>,
 }
+
+/// How long quitting the program waits for the saves in progress: the check of the folder before a
+/// save and some time for the save itself.
+const QUIT_SAVES: std::time::Duration =
+    PRE_TIMEOUT.saturating_add(std::time::Duration::from_secs(5));
+
+/// Shortest time between two attempts of `resend_upload`; the interface checks the state every 30 s.
+const RESEND_PAUSE: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// How long quitting the program waits for the uploads after the last saves.
 const QUIT_UPLOADS: std::time::Duration = std::time::Duration::from_secs(5);
@@ -262,11 +280,64 @@ fn diag_text(msg: &str) -> String {
 }
 
 /// Decrements the counter of `folder_io` operations when the blocking thread ends, also by a panic.
-struct Pending(Arc<AtomicUsize>);
+struct Pending(Arc<FolderIo>);
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.pending.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn folder_not_responding() -> String {
+    lang::pick(
+        "The sync folder does not respond.",
+        "Folder synchronizacji nie odpowiada.",
+    )
+    .into()
+}
+
+impl FolderIo {
+    /// Holds the folder like one that does not answer, until the returned sender is dropped.
+    #[cfg(test)]
+    pub fn hang(self: Arc<Self>) -> std::sync::mpsc::Sender<()> {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (held, is_held) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _one = self.one.lock().unwrap();
+            held.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        is_held.recv().unwrap();
+        release
+    }
+
+    /// See `AppState::folder_io`.
+    pub async fn run<T, F>(self: Arc<Self>, limit: std::time::Duration, f: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let waiting = self.pending.fetch_add(1, Ordering::SeqCst);
+        let pending = Pending(self);
+        if waiting >= MAX_FOLDER_WAITING {
+            return Err(folder_not_responding());
+        }
+        let task = tokio::task::spawn_blocking(move || {
+            let _one = pending
+                .0
+                .one
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            f()
+        });
+        match tokio::time::timeout(limit, task).await {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => Err(lang::tr!(
+                "Sync folder operation failed: {e}",
+                "Błąd operacji na folderze synchronizacji: {e}"
+            )),
+            Err(_) => Err(folder_not_responding()),
+        }
     }
 }
 
@@ -310,9 +381,8 @@ impl AppState {
             locks: AtomicU64::new(0),
             quit_pending: AtomicBool::new(false),
             activity: Mutex::new(crate::idle::Activity::now()),
-            sync_io: Arc::new(Mutex::new(())),
-            sync_checking: Arc::new(AtomicBool::new(false)),
-            sync_pending: Arc::new(AtomicUsize::new(0)),
+            folder: Mutex::default(),
+            resent: Mutex::new(None),
             write_dirs: Mutex::new(HashSet::new()),
             uploads_after_save: std::sync::OnceLock::new(),
         };
@@ -359,55 +429,43 @@ impl AppState {
         })
     }
 
-    /// Runs `f` (an operation on the sync folder) in a blocking thread, one at a time (`sync_io`),
-    /// and waits for the result at most `limit`. After the time is up it returns an error, and the
-    /// operation ends by itself when the folder answers.
+    /// Access to the sync folder in use now.
+    pub fn folder_now(&self) -> Arc<FolderIo> {
+        self.folder.lock().expect("folder").clone()
+    }
+
+    /// Takes `io` for the operations from now on, together with another sync folder.
+    pub fn use_folder(&self, io: Arc<FolderIo>) {
+        *self.folder.lock().expect("folder") = io;
+    }
+
+    /// Runs `f` (an operation on the sync folder) in a blocking thread, one at a time
+    /// (`FolderIo::one`), and waits for the result at most `limit`. After the time is up it returns
+    /// an error, and the operation ends by itself when the folder answers.
     pub async fn folder_io<T, F>(&self, limit: std::time::Duration, f: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let not_responding = || -> String {
-            lang::pick(
-                "The sync folder does not respond.",
-                "Folder synchronizacji nie odpowiada.",
-            )
-            .into()
-        };
-        if self.sync_pending.fetch_add(1, Ordering::SeqCst) >= MAX_FOLDER_WAITING {
-            self.sync_pending.fetch_sub(1, Ordering::SeqCst);
-            return Err(not_responding());
-        }
-        let pending = Pending(self.sync_pending.clone());
-        let io = self.sync_io.clone();
-        let task = tokio::task::spawn_blocking(move || {
-            let _pending = pending;
-            let _one = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            f()
-        });
-        match tokio::time::timeout(limit, task).await {
-            Ok(Ok(v)) => Ok(v),
-            Ok(Err(e)) => Err(lang::tr!(
-                "Sync folder operation failed: {e}",
-                "Błąd operacji na folderze synchronizacji: {e}"
-            )),
-            Err(_) => Err(not_responding()),
-        }
+        self.folder_now().run(limit, f).await
     }
 
     /// Before a save: whether the file can be uploaded automatically after it. It can when the file
     /// in the folder holds nothing new: it equals the local one, or it is the version from the last
-    /// synchronization (an earlier save was not uploaded, because the folder did not answer then).
-    /// Returns the folder and the hash of the remote file. That hash is the base for the upload
-    /// after the save, not `sync_base` from the configuration, which is sometimes empty or stale
-    /// (setting the folder zeroes it), so an ordinary save would look like a conflict and the
-    /// upload would silently stop. The caller holds the document lock, so a folder that does not
-    /// answer within `PRE_TIMEOUT` means no upload.
-    pub async fn sync_pre(&self) -> SyncPre {
+    /// synchronization and among the earlier files of the document (an earlier save was not
+    /// uploaded, because the folder did not answer then). The last synchronized version alone is not
+    /// enough: after a backup took the place of the local file it is the newer one. Returns the
+    /// folder and the hash of the remote file. That hash is the base for the upload after the save,
+    /// not `sync_base` from the configuration, which is sometimes empty or stale (setting the folder
+    /// zeroes it), so an ordinary save would look like a conflict and the upload would silently
+    /// stop. The caller holds the document lock (`doc` is the document from before the save), so a
+    /// folder that does not answer within `PRE_TIMEOUT` means no upload.
+    pub async fn sync_pre(&self, doc: &Document) -> SyncPre {
         let (folder, known) = {
             let c = self.config.lock().expect("config");
             (c.sync_folder.clone()?, c.sync_base.clone())
         };
+        let known = known.filter(|hash| doc.lineage.contains(hash));
         let path = self.path.clone();
         let dir = folder.clone();
         let res = self
@@ -457,18 +515,57 @@ impl AppState {
         }
     }
 
-    /// Uploads the file after a save (`pre` from before it): in the background when the queue is
-    /// open.
-    pub async fn upload_saved(&self, pre: SyncPre) {
-        let Some((folder, base)) = pre else { return };
-        match self.uploads_after_save.get() {
-            Some(queue) => {
-                queue.left.send_modify(|n| *n += 1);
-                // The receiver lives as long as the program.
-                let _ = queue.tx.send((folder, base));
-            }
-            None => self.sync_post(folder, base).await,
+    /// Puts the upload after a save (`pre` from before it) in the queue. Called before the document
+    /// lock is released, so that quitting the program, which waits for the lock and then for the
+    /// queue (`finish_work`), cannot fall between the save and its upload. Returns `pre` when the
+    /// queue is not open: `upload_saved` then does the upload, after the lock is released.
+    pub fn enqueue_upload(&self, pre: SyncPre) -> SyncPre {
+        let Some(queue) = self.uploads_after_save.get() else {
+            return pre;
+        };
+        if let Some(upload) = pre {
+            queue.left.send_modify(|n| *n += 1);
+            // The receiver lives as long as the program.
+            let _ = queue.tx.send(upload);
         }
+        None
+    }
+
+    /// Uploads the file after a save: in the background when the queue is open.
+    pub async fn upload_saved(&self, pre: SyncPre) {
+        if let Some((folder, base)) = self.enqueue_upload(pre) {
+            self.sync_post(folder, base).await;
+        }
+    }
+
+    /// Sends again a change that its save did not upload (the folder was away or busy). Called by the
+    /// check of the sync state, when the folder still holds `remote` from the last synchronization
+    /// and the file here was made from it. Nothing happens while other uploads wait or shortly after
+    /// the last attempt: every upload makes the interface check the state again, so a folder that
+    /// refuses the write would keep the two busy.
+    pub fn resend_upload(&self, folder: &std::path::Path, remote: String) {
+        let Some(queue) = self.uploads_after_save.get() else {
+            return;
+        };
+        if *queue.left.borrow() > 0 {
+            return;
+        }
+        {
+            let mut last = self.resent.lock().expect("resent");
+            if last.is_some_and(|t| t.elapsed() < RESEND_PAUSE) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        self.log("sync: uploading a change that was not uploaded after its save");
+        let _ = self.enqueue_upload(Some((folder.to_owned(), remote)));
+    }
+
+    /// Before the program ends: waits for a save in progress, which may still be before its write
+    /// (the check of a slow folder, the key derivation), and then for the uploads.
+    pub async fn finish_work(&self) {
+        let _ = tokio::time::timeout(QUIT_SAVES, self.inner.lock()).await;
+        self.finish_uploads().await;
     }
 
     /// Waits for the uploads that have not ended yet, at most `QUIT_UPLOADS`. Without it quitting
@@ -561,7 +658,7 @@ impl AppState {
         if next == u.doc {
             return Ok(out);
         }
-        let pre = self.sync_pre().await;
+        let pre = self.sync_pre(&u.doc).await;
         // A document with an additional factor is saved in version 2 of the format, which an older
         // program will not open (otherwise it would skip this requirement and lose it on save).
         self.extend_lineage(&mut next);
@@ -572,6 +669,7 @@ impl AppState {
             return Err(e.to_string());
         }
         u.doc = next;
+        let pre = self.enqueue_upload(pre);
         // The upload already runs without the document lock: a hung folder does not hold up the
         // file lock.
         drop(guard);
@@ -619,6 +717,11 @@ mod tests {
         let state = AppState::new(path);
         *state.inner.lock().await = Some(Unlocked { vault, doc });
         state
+    }
+
+    async fn sync_pre(state: &AppState) -> SyncPre {
+        let guard = state.inner.lock().await;
+        state.sync_pre(&guard.as_ref().unwrap().doc).await
     }
 
     #[tokio::test]
@@ -795,7 +898,7 @@ mod tests {
             c.sync_folder = Some(remote.clone());
             c.sync_base = base.clone();
         }
-        let pre = state.sync_pre().await;
+        let pre = sync_pre(&state).await;
         assert!(pre.is_some());
         // A local save and at the same time a new version from another machine.
         std::fs::write(&state.path, b"local write").unwrap();
@@ -843,16 +946,7 @@ mod tests {
             c.sync_folder = Some(remote.clone());
             c.sync_base = base;
         }
-        // A hung folder: the operation on it holds `sync_io` and does not return.
-        let (release, wait) = std::sync::mpsc::channel::<()>();
-        let (held, is_held) = std::sync::mpsc::channel::<()>();
-        let io = state.sync_io.clone();
-        let hang = std::thread::spawn(move || {
-            let _g = io.lock().unwrap();
-            held.send(()).unwrap();
-            let _ = wait.recv();
-        });
-        is_held.recv().unwrap();
+        let hung = state.folder_now().hang();
         // The folder stays hung for the whole test, so a save or an upload that waited for it would
         // never end. The outer limit only tells such a wait from a slow test machine: a bound of a
         // few seconds above `PRE_TIMEOUT` failed on a loaded CI runner, while the property under
@@ -889,8 +983,38 @@ mod tests {
             2,
             "{diag:?}"
         );
-        release.send(()).unwrap();
-        hang.join().unwrap();
+        drop(hung);
+    }
+
+    #[tokio::test]
+    async fn quitting_waits_for_a_save_that_has_not_written_yet() {
+        let state = Arc::new(unlocked("quit-save").await);
+        // The save has the lock and waits for a slow folder or for the key derivation.
+        let (in_save, saving) = tokio::sync::oneshot::channel::<()>();
+        let (go_on, wait) = tokio::sync::oneshot::channel::<()>();
+        let save = tokio::spawn({
+            let state = state.clone();
+            async move {
+                let mut guard = state.inner.lock().await;
+                in_save.send(()).unwrap();
+                wait.await.unwrap();
+                let u = guard.as_mut().unwrap();
+                u.doc.tree.add_folder("Late", None).unwrap();
+                u.vault.save(&u.doc).unwrap();
+            }
+        });
+        saving.await.unwrap();
+        let mut quit = std::pin::pin!(state.finish_work());
+        tokio::select! {
+            biased;
+            () = &mut quit => panic!("did not wait for the save"),
+            () = tokio::task::yield_now() => {}
+        }
+        go_on.send(()).unwrap();
+        quit.await;
+        let (_, doc) = Vault::open::<Document>(&state.path, "hidden-pass").unwrap();
+        assert_eq!(doc.tree.folders.len(), 1);
+        save.await.unwrap();
     }
 
     #[tokio::test]
@@ -931,7 +1055,7 @@ mod tests {
 
         // The upload of the first save lands between the check and the write of the second one.
         add("C").await.unwrap();
-        let pre = state.sync_pre().await;
+        let pre = sync_pre(&state).await;
         let first = queue.recv().await.unwrap();
         state.run_upload(first).await;
         state

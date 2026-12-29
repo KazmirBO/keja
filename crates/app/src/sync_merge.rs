@@ -8,8 +8,9 @@
 //! removals made there. Without a common version the base is an empty document: everything either
 //! side has is kept, and the user chooses the version of every item that differs. All versions are
 //! read with the key from memory, so a merge is possible only when the file in the folder has the
-//! same master password and the same list of security keys as the unlocked file; otherwise the user
-//! keeps one whole version as before. The plan shows the conflicts and the counts without field values; the merge checks
+//! same master password and the same data key as the unlocked file; otherwise the user keeps one whole
+//! version as before. A security key or a recovery code added to only one of the versions stays in the
+//! merged file (`Vault::save_adopting`). The plan shows the conflicts and the counts without field values; the merge checks
 //! that neither file changed since the plan, saves the merged document locally (the replaced local
 //! version also stays as a conflict copy, besides the `.bak` rotation) and uploads it to the folder
 //! (the replaced file from the folder stays there as a conflict copy, as with keeping the local
@@ -22,7 +23,7 @@ use model::{Document, wipe};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::maintenance::{SyncRun, compare, keep_base, sync_view};
+use crate::maintenance::{SyncRun, compare, keep_base, save_adopting, sync_view};
 use crate::state::{AppState, FOLDER_TIMEOUT, Unlocked};
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -59,8 +60,8 @@ struct Inputs {
 
 fn other_key() -> String {
     lang::pick(
-        "The file in the folder has a different master password, a different list of security keys or a recovery code that this file does not have, so it cannot be merged. Keep one whole version instead.",
-        "Plik w folderze ma inne hasło główne, inną listę kluczy sprzętowych albo kod odzyskiwania, którego ten plik nie ma, więc nie da się go scalić. Zachowaj zamiast tego jedną całą wersję.",
+        "The master password was changed, a security key was added for the first time, or a key or the recovery code was removed in only one of the versions, so they cannot be merged. Keep one whole version instead.",
+        "Tylko w jednej z wersji zmieniono hasło główne, dodano pierwszy klucz sprzętowy albo usunięto klucz lub kod odzyskiwania, więc nie da się ich scalić. Zachowaj zamiast tego jedną całą wersję.",
     )
     .into()
 }
@@ -83,11 +84,36 @@ fn covers(known: &serde_json::Value, raw: &serde_json::Value) -> bool {
     }
 }
 
-/// Whether the file has the security keys of the unlocked vault and no recovery code that the vault
-/// does not have. A merged document is saved with the local vault, so a key or a code added on
-/// another computer would silently disappear.
-fn same_keys(u: &Unlocked, data: &[u8]) -> bool {
-    u.vault.protected_alike_bytes(data).unwrap_or(false)
+/// Whether the security keys allow the merge. The merged document is saved with the keys of both
+/// versions, which needs one data key. A file without keys, while this one has them, is refused
+/// although the key from the password reads it: whoever knows the password and can write to the
+/// folder could make such a file, and a merge would take their addresses and trusted keys into the
+/// file that the security key protects.
+fn check_keys(u: &Unlocked, data: &[u8]) -> Result<(), String> {
+    let theirs = vault::header_info(data).map_err(err)?;
+    if !theirs.hardware_key && !u.vault.keys().is_empty() {
+        return Err(lang::pick(
+            "The file in the folder does not require the security key that protects this file, so it is not merged (it could be planted). If you know that it is yours, turn the key off here (Settings), merge and add the key again; otherwise keep the local version.",
+            "Plik w folderze nie wymaga klucza sprzętowego, który chroni ten plik, więc nie jest scalany (mógłby być podrzucony). Jeśli wiesz, że jest Twój, wyłącz tu klucz (Ustawienia), scal wersje i dodaj klucz ponownie; w innym razie zachowaj wersję lokalną.",
+        )
+        .into());
+    }
+    match u.vault.compare_keys(data) {
+        Some(d) if d.too_many => Err(lang::tr!(
+            "The two versions have more than {} security keys together, so they cannot be merged. Remove one of the keys or keep one whole version.",
+            "Obie wersje mają razem więcej niż {} klucze sprzętowe, więc nie da się ich scalić. Usuń któryś z kluczy albo zachowaj jedną całą wersję.",
+            vault::MAX_KEYS
+        )),
+        Some(_) => Ok(()),
+        // Damage is told apart when the file is read.
+        None if matches!(u.vault.verify_bytes(data), Err(vault::Error::Decrypt)) => Ok(()),
+        None => Err(other_key()),
+    }
+}
+
+/// Why the version from the folder cannot be merged, as far as it shows before the plan is made.
+pub(crate) fn refusal(u: &Unlocked, data: &[u8]) -> Option<String> {
+    read_remote_doc(u, data).err()
 }
 
 fn read_remote_doc(u: &Unlocked, data: &[u8]) -> Result<Document, String> {
@@ -97,9 +123,7 @@ fn read_remote_doc(u: &Unlocked, data: &[u8]) -> Result<Document, String> {
             "Plik w folderze nie wygląda na poprawny plik z hostami ({e})."
         )
     })?;
-    if !same_keys(u, data) {
-        return Err(other_key());
-    }
+    check_keys(u, data)?;
     let mut raw = match u.vault.read_bytes::<serde_json::Value>(data) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Err(other_key()),
@@ -162,14 +186,21 @@ fn inputs(
         .into());
     }
     let remote_doc = read_remote_doc(u, remote)?;
+    // A version made from ours is a conflict only because of the keys (`compare`): nothing changed
+    // here since.
+    let made_from_ours = remote_doc.lineage.contains(&local_hash);
     // A copy made with another key does not open; it is skipped like one from another history.
-    let base_doc = sync::read_bases(&state.path).iter().find_map(|copy| {
-        let hash = sync::hash_bytes(copy);
-        let in_both = u.doc.lineage.contains(&hash) && remote_doc.lineage.contains(&hash);
-        in_both
-            .then(|| u.vault.read_bytes::<Document>(copy).ok().flatten())
-            .flatten()
-    });
+    let base_doc = if made_from_ours {
+        Some(u.doc.clone())
+    } else {
+        sync::read_bases(&state.path).iter().find_map(|copy| {
+            let hash = sync::hash_bytes(copy);
+            let in_both = u.doc.lineage.contains(&hash) && remote_doc.lineage.contains(&hash);
+            in_both
+                .then(|| u.vault.read_bytes::<Document>(copy).ok().flatten())
+                .flatten()
+        })
+    };
     Ok(Inputs {
         common: base_doc.is_some(),
         base: base_doc.unwrap_or_default(),
@@ -252,7 +283,8 @@ pub(crate) async fn merge_in(
     // As in `AppState::mutate`: a document with an additional factor is saved in version 2.
     let was_protected = u.vault.protected();
     u.vault.set_protected(!merged.mfa.is_empty());
-    if let Err(e) = u.vault.save(&merged) {
+    let theirs = remote.as_deref().unwrap_or_default();
+    if let Err(e) = save_adopting(state, &mut u.vault, &merged, theirs) {
         u.vault.set_protected(was_protected);
         return Err(e.to_string());
     }
@@ -264,11 +296,11 @@ pub(crate) async fn merge_in(
     state.log("sync: versions merged locally");
     let dir = folder.to_owned();
     let data = saved.clone();
-    let old_base = base.map(str::to_owned);
     let remote_hash = i.remote_hash;
     let hash = state
         .folder_io(FOLDER_TIMEOUT, move || {
-            sync::push_bytes(&data, &dir, old_base.as_deref(), Some(&remote_hash))
+            // No base: the replaced file stays as a conflict copy, also one synchronized before.
+            sync::push_bytes(&data, &dir, None, Some(&remote_hash))
         })
         .await?
         .map_err(|e| match e {
@@ -744,40 +776,230 @@ mod tests {
         .unwrap();
         std::fs::copy(&other, sync::remote_path(&remote)).unwrap();
         let e = plan_in(&state, &remote, Some(&base)).await.err().unwrap();
-        assert!(e.contains("different master password"), "{e}");
+        assert!(e.contains("master password was changed"), "{e}");
     }
 
-    #[tokio::test]
-    async fn a_recovery_code_merges_only_into_the_file_that_has_it() {
-        let (state, remote, _) = in_sync("recovery").await;
-        let mut guard = state.inner.lock().await;
-        let u = guard.as_mut().unwrap();
-        let salt = Vault::new_key_salt().unwrap();
-        u.vault
-            .add_key(&u.doc, "A", b"cred", &salt, &[1; vault::KEY_SECRET_LEN])
-            .unwrap();
-        let without = std::fs::read(&state.path).unwrap();
-        let code = vault::RecoveryCode::generate().unwrap();
-        u.vault.add_recovery(&u.doc, &code).unwrap();
-        let with = std::fs::read(&state.path).unwrap();
-        // The local file has the code: the version from before it merges and the code stays.
-        assert!(same_keys(u, &without) && same_keys(u, &with));
-        assert!(read_remote_doc(u, &without).is_ok());
-        // Only the file in the folder has it: a merge would drop the code.
-        let path = remote.join("earlier.mrm");
-        std::fs::write(&path, &without).unwrap();
+    const CRED: &[u8] = b"cred";
+    const DEVICE: [u8; vault::KEY_SECRET_LEN] = [1; vault::KEY_SECRET_LEN];
+
+    /// Two computers in sync, with one security key in the file.
+    async fn keyed_computers(name: &str) -> (AppState, AppState) {
+        let (state, remote, _) = in_sync(name).await;
+        {
+            let mut guard = state.inner.lock().await;
+            let u = guard.as_mut().unwrap();
+            let salt = Vault::new_key_salt().unwrap();
+            state.extend_lineage(&mut u.doc);
+            u.vault.add_key(&u.doc, "A", CRED, &salt, &DEVICE).unwrap();
+        }
+        let base = upload(&state, &remote, None).await;
+        {
+            let mut c = state.config.lock().unwrap();
+            c.sync_folder = Some(remote.clone());
+            c.sync_base = Some(base.clone());
+        }
+        let (path, remote2) = dirs(&format!("{name}-2"));
+        std::fs::copy(&state.path, &path).unwrap();
+        std::fs::copy(sync::remote_path(&remote), sync::remote_path(&remote2)).unwrap();
+        let second = AppState::new(path);
+        *second.inner.lock().await = Some(open_keyed(&second.path));
+        {
+            let mut c = second.config.lock().unwrap();
+            c.sync_folder = Some(remote2);
+            c.sync_base = Some(base);
+        }
+        for state in [&state, &second] {
+            assert_eq!(status(state).await, "in_sync");
+        }
+        (state, second)
+    }
+
+    fn open_keyed(path: &std::path::Path) -> Unlocked {
         let vault::Opened::NeedsKey(challenge) =
-            Vault::open_step::<Document>(&path, &secret()).unwrap()
+            Vault::open_step::<Document>(path, &secret()).unwrap()
         else {
             panic!("the file has a key");
         };
-        let (vault, doc) = challenge
-            .finish(b"cred", &[1; vault::KEY_SECRET_LEN])
+        let (vault, doc) = challenge.finish(CRED, &DEVICE).unwrap();
+        Unlocked { vault, doc }
+    }
+
+    fn opens_with_code(path: &std::path::Path, code: &vault::RecoveryCode) -> bool {
+        let Ok(vault::Opened::NeedsKey(challenge)) = Vault::open_step::<Document>(path, &secret())
+        else {
+            panic!("the file has a key");
+        };
+        challenge.finish_recovery::<Document>(code).is_ok()
+    }
+
+    /// Creates a recovery code and uploads the file, as the program does.
+    async fn add_code(state: &AppState) -> vault::RecoveryCode {
+        let code = vault::RecoveryCode::generate().unwrap();
+        let pre = {
+            let mut guard = state.inner.lock().await;
+            let u = guard.as_mut().unwrap();
+            let pre = state.sync_pre(&u.doc).await;
+            state.extend_lineage(&mut u.doc);
+            u.vault.add_recovery(&u.doc, &code).unwrap();
+            pre
+        };
+        state.upload_saved(pre).await;
+        code
+    }
+
+    /// One whole version, chosen in the settings.
+    async fn keep(state: &AppState, keep: sync::Keep) {
+        let (folder, base) = folder_of(state);
+        let run = crate::maintenance::sync_pull_locked(state, &folder, base.as_deref(), Some(keep))
+            .await
             .unwrap();
-        let e = read_remote_doc(&Unlocked { vault, doc }, &with)
-            .err()
+        state.config.lock().unwrap().sync_base = run.new_base;
+    }
+
+    async fn view(state: &AppState) -> serde_json::Value {
+        serde_json::to_value(sync_view(state).await).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_recovery_code_created_on_one_computer_survives_a_merge_and_a_choice() {
+        for merge in [true, false] {
+            let (first, second) = keyed_computers(&format!("code-{merge}")).await;
+            // The code is created on one computer while the other one changes a host.
+            add_host(&first, "ours").await;
+            let code = add_code(&second).await;
+            tool_keeps(&second, &first);
+            let seen = view(&first).await;
+            assert_eq!(seen["status"], "conflict");
+            assert_eq!(seen["mergeable"], true, "{}", seen["merge_refused"]);
+            assert_eq!(seen["keep_notes"]["local"], serde_json::Value::Null);
+            if merge {
+                let (folder, base) = folder_of(&first);
+                let p = plan_in(&first, &folder, base.as_deref()).await.unwrap();
+                assert!(p.common && p.plan.conflicts.is_empty());
+                merge_in(
+                    &first,
+                    &folder,
+                    base.as_deref(),
+                    Vec::new(),
+                    (&p.local, &p.remote),
+                )
+                .await
+                .unwrap();
+            } else {
+                keep(&first, sync::Keep::Local).await;
+            }
+            assert!(opens_with_code(&first.path, &code), "merge: {merge}");
+            let folder = folder_of(&first).0;
+            assert!(opens_with_code(&sync::remote_path(&folder), &code));
+            // And after the next save.
+            add_host(&first, "later").await;
+            assert!(opens_with_code(&first.path, &code));
+            assert_eq!(open_keyed(&first.path).doc.tree.hosts.len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_newer_version_without_our_recovery_code_does_not_replace_the_file() {
+        let (first, second) = keyed_computers("code-lost").await;
+        let code = add_code(&first).await;
+        // As the released versions did it: the version of the other computer goes up by the user's
+        // choice, with ours among its earlier files but without the code.
+        {
+            let mut guard = second.inner.lock().await;
+            let u = guard.as_mut().unwrap();
+            new_host(&mut u.doc, "theirs");
+            let ours = sync::file_hash(&first.path).unwrap().unwrap();
+            u.doc.lineage.push(&ours);
+            u.vault.save(&u.doc).unwrap();
+        }
+        std::fs::copy(&second.path, sync::remote_path(&folder_of(&second).0)).unwrap();
+        tool_keeps(&second, &first);
+        let seen = view(&first).await;
+        assert_eq!(seen["status"], "conflict");
+        assert_eq!(seen["mergeable"], true);
+        let note = seen["keep_notes"]["remote"].as_str().unwrap();
+        assert!(note.contains("recovery code of the local file will stop working"));
+        let (folder, base) = folder_of(&first);
+        let p = plan_in(&first, &folder, base.as_deref()).await.unwrap();
+        // Nothing changed here since, so their changes are taken without a question.
+        assert!(p.plan.conflicts.is_empty());
+        merge_in(
+            &first,
+            &folder,
+            base.as_deref(),
+            Vec::new(),
+            (&p.local, &p.remote),
+        )
+        .await
+        .unwrap();
+        assert!(opens_with_code(&first.path, &code));
+        assert_eq!(open_keyed(&first.path).doc.tree.hosts.len(), 1);
+        // The other computer takes the result as an ordinary newer version, with the code.
+        tool_keeps(&first, &second);
+        assert_eq!(status(&second).await, "remote_changes");
+    }
+
+    #[tokio::test]
+    async fn a_recovery_code_removed_on_purpose_does_not_come_back() {
+        let (first, second) = keyed_computers("code-removed").await;
+        let code = add_code(&first).await;
+        tool_keeps(&first, &second);
+        let (folder, base) = folder_of(&second);
+        let run = crate::maintenance::sync_pull_locked(&second, &folder, base.as_deref(), None)
+            .await
             .unwrap();
-        assert!(e.contains("recovery code"), "{e}");
+        assert!(second.inner.lock().await.is_none(), "downloaded");
+        *second.inner.lock().await = Some(open_keyed(&second.path));
+        second.config.lock().unwrap().sync_base = run.new_base;
+        assert!(opens_with_code(&second.path, &code));
+        // Removed here, while the other computer changes a host in the version with the code.
+        {
+            let mut guard = first.inner.lock().await;
+            let u = guard.as_mut().unwrap();
+            let salt = Vault::new_key_salt().unwrap();
+            let stays = [(CRED.to_vec(), DEVICE)];
+            first.extend_lineage(&mut u.doc);
+            u.vault.remove_recovery(&u.doc, &salt, &stays).unwrap();
+        }
+        add_host(&second, "theirs").await;
+        tool_keeps(&second, &first);
+        let seen = view(&first).await;
+        assert_eq!(seen["status"], "conflict");
+        assert_eq!(seen["mergeable"], false);
+        let why = seen["merge_refused"].as_str().unwrap();
+        assert!(why.contains("recovery code was removed"), "{why}");
+        let note = seen["keep_notes"]["local"].as_str().unwrap();
+        assert!(note.contains("changed on the other computer"), "{note}");
+        let (folder, base) = folder_of(&first);
+        let e = plan_in(&first, &folder, base.as_deref()).await.err();
+        assert_eq!(e.as_deref(), Some(why), "the plan and the view agree");
+        keep(&first, sync::Keep::Local).await;
+        assert!(!opens_with_code(&first.path, &code));
+        assert!(!opens_with_code(&sync::remote_path(&folder), &code));
+    }
+
+    #[tokio::test]
+    async fn a_file_without_the_security_key_is_not_merged_into_the_one_with_it() {
+        let (first, _) = keyed_computers("no-key").await;
+        let (folder, base) = folder_of(&first);
+        // The version from before the key, changed by someone who knows the password.
+        let old = first.path.with_file_name("hosts.mrm.bak1");
+        let (vault, mut doc) = Vault::open::<Document>(&old, &secret()).unwrap();
+        new_host(&mut doc, "planted");
+        vault.save(&doc).unwrap();
+        std::fs::copy(&old, sync::remote_path(&folder)).unwrap();
+        add_host(&first, "ours").await;
+        let seen = view(&first).await;
+        assert_eq!(seen["status"], "conflict");
+        assert_eq!(seen["mergeable"], false);
+        let e = plan_in(&first, &folder, base.as_deref()).await.err();
+        let e = e.expect("refused");
+        assert!(e.contains("does not require the security key"), "{e}");
+        // Keeping the local version takes nothing from it.
+        keep(&first, sync::Keep::Local).await;
+        let kept = open_keyed(&first.path);
+        assert_eq!(kept.vault.keys().len(), 1);
+        assert_eq!(kept.doc.tree.hosts.len(), 1);
     }
 
     #[test]

@@ -115,7 +115,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // The package of an update that has just been installed. An installer that is still ending keeps
     // its file on Windows; the next start removes it.
     let _ = std::fs::remove_dir_all(updates::dir(&dir));
-    let state = state::AppState::new(dir.join("hosts.mrm"));
+    // Whole versions of the hosts file left by a process killed in the middle of a save.
+    let hosts = dir.join("hosts.mrm");
+    for tmp in vault::stale_tmp(&hosts, old_copies::STALE_TMP) {
+        let _ = std::fs::remove_file(tmp);
+    }
+    let state = state::AppState::new(hosts);
     // The saved language choice applies from the start to backend messages too. Without a
     // choice it stays English until the interface reports the system language
     // (`ui_language`).

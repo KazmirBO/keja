@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::forward::Forward;
 use crate::transfer::{FieldPart, differing};
-use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey};
+use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey, Unknown};
 
 /// On which side the item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -87,6 +87,7 @@ pub struct DocDiff {
     pub defaults: Vec<FieldPart>,
     pub trusted_local_only: usize,
     pub trusted_remote_only: usize,
+    /// The program settings, or fields of the document that this version does not know.
     pub settings_differ: bool,
     /// The requirement of an additional factor when the file is opened differs (without details).
     pub mfa_differ: bool,
@@ -130,6 +131,17 @@ fn parts(a: &crate::Fields, b: &crate::Fields) -> impl Iterator<Item = Change> {
         .map(|part| Change::Part { part })
 }
 
+/// A field that only a newer version of the program knows is shown as other settings: without it the
+/// item would look the same on both sides.
+fn note_unknown(changes: &mut Vec<Change>, l: &Unknown, r: &Unknown) {
+    let options = Change::Part {
+        part: FieldPart::Options,
+    };
+    if l != r && !changes.contains(&options) {
+        changes.push(options);
+    }
+}
+
 pub(crate) fn folder_changes(local: &Tree, l: &Folder, remote: &Tree, r: &Folder) -> Vec<Change> {
     let mut out = Vec::new();
     if l.name != r.name {
@@ -148,6 +160,7 @@ pub(crate) fn folder_changes(local: &Tree, l: &Folder, remote: &Tree, r: &Folder
         out.push(Change::Order);
     }
     out.extend(parts(&l.fields, &r.fields));
+    note_unknown(&mut out, &l.unknown, &r.unknown);
     out
 }
 
@@ -193,6 +206,7 @@ pub(crate) fn host_changes(local: &Tree, l: &Host, remote: &Tree, r: &Host) -> V
         out.push(Change::Order);
     }
     out.extend(parts(&l.fields, &r.fields));
+    note_unknown(&mut out, &l.unknown, &r.unknown);
     out
 }
 
@@ -295,7 +309,7 @@ pub fn diff(local: &Document, remote: &Document) -> DocDiff {
             .iter()
             .filter(|k| !local_keys.contains(k))
             .count(),
-        settings_differ: local.settings != remote.settings,
+        settings_differ: local.settings != remote.settings || local.unknown != remote.unknown,
         mfa_differ: local.mfa != remote.mfa,
         snippets_differ: local.snippets != remote.snippets,
     }
@@ -588,5 +602,27 @@ mod tests {
         let d = diff(&s.doc, &cyc);
         assert_eq!(d.folders.len(), 1);
         assert!(matches!(d.folders[0].changes[0], Change::Location { .. }));
+    }
+
+    #[test]
+    fn fields_of_a_newer_version_are_a_difference() {
+        let s = sample();
+        let unknown = |text: &str| serde_json::from_str::<Unknown>(text).unwrap();
+        let mut other = s.doc.clone();
+        other.unknown = unknown(r#"{"later":1}"#);
+        assert!(diff(&s.doc, &other).settings_differ);
+        let options = vec![Change::Part {
+            part: FieldPart::Options,
+        }];
+        let mut other = s.doc.clone();
+        let host = other.tree.hosts.iter_mut().find(|h| h.id == s.db).unwrap();
+        host.unknown = unknown(r#"{"later":1}"#);
+        host.fields.unknown = unknown(r#"{"later":1}"#);
+        let folder = other.tree.folders.iter_mut().find(|f| f.id == s.company);
+        folder.unwrap().unknown = unknown(r#"{"later":1}"#);
+        let d = diff(&s.doc, &other);
+        assert_eq!((d.hosts.len(), d.folders.len()), (1, 1));
+        assert_eq!(d.hosts[0].changes, options);
+        assert_eq!(d.folders[0].changes, options);
     }
 }

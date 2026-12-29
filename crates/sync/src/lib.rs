@@ -228,6 +228,23 @@ fn copy_atomic(from: &Path, to: &Path) -> Result<()> {
     write_atomic(to, &data)
 }
 
+/// `fs::rename` that waits a moment on Windows for a program that holds one of the files open (the
+/// client that synchronizes the folder, an antivirus): there the rename is refused until the file
+/// is closed. The `vault` crate has the same function.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for wait in [50, 100, 150] {
+        match fs::rename(from, to) {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+            }
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
+}
+
 /// Writes `data` to `to` atomically, like `copy_atomic`.
 fn write_atomic(to: &Path, data: &[u8]) -> Result<()> {
     let mut tmp = tmp_path(to);
@@ -251,7 +268,7 @@ fn write_atomic(to: &Path, data: &[u8]) -> Result<()> {
         .and_then(|()| f.sync_all())
         .and_then(|()| {
             drop(f);
-            fs::rename(&tmp, to)
+            rename(&tmp, to)
         });
     if let Err(e) = done {
         let _ = fs::remove_file(&tmp);
@@ -312,7 +329,7 @@ pub fn save_base(local: &Path, data: &[u8]) -> Result<()> {
             return Ok(());
         }
         for n in (0..BASE_COPIES - 1).rev() {
-            match fs::rename(base_copy(local, n), base_copy(local, n + 1)) {
+            match rename(&base_copy(local, n), &base_copy(local, n + 1)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
             }
@@ -377,7 +394,9 @@ pub fn pull(local: &Path, folder: &Path, base: Option<&str>) -> Result<String> {
 
 /// Downloads the remote version given as bytes (`remote`, read once by `read_remote` and checked by
 /// the caller) into the place of the local file whose current content is `local`. Copies of the
-/// local version as in `pull`, but from the same bytes. Returns the new base hash.
+/// local version as in `pull`, but from the same bytes; with `base` `None` the local version always
+/// gets its conflict copy, also one uploaded before (a conflict that the user resolves). Returns the
+/// new base hash.
 pub fn pull_bytes(
     local: &Path,
     local_data: Option<&[u8]>,
@@ -399,7 +418,8 @@ pub fn pull_bytes(
 /// Uploads the local version given as bytes to the folder, like `push`. `expected_remote` is the
 /// hash of the remote file on which the decision to upload was based (`None`: there was no file).
 /// When the file in the folder is already different, nothing is written (`Error::Changed`), because
-/// a conflict copy could skip a version that nobody has seen. Returns the new base hash.
+/// a conflict copy could skip a version that nobody has seen. As in `pull_bytes`, with `base` `None`
+/// the replaced file always gets its conflict copy. Returns the new base hash.
 pub fn push_bytes(
     local_data: &[u8],
     folder: &Path,

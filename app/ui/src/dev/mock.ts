@@ -891,8 +891,18 @@ const handlers: Record<string, Handler> = {
       },
     };
   },
-  list_backups: () => [0, 1, 2, 3, 20_440, 20_439].map((n) => ({ n, kind: n === 0 ? 'download' : n > 20 ? 'day' : 'save', modified: Math.floor(Date.now() / 1000) - (n > 20 ? 20_441 - n : n) * 3600, size: 2048 + (n % 100) * 100 })),
-  old_copies: () => oldCopies,
+  // The usual list after a week of use; a daily copy is the last version from before its day.
+  list_backups: () => [
+    ...[0, 1, 2, 3, 4, 5].map((n) => ({ n, kind: n === 0 ? 'download' : 'save', modified: Math.floor(Date.now() / 1000) - (n + 1) * 600, size: 2048 + n * 100 })),
+    ...[0, 1, 2, 3, 4, 5, 6].map((back) => {
+      const n = Math.floor(Date.now() / 86_400_000) - back;
+      return { n, kind: 'day', modified: n * 86_400 - 6 * 3600, size: 2048 - back * 100 };
+    }),
+  ],
+  // `?old_copies=folder` pretends that the sync folder does not answer.
+  old_copies: () => (params.get('old_copies') === 'folder'
+    ? { copies: oldCopies.filter((c) => !c.remote), folder_error: 'The sync folder does not respond.' }
+    : { copies: oldCopies, folder_error: null }),
   delete_old_copies: () => { const n = oldCopies.length; oldCopies = []; return n; },
   restore_backup: ({ password: pw }) => { if (pw !== password) throw 'Wrong password for this backup or a damaged backup.'; },
   // The stand-in has no backup next to a missing or damaged file.
@@ -1060,13 +1070,23 @@ let updateStopped = false;
 let checkUpdates = params.has('update');
 let prereleaseUpdates = params.has('rc');
 const diag: string[] = [`${Math.floor(Date.now() / 1000)} hosts file unlocked (stand-in)`];
-// `?sync_review=1` pretends that the order of the two versions cannot be told.
+// `?sync_review=1` pretends that the order of the two versions cannot be told, `?sync_error=1` that
+// the folder does not answer, `?sync_keys=1` that each version has its own recovery code.
 const syncView = () => ({
   folder: syncFolder,
-  status: syncFolder ? syncStatus : null,
+  status: syncFolder && params.get('sync_error') !== '1' ? syncStatus : null,
   mergeable: syncFolder !== null && syncStatus === 'conflict' && params.get('sync_merge') !== 'other',
+  merge_refused: syncStatus === 'conflict' && params.get('sync_merge') === 'other'
+    ? 'The master password was changed in only one of the versions, so they cannot be merged. Keep one whole version instead.'
+    : null,
+  keep_notes: params.get('sync_keys') === '1'
+    ? {
+        local: 'Each version has its own recovery code. If you merge them or keep the local version, only the code created on this computer will work.',
+        remote: 'If you keep the version from the folder, the recovery code of the local file will stop working. Create a new one afterwards and destroy the old note.',
+      }
+    : { local: null, remote: null },
   review: syncStatus === 'remote_changes' && params.get('sync_review') === '1',
-  error: null,
+  error: syncFolder && params.get('sync_error') === '1' ? 'The sync folder does not respond.' : null,
 });
 
 const pendingTrust = new Map<string, (ok: boolean) => void>();

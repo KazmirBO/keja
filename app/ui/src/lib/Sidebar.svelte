@@ -380,9 +380,9 @@
 
   const syncLabels = (): Record<string, string> => ({
     in_sync: t('shell.sidebar.sync_ok'), no_file: t('shell.sidebar.sync_no_file'), local_changes: t('shell.sidebar.sync_local'),
-    remote_changes: t('shell.sidebar.sync_remote'), conflict: t('shell.sidebar.sync_conflict'),
+    remote_changes: t(ui.sync?.review ? 'shell.sidebar.sync_review' : 'shell.sidebar.sync_remote'), conflict: t('shell.sidebar.sync_conflict'),
   });
-  const syncLabel = $derived(!ui.sync?.folder ? t('shell.sidebar.sync_off') : ui.sync.error ? t('shell.sidebar.sync_error') : syncLabels()[ui.sync.status ?? ''] ?? '');
+  const syncLabel = $derived(!ui.sync ? t('shell.sidebar.sync_checking') : !ui.sync.folder ? t('shell.sidebar.sync_off') : ui.sync.error ? t('shell.sidebar.sync_error') : syncLabels()[ui.sync.status ?? ''] ?? '');
   // A dot (shape, not color) means that something waits for attention.
   const syncPending = $derived(!!ui.sync?.folder && (!!ui.sync.error || (ui.sync.status !== null && ui.sync.status !== 'in_sync')));
 
