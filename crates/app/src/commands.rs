@@ -748,6 +748,17 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
         input.fields.terminal_font_size = None;
         input.fields.ssh_login_command = None;
     }
+    // The saved key and the legacy algorithms would stay in the file with no way to see or remove
+    // them. The CLI console of an RDP host still logs in with them.
+    if matches!(input.protocol, Protocol::Vnc | Protocol::Ftp) {
+        input.fields.clear_ssh_key = true;
+        input.fields.ssh_legacy = None;
+    }
+    // Only the RDP form shows the port of the CLI console, so a wrong one saved by an earlier version
+    // must not block the save of another host.
+    if input.protocol != Protocol::Rdp && input.fields.cli_port == Some(0) {
+        input.fields.cli_port = None;
+    }
     // A bastion of an FTP host is refused when connecting; the form does not offer one.
     if input.protocol == Protocol::Ftp {
         input.fields.jump_host = None;
@@ -1422,6 +1433,68 @@ mod tests {
             u64::from(d.ssh_keepalive_secs),
             ssh::DEFAULT_KEEPALIVE.as_secs()
         );
+    }
+
+    #[tokio::test]
+    async fn ssh_data_leaves_a_host_that_cannot_use_it() {
+        use crate::dto::{FieldsIo, HostInput};
+        use crate::state::Unlocked;
+        use vault::{KdfParams, Vault};
+        let dir = std::env::temp_dir().join(format!("mrm-sshdata-{}", Id::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        let mut doc = Document::default();
+        let id = doc
+            .tree
+            .add_host("gw", "10.0.0.1", Protocol::Ssh, None)
+            .unwrap();
+        let fields = &mut doc.tree.hosts[0].fields;
+        fields.ssh_key = Some(StoredKey {
+            openssh: "text".into(),
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: "SHA256:abc".into(),
+        });
+        // Saved by an earlier version; only the RDP form shows this port.
+        fields.cli_port = Some(0);
+        let master = format!("main-{}", "protocol");
+        let vault = Vault::create(&path, &master, KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(Unlocked { vault, doc });
+        let save = |protocol, cli_port| {
+            let input = HostInput {
+                id: Some(id),
+                name: "gw".into(),
+                address: "10.0.0.1".into(),
+                protocol,
+                folder: None,
+                notes: String::new(),
+                fields: FieldsIo {
+                    ssh_legacy: Some(true),
+                    cli_port,
+                    ..Default::default()
+                },
+                copy_from: None,
+                forwards: None,
+            };
+            save_host_in(&state, input)
+        };
+        let saved = || async {
+            let fields = |d: &Document| {
+                let f = &d.tree.host(id).unwrap().fields;
+                Ok((f.ssh_key.is_some(), f.ssh_legacy, f.cli_port))
+            };
+            state.read(fields).await.unwrap()
+        };
+        let e = save(Protocol::Rdp, Some(0)).await.unwrap_err();
+        assert!(e.starts_with("The CLI console port"), "{e}");
+        // The CLI console of an RDP host logs in with the key.
+        save(Protocol::Rdp, Some(2222)).await.unwrap();
+        assert_eq!(saved().await, (true, Some(true), Some(2222)));
+        save(Protocol::Ssh, Some(0)).await.unwrap();
+        assert_eq!(saved().await, (true, Some(true), None));
+        save(Protocol::Vnc, None).await.unwrap();
+        assert_eq!(saved().await, (false, None, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

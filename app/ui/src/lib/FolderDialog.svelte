@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { api, emptyFields, type FieldsIo, type FolderView, type Id } from './api';
   import FieldsForm from './FieldsForm.svelte';
   import Modal from './Modal.svelte';
@@ -6,7 +7,7 @@
   import Tabs from './Tabs.svelte';
   import { t } from './i18n/index.svelte';
   import { keyImportError, refresh, ui } from './store.svelte';
-  import { errorTab, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
+  import { errorTab, formContents, numberFieldError, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
   import { descendantIds } from './tree';
 
   let { folder, defaultParent = null, onclose }: { folder: FolderView | null; defaultParent?: Id | null; onclose: () => void } = $props();
@@ -38,7 +39,7 @@
   }
 
   /** Everything the form holds; closing the window with changes asks first. */
-  const contents = () => JSON.stringify([name, parent, fields]);
+  const contents = () => formContents([name, parent, fields]);
   const opened = contents();
   const guard = () => (contents() === opened ? null : t('hosts.folder.discard'));
 
@@ -55,6 +56,13 @@
     if (!name.trim()) {
       error = t('hosts.folder.name_empty');
       flag('general');
+      return;
+    }
+    const bad = numberFieldError((e.currentTarget as HTMLFormElement).querySelectorAll<HTMLInputElement>('input[type=number]'));
+    if (bad) {
+      error = bad.message;
+      flag(bad.tab);
+      void tick().then(() => bad.field.focus());
       return;
     }
     busy = true;

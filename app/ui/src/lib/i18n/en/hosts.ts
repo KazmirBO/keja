@@ -29,6 +29,9 @@ export const hosts = {
   'hosts.forwards.limit': 'At most {n} forwards.',
 
   'hosts.validation.font_size': 'Terminal font size must be a number from 9 to 32.',
+  'hosts.validation.port': 'The port must be a number from 1 to 65535.',
+  'hosts.validation.cli_port': 'The CLI console port must be a number from 1 to 65535.',
+  'hosts.validation.forward_port': 'port forward {n}: the port must be between 1 and 65535',
   'hosts.validation.password_current': 'Enter the current password.',
   'hosts.validation.password_short': 'The new password must be at least 8 characters long.',
   'hosts.validation.password_mismatch': 'The new passwords do not match.',
@@ -111,7 +114,6 @@ export const hosts = {
   'hosts.fields.port_placeholder': 'protocol default',
   'hosts.fields.jump': 'Bastion (ProxyJump)',
   'hosts.fields.jump_none': 'None',
-  'hosts.fields.jump_none_inherit': 'None (inherit)',
   'hosts.fields.jump_inherited': 'Inherited from “{from}”: {name}',
   'hosts.fields.jump_inherited_skipped': 'Inherited from “{from}”: {name} (folder “{folder}” points to this host, so it is skipped)',
   'hosts.fields.jump_self': 'Folder “{from}” points to this host as the bastion, so it connects directly.',

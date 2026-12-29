@@ -268,13 +268,9 @@ fn clean_fields(f: &mut Fields) -> Result<bool, String> {
             return Err(command_error().into());
         }
     }
-    if f.port == Some(0) || f.cli_port == Some(0) {
-        return Err(lang::pick(
-            "The port must be a number from 1 to 65535.",
-            "Port musi być liczbą od 1 do 65535.",
-        )
-        .into());
-    }
+    // Earlier versions saved port 0, so one such host must not refuse the whole file.
+    f.port = f.port.filter(|p| *p != 0);
+    f.cli_port = f.cli_port.filter(|p| *p != 0);
     if let Some(k) = &f.ssh_key {
         let (openssh, info) = ssh::import_key(&k.openssh, None).map_err(|_| {
             lang::pick(
@@ -870,6 +866,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn port_zero_in_a_file_means_no_port() {
+        let d = dir("port-zero");
+        let (doc, _, _, db) = sample();
+        let state = state_with(&d, Document::default()).await;
+        let mut pkg = transfer::export(&doc, None, Parts::ALL).unwrap();
+        let fields = &mut pkg.hosts.iter_mut().find(|h| h.id == db).unwrap().fields;
+        fields.port = Some(0);
+        fields.cli_port = Some(0);
+        import_from(
+            &state,
+            sealed(&pkg),
+            pass("file-pass"),
+            Parts::ALL,
+            Existing::Skip,
+        )
+        .await
+        .unwrap();
+        let ports = |d: &Document| {
+            let f = &d.tree.host(db).unwrap().fields;
+            Ok((f.port, f.cli_port))
+        };
+        assert_eq!(state.read(ports).await.unwrap(), (None, None));
+    }
+
+    #[tokio::test]
     async fn bad_files_are_refused_and_document_is_untouched() {
         let d = dir("bad");
         let (doc, _, _, db) = sample();
@@ -939,10 +960,6 @@ mod tests {
         assert!(e.contains("The key path"), "{e}");
         let e = try_import(with(|f| f.terminal_font_size = Some(200)), "file-pass").await;
         assert!(e.contains("The terminal font size"), "{e}");
-        let e = try_import(with(|f| f.port = Some(0)), "file-pass").await;
-        assert!(e.contains("The port must be"), "{e}");
-        let e = try_import(with(|f| f.cli_port = Some(0)), "file-pass").await;
-        assert!(e.contains("The port must be"), "{e}");
         let e = try_import(
             with(|f| {
                 f.ssh_key = Some(StoredKey {

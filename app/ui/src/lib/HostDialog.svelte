@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { api, emptyFields, type FieldsIo, type Forward, type HostView, type Id, type Protocol } from './api';
   import FieldsForm from './FieldsForm.svelte';
   import ForwardsForm from './ForwardsForm.svelte';
@@ -7,7 +8,7 @@
   import Tabs from './Tabs.svelte';
   import { t } from './i18n/index.svelte';
   import { keyImportError, refresh, ui } from './store.svelte';
-  import { errorTab, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
+  import { errorTab, formContents, numberFieldError, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
 
   export interface Prefill { protocol: Protocol; address: string; port: number | null; username: string | null; domain: string | null }
   let { host, copy = null, defaultFolder = null, prefill = null, onclose }: {
@@ -60,7 +61,7 @@
   }
 
   /** Everything the form holds; closing the window with changes asks first. */
-  const contents = () => JSON.stringify([name, address, protocol, folder, notes, fields, forwards]);
+  const contents = () => formContents([name, address, protocol, folder, notes, fields, forwards]);
   const opened = contents();
   const guard = () => (contents() === opened ? null : t('hosts.host.discard'));
 
@@ -77,6 +78,13 @@
     if (!name.trim() || !address.trim()) {
       error = t('hosts.host.required_error');
       flag('general');
+      return;
+    }
+    const bad = numberFieldError((e.currentTarget as HTMLFormElement).querySelectorAll<HTMLInputElement>('input[type=number]'));
+    if (bad) {
+      error = bad.message;
+      flag(bad.tab);
+      void tick().then(() => bad.field.focus());
       return;
     }
     busy = true;

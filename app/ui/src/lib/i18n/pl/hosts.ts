@@ -29,6 +29,9 @@ export const hosts = {
   'hosts.forwards.limit': 'Najwyżej {n} przekierowań.',
 
   'hosts.validation.font_size': 'Rozmiar czcionki terminala musi być liczbą od 9 do 32.',
+  'hosts.validation.port': 'Port musi być liczbą od 1 do 65535.',
+  'hosts.validation.cli_port': 'Port konsoli CLI musi być liczbą od 1 do 65535.',
+  'hosts.validation.forward_port': 'przekierowanie {n}: port musi być z zakresu 1-65535',
   'hosts.validation.password_current': 'Podaj obecne hasło.',
   'hosts.validation.password_short': 'Nowe hasło musi mieć co najmniej 8 znaków.',
   'hosts.validation.password_mismatch': 'Nowe hasła nie są takie same.',
@@ -111,7 +114,6 @@ export const hosts = {
   'hosts.fields.port_placeholder': 'domyślny dla protokołu',
   'hosts.fields.jump': 'Bastion (ProxyJump)',
   'hosts.fields.jump_none': 'Brak',
-  'hosts.fields.jump_none_inherit': 'Brak (dziedzicz)',
   'hosts.fields.jump_inherited': 'Dziedziczone z „{from}”: {name}',
   'hosts.fields.jump_inherited_skipped': 'Dziedziczone z „{from}”: {name} (katalog „{folder}” wskazuje ten host, więc jest pomijany)',
   'hosts.fields.jump_self': 'Katalog „{from}” wskazuje ten host jako bastion, więc on sam łączy się bezpośrednio.',
