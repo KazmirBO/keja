@@ -61,6 +61,15 @@ pub const FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1
 #[cfg(test)]
 pub const FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Limit of an upload after a save. It runs in the background, so it can take longer than the
+/// operations that the user waits for. An upload that ends after its limit leaves an older base than
+/// the file in the folder, and when the file here changed in the meantime, nothing goes up by itself
+/// any more.
+#[cfg(not(test))]
+const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+const UPLOAD_TIMEOUT: std::time::Duration = FOLDER_TIMEOUT;
+
 /// A shorter limit for the check before saving (`sync_pre`): it is the only folder operation done
 /// under the document lock, so this is the longest the file lock waits for it.
 #[cfg(not(test))]
@@ -172,6 +181,8 @@ pub struct FolderIo {
     /// that hangs keeps them all; past `MAX_FOLDER_WAITING` the next operation is refused at once
     /// instead of adding another blocked thread.
     pending: AtomicUsize,
+    /// When the operation running now began (`stuck`).
+    began: Mutex<Option<std::time::Instant>>,
     /// The check of the folder state (`sync_status`) in progress. The next one waits for it as a
     /// task, so the checks every 30 s do not add threads waiting for a hung folder.
     pub checking: Arc<tokio::sync::Mutex<()>>,
@@ -288,6 +299,15 @@ impl Drop for Pending {
     }
 }
 
+/// Clears `FolderIo::began` when the operation ends, also by a panic.
+struct Running<'a>(&'a FolderIo);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        *self.0.began.lock().expect("began") = None;
+    }
+}
+
 pub(crate) fn folder_not_responding() -> String {
     lang::pick(
         "The sync folder does not respond.",
@@ -311,6 +331,13 @@ impl FolderIo {
         release
     }
 
+    /// Whether the operation in progress has already taken longer than `limit`: another one would only
+    /// wait behind it.
+    fn stuck(&self, limit: std::time::Duration) -> bool {
+        let began = *self.began.lock().expect("began");
+        began.is_some_and(|t| t.elapsed() >= limit)
+    }
+
     /// See `AppState::folder_io`.
     pub async fn run<T, F>(self: Arc<Self>, limit: std::time::Duration, f: F) -> Result<T, String>
     where
@@ -328,6 +355,8 @@ impl FolderIo {
                 .one
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *pending.0.began.lock().expect("began") = Some(std::time::Instant::now());
+            let _running = Running(&pending.0);
             f()
         });
         match tokio::time::timeout(limit, task).await {
@@ -465,6 +494,12 @@ impl AppState {
             let c = self.config.lock().expect("config");
             (c.sync_folder.clone()?, c.sync_base.clone())
         };
+        // Every save would otherwise wait the whole `PRE_TIMEOUT` for a folder that hangs. The change
+        // goes up with a later check (`resend_upload`).
+        if self.folder_now().stuck(PRE_TIMEOUT) {
+            self.log("sync: automatic upload skipped, the folder is still not responding");
+            return None;
+        }
         let known = known.filter(|hash| doc.lineage.contains(hash));
         let path = self.path.clone();
         let dir = folder.clone();
@@ -587,7 +622,7 @@ impl AppState {
         let path = self.path.clone();
         let dir = folder.clone();
         let res = self
-            .folder_io(FOLDER_TIMEOUT, move || {
+            .folder_io(UPLOAD_TIMEOUT, move || {
                 auto_upload(&path, &dir, &base, known.as_deref())
             })
             .await;
@@ -967,7 +1002,7 @@ mod tests {
         .expect("the save waited for the hung folder")
         .unwrap();
         assert_eq!(state.read(|d| Ok(d.tree.folders.len())).await.unwrap(), 1);
-        // The upload does not need the document lock and gives up after `FOLDER_TIMEOUT`, even
+        // The upload does not need the document lock and gives up after `UPLOAD_TIMEOUT`, even
         // when someone else holds the lock.
         let doc_lock = state.inner.lock().await;
         let hash = sync::file_hash(&state.path).unwrap().unwrap();
@@ -984,6 +1019,33 @@ mod tests {
             "{diag:?}"
         );
         drop(hung);
+    }
+
+    #[tokio::test]
+    async fn a_save_does_not_wait_again_for_a_folder_that_hangs() {
+        let state = unlocked("autosync-stuck").await;
+        let remote = state.data_dir.join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::copy(&state.path, sync::remote_path(&remote)).unwrap();
+        state.config.lock().unwrap().sync_folder = Some(remote);
+        // A check that the folder does not answer.
+        let (answer, wait) = std::sync::mpsc::channel::<()>();
+        let check = state.folder_io(PRE_TIMEOUT * 2, move || {
+            let _ = wait.recv();
+        });
+        assert!(check.await.is_err());
+        // `sync_pre` ends without waiting for anything.
+        tokio::select! {
+            biased;
+            pre = sync_pre(&state) => assert!(pre.is_none()),
+            () = std::future::ready(()) => panic!("waited for the folder"),
+        }
+        // The folder is back.
+        drop(answer);
+        while state.folder_now().pending.load(Ordering::SeqCst) > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(sync_pre(&state).await.is_some());
     }
 
     #[tokio::test]
