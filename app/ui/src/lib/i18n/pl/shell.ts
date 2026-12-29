@@ -66,11 +66,11 @@ export const shell = {
   'shell.sidebar.search_hosts': 'Szukaj hostów',
   'shell.sidebar.search_clear': 'Wyczyść wyszukiwanie',
   'shell.sidebar.duplicate': 'Duplikuj',
-  'shell.sidebar.connect_cli': 'Połącz do CLI',
+  'shell.sidebar.connect_cli': 'Połącz z CLI',
   'shell.sidebar.connect_files': 'Otwórz pliki (SFTP)',
   'shell.sidebar.has_note': 'Ma notatkę',
   'shell.sidebar.no_hosts': 'Brak hostów.',
-  'shell.sidebar.no_hosts_hint': 'Użytkownika, hasło, port i bastion ustawione w katalogu dziedziczą hosty w środku, więc warto zacząć od katalogu. Gotową listę zaimportujesz z pliku CSV.',
+  'shell.sidebar.no_hosts_hint': 'Użytkownika, hasło, port i bastion ustawione w katalogu dziedziczą hosty w środku, więc warto zacząć od katalogu. Gotową listę zaimportujesz z pliku CSV, ssh_config, mRemoteNG, .rdp albo z eksportu Keji.',
   'shell.sidebar.import_hosts': 'Importuj hosty...',
   'shell.sidebar.favorites': 'Ulubione',
   'shell.sidebar.all': 'Wszystkie',
@@ -177,7 +177,7 @@ export const shell = {
   'shell.about.version': 'Wersja {version}',
   'shell.about.update': 'Dostępna jest nowa wersja {version}.',
   'shell.about.releases': 'Strona wydań',
-  'shell.about.summary': 'Klient SSH i RDP z drzewem hostów, zaszyfrowanym plikiem i synchronizacją przez folder.',
+  'shell.about.summary': 'Klient SSH, RDP, VNC i FTP z drzewem hostów, zaszyfrowanym plikiem i synchronizacją przez folder.',
   'shell.about.license': 'Licencja MIT lub Apache-2.0. Hasła i klucze prywatne są zapisane tylko w pliku zaszyfrowanym hasłem głównym; poza tę maszynę trafiają wyłącznie do folderu synchronizacji, jeśli go ustawisz.',
 
   // Copies with an earlier password
