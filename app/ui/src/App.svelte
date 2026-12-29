@@ -606,7 +606,7 @@
   {#key q.id}
     {#if q.kind === 'trust'}
       {@const request = trustQueue.find((r) => r.id === q.id)}
-      {#if request}<TrustDialog {request} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== q.id))} />{/if}
+      {#if request}<TrustDialog {request} focus={q.focus} ondone={() => (trustQueue = trustQueue.filter((r) => r.id !== q.id))} />{/if}
     {:else if q.kind === 'prompt'}
       {@const request = promptQueue.find((r) => r.id === q.id)}
       {#if request}<ServerPrompt {request} focus={q.focus} ondone={() => (promptQueue = promptQueue.filter((r) => r.id !== q.id))} />{/if}
