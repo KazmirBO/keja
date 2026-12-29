@@ -14,7 +14,7 @@
   import { pointerCss, validPointer, type PointerShape } from './rdpPointer';
   import { createRenderer, type RdpRenderer, type RendererKind } from './rdpCanvas';
   import { binding, matchAction } from './shortcuts';
-  import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
+  import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, notify, onSessionsEnded, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
   import { busyOutside, releaseFocusInside } from './focus';
 
   // `visible`: the view is shown (without a screen split only the focused tab), `active`: it has
@@ -67,6 +67,11 @@
   let oldTls = $state<string | null>(null);
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
+  onSessionsEnded(() => {
+    if (status !== 'connected') return;
+    status = 'closed';
+    message = t('shell.session.closed');
+  });
   let sessionId = $state<string | null>(null);
   const pressed = new Set<string>();
   /** Pressed mouse buttons (RDP numbering), released when focus is lost. */

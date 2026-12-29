@@ -33,7 +33,7 @@
   import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
   import { displayName } from './lib/remoteTree';
-  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, startUpdate, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
+  import { answerCloseTabs, answerLock, applyTheme, canSplitWith, cyclePane, endSplit, host as hostById, init, mayBeTyping, modalOpen, moveTab, moveTabNextTo, notify, onLocked, openHost, reconnect, selectTab, splitErrorText, splitWith, startUpdate, terminalAction, refreshSync, reportActivity, requestCloseTabs, requestLock, sessionsClosed, toggleZoom, ui, unsplitTab } from './lib/store.svelte';
 
   type Dialog =
     | { kind: 'host'; host: HostView | null; folder: Id | null; prefill?: Prefill | null; copy?: HostView | null }
@@ -118,6 +118,10 @@
     });
     // The backend asks about quitting the program when sessions are open and `confirm_quit` is on.
     const unlistenQuit = listen<QuitRequest>('quit-requested', (e) => (ui.quitConfirm = e.payload));
+    // The installer of an update did not start, after the sessions had been closed for it.
+    const unlistenEnded = listen('sessions-closed', () => sessionsClosed());
+    // An attempt to quit during the installation of an update, which ends with a restart.
+    const unlistenHeld = listen('quit-during-update', () => notify(t('shell.update.quit_waits')));
     // An upload after a save ended in the background.
     const unlistenSync = listen('sync-changed', () => { if (ui.phase === 'unlocked') void refreshSync(); });
     const media = matchMedia('(prefers-color-scheme: light)');
@@ -131,6 +135,8 @@
       void unlistenPromptExpired.then((f) => f());
       void unlistenLink.then((f) => f());
       void unlistenQuit.then((f) => f());
+      void unlistenEnded.then((f) => f());
+      void unlistenHeld.then((f) => f());
       void unlistenSync.then((f) => f());
       media.removeEventListener('change', onScheme);
     };

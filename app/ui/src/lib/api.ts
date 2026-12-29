@@ -231,7 +231,7 @@ export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; ha
   reset: { kept: string | null } | null }
 export interface QuitRequest { sessions: number }
 /** How this copy of the program can be updated; `command` only for `portage`. */
-export interface UpdateMethod { kind: 'installer' | 'deb' | 'portage' | 'dmg' | 'page'; command: string | null }
+export interface UpdateMethod { kind: 'installer' | 'deb' | 'portage' | 'restart' | 'dmg' | 'page'; command: string | null }
 export interface UpdateProgress { bytes: number; total: number }
 export interface LinkView {
   protocol: Protocol; host: string; port: number | null; username: string | null;

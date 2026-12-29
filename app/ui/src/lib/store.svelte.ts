@@ -7,6 +7,7 @@ import { MAX_PANES, contains, dropResult, neighborPane, nextHiddenTab, normalize
 import type { SnippetSend } from './snippets';
 import { checkForUpdate } from './updateCheck';
 import { forgetDirs } from './upload';
+import { untrack } from 'svelte';
 
 export interface Tab {
   id: string;
@@ -70,6 +71,8 @@ export const ui = $state({
   reveal: null as Id | null,
   /** Counter of changes of the effective theme (light/dark) that terminals react to. */
   themeRev: 0,
+  /** Grows when the program closed all sessions but goes on (`onSessionsEnded`). */
+  sessionsEnded: 0,
   /** Grows when the active session should take focus back (a click on its tab, `leave_session`). */
   sessionFocus: 0,
   notice: null as string | null,
@@ -499,6 +502,20 @@ export function moveTabNextTo(id: string, targetId: string, after: boolean) {
 export function setTabLive(id: string, live: boolean) {
   const t = ui.tabs.find((x) => x.id === id);
   if (t) t.live = live;
+}
+
+/** The program closed all sessions but goes on (an installer of an update that did not start). */
+export function sessionsClosed() {
+  for (const tab of ui.tabs) tab.live = false;
+  ui.sessionsEnded++;
+}
+
+/** For a session view: calls `end` when the program closed the session under it. */
+export function onSessionsEnded(end: () => void) {
+  const seen = ui.sessionsEnded;
+  $effect(() => {
+    if (ui.sessionsEnded !== seen) untrack(end);
+  });
 }
 
 /** Closes tabs; with `confirm_close_tab` and connected sessions it asks first (ui.closeConfirm). */

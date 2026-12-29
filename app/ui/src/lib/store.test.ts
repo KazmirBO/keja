@@ -6,6 +6,7 @@ vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }))
 const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, reportActivity, setTabLive, onLocked, requestPassword, ui,
   selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
 const { panes } = await import('./split');
+const { sessionsClosed } = await import('./store.svelte');
 const { setLanguage } = await import('./i18n/index.svelte');
 // The expected texts here are in Polish (also the Polish plural forms), and the default language is
 // English.
@@ -453,4 +454,14 @@ describe('screen split', () => {
     expect(ui.layout).toBeNull();
     expect(ui.zoomed).toBe(false);
   });
+});
+
+it('sessions closed under the window leave tabs that are not connected', () => {
+  openHost(host('a'));
+  openHost(host('b'));
+  setTabLive(ui.tabs[0].id, true);
+  const seen = ui.sessionsEnded;
+  sessionsClosed();
+  expect(ui.tabs.map((t) => t.live)).toEqual([false, false]);
+  expect(ui.sessionsEnded).toBeGreaterThan(seen);
 });

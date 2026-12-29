@@ -973,8 +973,8 @@ const handlers: Record<string, Handler> = {
     if (params.get('update') === 'nobrowser') throw 'Could not open the browser. Address of the releases page: https://github.com/KazmirBO/keja/releases';
     diag.push(`${Math.floor(Date.now() / 1000)} opened the releases page (stand-in)`);
   },
-  // `?update_method=deb|portage|dmg|page` picks how the copy was installed, `?update_fail=1` breaks
-  // the download.
+  // `?update_method=deb|portage|restart|dmg|page` picks how the copy was installed, `?update_fail=1` breaks
+  // the download, `?update_fail=install` the installation (on Windows after the sessions are closed).
   update_method: () => {
     const kind = params.get('update_method') ?? 'installer';
     return { kind, command: kind === 'portage' ? 'emaint sync -r overlay && emerge --ask --update --oneshot net-misc/keja-bin' : null };
@@ -991,7 +991,12 @@ const handlers: Record<string, Handler> = {
     }
   },
   update_cancel: () => { updateStopped = true; },
-  update_install: () => {
+  update_install: async () => {
+    if (params.get('update_fail') === 'install') {
+      await new Promise((r) => setTimeout(r, 1500));
+      if ((params.get('update_method') ?? 'installer') === 'installer') emitEvent('sessions-closed', null);
+      throw 'The installer did not start: access is denied';
+    }
     diag.push(`${Math.floor(Date.now() / 1000)} update installed (stand-in)`);
     return params.get('update_method') === 'dmg' ? 'opened' : 'restarting';
   },

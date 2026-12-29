@@ -67,6 +67,21 @@ pub enum Error {
     Disk(#[from] std::io::Error),
 }
 
+impl Error {
+    /// Text for the diagnostic log, which is always in English.
+    pub fn log(&self) -> String {
+        match self {
+            Self::NotNewer(_) => "not a newer version".into(),
+            Self::NoPackage => "no package for this system".into(),
+            Self::Network(e) => format!("network: {}", network(e)),
+            Self::Status(code) => format!("GitHub answered with status {code}"),
+            Self::Answer => "an answer that is not understood".into(),
+            Self::Digest => "the checksum or the size does not match".into(),
+            Self::Disk(e) => format!("disk: {e}"),
+        }
+    }
+}
+
 /// The innermost cause: the outer texts only say that a request failed.
 fn network(e: &reqwest::Error) -> String {
     let mut cause: &dyn std::error::Error = e;
@@ -107,9 +122,10 @@ pub struct Source {
     files: String,
 }
 
-/// Servers that keep the files of GitHub releases (a download is redirected there).
+/// Servers of GitHub: the ones that keep the files of releases (a download is redirected there) and
+/// the API, which redirects to itself when the repository gets another name or owner.
 fn github_host(host: &str) -> bool {
-    host == "github.com" || host.ends_with(".githubusercontent.com")
+    matches!(host, "github.com" | "api.github.com") || host.ends_with(".githubusercontent.com")
 }
 
 impl Source {
@@ -419,6 +435,9 @@ mod tests {
     #[test]
     fn servers_of_github() {
         assert!(github_host("github.com"));
+        assert!(github_host("api.github.com"));
+        assert!(!github_host("api.github.com.example.org"));
+        assert!(!github_host("evil.github.com"));
         assert!(github_host("release-assets.githubusercontent.com"));
         assert!(!github_host("githubusercontent.com.example.org"));
         assert!(!github_host("evilgithub.com"));
@@ -485,6 +504,17 @@ mod tests {
         let text = res.unwrap_err().to_string();
         assert!(text.contains("a redirect to another server"), "{text}");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_log_stays_in_english() {
+        lang::with(lang::Lang::Pl, || {
+            for e in [Error::Digest, Error::Status(503), Error::NoPackage] {
+                assert!(e.log().is_ascii());
+                assert_ne!(e.to_string(), e.log());
+            }
+            assert_eq!(Error::Status(503).log(), "GitHub answered with status 503");
+        });
     }
 
     #[tokio::test]

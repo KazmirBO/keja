@@ -17,6 +17,9 @@ pub enum Method {
     /// Portage owns the files, so the user updates the package. The name of the overlay the package
     /// came from, when known.
     Portage(Option<String>),
+    /// Portage has replaced the program under this copy, which is still the old version: it only has
+    /// to be started again.
+    Restart,
     /// The disk image, from which the user moves the program (macOS).
     Dmg,
     /// Anything else (built from source, unpacked by hand): only the releases page.
@@ -30,7 +33,7 @@ impl Method {
             Self::Installer => Some(format!("keja_{version}_x64-setup.exe")),
             Self::Deb => Some(format!("keja_{version}_amd64.deb")),
             Self::Dmg => Some(format!("keja_{version}_aarch64.dmg")),
-            Self::Portage(_) | Self::Page => None,
+            Self::Portage(_) | Self::Restart | Self::Page => None,
         }
     }
 
@@ -80,7 +83,12 @@ fn macos(exe: &Path) -> Method {
 /// Asks the databases of the package managers which package owns the program (`root` is `/` outside
 /// the tests).
 fn linux(exe: &Path, root: &Path) -> Method {
+    let new = replaced(exe, root);
+    let exe = new.as_deref().unwrap_or(exe);
     if let Some(entry) = portage_entry(exe, root) {
+        if new.is_some() {
+            return Method::Restart;
+        }
         let overlay = std::fs::read_to_string(entry.join("repository"))
             .ok()
             .map(|r| r.trim().to_owned())
@@ -103,6 +111,14 @@ fn linux(exe: &Path, root: &Path) -> Method {
     } else {
         Method::Page
     }
+}
+
+/// The path of the program when another file has taken its place since the start: the system then
+/// gives the path of the running one with ` (deleted)` at the end, which no package owns.
+fn replaced(exe: &Path, root: &Path) -> Option<PathBuf> {
+    let path = exe.to_str()?.strip_suffix(" (deleted)")?;
+    let file = |p: &str| root.join(p.trim_start_matches('/')).is_file();
+    (file(path) && !file(exe.to_str()?)).then(|| PathBuf::from(path))
 }
 
 fn portage_entry(exe: &Path, root: &Path) -> Option<PathBuf> {
@@ -265,6 +281,59 @@ mod tests {
         assert_eq!(linux(Path::new("/opt/keja"), &root.0), Method::Page);
     }
 
+    /// The file of the running program was replaced: the system adds a note to its path.
+    #[test]
+    fn a_replaced_program_still_belongs_to_its_package() {
+        let old = Path::new("/usr/bin/keja (deleted)");
+        let root = Root::new("replaced");
+        root.file(
+            "var/db/pkg/net-misc/keja-bin-0.2.2/CONTENTS",
+            "obj /usr/bin/keja 00 1\n",
+        );
+        // Removed, not replaced: a new start would not help.
+        assert_eq!(linux(old, &root.0), Method::Page);
+        root.file("usr/bin/keja", "");
+        assert_eq!(linux(old, &root.0), Method::Restart);
+        assert_eq!(linux(Path::new(EXE), &root.0), Method::Portage(None));
+        assert_eq!(
+            linux(Path::new("/usr/bin/other (deleted)"), &root.0),
+            Method::Page
+        );
+    }
+
+    /// An installation that failed after it had replaced the files can be tried again.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn a_replaced_program_from_a_deb_can_be_installed_again() {
+        let root = Root::new("replaced-deb");
+        root.file("var/lib/dpkg/info/keja.list", "/usr/bin/keja\n");
+        for file in ["usr/bin/apt-get", "usr/bin/pkexec", "usr/bin/keja"] {
+            root.file(file, "");
+        }
+        assert_eq!(
+            linux(Path::new("/usr/bin/keja (deleted)"), &root.0),
+            Method::Deb
+        );
+    }
+
+    /// The path that Linux gives for a running program whose file was replaced.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_system_marks_a_replaced_program() {
+        let root = Root::new("running");
+        let exe = root.0.join("sl");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let mut child = Command::new(&exe).arg("60").spawn().unwrap();
+        std::fs::copy("/bin/sleep", root.0.join("new")).unwrap();
+        std::fs::rename(root.0.join("new"), &exe).unwrap();
+        let running = std::fs::read_link(format!("/proc/{}/exe", child.id())).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_ne!(running, exe);
+        assert_eq!(replaced(&running, Path::new("/")), Some(exe.clone()));
+        assert_eq!(replaced(&exe, Path::new("/")), None);
+    }
+
     #[test]
     fn apt_may_replace_a_pre_release_with_the_stable_release() {
         let args = deb_args(Path::new("/data/keja_0.2.2_amd64.deb"));
@@ -284,6 +353,7 @@ mod tests {
         assert_eq!(name(Method::Deb).unwrap(), "keja_0.2.2-rc14_amd64.deb");
         assert_eq!(name(Method::Dmg).unwrap(), "keja_0.2.2-rc14_aarch64.dmg");
         assert_eq!(name(Method::Page), None);
+        assert_eq!(name(Method::Restart), None);
         assert_eq!(name(Method::Portage(None)), None);
     }
 }
