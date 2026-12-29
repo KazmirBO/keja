@@ -195,7 +195,7 @@ pub async fn connect_vnc(
                     ));
                 }
                 format!("NEEDS_PASSWORD:{e}")
-            } else if matches!(e, rfb::Error::Unsupported) && inherited.username {
+            } else if matches!(e, rfb::Error::NeedsAccount) && inherited.username {
                 lang::tr!(
                     "{}. A macOS or system account works only with the user name set on the host itself, not in the folder.",
                     "{}. Logowanie kontem macOS albo kontem systemowym działa tylko z nazwą użytkownika wpisaną w samym hoście, nie w katalogu.",
@@ -306,8 +306,8 @@ pub async fn connect_vnc(
                 () = until(wake), if wake.is_some() => {}
                 got = client.next(), if !congested => match got {
                     Ok(rfb::Progress::Started) => {}
-                    Ok(rfb::Progress::Answered) => {
-                        requests.answered(Instant::now(), client.has_updates());
+                    Ok(rfb::Progress::Answered { changed }) => {
+                        requests.answered(Instant::now(), changed);
                     }
                     Err(e) => {
                         failed = Some(e);
@@ -375,9 +375,20 @@ async fn dial(host: &str, port: u16) -> Result<tokio::net::TcpStream, (String, S
 }
 
 /// The update requests on the way to the server and back.
+///
+/// Nothing in an answer says which request it is for. A server that has two of them when something
+/// changes answers both at once, and without that being noticed the second one would be waited for
+/// without end, with one request on the way instead of two. A slow server that reads one message
+/// per update answers each one, so an answer is counted for a second request only with care
+/// (`doubtful`): taking too many for answered would fill the queue of such a server, and the keys
+/// and the mouse wait in the same queue.
 struct Requests {
     /// When the unanswered ones were sent, at most two.
     waiting: VecDeque<Instant>,
+    /// Those taken for answered together with an earlier one; an answer of their own may still come.
+    doubtful: u32,
+    /// The time to the last answer.
+    latest: Duration,
     last: Instant,
     /// The shortest time to an answer. The rest of it is the time without changes on the screen
     /// and the work of the server, so only the minimum says how far the server is.
@@ -391,16 +402,21 @@ impl Requests {
     fn started(now: Instant) -> Self {
         Self {
             waiting: VecDeque::from([now]),
+            doubtful: 0,
+            latest: Duration::ZERO,
             last: now,
             nearest: Duration::MAX,
             gap: FRAME,
         }
     }
 
+    fn far(&self) -> bool {
+        self.nearest >= FAR && self.nearest != Duration::MAX
+    }
+
     /// When the next one may be sent, unless an answer comes earlier.
     fn next(&self) -> Instant {
-        let far = self.nearest >= FAR && self.nearest != Duration::MAX;
-        if self.waiting.len() > usize::from(far) {
+        if self.waiting.len() > usize::from(self.far()) {
             self.last + REFRESH_AGAIN
         } else {
             self.last + self.gap
@@ -408,9 +424,12 @@ impl Requests {
     }
 
     fn sent(&mut self, now: Instant) {
-        // Not answered for so long, the earlier ones are taken for lost.
+        // Not answered for so long: nothing changes on the screen, or the request is lost. The
+        // oldest one stays, because a change right after this moment is the answer to it, and
+        // measured from the new one the server would look near.
         if now >= self.last + REFRESH_AGAIN {
-            self.waiting.clear();
+            self.waiting.truncate(1);
+            self.doubtful = 0;
         }
         self.waiting.push_back(now);
         self.last = now;
@@ -418,9 +437,32 @@ impl Requests {
 
     fn answered(&mut self, now: Instant, changes: bool) {
         self.gap = if changes { FRAME } else { EMPTY };
-        if let Some(sent) = self.waiting.pop_front() {
-            self.nearest = self.nearest.min(now - sent);
+        let Some(time) = self.waiting.front().map(|sent| now.duration_since(*sent)) else {
+            return;
+        };
+        // Too early for the oldest one here, so this is the own answer of a doubtful one.
+        if self.doubtful > 0 && time < self.nearest {
+            self.doubtful -= 1;
+            return;
         }
+        self.waiting.pop_front();
+        self.nearest = self.nearest.min(time);
+        if !self.far() {
+            self.waiting.clear();
+            self.doubtful = 0;
+        }
+        // The others had reached the server before it answered when they were sent long enough ago.
+        // A slow answer looks the same, so with one already in doubt it takes a longer silence.
+        while let Some(sent) = self.waiting.front() {
+            let age = now.duration_since(*sent);
+            let quiet = age >= self.latest.saturating_mul(2);
+            if age < self.nearest || (self.doubtful > 0 && !quiet) {
+                break;
+            }
+            self.waiting.pop_front();
+            self.doubtful += 1;
+        }
+        self.latest = time;
     }
 }
 
@@ -613,7 +655,86 @@ mod tests {
         assert_eq!(near.next(), start + FRAME + EMPTY);
         // Lost requests do not block the next ones.
         far.sent(start + ms(1110));
+        assert_eq!(far.next(), start + ms(1110) + REFRESH_AGAIN);
+        far.answered(start + ms(1115), true);
+        assert_eq!(far.next(), start + ms(1110) + FRAME);
+    }
+
+    /// A server 100 ms away with two requests on the way, sent at 100 and 116 ms.
+    fn far_server(start: Instant) -> Requests {
+        let ms = Duration::from_millis;
+        let mut requests = Requests::started(start);
+        requests.answered(start + ms(100), true);
+        requests.sent(start + ms(100));
+        requests.sent(start + ms(116));
+        requests
+    }
+
+    #[test]
+    fn one_answer_to_two_requests_leaves_none_waiting() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut far = far_server(start);
+        // Nothing changed for a while, then one answer for both.
+        far.answered(start + ms(500), true);
+        assert!(far.waiting.is_empty());
+        // Then changes all the time: an answer for each.
+        far.sent(start + ms(500));
+        assert_eq!(far.next(), start + ms(516));
+        far.sent(start + ms(516));
+        far.answered(start + ms(600), true);
+        far.sent(start + ms(600));
+        far.answered(start + ms(616), true);
+        far.sent(start + ms(616));
+        assert_eq!(far.waiting.len(), 2);
+        // Another silence.
+        far.answered(start + ms(1000), true);
+        assert!(far.waiting.is_empty());
+        // The second request had its own answer after all, delayed on the way: it answers none of
+        // the later ones and does not make the server look near.
+        let mut far = far_server(start);
+        far.answered(start + ms(230), true);
+        assert!(far.waiting.is_empty());
+        far.sent(start + ms(230));
+        far.answered(start + ms(232), true);
         assert_eq!(far.waiting.len(), 1);
+        assert_eq!(far.nearest, ms(100));
+    }
+
+    #[test]
+    fn a_change_right_after_a_repeated_request_does_not_make_the_server_near() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut far = far_server(start);
+        assert_eq!(far.next(), start + ms(1116));
+        far.sent(start + ms(1116));
+        far.answered(start + ms(1121), true);
+        assert_eq!(far.nearest, ms(100));
+        // The repeated one was still on the way, so there is room for one more.
+        assert_eq!(far.next(), start + ms(1116) + FRAME);
+    }
+
+    #[test]
+    fn a_slow_server_gets_no_queue_of_requests() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        // Answers in 40 ms at first, and then every request on its own, one in 100 ms.
+        let mut requests = Requests::started(start);
+        requests.answered(start + ms(40), true);
+        let mut queued = 0;
+        for at in 40..60_000 {
+            let now = start + ms(at);
+            if at % 100 == 0 && queued > 0 {
+                queued -= 1;
+                requests.answered(now, true);
+            }
+            if now >= requests.next() {
+                requests.sent(now);
+                queued += 1;
+            }
+            assert!(queued <= 3, "{queued} requests after {at} ms");
+        }
+        assert!(queued > 0);
     }
 
     #[tokio::test]

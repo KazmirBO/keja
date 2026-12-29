@@ -63,12 +63,18 @@ fn rect(x: u16, y: u16, w: u16, h: u16, encoding: i32) -> Vec<u8> {
     out
 }
 
-/// Waits for the end of the next update.
-async fn answer(client: &mut Client) {
-    let wait = async { while client.next().await.unwrap() != Progress::Answered {} };
+/// Waits for the end of the next update and returns whether it changed anything.
+async fn answer(client: &mut Client) -> bool {
+    let wait = async {
+        loop {
+            if let Progress::Answered { changed } = client.next().await.unwrap() {
+                return changed;
+            }
+        }
+    };
     tokio::time::timeout(Duration::from_secs(5), wait)
         .await
-        .unwrap();
+        .unwrap()
 }
 
 /// Waits for the end of the session.
@@ -204,7 +210,7 @@ async fn an_update_without_an_image_is_an_answer_too() {
     msg.extend([1, 0, 0, 0]);
     msg.extend([0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 2, 0, 0, 0, 0]);
     server.write_all(&msg).await.unwrap();
-    answer(&mut client).await;
+    assert!(!answer(&mut client).await);
     assert!(!client.has_updates());
     // The bell, colors of a palette and a clipboard come on their own and answer nothing; the next
     // update is read after them.
@@ -252,11 +258,70 @@ async fn a_large_update_is_shown_piece_by_piece() {
     let mut msg = rect(0, 1, 1, 1, 0);
     msg.extend([4, 5, 6, 0]);
     server.write_all(&msg).await.unwrap();
-    answer(&mut client).await;
+    assert!(answer(&mut client).await);
     assert_eq!(client.take_updates().len(), 1);
     // Nothing is left to report.
     let nothing = tokio::time::timeout(Duration::from_millis(50), client.next()).await;
     assert!(nothing.is_err());
+}
+
+#[tokio::test]
+async fn an_update_counts_as_changed_also_after_its_pixels_were_taken() {
+    let (mut client, mut server) = connected(4, 2).await;
+    let mut msg = vec![0, 0, 0, 2];
+    msg.extend(rect(0, 0, 1, 1, 0));
+    msg.extend([1, 2, 3, 0]);
+    server.write_all(&msg).await.unwrap();
+    assert_eq!(client.next().await.unwrap(), Progress::Started);
+    assert_eq!(client.take_updates().len(), 1);
+    // The rest of the update, the layout with an unchanged size, comes later.
+    let mut layout = rect(0, 0, 4, 2, -308);
+    layout.extend([0; 4]);
+    server.write_all(&layout).await.unwrap();
+    assert!(answer(&mut client).await);
+    assert!(!client.has_updates());
+    // The next one is counted on its own.
+    server
+        .write_all(&[vec![0, 0, 0, 1], layout].concat())
+        .await
+        .unwrap();
+    assert!(!answer(&mut client).await);
+}
+
+#[tokio::test]
+async fn closing_releases_the_pressed_keys_and_buttons() {
+    let (client, mut server) = connected(4, 2).await;
+    let key = |keysym, down| client.input(Input::Key { keysym, down }).unwrap();
+    // Ctrl, Shift with a repeat, and a letter already released.
+    key(0xffe3, true);
+    key(0xffe1, true);
+    key(0xffe1, true);
+    key(0x61, true);
+    key(0x61, false);
+    client
+        .input(Input::Pointer {
+            x: 2,
+            y: 1,
+            buttons: 1,
+        })
+        .unwrap();
+    client.close().await;
+    let mut got = Vec::new();
+    server.read_to_end(&mut got).await.unwrap();
+    // Five keys of 8 bytes and the pointer of 6 came before.
+    let released = [
+        [4, 0, 0, 0, 0, 0, 0xff, 0xe3].as_slice(),
+        &[4, 0, 0, 0, 0, 0, 0xff, 0xe1],
+        &[5, 0, 0, 2, 0, 1],
+    ];
+    assert_eq!(got[46..], released.concat());
+
+    // With nothing pressed there is nothing to send.
+    let (client, mut server) = connected(4, 2).await;
+    client.close().await;
+    let mut got = Vec::new();
+    server.read_to_end(&mut got).await.unwrap();
+    assert!(got.is_empty(), "{got:?}");
 }
 
 #[tokio::test]
@@ -290,7 +355,10 @@ async fn a_new_size_is_followed_by_a_request_for_the_whole_image() {
     assert_eq!(got[10..20], [3, 1, 0, 0, 0, 0, 20, 0, 11, 64]);
     assert_eq!(got[20..], [5, 1, 19, 255, 0, 3]);
     client.close().await;
-    assert_eq!(server.read(&mut got).await.unwrap(), 0);
+    // The button is released at the same place.
+    let mut last = Vec::new();
+    server.read_to_end(&mut last).await.unwrap();
+    assert_eq!(last, [5, 0, 19, 255, 0, 3]);
 }
 
 #[tokio::test]
@@ -337,23 +405,42 @@ async fn a_desktop_above_the_limit_is_named() {
 }
 
 #[tokio::test]
-async fn an_account_without_a_password_asks_for_one() {
+async fn an_incomplete_account_is_asked_for() {
+    // Apple Remote Desktop only, as macOS without a VNC password.
+    let err = refused(b"RFB 003.889\n", &[30], None, Some("jan")).await;
+    assert!(matches!(err, Error::NeedsPassword), "{err}");
+    for password in [None, Some("x")] {
+        let err = refused(b"RFB 003.889\n", &[30], password, None).await;
+        assert!(matches!(err, Error::NeedsAccount), "{err}");
+        assert!(!err.password_may_help());
+    }
+}
+
+/// The error of a login to a server that lists only security types the client cannot use.
+async fn refused(
+    version: &'static [u8; 12],
+    types: &[u8],
+    password: Option<&str>,
+    username: Option<&str>,
+) -> Error {
     let (stream, mut server) = duplex(4096);
+    let mut list = vec![types.len() as u8];
+    list.extend(types);
     let server_task = tokio::spawn(async move {
-        server.write_all(b"RFB 003.008\n").await.unwrap();
-        let mut version = [0u8; 12];
-        server.read_exact(&mut version).await.unwrap();
-        // Apple Remote Desktop only.
-        server.write_all(&[1, 30]).await.unwrap();
+        server.write_all(version).await.unwrap();
+        let mut answer = [0u8; 12];
+        server.read_exact(&mut answer).await.unwrap();
+        assert_eq!(&answer, b"RFB 003.008\n");
+        server.write_all(&list).await.unwrap();
         server
     });
     let creds = Credentials {
-        password: None,
-        username: Some("jan".into()),
+        password: password.map(|p| p.to_owned().into()),
+        username: username.map(str::to_owned),
     };
     let err = Client::connect(stream, creds).await.err().unwrap();
-    assert!(matches!(err, Error::NeedsPassword), "{err}");
     drop(server_task.await.unwrap());
+    err
 }
 
 #[tokio::test]
@@ -425,19 +512,30 @@ async fn a_refusal_without_a_password_is_not_a_wrong_password() {
 
 #[tokio::test]
 async fn only_unsupported_security_is_reported_as_such() {
+    // VeNCrypt only; a user name without a password must not ask for one first.
+    for username in [None, Some("jan")] {
+        let err = refused(b"RFB 003.008\n", &[19], None, username).await;
+        assert!(matches!(err, Error::Unsupported), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn a_rejection_without_a_reason_is_still_a_wrong_password() {
     let (stream, mut server) = duplex(4096);
     let server_task = tokio::spawn(async move {
-        server.write_all(b"RFB 003.008\n").await.unwrap();
-        let mut version = [0u8; 12];
-        server.read_exact(&mut version).await.unwrap();
-        // VeNCrypt only.
-        server.write_all(&[1, 19]).await.unwrap();
+        assert_eq!(greet(&mut server, &[2]).await, 2);
+        server.write_all(&[7u8; 16]).await.unwrap();
+        let mut response = [0u8; 16];
+        server.read_exact(&mut response).await.unwrap();
+        server.write_u32(1).await.unwrap();
+        // No reason, and the connection stays open.
         server
     });
-    let err = Client::connect(stream, Credentials::default())
-        .await
-        .err()
-        .unwrap();
-    assert!(matches!(err, Error::Unsupported), "{err}");
+    let creds = Credentials {
+        password: Some(format!("secret-{}", 3).into()),
+        username: None,
+    };
+    let err = Client::connect(stream, creds).await.err().unwrap();
+    assert!(matches!(err, Error::WrongPassword(None)), "{err}");
     drop(server_task.await.unwrap());
 }
