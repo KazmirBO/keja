@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkForUpdate, compareVersions, fetchUpdate, newerVersion, parseVersion, type Release } from './updateCheck';
+import { checkForUpdate, compareVersions, fetchUpdate, newerVersion, parseVersion, stillOffered, type Release } from './updateCheck';
 
 const rel = (tag_name: string, prerelease = false, draft = false): Release => ({ tag_name, prerelease, draft });
 const cmp = (a: string, b: string) => Math.sign(compareVersions(parseVersion(a)!, parseVersion(b)!));
@@ -81,6 +81,13 @@ describe('newerVersion', () => {
   });
 });
 
+it('turning pre-releases off withdraws an offered pre-release', () => {
+  expect(stillOffered('0.2.2-rc16', false)).toBeNull();
+  expect(stillOffered('0.2.2-rc16', true)).toBe('0.2.2-rc16');
+  expect(stillOffered('0.2.2', false)).toBe('0.2.2');
+  expect(stillOffered(null, false)).toBeNull();
+});
+
 describe('checkForUpdate', () => {
   const answer = (body: unknown, ok = true) => (async () => ({ ok, json: async () => body })) as unknown as typeof fetch;
   it('returns the newer version from the response', async () => {
@@ -111,6 +118,6 @@ describe('checkForUpdate', () => {
       return new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(new Error('aborted'))));
     }) as unknown as typeof fetch;
     expect(await checkForUpdate('0.1.0', slow, 20)).toBeNull();
-    expect(asked).toBe('https://api.github.com/repos/KazmirBO/keja/releases?per_page=30');
+    expect(asked).toBe('https://api.github.com/repos/KazmirBO/keja/releases?per_page=100');
   });
 });
