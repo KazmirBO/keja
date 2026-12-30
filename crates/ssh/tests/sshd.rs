@@ -436,7 +436,11 @@ async fn unknown_key_fails_authentication() {
     .await
     .err()
     .unwrap();
-    assert!(matches!(err, Error::AuthFailed { .. }), "{err:?}");
+    let key = env.fingerprint("bad");
+    assert!(
+        matches!(&err, Error::AuthFailed { tried_keys, .. } if *tried_keys == [key]),
+        "{err:?}"
+    );
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 

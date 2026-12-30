@@ -72,7 +72,8 @@ pub enum Error {
     /// `password_possible`: the server accepts a password (with the "password" method or
     /// keyboard-interactive) or did not give a list of methods, so asking for a password makes
     /// sense. `key_possible`: the same for a key. `dropped`: the server dropped the connection
-    /// during the attempts (e.g. a low `MaxAuthTries`).
+    /// during the attempts (e.g. a low `MaxAuthTries`). `tried_keys`: fingerprints of the keys the
+    /// server did not take.
     #[error("{}", auth_failed_text(.user, .offered, .tried, *.dropped))]
     AuthFailed {
         user: String,
@@ -81,6 +82,7 @@ pub enum Error {
         password_possible: bool,
         key_possible: bool,
         dropped: bool,
+        tried_keys: Vec<String>,
     },
     #[error("{}", lang::tr!("the host key of {0} was rejected", "klucz hosta {0} został odrzucony", .0))]
     HostKeyRejected(String),
@@ -387,6 +389,9 @@ fn method_names(methods: &russh::MethodSet) -> String {
 pub enum Auth {
     /// Agent from `SSH_AUTH_SOCK` (Unix) or the default agent of the system (Windows).
     Agent,
+    /// The same agent, with the key of this fingerprint tried before its other keys: the key the
+    /// user chose for the host. An agent with many keys would otherwise use up the attempts first.
+    AgentFirst(String),
     /// Agent under the given path of a socket (Unix) or of a named pipe (Windows).
     AgentSocket(std::path::PathBuf),
     Password(Arc<Zeroizing<String>>),
@@ -402,6 +407,7 @@ impl std::fmt::Debug for Auth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Auth::Agent => f.write_str("Auth::Agent"),
+            Auth::AgentFirst(key) => write!(f, "Auth::AgentFirst({key})"),
             Auth::AgentSocket(p) => write!(f, "Auth::AgentSocket({})", p.display()),
             Auth::Password(_) => f.write_str("Auth::Password(***)"),
             Auth::Key { origin, .. } => write!(f, "Auth::Key({origin:?}, ***)"),
@@ -411,7 +417,10 @@ impl std::fmt::Debug for Auth {
 
 impl Auth {
     fn is_agent(&self) -> bool {
-        matches!(self, Auth::Agent | Auth::AgentSocket(_))
+        matches!(
+            self,
+            Auth::Agent | Auth::AgentFirst(_) | Auth::AgentSocket(_)
+        )
     }
 }
 
@@ -977,8 +986,8 @@ struct Attempts {
     /// Attempts used (every signature with a key and every password).
     used: usize,
     rsa: Option<Option<HashAlg>>,
-    /// Fingerprints of the keys tried from the hosts file or a key file; the agent often has the
-    /// same ones, and trying them again would only use up the attempts.
+    /// Fingerprints of the keys tried so far without success. The agent often has the same key as
+    /// the hosts file or a key file, and trying it again would only use up the attempts.
     keys: Vec<String>,
     /// Hop in the legacy algorithms mode.
     legacy: bool,
@@ -988,8 +997,8 @@ struct Attempts {
     /// disconnects after a few rejected keys; this is a failed authentication too, not a protocol
     /// error.
     dropped: bool,
-    /// The saved password, when the connection was dropped before its turn or before the answer to
-    /// it.
+    /// The saved password, when the connection was dropped before its turn. A password that was
+    /// sent never lands here: sending a wrong one twice would lock an account twice as fast.
     password_left: Option<Auth>,
 }
 
@@ -1010,9 +1019,11 @@ fn connection_lost(e: &russh::Error) -> bool {
 /// a failure with an empty list of methods. The end of its task may show a moment later, hence the
 /// short wait; an answering server always gives a list in a failure, so the wait is rare.
 async fn hung_up<H: client::Handler>(handle: &Handle<H>, remaining: &russh::MethodSet) -> bool {
-    if !remaining.is_empty() {
-        return false;
-    }
+    remaining.is_empty() && closes_now(handle).await
+}
+
+/// Whether the connection is closed or closes within 0.1 s.
+async fn closes_now<H: client::Handler>(handle: &Handle<H>) -> bool {
     for _ in 0..10 {
         if handle.is_closed() {
             return true;
@@ -1031,17 +1042,43 @@ enum AgentOutcome {
     Rejected,
 }
 
+/// The keys of the agent to try: without those `tried` already, with the key `first` in front of the
+/// others, at most `budget`.
+fn agent_order(
+    mut keys: Vec<AgentKey>,
+    tried: &[String],
+    first: Option<&str>,
+    budget: usize,
+) -> Vec<AgentKey> {
+    let fingerprint = |key: &AgentKey| match key {
+        AgentKey::Key(k) => Some(KeyInfo::of_public(k).fingerprint),
+        AgentKey::Cert(_) => None,
+    };
+    keys.retain(|key| fingerprint(key).is_none_or(|f| !tried.contains(&f)));
+    // Stable: the other keys stay in their order.
+    keys.sort_by_key(|key| first.is_none() || fingerprint(key).as_deref() != first);
+    keys.truncate(budget);
+    keys
+}
+
 /// Tries the keys of the agent, at most `budget` times: ordinary keys first, then certificates
-/// (certificates at the end, so that they do not take attempts away from keys that worked before).
-/// A key the agent refuses to sign with does not end the attempts: the next one may work.
+/// (certificates at the end, so that they do not take attempts away from keys that worked before);
+/// the key of `Auth::AgentFirst` before all of them. A key the agent refuses to sign with does not end
+/// the attempts: the next one may work.
 async fn try_agent<H: client::Handler>(
     handle: &mut Handle<H>,
     username: &str,
-    socket: Option<&std::path::Path>,
+    method: &Auth,
     asking: &AtomicBool,
     budget: usize,
     att: &mut Attempts,
 ) -> Result<AgentOutcome> {
+    let (socket, first) = match method {
+        Auth::AgentSocket(path) => (Some(path.as_path()), None),
+        Auth::AgentFirst(key) => (None, Some(key)),
+        _ => (None, None),
+    };
+    let first = first.map(String::as_str);
     let agent = bound_agent(handle, socket).await?;
     // A locked agent may ask the user to unlock it when the keys are listed.
     let (mut agent, keys, unknown) = agent_reply(asking, identities::list(agent))
@@ -1064,11 +1101,7 @@ async fn try_agent<H: client::Handler>(
         agent: &mut agent,
         asking,
     };
-    let keys = keys.into_iter().filter(|key| match key {
-        AgentKey::Key(k) => !att.keys.contains(&KeyInfo::of_public(k).fingerprint),
-        AgentKey::Cert(_) => true,
-    });
-    let keys: Vec<AgentKey> = keys.take(budget).collect();
+    let keys = agent_order(keys, &att.keys, first, budget);
     for key in keys {
         let rsa = match &key {
             AgentKey::Key(k) => k.algorithm().is_rsa(),
@@ -1080,6 +1113,7 @@ async fn try_agent<H: client::Handler>(
             None
         };
         att.used += 1;
+        let certificate = matches!(key, AgentKey::Cert(_));
         let user = username.to_owned();
         let (info, res) = match key {
             AgentKey::Key(k) => (
@@ -1126,6 +1160,9 @@ async fn try_agent<H: client::Handler>(
                 if hung_up(handle, &remaining_methods).await {
                     att.dropped = true;
                     break;
+                }
+                if !certificate {
+                    att.keys.push(info.fingerprint);
                 }
             }
         }
@@ -1372,6 +1409,12 @@ async fn try_methods<H: client::Handler>(
         let Some(next) = next else {
             break;
         };
+        // Some servers answer the last attempt they allow and hang up only then. The password must
+        // not go into such a connection: nobody could tell whether the server has judged it.
+        if att.used > 1 && matches!(left[next], Auth::Password(_)) && closes_now(handle).await {
+            att.dropped = true;
+            break;
+        }
         let method = left.remove(next);
         // List of the methods of the server after a partial success of this method.
         let mut partial: Option<russh::MethodSet> = None;
@@ -1454,7 +1497,7 @@ async fn try_methods<H: client::Handler>(
                     Err(e) => return Err(e.into()),
                 }
             }
-            Auth::Agent | Auth::AgentSocket(_) => {
+            Auth::Agent | Auth::AgentFirst(_) | Auth::AgentSocket(_) => {
                 let others = left.iter().filter(|m| !m.is_agent()).count();
                 let budget = MAX_AUTH_ATTEMPTS
                     .saturating_sub(att.used)
@@ -1462,11 +1505,7 @@ async fn try_methods<H: client::Handler>(
                 if budget == 0 {
                     continue;
                 }
-                let socket = match method {
-                    Auth::AgentSocket(p) => Some(p.as_path()),
-                    _ => None,
-                };
-                match try_agent(handle, &hop.username, socket, asking, budget, att).await {
+                match try_agent(handle, &hop.username, method, asking, budget, att).await {
                     Ok(AgentOutcome::Success(info)) => return Ok(AuthUsed::Agent(info)),
                     Ok(AgentOutcome::Partial(remaining)) => {
                         tried.push(lang::pick("SSH agent", "agent SSH").into());
@@ -1489,11 +1528,6 @@ async fn try_methods<H: client::Handler>(
             }
         }
         let Some(remaining) = partial else {
-            // Some servers answer the last attempt they allow and hang up only then, so a password
-            // sent after rejected keys gets no answer.
-            if att.dropped && !chained && att.used > 1 && matches!(method, Auth::Password(_)) {
-                att.password_left = Some(method.clone());
-            }
             continue;
         };
         // Partial success: the server demands another method. The later methods from the list
@@ -1564,7 +1598,6 @@ async fn try_methods<H: client::Handler>(
     }
     if att.dropped
         && !chained
-        && att.password_left.is_none()
         && (allows(&offered, MethodKind::Password)
             || allows(&offered, MethodKind::KeyboardInteractive))
     {
@@ -1615,6 +1648,7 @@ async fn try_methods<H: client::Handler>(
                 password_possible,
                 key_possible: allows(&offered, MethodKind::PublicKey),
                 dropped: att.dropped,
+                tried_keys: att.keys.clone(),
             })
         }
     }
@@ -1797,7 +1831,7 @@ async fn reach(way: &Way<'_>, notes: &mut Vec<String>) -> Result<(Handle<Client>
 }
 
 /// `authenticate` within the time limit. Next to the result it gives the saved password when the
-/// server dropped the connection before it could judge it.
+/// server dropped the connection before the password was sent.
 async fn log_in(
     handle: &mut Handle<Client>,
     hop: &Hop,
@@ -2095,7 +2129,7 @@ impl Session {
             let (mut handle, mut hold) = reach(&way, &mut notes).await?;
             let (mut result, password_left) =
                 log_in(&mut handle, hop, &asking, responder, limit, &mut notes).await;
-            // The server hung up after a few keys, before it judged the saved password: every next
+            // The server hung up after a few keys, before the saved password was sent: every next
             // connection would end the same way. The password goes alone over a new one, once.
             if let (Err(Error::AuthFailed { .. }), Some(password)) = (&result, password_left)
                 && let Ok(again) = reach(&way, &mut notes).await
@@ -2108,8 +2142,17 @@ impl Session {
                     methods: vec![password],
                     ..hop.clone()
                 };
-                (result, _) =
+                let (mut second, _) =
                     log_in(&mut handle, &hop, &asking, responder, limit, &mut notes).await;
+                // The message names the methods of both connections.
+                if let (
+                    Err(Error::AuthFailed { tried: first, .. }),
+                    Err(Error::AuthFailed { tried, .. }),
+                ) = (&result, &mut second)
+                {
+                    *tried = format!("{first}, {tried}");
+                }
+                result = second;
             }
             let used = result.map_err(|e| {
                 if i + 1 < hops.len() {
@@ -2323,6 +2366,28 @@ mod tests {
             kbd_round(&[field(false), field(false)], true),
             KbdRound::Ask
         );
+    }
+
+    #[test]
+    fn the_chosen_key_of_the_agent_goes_first() {
+        let key = |seed: u8| {
+            let pair = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]);
+            russh::keys::PrivateKey::from(pair).public_key().clone()
+        };
+        let print = |seed| KeyInfo::of_public(&key(seed)).fingerprint;
+        let order = |tried: &[String], first: Option<&str>, budget| {
+            let keys = (1..=5).map(|n| AgentKey::Key(key(n))).collect();
+            agent_order(keys, tried, first, budget)
+                .iter()
+                .map(|k| match k {
+                    AgentKey::Key(k) => KeyInfo::of_public(k).fingerprint,
+                    AgentKey::Cert(_) => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&[], None, 2), [print(1), print(2)]);
+        assert_eq!(order(&[], Some(&print(5)), 3), [5, 1, 2].map(print));
+        assert_eq!(order(&[print(1)], Some("other"), 2), [2, 3].map(print));
     }
 
     #[test]

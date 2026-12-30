@@ -635,15 +635,16 @@ struct Built {
     hop: Hop,
     /// A note about a key file that is not used.
     skipped: Option<String>,
-    /// The question about the passphrase of a key file whose key the agent has: it is asked only
-    /// when the login without the file fails.
-    passphrase: Option<String>,
+    /// The question about the passphrase of a key file whose key the agent has, and the fingerprint
+    /// of that key: it is asked only when the login without the file fails.
+    passphrase: Option<(String, String)>,
 }
 
 /// Builds the list of methods in this order: key from the hosts file, key file, agent, saved
-/// password. `one_time_password` concerns only the target and replaces all its methods. `agent_has`
-/// tells whether the agent has the key with the given fingerprint; it is asked only about an
-/// encrypted key file of the target, before the question about the passphrase.
+/// password. The agent tries the key of an encrypted file before its other keys. `one_time_password`
+/// concerns only the target and replaces all its methods. `agent_has` tells whether the agent has the
+/// key with the given fingerprint; it is asked only about an encrypted key file of the target, before
+/// the question about the passphrase.
 fn build_hop(
     plan: HopPlan,
     target: bool,
@@ -684,6 +685,7 @@ fn build_hop(
     let mut methods = Vec::new();
     let mut skipped = None;
     let mut passphrase = None;
+    let mut agent = Auth::Agent;
     if let Some(k) = stored_key {
         let key = ssh::parse_key(&k, None).map_err(|e| {
             lang::tr!(
@@ -747,14 +749,20 @@ fn build_hop(
                     "skipped key {p} of bastion {name}: it is encrypted. Add it to the SSH agent, or import it into the hosts file",
                     "pominięto klucz {p} bastionu {name}: jest zaszyfrowany. Dodaj go do agenta SSH albo zaimportuj do pliku z hostami"
                 ));
+                if let Some(key) = ssh::encrypted_key_info(&text) {
+                    agent = Auth::AgentFirst(key.fingerprint);
+                }
             }
             Err(ssh::KeyError::NeedsPassphrase) => {
-                let in_agent = key_passphrase.is_none()
-                    && ssh::encrypted_key_info(&text).is_some_and(|k| agent_has(&k.fingerprint));
-                if !in_agent {
-                    return Err(needs);
+                let in_agent = ssh::encrypted_key_info(&text)
+                    .filter(|k| key_passphrase.is_none() && agent_has(&k.fingerprint));
+                match in_agent {
+                    Some(key) => {
+                        agent = Auth::AgentFirst(key.fingerprint.clone());
+                        passphrase = Some((needs, key.fingerprint));
+                    }
+                    None => return Err(needs),
                 }
-                passphrase = Some(needs);
             }
             Err(ssh::KeyError::WrongPassphrase) => {
                 return Err(lang::tr!(
@@ -782,7 +790,7 @@ fn build_hop(
             }
         }
     }
-    methods.push(Auth::Agent);
+    methods.push(agent);
     if let Some(pw) = password {
         methods.push(Auth::Password(Arc::new(pw)));
     }
@@ -794,11 +802,16 @@ fn build_hop(
 }
 
 /// Whether the target was reached but did not let the user in, and may take the key from the file. A
-/// server that accepts passwords alone (a network device) gets no question about the key.
-fn key_may_help(e: &ssh::Error) -> bool {
+/// server that accepts passwords alone (a network device) gets no question about the key, and so does
+/// one that has already rejected this very key from the agent.
+fn key_may_help(e: &ssh::Error, fingerprint: &str) -> bool {
     use ssh::Error as E;
     match e {
-        E::AuthFailed { key_possible, .. } => *key_possible,
+        E::AuthFailed {
+            key_possible,
+            tried_keys,
+            ..
+        } => *key_possible && !tried_keys.iter().any(|k| k == fingerprint),
         E::AgentUnavailable(_) | E::NoIdentities | E::AgentTimeout => true,
         _ => false,
     }
@@ -1294,8 +1307,9 @@ pub async fn connect_ssh(
         Ok(s) => s,
         Err(e) => {
             state.log(format!("SSH: {who}: {}", e.log_text()));
-            // The agent had the key of the encrypted file, but it did not sign: the file is left.
-            if let Some(question) = key_question.filter(|_| key_may_help(&e)) {
+            // The agent had the key of the encrypted file, but the server has not seen it (the agent
+            // did not sign, or its other keys used up the attempts): the file is left.
+            if let Some((question, _)) = key_question.filter(|(_, key)| key_may_help(&e, key)) {
                 state.log(format!("SSH: {who}: the key file needs a passphrase"));
                 return Err(question);
             }
@@ -2297,7 +2311,7 @@ mod tests {
         assert!(e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
         // On a bastion the file is left out with a note, and the agent gets its turn.
         let (hop, skipped) = hop4(p(), false, None, Some("key-phrase")).unwrap();
-        assert!(matches!(hop.methods.as_slice(), [Auth::Agent]));
+        assert!(matches!(hop.methods.as_slice(), [Auth::AgentFirst(_)]));
         let note = skipped.unwrap();
         assert!(
             note.contains("of bastion") && note.contains("SSH agent"),
@@ -2324,9 +2338,12 @@ mod tests {
             build_hop(p, true, None, passphrase, None, agent_has)
         };
         let b = build(None, &|f| f == known.fingerprint).unwrap();
-        assert!(matches!(b.hop.methods.as_slice(), [Auth::Agent]));
+        assert!(
+            matches!(b.hop.methods.as_slice(), [Auth::AgentFirst(k)] if *k == known.fingerprint)
+        );
         assert_eq!(b.skipped, None);
-        let question = b.passphrase.unwrap();
+        let (question, key) = b.passphrase.unwrap();
+        assert_eq!(key, known.fingerprint);
         assert!(question.starts_with("NEEDS_KEY_PASSPHRASE:"), "{question}");
         // The agent has other keys: the question comes at once.
         assert!(build(None, &|_| false).is_err());
@@ -2342,19 +2359,22 @@ mod tests {
     }
 
     #[test]
-    fn a_server_without_keys_gets_no_key_question() {
-        let failed = |key_possible| ssh::Error::AuthFailed {
+    fn a_key_that_cannot_help_is_not_asked_about() {
+        let failed = |key_possible, tried: &[&str]| ssh::Error::AuthFailed {
             user: "u".into(),
             offered: "password".into(),
             tried: String::new(),
             password_possible: true,
             key_possible,
             dropped: false,
+            tried_keys: tried.iter().map(|k| (*k).to_owned()).collect(),
         };
-        assert!(!key_may_help(&failed(false)));
-        assert!(key_may_help(&failed(true)));
-        assert!(key_may_help(&ssh::Error::NoIdentities));
-        assert!(!key_may_help(&ssh::Error::Timeout("h:22".into())));
+        assert!(!key_may_help(&failed(false, &[]), "K"));
+        assert!(key_may_help(&failed(true, &["other"]), "K"));
+        // The agent has signed with it and the server did not take it.
+        assert!(!key_may_help(&failed(true, &["other", "K"]), "K"));
+        assert!(key_may_help(&ssh::Error::NoIdentities, "K"));
+        assert!(!key_may_help(&ssh::Error::Timeout("h:22".into()), "K"));
     }
 
     #[test]

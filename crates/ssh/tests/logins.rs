@@ -4,12 +4,14 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use russh::server::{Auth as ServerAuth, ChannelOpenHandle, Config, Handler, Msg};
 use russh::{Channel, ChannelId, ChannelOpenFailure, MethodKind, MethodSet};
 use ssh::{Auth, AuthUsed, Error, Hop, HostKeyVerifier, KbdResponder, KeyOrigin, Session};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -32,8 +34,11 @@ enum Policy {
     /// Takes keys and passwords and hangs up at the third rejected attempt, like a switch with its
     /// default limit.
     ThreeAttempts,
-    /// The same, but it answers the third attempt and hangs up at the next one.
+    /// The same, but it answers the third attempt and hangs up right after that.
     ThreeAnswers,
+    /// Like `ThreeAttempts`, but the password is the third attempt: OpenSSH hangs up without an
+    /// answer also after a wrong password.
+    LastAttempt,
     /// A key first, then the password (`AuthenticationMethods publickey,password`).
     KeyThenPassword,
 }
@@ -44,6 +49,38 @@ struct Seen {
     closed_channels: AtomicUsize,
     ended_sessions: AtomicUsize,
     passwords: AtomicUsize,
+    /// The next answer is the last one (`ThreeAnswers`).
+    last_answer: AtomicBool,
+}
+
+/// Whether the policy takes keys and passwords and has a limit of three attempts.
+fn limited(policy: Policy) -> bool {
+    matches!(
+        policy,
+        Policy::ThreeAttempts | Policy::ThreeAnswers | Policy::LastAttempt
+    )
+}
+
+/// The way to the server: it ends right after the answer `Seen::last_answer` announces.
+async fn carry(mut client: TcpStream, mut server: DuplexStream, seen: Arc<Seen>) {
+    let mut to_server = [0; 4096];
+    let mut to_client = [0; 4096];
+    loop {
+        tokio::select! {
+            got = client.read(&mut to_server) => match got {
+                Ok(n) if n > 0 && server.write_all(&to_server[..n]).await.is_ok() => {}
+                _ => return,
+            },
+            got = server.read(&mut to_client) => match got {
+                Ok(n) if n > 0 && client.write_all(&to_client[..n]).await.is_ok() => {
+                    if seen.last_answer.swap(false, Ordering::SeqCst) {
+                        return;
+                    }
+                }
+                _ => return,
+            },
+        }
+    }
 }
 
 struct Server {
@@ -63,14 +100,14 @@ impl Handler for Server {
         _user: &str,
         password: &str,
     ) -> Result<ServerAuth, Self::Error> {
-        if self.rejected == 3 {
-            return Err(russh::Error::Disconnect);
-        }
         self.seen.passwords.fetch_add(1, Ordering::SeqCst);
         if self.policy == Policy::HangUp {
             return Err(russh::Error::Disconnect);
         }
         if password != test_password() {
+            if self.policy == Policy::LastAttempt && self.rejected == 2 {
+                return Err(russh::Error::Disconnect);
+            }
             return Ok(ServerAuth::reject());
         }
         self.password_ok = true;
@@ -88,10 +125,13 @@ impl Handler for Server {
         _user: &str,
         _key: russh::server::PublicKeyOffer<'_>,
     ) -> Result<ServerAuth, Self::Error> {
-        if !matches!(self.policy, Policy::ThreeAttempts | Policy::ThreeAnswers) {
+        if !limited(self.policy) {
             return Ok(ServerAuth::Accept);
         }
         self.rejected += 1;
+        if self.rejected == 3 && self.policy == Policy::ThreeAnswers {
+            self.seen.last_answer.store(true, Ordering::SeqCst);
+        }
         if self.rejected == 3 && self.policy == Policy::ThreeAttempts {
             return Err(russh::Error::Disconnect);
         }
@@ -167,9 +207,7 @@ impl Handler for Server {
 /// Starts a server on a local port.
 async fn server(policy: Policy) -> (u16, Arc<Seen>) {
     let methods = match policy {
-        Policy::ThreeAttempts | Policy::ThreeAnswers => {
-            &[MethodKind::PublicKey, MethodKind::Password][..]
-        }
+        p if limited(p) => &[MethodKind::PublicKey, MethodKind::Password][..],
         Policy::KeyThenPassword => &[MethodKind::PublicKey][..],
         _ => &[MethodKind::Password][..],
     };
@@ -195,7 +233,9 @@ async fn server(policy: Policy) -> (u16, Arc<Seen>) {
                     rejected: 0,
                     unanswered: Vec::new(),
                 };
-                if let Ok(session) = russh::server::run_stream(config, socket, handler).await {
+                let (inner, outer) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(carry(socket, outer, seen.clone()));
+                if let Ok(session) = russh::server::run_stream(config, inner, handler).await {
                     let _ = session.await;
                 }
                 seen.ended_sessions.fetch_add(1, Ordering::SeqCst);
@@ -362,8 +402,10 @@ async fn a_saved_password_gets_its_turn_after_keys_used_up_the_attempts() {
     );
 
     let err = connect(&[hop(port, methods("wrong".into()))]).await;
+    // The message names also the methods of the first connection.
     assert!(
-        matches!(&err, Err(Error::AuthFailed { dropped: false, .. })),
+        matches!(&err, Err(Error::AuthFailed { dropped: false, tried, .. })
+            if tried == "key from the hosts file, password"),
         "{:?}",
         err.err()
     );
@@ -374,6 +416,22 @@ async fn a_saved_password_gets_its_turn_after_keys_used_up_the_attempts() {
         .await
         .unwrap();
     assert!(matches!(session.auth_used(), [AuthUsed::Password]));
+    assert_eq!(seen.passwords.load(Ordering::SeqCst), 1);
+}
+
+/// OpenSSH answers a wrong password in the last attempt it allows only by hanging up. The password
+/// must not go again over a new connection: an account locked after a few wrong ones (a domain,
+/// fail2ban) would be locked twice as fast.
+#[tokio::test]
+async fn a_wrong_saved_password_goes_once_also_as_the_last_attempt() {
+    let (port, seen) = server(Policy::LastAttempt).await;
+    let methods = vec![key("a"), key("b"), password("wrong".into())];
+    let err = connect(&[hop(port, methods)]).await;
+    assert!(
+        matches!(&err, Err(Error::AuthFailed { dropped: true, .. })),
+        "{:?}",
+        err.err()
+    );
     assert_eq!(seen.passwords.load(Ordering::SeqCst), 1);
 }
 
