@@ -90,7 +90,12 @@ fn shown_path(path: &Path) -> String {
         let hidden = c.is_control()
             || matches!(
                 c,
-                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+                '\u{00ad}'
+                    | '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
             );
         if hidden {
             out.extend(c.escape_unicode());
@@ -415,6 +420,9 @@ mod tests {
     fn shown_path_reveals_hidden_characters() {
         let p = PathBuf::from("/home/u/\u{202e}txt.exe");
         assert_eq!(shown_path(&p), "/home/u/\\u{202e}txt.exe");
+        // The same characters as in links and imports (`model::link`).
+        let p = PathBuf::from("/home/u/a\u{61c}b\u{ad}c\u{2060}d");
+        assert_eq!(shown_path(&p), "/home/u/a\\u{61c}b\\u{ad}c\\u{2060}d");
         assert_eq!(shown_path(Path::new("/home/u/Pobrane")), "/home/u/Pobrane");
     }
 
