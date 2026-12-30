@@ -7,6 +7,7 @@
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
   import { desktopFor, pixelAt, shownSize } from './rdpSize';
   import { followDensity } from './density';
+  import { createWheel } from './wheel';
   import { isLocalKey, isTap, lostReleases } from './keyEvents';
   import { LockTracker, type Locks } from './rdpLocks';
   import { isChromium, system } from './platform';
@@ -69,8 +70,7 @@
   const pressed = new Set<string>();
   /** Pressed mouse buttons (RDP numbering), released when focus is lost. */
   const buttons = new Set<number>();
-  /** Unsent remainder of touchpad scrolling (in pixels). */
-  let wheelRest = { x: 0, y: 0 };
+  const wheel = createWheel();
   let pendingMove: { x: number; y: number } | null = null;
 
   const send = (cmd: Parameters<typeof rdpSend>[1]) => sessionId && void rdpSend(sessionId, cmd);
@@ -108,27 +108,10 @@
     send({ t: 'mouse_button', button, down });
   }
 
-  /** Number of full wheel "notches" from the delta; the remainder of smooth scrolling waits for
-   *  further events. */
-  function wheelSteps(delta: number, mode: number, axis: 'x' | 'y'): number {
-    // Lines and pages are converted to pixels; one notch is about 100 px.
-    const px = mode === 1 ? delta * 40 : mode === 2 ? delta * 800 : delta;
-    if (Math.abs(px) >= 50) {
-      wheelRest[axis] = 0;
-      return Math.sign(px) * Math.max(1, Math.round(Math.abs(px) / 100));
-    }
-    wheelRest[axis] += px;
-    if (Math.abs(wheelRest[axis]) < 50) return 0;
-    const steps = Math.sign(wheelRest[axis]);
-    wheelRest[axis] = 0;
-    return steps;
-  }
-
   function onWheel(e: WheelEvent) {
     e.preventDefault();
-    // One wheel notch is 120 units in RDP; fast scrolling is limited to 5 notches per event.
-    const y = Math.max(-5, Math.min(5, wheelSteps(e.deltaY, e.deltaMode, 'y')));
-    const x = Math.max(-5, Math.min(5, wheelSteps(e.deltaX, e.deltaMode, 'x')));
+    // One wheel notch is 120 units in RDP.
+    const { x, y } = wheel(e);
     for (let i = 0; i < Math.abs(y); i++) send({ t: 'wheel', vertical: true, delta: -Math.sign(y) * 120 });
     for (let i = 0; i < Math.abs(x); i++) send({ t: 'wheel', vertical: false, delta: Math.sign(x) * 120 });
   }

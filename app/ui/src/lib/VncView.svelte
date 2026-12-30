@@ -8,6 +8,7 @@
   import { followDensity } from './density';
   import { pointerCursor, validPointer, type PointerShape } from './rdpPointer';
   import { createRenderer, type RdpRenderer } from './rdpCanvas';
+  import { createWheel } from './wheel';
   import { system } from './platform';
   import { matchAppAction } from './shortcuts';
   import { buttonMask, createKeyTracker, CTRL_ALT_DEL, CTRL_HOLD, wheelBit, type KeyMessage } from './vncKeys';
@@ -44,7 +45,7 @@
   /** Pressed mouse buttons as the RFB mask, and the last pointer position. */
   let mask = 0;
   let at = { x: 0, y: 0 };
-  let wheelRest = { x: 0, y: 0 };
+  const wheel = createWheel();
   let pendingMove = false;
 
   const send = (input: VncInput) => sessionId && void vncSend(sessionId, input);
@@ -80,27 +81,12 @@
     pointer(mask);
   }
 
-  /** Full wheel notches from the delta, as in `RdpView`; smooth scrolling collects a remainder. */
-  function wheelSteps(delta: number, mode: number, axis: 'x' | 'y'): number {
-    const px = mode === 1 ? delta * 40 : mode === 2 ? delta * 800 : delta;
-    if (Math.abs(px) >= 50) {
-      wheelRest[axis] = 0;
-      return Math.sign(px) * Math.max(1, Math.round(Math.abs(px) / 100));
-    }
-    wheelRest[axis] += px;
-    if (Math.abs(wheelRest[axis]) < 50) return 0;
-    const steps = Math.sign(wheelRest[axis]);
-    wheelRest[axis] = 0;
-    return steps;
-  }
-
   function onWheel(e: WheelEvent) {
     e.preventDefault();
     flushKeys();
     at = toRemote(e);
-    // A notch in RFB is a press and a release of the wheel "button"; at most 5 per event.
-    const y = Math.max(-5, Math.min(5, wheelSteps(e.deltaY, e.deltaMode, 'y')));
-    const x = Math.max(-5, Math.min(5, wheelSteps(e.deltaX, e.deltaMode, 'x')));
+    // A notch in RFB is a press and a release of the wheel "button".
+    const { x, y } = wheel(e);
     for (const [steps, vertical] of [[y, true], [x, false]] as const) {
       const bit = wheelBit(vertical, steps > 0);
       for (let i = 0; i < Math.abs(steps); i++) {
