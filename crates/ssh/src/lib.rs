@@ -1801,8 +1801,26 @@ async fn dial(way: &Way<'_>, gex: bool) -> Result<Dialed> {
         russh::Error::NoCommonAlgo { kind, theirs, .. } => {
             Err(no_common(target, hop.legacy, &kind, &theirs))
         }
+        russh::Error::PacketSize(len) if is_text(len) => Err(plain_text(&target)),
         other => Err(other.into()),
     }
+}
+
+/// Whether the length of a packet is really four characters of text: a server that refuses with a
+/// line of text after its greeting gives a "packet" of over 500 million bytes.
+fn is_text(len: usize) -> bool {
+    u32::try_from(len).is_ok_and(|len| {
+        len.to_be_bytes()
+            .iter()
+            .all(|b| matches!(b, b' '..=b'~' | b'\r' | b'\n' | b'\t'))
+    })
+}
+
+fn plain_text(target: &str) -> Error {
+    Error::Protocol(lang::tr!(
+        "{target} answered with plain text instead of starting the encryption, so it probably refused the connection (e.g. all its sessions are taken or this address is blocked)",
+        "{target} odpowiada zwykłym tekstem zamiast rozpocząć szyfrowanie, więc prawdopodobnie odmawia połączenia (np. wszystkie sesje są zajęte albo ten adres jest zablokowany)"
+    ))
 }
 
 /// Sets up a connection to the last of the hops, ready for the login.

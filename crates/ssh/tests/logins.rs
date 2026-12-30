@@ -387,6 +387,27 @@ async fn a_server_that_hangs_up_before_the_login_is_named() {
     }
 }
 
+/// A device with all its sessions taken may greet like an SSH server and then say so in plain text.
+/// Its first four characters were read as the length of a packet ("Bad packet size: 1416589344").
+#[tokio::test]
+async fn a_server_that_refuses_in_plain_text_after_its_greeting_is_named() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let text = b"SSH-2.0-x\r\nToo many sessions, try later\r\n";
+        socket.write_all(text).await.unwrap();
+        // Until the client leaves, so that the text is not lost in a reset.
+        let _ = tokio::io::copy(&mut socket, &mut tokio::io::sink()).await;
+    });
+    let err = connect(&[hop(port, vec![key("client")])]).await;
+    let text = err.err().unwrap().to_string();
+    assert!(
+        text.contains(&format!("127.0.0.1:{port} answered with plain text")),
+        "{text}"
+    );
+}
+
 /// Closing the tab while the bastion opens the connection drops the future: the connection to the
 /// bastion must end with it.
 #[tokio::test]
