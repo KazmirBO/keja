@@ -89,6 +89,13 @@
     pickedDir = null;
   }
 
+  /** For a host without a remembered directory the field waits for the home directory, so the window
+   *  opens with the focus on itself. The field takes it over when it is ready: Enter then sends the
+   *  files. Focus the user has already moved stays. */
+  function takeFocus(field: HTMLInputElement) {
+    if (document.activeElement === field.closest('[role="dialog"]')) field.focus();
+  }
+
   async function send() {
     if (!plan || plan.loading || plan.error) return;
     const dir = targetDir(plan.dir, given);
@@ -183,6 +190,7 @@
           id="upload-dir" type="text" class="mono" class:invalid={p.invalid} spellcheck="false" autocomplete="off"
           placeholder={p.loading ? t('shell.upload.loading_home') : ''} disabled={p.loading || !!p.error}
           value={p.dir} oninput={(e) => (plan = { ...p, dir: e.currentTarget.value, invalid: false })}
+          {@attach !p.loading && takeFocus}
         />
         {#if p.invalid}
           <span class="error"><Icon name="alert" size={14} /> {t('shell.upload.no_dir')}</span>
