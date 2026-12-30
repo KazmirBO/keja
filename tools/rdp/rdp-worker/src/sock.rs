@@ -169,7 +169,14 @@ impl Read for Sock {
 impl Write for Sock {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if !self.nonblocking {
-            return self.tcp.write(buf);
+            // The same `Interrupted` as in `read`: rustls and the system TLS library do not repeat
+            // such a write.
+            return loop {
+                match self.tcp.write(buf) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    done => break done,
+                }
+            };
         }
         loop {
             self.push()?;
