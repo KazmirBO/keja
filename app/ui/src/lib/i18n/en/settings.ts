@@ -179,7 +179,7 @@ export const settings = {
   'settings.action.move_tab_left': 'Move tab left',
   'settings.action.move_tab_right': 'Move tab right',
   'settings.action.focus_search': 'Search hosts',
-  'settings.action.toggle_files': 'Files on the server panel (SSH)',
+  'settings.action.toggle_files': 'Panel of files on the server (SSH)',
   'settings.action.leave_session': 'From the session to its tab and back',
   'settings.action.find_terminal': 'Find in terminal (SSH)',
   'settings.action.send_snippet': 'Send a snippet (SSH)',

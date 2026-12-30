@@ -35,7 +35,7 @@ export const unlock = {
   'unlock.existing.hint': 'Choose the hosts.mrm file moved from another computer: from the program data directory or from the sync folder. The master password set there opens it.',
   'unlock.existing.too_large': 'The chosen file is too large for a hosts file (over 64 MiB).',
   'unlock.existing.unreadable': 'Cannot read the file: {error}',
-  'unlock.existing.done': 'File accepted. Unlock it with the master password set on the other computer; if it required a hardware key or a code, the program will ask for them.',
+  'unlock.existing.done': 'File accepted. Unlock it with the master password set on the other computer; if it required a security key or a code, the program will ask for them.',
   'unlock.existing.discard': 'Not this file',
   'unlock.existing.discarded': 'The file was set aside as: {path}',
 };

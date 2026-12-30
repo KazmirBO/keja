@@ -49,7 +49,7 @@ export const shell = {
   'shell.split.status_zoomed': 'Paneli: {n}, jeden powiększony',
   'shell.split.drop_here': 'Pokaż tutaj',
   'shell.split.drop_new': 'Nowy panel',
-  'shell.split.limit': { one: 'Najwięcej {n} panel naraz.', few: 'Najwięcej {n} panele naraz.', many: 'Najwięcej {n} paneli naraz.', other: 'Najwięcej {n} paneli naraz.' },
+  'shell.split.limit': { one: 'Najwyżej {n} panel naraz.', few: 'Najwyżej {n} panele naraz.', many: 'Najwyżej {n} paneli naraz.', other: 'Najwyżej {n} paneli naraz.' },
   'shell.split.too_small': 'Za mało miejsca na nowy panel.',
   'shell.split.unavailable': 'Tej karty nie da się tu pokazać.',
   'shell.split.no_tab': 'Brak innej karty do pokazania w nowym panelu.',
@@ -178,7 +178,7 @@ export const shell = {
   'shell.about.update': 'Dostępna jest nowa wersja {version}.',
   'shell.about.releases': 'Strona wydań',
   'shell.about.summary': 'Klient SSH, RDP, VNC i FTP z drzewem hostów, zaszyfrowanym plikiem i synchronizacją przez folder.',
-  'shell.about.license': 'Licencja MIT lub Apache-2.0. Hasła i klucze prywatne są zapisane tylko w pliku zaszyfrowanym hasłem głównym; poza tę maszynę trafiają wyłącznie do folderu synchronizacji, jeśli go ustawisz.',
+  'shell.about.license': 'Licencja MIT lub Apache-2.0. Hasła i klucze prywatne są zapisane tylko w pliku zaszyfrowanym hasłem głównym; poza ten komputer trafiają wyłącznie do folderu synchronizacji, jeśli go ustawisz.',
 
   // Copies with an earlier password
   'shell.old_copies.title': 'Starsze kopie pliku z hostami',

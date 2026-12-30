@@ -487,7 +487,7 @@ describe('screen split', () => {
     expect(splitWith('row', STAGE)).toBe('no_tab');
     expect(canSplitWith('row', STAGE, 'x')).toBe(false);
     expect(splitErrorText('no_tab')).toBe('Brak innej karty do pokazania w nowym panelu.');
-    expect(splitErrorText('limit')).toBe('Najwięcej 4 panele naraz.');
+    expect(splitErrorText('limit')).toBe('Najwyżej 4 panele naraz.');
   });
 
   it('dropping a tab: an edge splits, the center replaces, its own pane does nothing', () => {

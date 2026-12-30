@@ -124,7 +124,7 @@ export const hosts = {
   'hosts.fields.profile': 'Łącze (RDP)',
   'hosts.fields.profile_fast_option': 'Szybkie',
   'hosts.fields.profile_slow_option': 'Wolne',
-  'hosts.fields.profile_from_app': 'Z ustawień aplikacji: {value}',
+  'hosts.fields.profile_from_app': 'Z ustawień programu: {value}',
   'hosts.fields.profile_note': 'Wolne wyłącza efekty pulpitu (tapetę, animacje, motywy) i wygładzanie czcionek, żeby serwer wysyłał mniej zmian obrazu. Dotyczy nowych połączeń.',
   'hosts.fields.cli_port': 'Port konsoli CLI (SSH)',
   'hosts.fields.cli_shell': 'Powłoka konsoli CLI',

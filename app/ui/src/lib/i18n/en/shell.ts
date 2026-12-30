@@ -148,7 +148,7 @@ export const shell = {
   'shell.trust.title_vnc': 'Password from a folder for a new address',
   'shell.trust.text_vnc': 'The host uses the password of its folder, and you are connecting to {addr} over VNC for the first time. VNC does not confirm who the server is, so check that the address is right: the password is used only after you agree.',
   'shell.trust.host': 'Host',
-  'shell.trust.via': 'Through jump host',
+  'shell.trust.via': 'Through bastion',
   'shell.trust.algorithm': 'Algorithm',
   'shell.trust.fingerprint': 'Fingerprint',
   'shell.trust.previous': 'Previous',
@@ -176,7 +176,7 @@ export const shell = {
   'shell.about.update': 'A new version {version} is available.',
   'shell.about.releases': 'Releases page',
   'shell.about.summary': 'An SSH, RDP, VNC and FTP client with a host tree, an encrypted file and sync through a folder.',
-  'shell.about.license': 'Licensed under MIT or Apache-2.0. Passwords and private keys are stored only in the file encrypted with the master password; they leave this machine only to the sync folder, if you set one.',
+  'shell.about.license': 'Licensed under MIT or Apache-2.0. Passwords and private keys are stored only in the file encrypted with the master password; they leave this computer only to the sync folder, if you set one.',
 
   // Copies with an earlier password
   'shell.old_copies.title': 'Older copies of the hosts file',
