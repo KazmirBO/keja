@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 /// Pause between write attempts when the send buffer is full.
 const WRITE_RETRY: Duration = Duration::from_millis(1);
+/// `push` runs in every pass of the session loop, so a longer pause means that the computer slept (on
+/// Windows its clock goes on then) or the process was stopped.
+const SLEPT: Duration = Duration::from_secs(5);
 /// The most data waiting for the system in polling mode.
 const MAX_PENDING: usize = 1024 * 1024;
 
@@ -73,6 +76,8 @@ pub(crate) struct Sock {
     sent: usize,
     /// Moment of the last progress of `pending`.
     progress: Instant,
+    /// Moment of the last refusal of the system to take more.
+    refused: Instant,
 }
 
 impl Sock {
@@ -84,6 +89,7 @@ impl Sock {
             pending: Vec::new(),
             sent: 0,
             progress: Instant::now(),
+            refused: Instant::now(),
         }
     }
 
@@ -96,16 +102,25 @@ impl Sock {
     /// takes nothing for `write_timeout` is not of the kind `TimedOut`, which means that the system
     /// gave the connection up.
     pub(crate) fn push(&mut self) -> io::Result<()> {
+        self.push_at(Instant::now())
+    }
+
+    fn push_at(&mut self, now: Instant) -> io::Result<()> {
         while self.sent < self.pending.len() {
             match self.tcp.write(&self.pending[self.sent..]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
                     self.sent += n;
-                    self.progress = Instant::now();
+                    self.progress = now;
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.progress.elapsed() >= self.write_timeout {
+                    if now.duration_since(self.refused.max(self.progress)) > SLEPT {
+                        // The network has had no time to take anything yet.
+                        self.progress = now;
+                    }
+                    self.refused = now;
+                    if now.duration_since(self.progress) >= self.write_timeout {
                         return Err(io::Error::other(lang::pick(
                             "writing to the server timed out",
                             "zapis do serwera przekroczył limit czasu",
@@ -308,6 +323,34 @@ mod tests {
             }
         };
         assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn the_write_limit_does_not_count_a_sleep() {
+        let (mut sock, _server) = pair();
+        sock.set_polling().unwrap();
+        // Until the system takes nothing more: at first it still moves data to the receiver.
+        let mut full = Instant::now();
+        while full.elapsed() < Duration::from_millis(300) {
+            sock.push().unwrap();
+            if sock.pending() == 0 {
+                sock.write_all(&[1u8; 64 * 1024]).unwrap();
+                full = Instant::now();
+            }
+        }
+        // An hour later the server is still there, only the network needs a moment to come back.
+        let woken = Instant::now() + Duration::from_secs(3600);
+        sock.push_at(woken).unwrap();
+        // The limit itself still works afterwards (the system may take a little more first).
+        let mut at = woken;
+        let err = loop {
+            at += Duration::from_secs(2);
+            if let Err(e) = sock.push_at(at) {
+                break e;
+            }
+            assert!(at < woken + Duration::from_secs(600));
+        };
+        assert_eq!(err.to_string(), "writing to the server timed out");
     }
 
     #[test]
