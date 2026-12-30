@@ -2,7 +2,7 @@
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import { api, type RemovalPlan } from './api';
-  import { notify } from './store.svelte';
+  import { notify, ui } from './store.svelte';
   import { t } from './i18n/index.svelte';
   import { displayName, parentPath } from './remoteTree';
 
@@ -80,7 +80,8 @@
         ondone(parentPath(a.path), a.path);
       } else if (a.plan) {
         await api.remoteRemove(id, a.path, a.plan.files, a.plan.dirs);
-        notify(t('shell.manage.deleted', { name: displayName(a.plan.name) }));
+        // The file may have been locked meanwhile: the name stays off the unlock screen.
+        if (ui.phase === 'unlocked') notify(t('shell.manage.deleted', { name: displayName(a.plan.name) }));
         ondone(parentPath(a.path), a.path);
       }
       ask = null;

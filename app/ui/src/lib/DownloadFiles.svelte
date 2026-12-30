@@ -5,7 +5,7 @@
   import PathPickButton from './PathPickButton.svelte';
   import { inFolder } from './pathPick';
   import { api, downloadStart, type DownloadEvent, type DownloadPlan } from './api';
-  import { notify } from './store.svelte';
+  import { notify, ui } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
   import { formatSize } from './upload';
   import { downloadNotice } from './transferNotice';
@@ -86,6 +86,8 @@
         return;
       }
       progress = null;
+      // A lock stops the download, and its end comes after it: names and paths stay off the unlock screen.
+      if (ui.phase !== 'unlocked') return;
       const { text, error } = downloadNotice(e, name, info.kind);
       notify(text, error);
     };
