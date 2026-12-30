@@ -123,4 +123,6 @@
   footer { padding: 14px 24px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
   /* Buttons alone go to a second row in a narrow window; an error keeps its place beside them. */
   footer:not(:has(:global(.form-error))) { flex-wrap: wrap; }
+  /* No buttons at this step of the window: no empty strip either. */
+  footer:not(:has(:global(*))) { display: none; }
 </style>
