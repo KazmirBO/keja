@@ -521,6 +521,12 @@ fn keep_local(
     state.extend_lineage(&mut next);
     save_adopting(state, &mut u.vault, &next, remote).map_err(err)?;
     u.doc = next;
+    // The other computer may go on from its version before it sees this choice, and that version is
+    // then the base of the next merge. Against an older one, what was rejected here would look like a
+    // new change of the other side and what was kept here like an untouched item.
+    if u.vault.compare_keys(remote).is_some() {
+        keep_base(state, remote);
+    }
     sync::read_capped(&state.path).map_err(err)
 }
 

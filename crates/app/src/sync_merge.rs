@@ -302,6 +302,8 @@ pub(crate) async fn merge_in(
         return Err(e.to_string());
     }
     u.doc = merged;
+    // As in `keep_local`: the base of the next merge when the other computer goes on from it.
+    keep_base(state, theirs);
     let saved = sync::read_capped(&state.path)
         .map_err(err)?
         .ok_or_else(|| sync::Error::LocalMissing.to_string())?;
@@ -1055,6 +1057,62 @@ mod tests {
         let tree = &guard.as_ref().unwrap().doc.tree;
         assert_eq!(tree.host(old).unwrap().name, "renamed-on-b");
         assert!(tree.host(gone).is_none(), "removed here, unchanged there");
+    }
+
+    /// The other computer goes on from its version before it sees what was chosen here.
+    #[tokio::test]
+    async fn a_choice_made_here_outlives_the_next_merge() {
+        for merge in [false, true] {
+            let (a, remote, _) = in_sync(&format!("choice-{merge}")).await;
+            let kept = add_host(&a, "kept").await;
+            let both = add_host(&a, "both").await;
+            let removed_there = add_host(&a, "removed-there").await;
+            let base = sync::file_hash(&sync::remote_path(&remote)).unwrap();
+            upload(&a, &remote, base.as_deref()).await;
+            let b = second_computer(&a, &remote).await;
+            rename(&a, kept, "kept-by-a").await;
+            rename(&a, both, "both-a").await;
+            for id in [kept, removed_there] {
+                b.mutate(|d| d.tree.remove_host(id).map(|_| ()).map_err(err))
+                    .await
+                    .unwrap();
+            }
+            rename(&b, both, "both-b").await;
+            tool_keeps(&b, &a);
+            assert_eq!(status(&a).await, "conflict");
+            if merge {
+                let (folder, base) = folder_of(&a);
+                let p = plan_in(&a, &folder, base.as_deref()).await.unwrap();
+                let ours = [kept, both].map(|id| Choice {
+                    key: Key::Host { id },
+                    pick: Pick::Local,
+                });
+                let hashes = (p.local.as_str(), p.remote.as_str());
+                let hash = merge_in(&a, &folder, base.as_deref(), ours.into(), hashes)
+                    .await
+                    .unwrap();
+                a.config.lock().unwrap().sync_base = Some(hash);
+            } else {
+                keep(&a, sync::Keep::Local).await;
+            }
+            let next = add_host(&b, "next").await;
+            tool_keeps(&b, &a);
+            assert_eq!(status(&a).await, "conflict");
+            let (folder, base) = folder_of(&a);
+            let p = plan_in(&a, &folder, base.as_deref()).await.unwrap();
+            assert_eq!(p.plan.conflicts, [], "asks again, merge: {merge}");
+            let hashes = (p.local.as_str(), p.remote.as_str());
+            merge_in(&a, &folder, base.as_deref(), Vec::new(), hashes)
+                .await
+                .unwrap();
+            let guard = a.inner.lock().await;
+            let tree = &guard.as_ref().unwrap().doc.tree;
+            assert_eq!(tree.host(both).unwrap().name, "both-a");
+            assert_eq!(tree.host(kept).unwrap().name, "kept-by-a");
+            assert!(tree.host(next).is_some());
+            // The merge took the removal, and keeping the whole local version refused it.
+            assert_eq!(tree.host(removed_there).is_none(), merge);
+        }
     }
 
     /// The program closed and started again: the file and the configuration from the disk.
