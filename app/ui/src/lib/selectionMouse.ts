@@ -3,6 +3,10 @@
  * button down, `done` after it is released. A selection often ends outside the terminal, so the
  * release is awaited in the whole document. The other buttons mean pasting or a menu and leave an
  * older selection in place, which must not count as a new one. The returned function stops it.
+ *
+ * WebKitGTK reports the side buttons ("back", "forward") as the left one, but without its bit in
+ * `buttons`. Such a press must not reach the terminal: it would select text (and copy it), or click in
+ * a program that uses the mouse.
  */
 export function watchSelection(el: EventTarget, doc: EventTarget, on: { drag: () => void; done: () => void }): () => void {
   const onMove = (e: Event) => { if ((e as MouseEvent).buttons & 1) on.drag(); };
@@ -12,7 +16,13 @@ export function watchSelection(el: EventTarget, doc: EventTarget, on: { drag: ()
     on.done();
   };
   const onDown = (e: Event) => {
-    if ((e as MouseEvent).button !== 0) return;
+    const { button, buttons } = e as MouseEvent;
+    if (button !== 0) return;
+    if (!(buttons & 1)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     doc.addEventListener('mousemove', onMove);
     doc.addEventListener('mouseup', onUp);
   };

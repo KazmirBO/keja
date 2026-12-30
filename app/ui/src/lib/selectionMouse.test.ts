@@ -30,6 +30,17 @@ describe('watchSelection', () => {
     expect(seen).toEqual([]);
   });
 
+  it('keeps a side button that WebKitGTK reports as the left one away from the terminal', () => {
+    const { el, doc, seen, fire } = setup();
+    let reached = 0;
+    el.addEventListener('mousedown', () => reached++);
+    fire(el, 'mousedown', 0, 0);
+    fire(doc, 'mouseup', 0);
+    expect([seen, reached]).toEqual([[], 0]);
+    fire(el, 'mousedown', 0, 1);
+    expect(reached).toBe(1);
+  });
+
   it('another button released while selecting does not end the selection', () => {
     const { el, doc, seen, fire } = setup();
     fire(el, 'mousedown', 0, 1);
