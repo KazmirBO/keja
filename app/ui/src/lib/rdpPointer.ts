@@ -1,3 +1,5 @@
+import { system, type System } from './platform';
+
 /** Largest side of a remote cursor that the interface accepts. There are two limits: the RDP process
  * accepts shapes up to 384 px, but the application passes at most 128 px to the interface; larger ones it
  * replaces with the default cursor. */
@@ -28,9 +30,10 @@ export function pointerCss(p: PointerShape, ratio: number, imageSet: boolean, bi
 
 /** RDP number of the mouse button of a `mousedown` or `mouseup` event, `null` when it is not sent.
  * WebKitGTK reports the side buttons as the left one, but without its bit in `buttons`: on the
- * remote desktop the button "back" would click what is under the pointer. */
-export function rdpButton(e: { button: number; buttons: number }, down: boolean): number | null {
-  if (e.button === 0 && down !== ((e.buttons & 1) === 1)) return null;
+ * remote desktop the button "back" would click what is under the pointer. Not on macOS: there `buttons`
+ * tells the state from the moment the event is read, and a quick click may be over by then. */
+export function rdpButton(e: { button: number; buttons: number }, down: boolean, os: System = system()): number | null {
+  if (os !== 'mac' && e.button === 0 && down !== ((e.buttons & 1) === 1)) return null;
   return e.button >= 0 && e.button <= 4 ? e.button : null;
 }
 

@@ -48,4 +48,8 @@ describe('rdpButton', () => {
     // Its release while the left one is held.
     expect(rdpButton({ button: 0, buttons: 1 }, false)).toBeNull();
   });
+  it('takes a quick click on macOS, whose buttons are read late', () => {
+    expect(rdpButton({ button: 0, buttons: 0 }, true, 'mac')).toBe(0);
+    expect(rdpButton({ button: 0, buttons: 1 }, false, 'mac')).toBe(0);
+  });
 });
