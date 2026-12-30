@@ -377,7 +377,7 @@
 </main>
 
 <style>
-  main { height: 100%; display: grid; place-items: center; padding: 16px; }
+  main { height: 100%; display: grid; place-items: center; padding: 16px; overflow-y: auto; }
   form { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-window); padding: 32px; display: flex; flex-direction: column; position: relative; animation: card-in var(--dur-slow) var(--ease-out) backwards; }
   /* No fill-mode forwards: a transform left on the card would become the containing block of fixed descendants. */
   form > :global(*) { animation: child-in var(--dur) var(--ease-out) backwards; }
