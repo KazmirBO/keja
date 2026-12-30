@@ -50,6 +50,7 @@ use rdp_proto::{
     ToWorker,
 };
 use sha2::{Digest as _, Sha256};
+use sspi::credssp::NStatusCode;
 use sspi::network_client::reqwest_network_client::ReqwestNetworkClient;
 use tokio_rustls::rustls;
 
@@ -1997,6 +1998,30 @@ fn stage_error(e: anyhow::Error, stage: &'static str) -> anyhow::Error {
     }
 }
 
+/// The reason of a refused login in plain words. The status comes from the server (CredSSP); without
+/// it the user saw "InvalidToken: ... STATUS_LOGON_FAILURE" after an ordinary wrong password. `None`
+/// for a status that says nothing about the account: then the whole chain of causes is shown.
+fn refused_login(status: NStatusCode) -> Option<&'static str> {
+    Some(match status {
+        NStatusCode::LOGON_FAILURE => lang::pick(
+            "the server rejected the user name, the domain or the password",
+            "serwer odrzucił nazwę użytkownika, domenę albo hasło",
+        ),
+        NStatusCode::PASSWORD_EXPIRED | NStatusCode::PASSWORD_MUST_CHANGE => lang::pick(
+            "the password of this account has expired or has to be changed before signing in",
+            "hasło tego konta wygasło albo trzeba je zmienić przed zalogowaniem",
+        ),
+        NStatusCode::ACCOUNT_LOCKED_OUT => lang::pick(
+            "the account is locked out, usually after too many wrong passwords",
+            "konto jest zablokowane, zwykle po zbyt wielu błędnych hasłach",
+        ),
+        NStatusCode::ACCOUNT_DISABLED => {
+            lang::pick("the account is disabled", "konto jest wyłączone")
+        }
+        _ => return None,
+    })
+}
+
 fn connect(
     config: &ironrdp_connector::Config,
     p: &ConnectParams,
@@ -2141,6 +2166,12 @@ fn connect(
                 "signing in with Kerberos failed (NTLM is not used when Kerberos is on). Check the name of the server, the user with the domain and the KDC, or turn Kerberos off in the host editor",
                 "logowanie przez Kerberos nie powiodło się (przy włączonym Kerberosie NTLM nie jest używany). Sprawdź nazwę serwera, użytkownika z domeną i KDC albo wyłącz Kerberos w edycji hosta",
             ));
+        }
+        if let ConnectorErrorKind::Credssp(refusal) = e.kind()
+            && let Some(status) = refusal.nstatus
+            && let Some(reason) = refused_login(status)
+        {
+            return anyhow!("{reason} ({status})");
         }
         stage_error(
             e.into(),
@@ -2519,6 +2550,29 @@ pub(crate) mod tests {
 
         /// Sound and a measurement of the connection between Demand Active and Font Map used to
         /// end the session: the library decodes every packet as a part of the sequence.
+        /// What the user can act on is said in words, in the language of the process; other statuses keep
+        /// the technical message.
+        #[test]
+        fn a_refused_login_is_explained() {
+            for status in [
+                NStatusCode::LOGON_FAILURE,
+                NStatusCode::PASSWORD_EXPIRED,
+                NStatusCode::PASSWORD_MUST_CHANGE,
+                NStatusCode::ACCOUNT_LOCKED_OUT,
+                NStatusCode::ACCOUNT_DISABLED,
+            ] {
+                let english = refused_login(status).unwrap();
+                let polish = lang::with(lang::Lang::Pl, || refused_login(status)).unwrap();
+                assert_ne!(english, polish);
+            }
+            assert!(
+                refused_login(NStatusCode::LOGON_FAILURE)
+                    .unwrap()
+                    .contains("password")
+            );
+            assert_eq!(refused_login(NStatusCode::SUCCESS), None);
+        }
+
         #[test]
         fn other_channels_do_not_break_it() {
             let sound = from_server(
