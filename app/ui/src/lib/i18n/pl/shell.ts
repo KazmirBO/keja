@@ -70,7 +70,7 @@ export const shell = {
   'shell.sidebar.connect_files': 'Otwórz pliki (SFTP)',
   'shell.sidebar.has_note': 'Ma notatkę',
   'shell.sidebar.no_hosts': 'Brak hostów.',
-  'shell.sidebar.no_hosts_hint': 'Użytkownika, hasło, port i bastion ustawione w katalogu dziedziczą hosty w środku, więc warto zacząć od katalogu. Gotową listę zaimportujesz z pliku CSV, ssh_config, mRemoteNG, .rdp albo z eksportu Keji.',
+  'shell.sidebar.no_hosts_hint': 'Użytkownika, hasło, port i bastion ustawione w katalogu dziedziczą hosty w środku, więc warto zacząć od katalogu. Gotową listę zaimportujesz z pliku CSV, ssh_config, mRemoteNG, .rdp albo z eksportu Kei.',
   'shell.sidebar.import_hosts': 'Importuj hosty...',
   'shell.sidebar.favorites': 'Ulubione',
   'shell.sidebar.all': 'Wszystkie',
