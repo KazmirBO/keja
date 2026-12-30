@@ -170,7 +170,7 @@ export const data = {
   'data.import_dialog.mrng_password': 'Hasło główne mRemoteNG',
   'data.import_dialog.mrng_password_note': 'Plik jest chroniony własnym hasłem głównym mRemoteNG. Wpisz je, żeby odczytać plik i zapisane hasła.',
   'data.import_dialog.skipped': 'Pominięte wpisy, których program nie zaimportuje (inne protokoły, wzorce hostów, pliki z Include, nieprawidłowe adresy): {n}.',
-  'data.import_dialog.jumps_lost': 'Hosty, których drogi przez inny serwer (ProxyJump albo ProxyCommand) program nie przeniesie w całości, na przykład dlatego, że host skoku nie ma wpisu w pliku: {n}. Po imporcie sprawdź ich bastion, bo bez niego łączą się wprost.',
+  'data.import_dialog.jumps_lost': 'Hosty, których drogi przez inny serwer (ProxyJump albo ProxyCommand) program nie przeniesie w całości, na przykład dlatego, że bastion nie ma wpisu w pliku: {n}. Po imporcie sprawdź ich bastion, bo bez niego łączą się wprost.',
   'data.import_dialog.password_from_folder': 'Hosty bez hasła w pliku: {n}. W mRemoteNG go nie dostają, ale w tym programie odziedziczą hasło swojego katalogu i będą się nim logować.',
   'data.import_dialog.reading': 'Odczytywanie pliku...',
   'data.transfer_panel.import_parts': 'Dane do zaimportowania (nazwy, adresy i struktura katalogów są zawsze)',

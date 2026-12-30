@@ -158,7 +158,7 @@ export const data = {
   'data.import_dialog.mrng_password': 'mRemoteNG master password',
   'data.import_dialog.mrng_password_note': 'The file is protected with its own mRemoteNG master password. Enter it to read the file and the saved passwords.',
   'data.import_dialog.skipped': 'Skipped entries the program cannot import (other protocols, host patterns, files named in Include, invalid addresses): {n}.',
-  'data.import_dialog.jumps_lost': 'Hosts whose way through another server (ProxyJump or ProxyCommand) the program cannot take over in full, for example because the jump host has no entry in the file: {n}. Check their bastion after the import, because without one they connect directly.',
+  'data.import_dialog.jumps_lost': 'Hosts whose way through another server (ProxyJump or ProxyCommand) the program cannot take over in full, for example because the bastion has no entry in the file: {n}. Check their bastion after the import, because without one they connect directly.',
   'data.import_dialog.password_from_folder': 'Hosts without a password in the file: {n}. mRemoteNG gives them none, but in this program they inherit the password of their folder and will sign in with it.',
   'data.import_dialog.reading': 'Reading the file...',
   'data.transfer_panel.import_parts': 'Data to import (names, addresses and folder structure are always included)',
