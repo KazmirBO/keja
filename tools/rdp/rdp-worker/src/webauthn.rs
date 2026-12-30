@@ -3,8 +3,9 @@
 //! this computer (e.g. a YubiKey) and gets its result.
 //!
 //! The channel protocol and performing the operations through the Windows system API come from the
-//! `ironrdp-rdpewa` and `ironrdp-rdpewa-native` crates, except for operations with the hmac-secret
-//! extension, which they do not carry (`webauthn_hmac`, `webauthn_win`). This module wraps the
+//! `ironrdp-rdpewa` and `ironrdp-rdpewa-native` crates, except for operations that Windows can take
+//! whole (`webauthn_system`) and for the hmac-secret extension (`webauthn_hmac`, `webauthn_win`).
+//! This module wraps the
 //! channel client for two reasons: a request decoding error must not end the session, and a response
 //! ready after a while (the user confirms the operation in the system window) must come back through
 //! the session loop. The channel is registered only for hosts with the setting enabled; without it
@@ -27,13 +28,14 @@ use ironrdp_pdu::PduResult;
 use ironrdp_rdpewa::pdu::{CborKey, decode_all};
 use ironrdp_rdpewa::{
     CHANNEL_NAME, E_ABORT, E_INVALIDARG, E_NOTIMPL, RdpewaClient, RdpewaClientHandler,
-    RdpewaRequest, RdpewaResponse, RdpewaResponseSender, RpcCommand, WebAuthnSubcommand,
+    RdpewaRequest, RdpewaResponse, RdpewaResponseSender, RpcCommand, S_OK, WebAuthnSubcommand,
 };
 use ironrdp_svc::{ChannelFlags, SvcMessage};
 
 use crate::focus::{Focus, Notice, Refusal};
 use crate::log_cap::LogCap;
 use crate::webauthn_hmac::{Registration, SignIn};
+use crate::webauthn_system::takes_whole;
 
 /// A response ready after a while: the user confirmed or rejected the operation in the system
 /// window. The session loop sends it through the channel with the given identifier
@@ -79,8 +81,9 @@ struct Operation {
 impl Operation {
     /// Whether a result means that the user closed the system window. A browser that cancels its
     /// own operation usually starts the next one at once, so that must not count.
-    fn cancelled_by_user(&self, hresult: u32) -> bool {
-        is_cancelled(hresult) && !self.cancelled_by_server.load(Ordering::Acquire)
+    fn cancelled_by_user(&self, response: &[u8]) -> bool {
+        Outcome::read(response).is_some_and(|outcome| outcome.is_cancelled())
+            && !self.cancelled_by_server.load(Ordering::Acquire)
     }
 }
 
@@ -184,11 +187,7 @@ impl Channel {
                     && !operation.answered.swap(true, Ordering::AcqRel)
                 {
                     log_result(&log, operation.name, &data);
-                    focus.operation_ended(
-                        operation.grace,
-                        RdpewaResponse::decode(&data)
-                            .is_ok_and(|r| operation.cancelled_by_user(r.hresult)),
-                    );
+                    focus.operation_ended(operation.grace, operation.cancelled_by_user(&data));
                 }
                 // The session may have ended before the user answered: the response is dropped.
                 let _ = replies.send(Reply {
@@ -263,6 +262,24 @@ fn answer(hresult: u32) -> Vec<DvcMessage> {
     ))]
 }
 
+/// An empty CBOR list.
+const NOTHING: u8 = 0x80;
+
+/// The answer to a question about what is kept on this computer: the passkeys in its Windows Hello
+/// and the programs that keep others. The server gets an empty list: it is told nothing without the
+/// user, and an error could stop the sign-in that asks before it starts.
+fn nothing_kept(payload: &[u8]) -> Option<Vec<DvcMessage>> {
+    let request = RdpewaRequest::decode(payload).ok()?;
+    matches!(
+        request.command,
+        RpcCommand::GetCredentials | RpcCommand::GetAuthenticatorList
+    )
+    .then(|| {
+        let response = RdpewaResponse::with_payload(S_OK, vec![NOTHING]);
+        vec![Box::new(Raw(response.to_bytes())) as DvcMessage]
+    })
+}
+
 /// What a request means for the user.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -318,20 +335,59 @@ fn cancellation_id(payload: &[u8]) -> Option<Vec<u8>> {
     request.webauthn_para?.cancellation_id
 }
 
-/// A readable result of a response (`HRESULT`).
-fn outcome(hresult: u32) -> String {
-    match hresult {
-        0 => "done".to_owned(),
-        code if is_cancelled(code) => format!("cancelled (code {hresult:#010x})"),
-        _ => format!("error (code {hresult:#010x})"),
+/// `CTAP2_ERR_OPERATION_DENIED` and `CTAP2_ERR_KEEPALIVE_CANCEL`.
+const CTAP_DENIED: u8 = 0x27;
+const CTAP_CANCELLED: u8 = 0x2D;
+
+/// How an operation ended. The key can refuse in an answer that is a success for Windows: its own
+/// status is then the first byte of what it said.
+struct Outcome {
+    hresult: u32,
+    /// The status of the key, when the answer has one and it is not a success.
+    refused: Option<u8>,
+}
+
+impl Outcome {
+    fn read(response: &[u8]) -> Option<Self> {
+        let response = RdpewaResponse::decode(response).ok()?;
+        let said = decode_all(&response.payload)
+            .ok()
+            .and_then(|payload| payload.into_map().ok())
+            .and_then(|map| {
+                map.get(&CborKey::text("response"))?
+                    .as_bytes()
+                    .ok()?
+                    .first()
+                    .copied()
+            });
+        Some(Self {
+            hresult: response.hresult,
+            refused: said.filter(|status| *status != 0),
+        })
+    }
+
+    fn is_cancelled(&self) -> bool {
+        is_cancelled(self.hresult) || matches!(self.refused, Some(CTAP_DENIED | CTAP_CANCELLED))
+    }
+}
+
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hresult = self.hresult;
+        match (hresult, self.refused) {
+            (0, None) => f.write_str("done"),
+            (0, Some(status)) => write!(f, "refused by the key (status {status:#04x})"),
+            (code, _) if is_cancelled(code) => write!(f, "cancelled (code {hresult:#010x})"),
+            _ => write!(f, "error (code {hresult:#010x})"),
+        }
     }
 }
 
 /// Writes the result of a key operation or of its cancellation to the log.
 fn log_result(log: &LogCap, name: &str, response: &[u8]) {
-    let result = RdpewaResponse::decode(response).map_or_else(
-        |_| "an answer the log cannot read".to_owned(),
-        |r| outcome(r.hresult),
+    let result = Outcome::read(response).map_or_else(
+        || "an answer the log cannot read".to_owned(),
+        |outcome| outcome.to_string(),
     );
     log.log(format!("{name}: {result}"));
 }
@@ -371,6 +427,11 @@ impl DvcProcessor for Channel {
                     .or_else(|| Registration::parse(payload).map(|r| r.summary().to_owned()))
                     .map(|summary| format!(", {summary}"))
                     .unwrap_or_default();
+                let details = if kind == Kind::Operation && !takes_whole(payload) {
+                    format!("{details}, in a form not passed to Windows as it is")
+                } else {
+                    details
+                };
                 self.log.log(format!("the server asks for {name}{details}"));
                 logged = Some(name);
                 let id = cancellation_id(payload);
@@ -402,6 +463,9 @@ impl DvcProcessor for Channel {
                 ));
             }
             Some(_) | None => {}
+        }
+        if let Some(nothing) = nothing_kept(payload) {
+            return Ok(nothing);
         }
         // A client error (a server request that could not be decoded) does not end the session: it
         // goes to the log, without the request content.
@@ -583,7 +647,7 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(
             lines[0],
-            "WebAuthn: the server asks for signing in with a key (GetAssertion)"
+            "WebAuthn: the server asks for signing in with a key (GetAssertion), in a form not passed to Windows as it is"
         );
         assert!(
             lines[1].starts_with("WebAuthn: signing in with a key (GetAssertion): error (code 0x"),
@@ -612,7 +676,7 @@ mod tests {
         assert_eq!(
             logs(),
             [
-                "WebAuthn: the server asks for signing in with a key (GetAssertion)",
+                "WebAuthn: the server asks for signing in with a key (GetAssertion), in a form not passed to Windows as it is",
                 "WebAuthn: signing in with a key (GetAssertion): refused, the session has no focus"
             ]
         );
@@ -649,7 +713,6 @@ mod tests {
         // The answer was given, so closing the channel adds nothing.
         drop(channel);
         assert!(logs().is_empty());
-        assert_eq!(outcome(0), "done");
 
         // A channel that ends before the answer.
         let (mut listener, _sender, _replies) = late(&focus_now());
@@ -662,6 +725,49 @@ mod tests {
                  (GetAssertion)"
             ]
         );
+    }
+
+    #[test]
+    fn a_refusal_of_the_key_itself_is_not_a_success() {
+        let said = |status: u8| {
+            let payload = ironrdp_rdpewa::WebAuthnResponsePayload {
+                device_info: ironrdp_rdpewa::DeviceInfo::default(),
+                status: 0,
+                response: vec![status],
+            };
+            let payload = payload.encode().expect("payload");
+            RdpewaResponse::with_payload(S_OK, payload).to_bytes()
+        };
+        for (response, text, cancelled) in [
+            (said(0), "done", false),
+            // No such credential on this key.
+            (said(0x2E), "refused by the key (status 0x2e)", false),
+            (said(CTAP_DENIED), "refused by the key (status 0x27)", true),
+            (RdpewaResponse::ok_empty().to_bytes(), "done", false),
+            (
+                RdpewaResponse::from_hresult(USER_CANCELLED).to_bytes(),
+                "cancelled (code 0x80090036)",
+                true,
+            ),
+        ] {
+            let outcome = Outcome::read(&response).expect("outcome");
+            assert_eq!(outcome.to_string(), text);
+            assert_eq!(outcome.is_cancelled(), cancelled, "{text}");
+        }
+        assert!(Outcome::read(&[0; 3]).is_none());
+    }
+
+    #[test]
+    fn the_server_learns_of_no_passkeys_of_this_computer() {
+        let mut listener = listener();
+        let mut channel = listener.create(5).expect("channel");
+        channel.start(5).expect("start");
+        for command in [RpcCommand::GetCredentials, RpcCommand::GetAuthenticatorList] {
+            let out = channel
+                .process(5, &request(command, Vec::new()))
+                .expect("response");
+            assert_eq!(bytes(&out[0]), [0, 0, 0, 0, NOTHING]);
+        }
     }
 
     /// Answers a key operation only when the test says so.

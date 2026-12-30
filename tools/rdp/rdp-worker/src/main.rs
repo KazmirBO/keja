@@ -79,6 +79,7 @@ mod webauthn;
 // Outside Windows there is no executor of the operations: only the summary for the log is used.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod webauthn_hmac;
+mod webauthn_system;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod webauthn_win;
