@@ -152,4 +152,13 @@ mod tests {
         let long = format!("--activation-token={}", "a".repeat(TOKEN_MAX + 1));
         assert_eq!(token_in(&args(&["keja", &long])), None);
     }
+
+    /// GNOME looks for the launcher of a window by its identifier (on Wayland the program name,
+    /// `keja`), and the packages install `Keja.desktop`: without this line the window has a generic
+    /// icon and stands apart from the pinned launcher.
+    #[test]
+    fn launcher_names_the_window_class() {
+        let entry = include_str!("../../../packaging/desktop.hbs");
+        assert!(entry.lines().any(|l| l == "StartupWMClass={{exec}}"));
+    }
 }
