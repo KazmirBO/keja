@@ -7,7 +7,7 @@
 
   let busy = $state(false);
   let error = $state('');
-  const copies = $derived(ui.oldCopies ?? []);
+  const copies = $derived(ui.oldCopies?.copies ?? []);
   const groups = $derived([
     { title: t('shell.old_copies.local'), items: copies.filter((c) => !c.remote) },
     { title: t('shell.old_copies.remote'), items: copies.filter((c) => c.remote) },
@@ -24,6 +24,9 @@
       close();
     } catch (e) {
       error = String(e);
+      // Some of the copies may be gone already.
+      const left = await api.oldCopies().catch(() => null);
+      if (left && ui.oldCopies) ui.oldCopies = left;
     } finally {
       busy = false;
     }
@@ -38,11 +41,14 @@
       {#each g.items as c (c.name)}<li class="mono">{c.name}</li>{/each}
     </ul>
   {/each}
+  {#if ui.oldCopies?.folder_error}
+    <div class="form-error unchecked" role="alert"><Icon name="alert" size={14} /> {t('shell.old_copies.folder_error', { error: ui.oldCopies.folder_error })}</div>
+  {/if}
   <p class="muted note">{t('shell.old_copies.warning')}</p>
   {#if error}<div class="form-error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
   {#snippet footer()}
     <button class="btn" onclick={close}>{t('shell.old_copies.keep')}</button>
-    <button class="btn danger" disabled={busy} onclick={remove}><Icon name="trash" /> {t('shell.old_copies.delete')}</button>
+    <button class="btn danger" disabled={busy || !copies.length} onclick={remove}><Icon name="trash" /> {t('shell.old_copies.delete')}</button>
   {/snippet}
 </Modal>
 
@@ -50,5 +56,6 @@
   p { margin: 0 0 12px; }
   ul { list-style: none; margin: 0 0 12px; padding: 6px 10px; max-height: 160px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-control); font-size: 12px; }
   li { overflow-wrap: anywhere; padding: 2px 0; }
+  .unchecked { margin-bottom: 12px; }
   .note { font-size: 12px; }
 </style>

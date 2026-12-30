@@ -23,6 +23,7 @@
   import { backupCountError, passwordChangeError, settingsError } from './validation';
   import { fetchUpdate, parseVersion } from './updateCheck';
   import { rebaseSettings } from './settings/rebase';
+  import { unfinished } from './settings/unfinished';
 
   let { onclose, initial = 'appearance', exportFolder = null }: {
     onclose: () => void;
@@ -52,6 +53,7 @@
   /** The snippets panel: it holds a snippet that may be typed and not saved yet. */
   let snippets = $state<ReturnType<typeof SnippetsPanel>>();
   let mfa = $state<ReturnType<typeof MfaPanel>>();
+  let keys = $state<ReturnType<typeof KeysPanel>>();
   let modal = $state<ReturnType<typeof Modal>>();
   let error = $state('');
   let invalid = $state<SettingsCategory | null>(null);
@@ -121,16 +123,23 @@
   });
 
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  /** What closing the window without saving would lose: backup codes shown once, or changes. */
+  /** Codes on the screen and factors not confirmed yet: also Save does not keep them. */
+  const pending = () => unfinished({
+    codes: mfa?.codesShown() ?? false,
+    recovery: keys?.codeShown() ?? false,
+    totp: mfa?.setupPending() ?? false,
+  });
+  /** What closing the window without saving would lose: something unfinished, or changes. */
   function guard(): string | null {
-    if (mfa?.codesShown()) return t('settings.dialog.discard_codes');
+    const question = pending();
+    if (question) return question;
     const changed = !same(settings, opened) || (localLoaded && !same(local, localLoaded)) || oldPw || newPw || newPw2 || snippets?.hasDraft();
     return changed ? t('settings.dialog.discard') : null;
   }
 
-  /** Cancel drops the changes knowingly, and Save has kept them; the backup codes still ask. */
+  /** Cancel drops the changes knowingly, and Save has kept them; what is unfinished still asks. */
   function close() {
-    if (mfa?.codesShown()) modal?.requestClose();
+    if (pending()) modal?.requestClose();
     else onclose();
   }
 
@@ -177,6 +186,9 @@
         if (local.prerelease_updates !== localLoaded.prerelease_updates) await api.setPrereleaseUpdates(local.prerelease_updates);
       }
       await refresh();
+      // The window may stay open for something unfinished: the saved values are the new start.
+      opened = structuredClone($state.snapshot(settings));
+      localLoaded = local && { ...local };
       applyTheme(settings);
       notify(t('settings.dialog.saved'));
       close();
@@ -355,7 +367,7 @@
       <span class="form-note">{t('settings.security.trusted_count', { n: ui.doc?.trusted_count ?? 0 })}</span>
       <button type="button" class="btn compact" onclick={() => (tool = 'trusted')}><Icon name="shield" size={14} /> {t('settings.security.trusted_show')}</button>
     </div>
-    <KeysPanel />
+    <KeysPanel bind:this={keys} />
     <MfaPanel bind:this={mfa} />
   {:else if id === 'sync'}
     <SyncPanel {onclose} onmerged={takeMergedSettings} />

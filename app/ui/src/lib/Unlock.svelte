@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
   import { api, type BackupRescue } from './api';
   import { afterUnlock, ui } from './store.svelte';
   import Icon from './Icon.svelte';
   import LanguageSelect from './LanguageSelect.svelte';
   import { dateLocale, t } from './i18n/index.svelte';
-  import { keyStep, looksLikeCode, looksLikeRecoveryCode, pinReady, unlockStep, type PinMode, type UnlockStep } from './mfa';
+  import { afterRefusal, keyStep, looksLikeCode, pinReady, unlockStep, type PinMode, type Step } from './mfa';
 
   const creating = $derived(ui.phase === 'missing');
   let password = $state('');
@@ -16,16 +17,18 @@
   // Further steps after the password: the hardware key (the file is still encrypted, the password
   // is only checked together with the key) or the recovery code in its place, then the code from the
   // authenticator app.
-  let step = $state<'password' | 'key' | 'recovery' | 'code'>('password');
+  let step = $state<Step>('password');
   let keyPin = $state<PinMode>('app');
   let pin = $state('');
   // Whether this system supports keys and whether the file has a recovery code.
   let keySupported = $state(true);
   let hasRecovery = $state(false);
+  // A typed code outlives only a wrong password (`afterRefusal`), and not for long.
   let recovery = $state('');
   let recoveryInput = $state<HTMLInputElement>();
   let code = $state('');
   let pinInput = $state<HTMLInputElement>();
+  let keyButton = $state<HTMLButtonElement>();
   let passwordInput = $state<HTMLInputElement>();
   let codeInput = $state<HTMLInputElement>();
   // Backup offered when the file is absent or damaged, and the result of restoring it.
@@ -49,6 +52,19 @@
   onMount(() => {
     loadRescue();
     const timer = setTimeout(() => (entering = false), 600);
+    // A lock (e.g. from the tray) drops what waits in the backend, so also what was typed here for it.
+    const unlisten = listen('vault-locked', () => { leaveKey(); backToPassword(); });
+    return () => {
+      clearTimeout(timer);
+      void unlisten.then((f) => f()).catch(() => {});
+    };
+  });
+
+  /** This long a typed recovery code waits for the right password. */
+  const KEPT_CODE_MS = 5 * 60 * 1000;
+  $effect(() => {
+    if (step !== 'password' || !recovery) return;
+    const timer = setTimeout(() => (recovery = ''), KEPT_CODE_MS);
     return () => clearTimeout(timer);
   });
 
@@ -76,9 +92,11 @@
       await api.adoptVault(data);
       adopted = true;
       rescued = [];
-      password = repeat = '';
+      password = repeat = recovery = '';
       ui.phase = await api.vaultState();
       loadRescue();
+      // The button that opened the file is gone: the password can be typed at once.
+      void tick().then(focusStep);
     } catch (err) {
       error = String(err);
     } finally {
@@ -98,10 +116,11 @@
       // Also after a refusal by the backend: the file is no longer freshly adopted, so the button
       // disappears.
       adopted = false;
-      password = '';
+      password = recovery = '';
       ui.phase = await api.vaultState().catch(() => ui.phase);
       loadRescue();
       busy = false;
+      void tick().then(focusStep);
     }
   }
 
@@ -113,8 +132,9 @@
       const kept = await api.rescueBackup(rescue.n);
       rescue = null;
       rescued = [t('unlock.rescue.done'), ...(kept ? [t('unlock.rescue.kept', { path: kept })] : [])];
-      password = repeat = '';
+      password = repeat = recovery = '';
       ui.phase = await api.vaultState();
+      void tick().then(focusStep);
     } catch (err) {
       error = String(err);
     } finally {
@@ -122,30 +142,34 @@
     }
   }
 
-  $effect(() => {
+  /** Focus on what the step waits for. The PIN in a system window has no field, only the button. */
+  function focusStep() {
     if (step === 'password') passwordInput?.focus();
     if (step === 'code') codeInput?.focus();
-    if (step === 'key') pinInput?.focus();
+    if (step === 'key') (keyPin === 'app' ? pinInput : keyButton)?.focus();
     if (step === 'recovery') recoveryInput?.focus();
-  });
+  }
 
-  /** Goes to the step the backend demands; returns false when it is an ordinary error. */
-  function advance(next: UnlockStep): boolean {
+  $effect(focusStep);
+
+  /** Shows the step the backend demands after a refusal and the error, if it is one. */
+  function refused(err: unknown) {
+    const next = unlockStep(err);
     if (next.kind === 'needs_key') {
       const details = keyStep(next.message);
       keyPin = details.pin;
       keySupported = details.supported;
       hasRecovery = details.recovery;
-      pin = recovery = '';
-      step = keySupported ? 'key' : 'recovery';
-      return true;
+    } else if (next.kind !== 'needs_code') {
+      error = next.message;
     }
-    if (next.kind === 'needs_code') {
-      code = '';
-      step = 'code';
-      return true;
-    }
-    return false;
+    const to = afterRefusal(step, next, recovery !== '');
+    step = to.step;
+    if (!to.keepCode) recovery = '';
+    pin = code = '';
+    // The button that had focus was turned off for the time of the work.
+    void tick().then(focusStep);
+    return next.kind;
   }
 
   async function submit(e: Event) {
@@ -161,34 +185,41 @@
     busy = true;
     try {
       await (creating ? api.createVault(password) : api.unlock(password));
-      password = repeat = '';
+      password = repeat = recovery = '';
       await afterUnlock();
     } catch (err) {
-      const next = unlockStep(err);
+      const kind = refused(err);
       // The password was accepted by the backend: we do not keep it in the field any longer.
-      if (advance(next)) password = '';
-      else error = next.message;
+      if (kind === 'needs_key' || kind === 'needs_code') password = '';
     } finally {
       busy = false;
     }
   }
 
+  // The key step waits for a touch, and a key that went silent may hold it for minutes: the
+  // recovery code can be chosen meanwhile. The number tells the answer to a step already left.
+  let keyTry = 0;
+  let waitingKey = $state(false);
+
+  function leaveKey() {
+    if (!waitingKey) return;
+    keyTry += 1;
+    waitingKey = busy = false;
+  }
+
   async function submitKey() {
-    busy = true;
+    const mine = ++keyTry;
+    busy = waitingKey = true;
     try {
       await api.unlockKey(keyPin === 'app' ? pin : null);
       pin = '';
       step = 'password';
       await afterUnlock();
     } catch (err) {
-      const next = unlockStep(err);
-      pin = '';
-      if (advance(next)) return;
-      error = next.message;
-      // A wrong password only shows with the key, like a timeout: we go back to the password.
-      if (next.kind !== 'bad_key') step = 'password';
+      // The key touched after all opens the file, or takes it to the code step.
+      if (mine === keyTry || unlockStep(err).kind === 'needs_code') refused(err);
     } finally {
-      busy = false;
+      if (mine === keyTry) busy = waitingKey = false;
     }
   }
 
@@ -200,17 +231,7 @@
       step = 'password';
       await afterUnlock();
     } catch (err) {
-      const next = unlockStep(err);
-      if (advance(next)) {
-        recovery = '';
-        return;
-      }
-      error = next.message;
-      // A mistyped code stays in the field to be corrected.
-      if (next.kind !== 'bad_key') {
-        recovery = '';
-        step = 'password';
-      }
+      refused(err);
     } finally {
       busy = false;
     }
@@ -218,6 +239,7 @@
 
   /** Switches between the key and the recovery code; the password is already with the backend. */
   function switchStep(to: 'key' | 'recovery') {
+    leaveKey();
     step = to;
     pin = recovery = '';
     error = '';
@@ -231,11 +253,7 @@
       step = 'password';
       await afterUnlock();
     } catch (err) {
-      const next = unlockStep(err);
-      error = next.message;
-      code = '';
-      // Too many attempts or the time ran out: the unlock starts from the password.
-      if (next.kind !== 'bad_code') step = 'password';
+      refused(err);
     } finally {
       busy = false;
     }
@@ -302,12 +320,12 @@
         </div>
       {/if}
       {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
-      <button class="btn primary" disabled={busy || !pinReady(keyPin, pin)}>
+      <button class="btn primary" bind:this={keyButton} disabled={busy || !pinReady(keyPin, pin)}>
         <Icon name="key" />
         {busy ? t('unlock.touch_key') : t('unlock.use_key')}
       </button>
       {#if hasRecovery}
-        <button type="button" class="btn back" disabled={busy} onclick={() => switchStep('recovery')}>{t('unlock.use_recovery')}</button>
+        <button type="button" class="btn back" disabled={busy && !waitingKey} onclick={() => switchStep('recovery')}>{t('unlock.use_recovery')}</button>
       {/if}
       <button type="button" class="btn back" disabled={busy} onclick={backToPassword}>{t('unlock.back_to_password')}</button>
     {:else if step === 'recovery'}
@@ -316,7 +334,7 @@
         <input id="recovery" type="text" class="mono" autocomplete="off" autocapitalize="characters" spellcheck="false" bind:this={recoveryInput} bind:value={recovery} class:invalid={!!error} />
       </div>
       {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
-      <button class="btn primary" disabled={busy || !looksLikeRecoveryCode(recovery)}>
+      <button class="btn primary" disabled={busy || !recovery.trim()}>
         <Icon name="unlock" />
         {busy ? t('common.working') : t('unlock.unlock')}
       </button>
@@ -353,6 +371,7 @@
       </div>
     {/if}
     {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
+    {#if recovery}<p class="kept muted" role="status">{t('unlock.recovery_kept')}</p>{/if}
     <button class="btn primary" disabled={busy || !password}>
       <Icon name={creating ? 'plus' : 'unlock'} />
       {busy ? t('common.working') : creating ? t('unlock.create_file') : t('unlock.unlock')}
@@ -398,6 +417,7 @@
   .logo { width: 56px; height: 56px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-menu); margin-bottom: 16px; }
   h1 { font-size: 20px; margin: 0 0 8px; font-weight: 600; }
   p { margin: 0 0 20px; font-size: 13px; }
+  .kept { margin-bottom: 14px; }
   .row { display: flex; gap: 8px; align-items: center; }
   .back { margin-top: 8px; }
   /* Second way of the first run: below the create button, separated by a line like the language choice. */

@@ -18,6 +18,10 @@
   export function codesShown(): boolean {
     return recovery !== null;
   }
+  /** Turning the codes on is started and not confirmed: the secret in the app gives nothing yet. */
+  export function setupPending(): boolean {
+    return setup !== null;
+  }
   let error = $state('');
   let busy = $state(false);
 

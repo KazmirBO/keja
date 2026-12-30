@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Icon from '../Icon.svelte';
   import { t } from '../i18n/index.svelte';
   import { changeText } from '../syncDiff';
@@ -13,12 +14,16 @@
     oncancel: () => void;
   } = $props();
 
+  // The button that opened the section is gone: without this the focus would be nowhere.
+  let section: HTMLElement;
+  onMount(() => section.focus());
+
   const conflicts = $derived(plan.plan.conflicts);
   const choices = $derived(choicesFor(conflicts, picks));
   const summary = $derived(planSummary(plan.plan));
 </script>
 
-<section class="merge" aria-label={t('data.merge.label')}>
+<section class="merge" bind:this={section} tabindex="-1" aria-label={t('data.merge.label')}>
   <p class="note">{t(plan.common ? 'data.merge.intro' : 'data.merge.intro_no_common')}</p>
   {#each summary as line (line)}<p class="note">{line}</p>{/each}
   {#if conflicts.length}
@@ -60,6 +65,7 @@
 
 <style>
   .merge { border: 1px solid var(--border); border-radius: var(--radius-control); padding: 12px; margin-bottom: 12px; min-width: 0; animation: fade-in var(--dur) var(--ease-out); }
+  .merge:focus { outline: none; }
   .note { font-size: 12px; color: var(--text-muted); margin: 0 0 8px; }
   .list { list-style: none; margin: 0 0 12px; padding: 4px 0; max-height: 300px; overflow-y: auto; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
   .list > li { padding: 6px 0; font-size: 13px; min-width: 0; }

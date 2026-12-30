@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, type SyncStatus } from '../api';
+  import { tick } from 'svelte';
+  import { api, type SyncStatus, type SyncView } from '../api';
   import Icon from '../Icon.svelte';
   import PathPickButton from '../PathPickButton.svelte';
   import { t } from '../i18n/index.svelte';
@@ -14,6 +15,14 @@
   let folder = $state(ui.sync?.folder ?? '');
   let error = $state('');
   let busy = $state(false);
+
+  // The state may come only after the panel opened (a slow folder).
+  let folderEdited = $state(false);
+  $effect(() => {
+    if (!folderEdited && ui.sync?.folder) folder = ui.sync.folder;
+  });
+  /** Not the folder already in use, and an empty field only turns the sync off. */
+  const canSetFolder = $derived(!busy && (ui.sync ? folder.trim() !== (ui.sync.folder ?? '') : !!folder.trim()));
 
   /** The version in the folder may lack local changes: the user sees them and chooses. */
   const review = $derived(ui.sync?.status === 'remote_changes' && ui.sync.review);
@@ -63,7 +72,10 @@
   let picks = $state<Record<string, MergePick>>({});
   $effect(() => {
     const status = ui.sync?.status;
-    if (status && status !== 'conflict') merge = null;
+    if (status && status !== 'conflict') {
+      merge = null;
+      picks = {};
+    }
   });
 
   async function run(action: () => Promise<unknown>) {
@@ -95,6 +107,12 @@
       }
     });
   const planMerge = () => run(async () => { merge = await api.syncMergePlan(); });
+  let mergeButton = $state<HTMLButtonElement>();
+  async function cancelMerge() {
+    merge = null;
+    await tick();
+    mergeButton?.focus();
+  }
   async function applyMerge(plan: MergePlan, choices: { key: MergeKey; pick: MergePick }[]) {
     let done = false;
     await run(async () => {
@@ -122,9 +140,9 @@
   <div class="field">
     <label for="sy-folder">{t('data.sync.folder')}</label>
     <div class="row">
-      <input id="sy-folder" type="text" bind:value={folder} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void setFolder(); } }} placeholder={t(isWindows() ? 'data.sync.folder_placeholder_win' : 'data.sync.folder_placeholder')} class="mono" />
-      <PathPickButton kind="folder" title={t('data.sync.folder')} current={folder} onpick={(p) => (folder = p)} disabled={busy} />
-      <button type="button" class="btn" onclick={setFolder} disabled={busy || (!folder.trim() && !ui.sync?.folder)}>{folder.trim() || !ui.sync?.folder ? t('data.sync.set') : t('data.sync.disable')}</button>
+      <input id="sy-folder" type="text" bind:value={folder} oninput={() => (folderEdited = true)} onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (canSetFolder && folder.trim()) void setFolder(); } }} placeholder={t(isWindows() ? 'data.sync.folder_placeholder_win' : 'data.sync.folder_placeholder')} class="mono" />
+      <PathPickButton kind="folder" title={t('data.sync.folder')} current={folder} onpick={(p) => { folder = p; folderEdited = true; }} disabled={busy} />
+      <button type="button" class="btn" onclick={setFolder} disabled={!canSetFolder}>{folder.trim() || !ui.sync?.folder ? t('data.sync.set') : t('data.sync.disable')}</button>
     </div>
   </div>
 
@@ -183,26 +201,39 @@
     {/if}
     {#if merge}
       {@const plan = merge}
-      <SyncMerge {plan} {busy} bind:picks onapply={(choices) => applyMerge(plan, choices)} oncancel={() => (merge = null)} />
+      <SyncMerge {plan} {busy} bind:picks onapply={(choices) => applyMerge(plan, choices)} oncancel={cancelMerge} />
     {:else if ui.sync.status === 'conflict'}
-      {#if !ui.sync.mergeable}<p class="diff-note">{t('data.sync.merge_other_key')}</p>{/if}
+      {#if ui.sync.merge_refused}<p class="diff-note">{ui.sync.merge_refused}</p>{/if}
+      {@render keepNotes(ui.sync.keep_notes)}
       <div class="actions">
-        <button type="button" class="btn primary" disabled={busy || !ui.sync.mergeable} onclick={planMerge}><Icon name="sync" /> {t('data.sync.merge')}</button>
+        <button type="button" class="btn primary" bind:this={mergeButton} disabled={busy || !ui.sync.mergeable} onclick={planMerge}><Icon name="sync" /> {t('data.sync.merge')}</button>
         <button type="button" class="btn" disabled={busy} onclick={() => sync('local')}><Icon name="upload" /> {t('data.sync.keep_local')}</button>
         <button type="button" class="btn" disabled={busy} onclick={() => sync('remote')}><Icon name="download" /> {t('data.sync.keep_remote')}</button>
       </div>
     {:else if review}
+      {@render keepNotes(ui.sync.keep_notes)}
       <div class="actions">
         <button type="button" class="btn" class:primary={!diff} disabled={busy} onclick={takeRemote}><Icon name="download" /> {t(diff ? 'data.sync.keep_remote' : 'data.sync.review_remote')}</button>
         <button type="button" class="btn" disabled={busy} onclick={() => sync('local')}><Icon name="upload" /> {t('data.sync.keep_local')}</button>
       </div>
+    {:else if ui.sync.error}
+      <div class="actions">
+        <button type="button" class="btn" disabled={busy} onclick={() => run(async () => {})}><Icon name="sync" /> {t('data.sync.check_again')}</button>
+      </div>
     {:else}
       <div class="actions">
-        <button type="button" class="btn primary" disabled={busy || !!ui.sync.error} onclick={() => sync()}><Icon name="sync" /> {t('data.sync.sync_now')}</button>
+        <button type="button" class="btn primary" disabled={busy} onclick={() => sync()}><Icon name="sync" /> {t('data.sync.sync_now')}</button>
       </div>
     {/if}
   {/if}
   {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
+
+<!-- What the choice of one whole version does to the keys and the recovery code. -->
+{#snippet keepNotes(notes: SyncView['keep_notes'])}
+  {#each [notes.local, notes.remote].filter((n) => n !== null) as note (note)}
+    <p class="keep-note"><Icon name="alert" size={14} /> <span>{note}</span></p>
+  {/each}
+{/snippet}
 
 <style>
   .note { font-size: 12px; margin: 0 0 16px; }
@@ -214,6 +245,8 @@
   .diff { border: 1px solid var(--border); border-radius: var(--radius-control); padding: 12px; margin-bottom: 12px; min-width: 0; }
   .diff-note { font-size: 12px; color: var(--text-muted); margin: 0 0 8px; }
   .diff-note:last-child { margin-bottom: 0; }
+  .keep-note { display: flex; gap: 6px; font-size: 13px; margin: 0 0 8px; }
+  .keep-note :global(svg) { flex: none; margin-top: 2px; }
   .diff-list { max-height: 260px; overflow-y: auto; margin-bottom: 8px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 4px 0; }
   .diff h4 { font-size: 12px; font-weight: 600; margin: 8px 0 4px; }
   .diff ul { list-style: none; margin: 0; padding: 0; }

@@ -21,7 +21,15 @@
   const ready = $derived(pinReady(mode, pin));
   // The recovery code ended together with a removed key: a new one is offered.
   let codeDropped = $state(false);
+  let recoveryCode = $state<ReturnType<typeof RecoveryCode>>();
+
+  /** A recovery code is on the screen and does not work yet. */
+  export function codeShown(): boolean {
+    return recoveryCode?.codeShown() ?? false;
+  }
   const removingCode = $derived(status?.removal?.id === CODE_ID);
+  // Without a key to touch only the save of the file is left.
+  const removalLeft = $derived(!!status?.removal?.waiting.length);
   const removalName = $derived(keys.find((k) => k.id === status?.removal?.id)?.name ?? '');
 
   $effect(() => {
@@ -46,6 +54,8 @@
       await action();
     } catch (e) {
       error = String(e);
+      // A removal may have started or gone away together with the error.
+      status = await api.keyStatus().catch(() => status);
     } finally {
       busy = false;
       touch = null;
@@ -65,7 +75,7 @@
     const hadCode = status?.recovery ?? false;
     status = await api.keyRemove(id, usedPin());
     if (!status.removal) {
-      codeDropped = hadCode && status.keys.length > 0;
+      codeDropped = id !== CODE_ID && hadCode && status.keys.length > 0;
       notify(id === CODE_ID ? t('settings.recovery.removed') : t('settings.keys.removed'));
       void offerOldCopies();
     }
@@ -103,8 +113,10 @@
     <p class="status"><Icon name="shield" size={14} /> {t('settings.keys.status_off')}</p>
   {:else}
     <p class="status">
-      <Icon name={keys.length === 1 ? 'alert' : 'shield-check'} size={14} />
-      {keys.length === 1 ? t('settings.keys.status_one') : t('settings.keys.status_many', { n: keys.length })}
+      <Icon name={keys.length === 1 && !status.recovery ? 'alert' : 'shield-check'} size={14} />
+      {keys.length > 1
+        ? t('settings.keys.status_many', { n: keys.length })
+        : status.recovery ? t('settings.keys.status_one_code') : t('settings.keys.status_one')}
     </p>
     <ul class="keys">
       {#each keys as k (k.id)}
@@ -117,6 +129,7 @@
         </li>
       {/each}
     </ul>
+    {#if keys.length > 1 && !status.removal}<p class="form-note">{t('settings.keys.remove_hint')}</p>{/if}
   {/if}
 
   {#if status.removal}
@@ -124,13 +137,15 @@
       <Icon name="alert" size={20} />
       <div>
         <p>
-          {removingCode
-            ? t('settings.recovery.removal_pending', { waiting: status.removal.waiting.join(', ') })
-            : t('settings.keys.removal_pending', { name: removalName, waiting: status.removal.waiting.join(', ') })}
+          {!removalLeft
+            ? t('settings.keys.removal_unsaved')
+            : removingCode
+              ? t('settings.recovery.removal_pending', { waiting: status.removal.waiting.join(', ') })
+              : t('settings.keys.removal_pending', { name: removalName, waiting: status.removal.waiting.join(', ') })}
         </p>
         <div class="actions">
-          <button type="button" class="btn compact" disabled={busy || !ready} onclick={() => remove(status!.removal!.id)}>
-            <Icon name="key" size={14} /> {busy ? touchLabel(touch) : t('settings.keys.use_next')}
+          <button type="button" class="btn compact" disabled={busy || (removalLeft && !ready)} onclick={() => remove(status!.removal!.id)}>
+            <Icon name={removalLeft ? 'key' : 'refresh'} size={14} /> {!removalLeft ? t('settings.keys.save_removal') : busy ? touchLabel(touch) : t('settings.keys.use_next')}
           </button>
           <button type="button" class="btn compact" disabled={busy} onclick={cancelRemoval}>{t('settings.keys.cancel_removal')}</button>
         </div>
@@ -158,7 +173,7 @@
           <Icon name="plus" size={14} /> {t('settings.keys.add')}
         </button>
       </div>
-      <span class="hint muted">{t('settings.keys.add_hint')}</span>
+      <span class="hint muted">{t(mode === 'system' ? 'settings.keys.add_hint_system' : 'settings.keys.add_hint')}</span>
     </div>
   {/if}
   {#if keys.length > 0}
@@ -174,7 +189,7 @@
 {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> <span>{error}</span></div>{/if}
 
 {#if status && keys.length > 0}
-  <RecoveryCode {status} blocked={busy || !!status.removal} dropped={codeDropped} removable={status.available && ready}
+  <RecoveryCode bind:this={recoveryCode} {status} blocked={busy || !!status.removal} dropped={codeDropped} removable={status.available && ready}
     onchange={codeChanged} onremove={() => remove(CODE_ID)} />
 {/if}
 

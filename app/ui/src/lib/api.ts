@@ -210,18 +210,21 @@ const call = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 export type SyncStatus = 'no_file' | 'in_sync' | 'local_changes' | 'remote_changes' | 'conflict';
 /**
- * `mergeable`: in a conflict, the file in the folder can be read with the key from memory.
+ * `mergeable`: in a conflict, the two versions can be merged; `merge_refused` says why not.
+ * `keep_notes`: what keeping one whole version does to the security keys and the recovery code.
  * `review`: with `remote_changes`, the program cannot tell that the version in the folder contains the
  * local changes, so the user has to choose which version to keep.
  */
-export interface SyncView { folder: string | null; status: SyncStatus | null; mergeable: boolean; review: boolean; error: string | null }
-/** `n` 0 is the version replaced by the last download from the sync folder. */
+export interface SyncView { folder: string | null; status: SyncStatus | null; mergeable: boolean; merge_refused: string | null; keep_notes: { local: string | null; remote: string | null }; review: boolean; error: string | null }
 /** `save`: from before one of the last saves; `download`: replaced by the last download from the sync
- *  folder; `day`: from before the first save of a day. */
+ *  folder; `day`: from before the first save of a day, whose number (days since the epoch, UTC) is
+ *  `n`. `modified` is the time when the version itself was saved, in a daily copy an earlier day. */
 export interface BackupInfo { n: number; kind: 'save' | 'download' | 'day'; modified: number; size: number }
 /** Copy of the hosts file that opens with an earlier password or key list (`remote`: in the sync
  *  folder). */
 export interface OldCopy { name: string; remote: boolean }
+/** `folder_error`: why the sync folder could not be checked; `copies` then has only the local ones. */
+export interface OldCopies { copies: OldCopy[]; folder_error: string | null }
 /** Backup offered on the unlock screen when the hosts file is absent (`missing`) or damaged. */
 export interface BackupRescue { n: number; modified: number; missing: boolean }
 export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; hardware_acceleration: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean;
@@ -274,6 +277,8 @@ export const api = {
   /** A new recovery code to show once; `recoveryConfirm` with its last group saves it. */
   recoveryBegin: () => call<string>('recovery_begin'),
   recoveryConfirm: (lastGroup: string) => call<KeyStatus>('recovery_confirm', { lastGroup }),
+  /** Drops a shown code that will not be confirmed. */
+  recoveryCancel: () => call<void>('recovery_cancel'),
   /** Removes all keys, confirmed with the recovery code (lost keys). */
   recoveryResetKeys: (code: string) => call<KeyStatus>('recovery_reset_keys', { code }),
   lock: () => call<void>('lock'),
@@ -313,7 +318,7 @@ export const api = {
     call<{ view: SyncView; locked: boolean }>('sync_merge', { choices, local, remote }),
   listBackups: () => call<BackupInfo[]>('list_backups'),
   restoreBackup: (n: number, password: string) => call<void>('restore_backup', { n, password }),
-  oldCopies: () => call<OldCopy[]>('old_copies'),
+  oldCopies: () => call<OldCopies>('old_copies'),
   deleteOldCopies: () => call<number>('delete_old_copies'),
   backupRescue: () => call<BackupRescue | null>('backup_rescue'),
   /** Returns the path under which the damaged file was kept (or `null` when there was no file). */

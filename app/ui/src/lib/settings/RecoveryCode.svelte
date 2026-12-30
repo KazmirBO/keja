@@ -3,7 +3,8 @@
   // is typed), removing it and removing lost keys with it.
   import { api, type KeyStatus } from '../api';
   import Icon from '../Icon.svelte';
-  import { looksLikeCodeGroup, looksLikeRecoveryCode } from '../mfa';
+  import { onDestroy } from 'svelte';
+  import { expiredCode, looksLikeCodeGroup } from '../mfa';
   import { t } from '../i18n/index.svelte';
   import { notify, offerOldCopies } from '../store.svelte';
 
@@ -26,6 +27,20 @@
   let error = $state('');
   let busy = $state(false);
 
+  /** A code is on the screen and does not work yet. */
+  export function codeShown(): boolean {
+    return shown !== null;
+  }
+
+  /** Hides a code that will not be confirmed; the backend forgets it too. */
+  function drop() {
+    if (shown === null) return;
+    shown = null;
+    group = '';
+    void api.recoveryCancel().catch(() => {});
+  }
+  onDestroy(drop);
+
   async function run(action: () => Promise<void>) {
     busy = true;
     error = '';
@@ -44,7 +59,16 @@
   });
 
   const confirm = () => run(async () => {
-    const next = await api.recoveryConfirm(group);
+    let next: KeyStatus;
+    try {
+      next = await api.recoveryConfirm(group);
+    } catch (e) {
+      const expired = expiredCode(e);
+      if (expired === null) throw e;
+      // The code on the screen is dead: the section goes back to the button that creates a new one.
+      drop();
+      throw expired;
+    }
     shown = null;
     group = '';
     onchange(next);
@@ -92,10 +116,10 @@
     <label for="recovery-lost">{t('settings.recovery.reset_label')}</label>
     <div class="row">
       <input id="recovery-lost" type="text" class="mono" autocomplete="off" spellcheck="false" bind:value={lostCode}
-        onkeydown={onEnter(reset, () => looksLikeRecoveryCode(lostCode))} />
-      <button type="button" class="btn" disabled={busy || blocked || !looksLikeRecoveryCode(lostCode)} onclick={reset}>{t('settings.recovery.reset')}</button>
+        onkeydown={onEnter(reset, () => !!lostCode.trim())} />
+      <button type="button" class="btn" disabled={busy || blocked || !lostCode.trim()} onclick={reset}>{t('settings.recovery.reset')}</button>
     </div>
-    <span class="hint muted">{t('settings.recovery.reset_hint')}</span>
+    <span class="hint muted">{status.available ? t('settings.recovery.reset_hint') : t('settings.recovery.reset_hint_no_keys')}</span>
   </div>
 {:else if shown}
   <div class="state" role="status">
@@ -112,7 +136,7 @@
       <input id="recovery-group" type="text" class="mono" maxlength="8" autocomplete="off" spellcheck="false" bind:value={group}
         onkeydown={onEnter(confirm, () => looksLikeCodeGroup(group))} />
       <button type="button" class="btn primary" disabled={busy || blocked || !looksLikeCodeGroup(group)} onclick={confirm}>{t('settings.recovery.confirm')}</button>
-      <button type="button" class="btn" disabled={busy} onclick={() => { shown = null; group = ''; error = ''; }}>{t('common.cancel')}</button>
+      <button type="button" class="btn" disabled={busy} onclick={() => { drop(); error = ''; }}>{t('common.cancel')}</button>
     </div>
     <span class="hint muted">{t('settings.recovery.confirm_hint')}</span>
   </div>

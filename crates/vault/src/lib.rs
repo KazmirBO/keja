@@ -204,17 +204,37 @@ struct KeySection {
     recovery: Option<RecoverySlot>,
 }
 
-/// Whether both files have the same list of security keys, and so the same data key. The recovery
-/// code does not count: creating it changes neither the list nor the data key.
-fn same_list(a: Option<&KeySection>, b: Option<&KeySection>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => a.salt == b.salt && a.slots == b.slots,
-        _ => false,
-    }
+/// Whether both files have the same data key (or none). Adding a key or creating the recovery code
+/// keeps the data key and the challenge salt, and everything that makes a new data key
+/// (`rotate_data_key`, the first key) also draws a new salt, so the salt alone tells it. With the
+/// same data key two versions can only differ by keys or a code added to one of them: a removal
+/// always changes the salt.
+fn same_data_key(a: Option<&KeySection>, b: Option<&KeySection>) -> bool {
+    a.map(|k| k.salt) == b.map(|k| k.salt)
+}
+
+/// The keys and the recovery code of another version of the open file, whose data key is the same,
+/// against the ones of the open file (`Vault::compare_keys`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyDiff {
+    /// The other version lacks a security key or the recovery code of the open file.
+    pub missing_there: bool,
+    /// Both have a recovery code, but not the same one: only one of them can stay.
+    pub other_code: bool,
+    /// The keys of both versions together are more than `MAX_KEYS`.
+    pub too_many: bool,
 }
 
 impl KeySection {
+    fn has_key(&self, credential: &[u8]) -> bool {
+        self.slots.iter().any(|s| s.credential == credential)
+    }
+
+    /// Keys of `other` that this list does not have.
+    fn missing<'a>(&self, other: &'a KeySection) -> impl Iterator<Item = &'a KeySlot> {
+        other.slots.iter().filter(|s| !self.has_key(&s.credential))
+    }
+
     fn flags(&self) -> u8 {
         match self.recovery {
             Some(_) => FLAG_KEYS | FLAG_RECOVERY,
@@ -628,19 +648,83 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+fn too_large() -> Error {
+    Error::Io(io::Error::new(
+        io::ErrorKind::InvalidData,
+        lang::pick(
+            "the file is too large for a hosts file (over 64 MiB)",
+            "plik jest za duży na plik z hostami (ponad 64 MiB)",
+        ),
+    ))
+}
+
+/// Reads the beginning of a file, enough for its whole header: for `protected_alike_bytes`, without
+/// fetching the content of a copy that a cloud client keeps online only.
+pub fn read_head(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    // The extension length is a u16, and `parse_header` wants the authentication tag too.
+    const HEAD: u64 = (HEADER_LEN + V2_TAIL + u16::MAX as usize + 16) as u64;
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_FILE {
+        return Err(too_large());
+    }
+    let mut data = Vec::new();
+    file.take(HEAD).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// Temporary files of interrupted saves next to the hosts file `path`, older than `age`: a process
+/// killed between writing one and `rename` leaves it, and it is a whole version of the file. The
+/// names are the ones of `tmp_path` here and in the `sync` crate, also for the copies of the file.
+pub fn stale_tmp(path: &Path, age: std::time::Duration) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return Vec::new();
+    };
+    let prefix = format!(".{name}.");
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(io::Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".tmp"))
+        })
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| {
+            let modified = e.metadata().and_then(|m| m.modified());
+            // A time in the future (another clock) is not old.
+            modified.is_ok_and(|t| t.elapsed().is_ok_and(|past| past > age))
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Runs a file operation again for a moment when another program holds the file open on Windows (an
+/// antivirus, a sync client): there it is refused until the file is closed.
+fn patiently<T>(op: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    if cfg!(windows) {
+        for wait in [50, 100, 150] {
+            match op() {
+                // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                }
+                done => return done,
+            }
+        }
+    }
+    op()
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    patiently(|| fs::rename(from, to))
+}
+
 /// Reads the whole file if it is not larger than `MAX_FILE`. The read itself also enforces the
 /// limit (`take`), because the file may have grown between the size check and the read.
 fn read_limited(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
-    let too_large = || {
-        Error::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            lang::pick(
-                "the file is too large for a hosts file (over 64 MiB)",
-                "plik jest za duży na plik z hostami (ponad 64 MiB)",
-            ),
-        ))
-    };
     let file = fs::File::open(path)?;
     if file.metadata()?.len() > MAX_FILE {
         return Err(too_large());
@@ -1053,16 +1137,16 @@ impl Vault {
     }
 
     /// Decrypts another file with the given password, e.g. a backup. A file without security keys
-    /// needs only the password. A file with the same list of keys as the open one uses the data key
-    /// from memory, so the key does not have to be touched. A file with a different list of keys
-    /// gives `NeedsKey`.
+    /// needs only the password. A file with the data key of the open one (also from before another
+    /// key was added) uses the one from memory, so the key does not have to be touched. A file with
+    /// another data key gives `NeedsKey`.
     pub fn open_sibling<T: DeserializeOwned>(&self, path: &Path, password: &str) -> Result<T> {
         let data = read_limited(path)?;
         let h = parse_header(&data)?;
         let pass_key = derive_key(password.as_bytes(), &h.salt, h.kdf)?;
         let key = match (&h.keys, &self.keys, &self.data_key) {
             (None, _, _) => pass_key,
-            (Some(theirs), Some(ours), Some(data_key)) if same_list(Some(theirs), Some(ours)) => {
+            (Some(theirs), ours, Some(data_key)) if same_data_key(Some(theirs), ours.as_ref()) => {
                 content_key(&pass_key, data_key, &h.salt)
             }
             _ => return Err(Error::NeedsKey),
@@ -1070,23 +1154,85 @@ impl Vault {
         decrypt(&key, &data, &h)
     }
 
-    /// Whether the file needs the same password and security keys as this one and has no recovery
-    /// code that this one does not have. `false` means a copy from before the password, the list of
-    /// keys or the code changed, which still opens with what protected the file then. A copy from
-    /// before the code was created counts as the same: nothing more opens it. An error means a file
-    /// that cannot be opened at all.
+    /// Whether nothing opens the file that would not open this one too. `false` means a copy from
+    /// before the password changed, a key or the code was removed or the first key was added, which
+    /// still opens with what protected the file then. A copy from before another key was added or
+    /// the code was created counts as the same. An error means a file that cannot be opened at all.
+    /// The header is enough (`read_head`); it is not authenticated here.
     pub fn protected_alike(&self, file: &Path) -> Result<bool> {
-        self.protected_alike_bytes(&read_limited(file)?)
+        self.protected_alike_bytes(&read_head(file)?)
     }
 
     /// `protected_alike` for file content already read into memory.
     pub fn protected_alike_bytes(&self, data: &[u8]) -> Result<bool> {
         let h = parse_header(data)?;
-        let code = |k: &Option<KeySection>| k.as_ref().and_then(|k| k.recovery.clone());
-        let theirs = code(&h.keys);
-        Ok(h.salt == self.salt
-            && same_list(h.keys.as_ref(), self.keys.as_ref())
-            && (theirs.is_none() || theirs == code(&self.keys)))
+        let nothing_more = match (&h.keys, &self.keys) {
+            (None, None) => true,
+            (Some(theirs), Some(ours)) => {
+                theirs.salt == ours.salt
+                    && ours.missing(theirs).next().is_none()
+                    && (theirs.recovery.is_none() || theirs.recovery == ours.recovery)
+            }
+            _ => false,
+        };
+        Ok(h.salt == self.salt && nothing_more)
+    }
+
+    /// The list of security keys of another version of this file, when its header can be trusted:
+    /// the whole file passes the authentication with the content key from memory and has the same
+    /// data key. Without that anyone who can write the file could add an entry of their own.
+    fn sibling_keys(&self, data: &[u8]) -> Option<KeySection> {
+        let theirs = parse_header(data).ok()?.keys?;
+        let same = same_data_key(Some(&theirs), self.keys.as_ref());
+        (same && self.verify_bytes(data).ok()? == Verified::SameKey).then_some(theirs)
+    }
+
+    /// Compares the security keys and the recovery code of another version of this file with the
+    /// ones of this vault. `None` when the version has another data key (a key or the code was
+    /// removed on one side), another password, no keys at all while this one has them, or does not
+    /// pass the authentication. Two versions without keys have no difference.
+    pub fn compare_keys(&self, data: &[u8]) -> Option<KeyDiff> {
+        let Some(ours) = &self.keys else {
+            let plain = parse_header(data).ok()?.keys.is_none();
+            let same = plain && self.verify_bytes(data).ok()? == Verified::SameKey;
+            return same.then(KeyDiff::default);
+        };
+        let theirs = self.sibling_keys(data)?;
+        Some(KeyDiff {
+            missing_there: theirs.missing(ours).next().is_some()
+                || (ours.recovery.is_some() && theirs.recovery.is_none()),
+            other_code: ours.recovery.is_some()
+                && theirs.recovery.is_some()
+                && ours.recovery != theirs.recovery,
+            too_many: ours.slots.len() + ours.missing(&theirs).count() > MAX_KEYS,
+        })
+    }
+
+    /// Saves the document that replaces another version of this file (`other`) and takes over what
+    /// that version has besides the keys of this one: security keys added there and a recovery code
+    /// created there. They wrap the same data key, so without this a decision to keep this version
+    /// would make them useless without a word. Only an authenticated version with the same data key
+    /// counts (`compare_keys`), so neither a planted entry nor a removed key or code comes in. When
+    /// both have a code, the one of this vault stays, and keys above `MAX_KEYS` are not taken.
+    /// Returns whether anything was taken over. The state in memory changes only after a successful
+    /// save.
+    pub fn save_adopting<T: Serialize>(&mut self, doc: &T, other: &[u8]) -> Result<bool> {
+        let (Some(ours), Some(theirs)) = (&self.keys, self.sibling_keys(other)) else {
+            self.save(doc)?;
+            return Ok(false);
+        };
+        let mut joined = ours.clone();
+        let added: Vec<KeySlot> = ours.missing(&theirs).cloned().collect();
+        if joined.slots.len() + added.len() <= MAX_KEYS {
+            joined.slots.extend(added);
+        }
+        if joined.recovery.is_none() {
+            joined.recovery = theirs.recovery;
+        }
+        let taken = joined.slots.len() > ours.slots.len() || joined.recovery != ours.recovery;
+        self.write_state(&self.key, &self.salt, Some(&joined), doc, true)?;
+        self.keys = Some(joined);
+        Ok(taken)
     }
 
     /// Whether the given password is the current master password. Compares the key derived from the
@@ -1117,16 +1263,16 @@ impl Vault {
     }
 
     /// Content key that can check a file with the header `h`, or `None` when there is nothing to
-    /// check it with. The same salt and the same list of security keys mean the content key from
-    /// memory (also when only one of them has a recovery code). The same salt and a file without
+    /// check it with. The same salt and the same data key mean the content key from memory (also when
+    /// a key or the recovery code was added to only one of them). The same salt and a file without
     /// security keys (e.g. a version from before a key was added, which keeps the salt) mean the
-    /// key from the password alone, also in memory. A different salt or a different list of keys in
-    /// the file: nothing to check it with.
+    /// key from the password alone, also in memory. A different salt or another data key: nothing
+    /// to check it with.
     fn key_for(&self, h: &Header) -> Option<&[u8; 32]> {
         if h.salt != self.salt {
             return None;
         }
-        if same_list(h.keys.as_ref(), self.keys.as_ref()) {
+        if same_data_key(h.keys.as_ref(), self.keys.as_ref()) {
             Some(&self.key)
         } else if h.keys.is_none() {
             Some(&self.pass_key)
@@ -1140,9 +1286,9 @@ impl Vault {
     /// whole file (the header with the KDF parameters is the AAD, so different parameters with the
     /// same salt mean damage) and returns `SameKey` or an error; the same goes for a file with the
     /// same salt and without security keys (checked with the key from the password). A different
-    /// salt (the master password was changed elsewhere) or a different list of security keys gives
-    /// `OtherKey` without an error, because there is nothing to check it with. The decrypted
-    /// content is zeroed and does not leave the function.
+    /// salt (the master password was changed elsewhere) or another data key (a security key or the
+    /// recovery code was removed) gives `OtherKey` without an error, because there is nothing to
+    /// check it with. The decrypted content is zeroed and does not leave the function.
     pub fn verify_file(&self, path: &Path) -> Result<Verified> {
         self.verify_bytes(&read_limited(path)?)
     }
@@ -1150,8 +1296,6 @@ impl Vault {
     /// `verify_file` for file content already read into memory.
     pub fn verify_bytes(&self, data: &[u8]) -> Result<Verified> {
         let h = parse_header(data)?;
-        // A different list of security keys means a different data key, so a different content key
-        // as well.
         let Some(key) = self.key_for(&h) else {
             return Ok(Verified::OtherKey);
         };
@@ -1173,8 +1317,8 @@ impl Vault {
     /// Decrypts another file with the key from memory, without asking for the password (e.g. the
     /// file from the sync folder, to show the differences). The key is chosen as in `verify_file`:
     /// the result is `Some(document)`, and damage or different KDF parameters give an error. A
-    /// different salt (the master password changed elsewhere) or a different list of keys gives
-    /// `None`, because there is nothing to decrypt it with.
+    /// different salt (the master password changed elsewhere) or another data key gives `None`,
+    /// because there is nothing to decrypt it with.
     pub fn read_file<T: DeserializeOwned>(&self, path: &Path) -> Result<Option<T>> {
         self.read_bytes(&read_limited(path)?)
     }
@@ -1259,7 +1403,7 @@ impl Vault {
                 days::keep_day(&self.path)?;
                 self.rotate_backups()?;
             }
-            fs::rename(&tmp, &self.path)
+            rename(&tmp, &self.path)
         })();
         if let Err(e) = committed {
             let _ = fs::remove_file(&tmp);
@@ -1282,19 +1426,13 @@ impl Vault {
             .unwrap_or(self.backups);
         let last = backup_path(&self.path, gap);
         if last.exists() {
-            fs::remove_file(&last)?;
+            patiently(|| fs::remove_file(&last))?;
         }
         for n in (1..gap).rev() {
-            fs::rename(backup_path(&self.path, n), backup_path(&self.path, n + 1))?;
+            rename(&backup_path(&self.path, n), &backup_path(&self.path, n + 1))?;
         }
-        // A hard link keeps the current file as the newest backup without copying it and without a
-        // half-written backup after a failure: the file is always replaced through `rename`, never
-        // written in place. A file system without links gets a copy.
-        let bak1 = backup_path(&self.path, 1);
-        if fs::hard_link(&self.path, &bak1).is_err() {
-            fs::copy(&self.path, &bak1)?;
-        }
-        Ok(())
+        // After a failure number 1 is free, so the next attempt does not move the backups again.
+        days::link_or_copy(&self.path, &backup_path(&self.path, 1))
     }
 
     /// Whether `.bak1` has exactly the same content as the current file. A read error (e.g. `.bak1`
@@ -1496,6 +1634,8 @@ pub struct HeaderInfo {
     pub key_salt: Option<[u8; KEY_SECRET_LEN]>,
     /// Credential identifiers of the registered security keys.
     pub credentials: Vec<Vec<u8>>,
+    /// The entry of the recovery code, only to tell whether two files have the same code.
+    pub recovery: Option<Vec<u8>>,
 }
 
 /// Reads from the header which factors are needed to open the file (the structure as in
@@ -1511,6 +1651,11 @@ pub fn header_info(data: &[u8]) -> Result<HeaderInfo> {
             .as_ref()
             .map(|k| k.slots.iter().map(|s| s.credential.clone()).collect())
             .unwrap_or_default(),
+        recovery: h
+            .keys
+            .as_ref()
+            .and_then(|k| k.recovery.as_ref())
+            .map(|r| r.wrapped.to_vec()),
     })
 }
 
@@ -1525,7 +1670,7 @@ pub fn promote_backup(path: &Path, backup: &Path) -> Result<Option<PathBuf>> {
     let tmp = write_tmp(path, &data)?;
     let aside = if path.exists() {
         let aside = aside_name(path, "damaged");
-        if let Err(e) = fs::rename(path, &aside) {
+        if let Err(e) = rename(path, &aside) {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
         }
@@ -1533,7 +1678,7 @@ pub fn promote_backup(path: &Path, backup: &Path) -> Result<Option<PathBuf>> {
     } else {
         None
     };
-    if let Err(e) = fs::rename(&tmp, path) {
+    if let Err(e) = rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -1565,7 +1710,7 @@ fn aside_name(path: &Path, label: &str) -> PathBuf {
 /// nothing: it is for withdrawing a file accepted by `adopt_bytes` that could not be unlocked.
 pub fn set_aside(path: &Path) -> Result<PathBuf> {
     let aside = aside_name(path, "rejected");
-    fs::rename(path, &aside)?;
+    rename(path, &aside)?;
     sync_dir(path);
     Ok(aside)
 }
@@ -1601,7 +1746,7 @@ pub fn adopt_bytes(path: &Path, data: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(exists());
     }
-    if let Err(e) = fs::rename(&tmp, path) {
+    if let Err(e) = rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -2716,6 +2861,172 @@ mod tests {
         ));
     }
 
+    /// A second computer with its own copy of the file `p`, opened with the key "cred-a".
+    fn elsewhere(p: &Tmp, name: &str) -> (Tmp, Vault) {
+        let dir = p.dir.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hosts.mrm");
+        fs::copy(&**p, &file).unwrap();
+        let there = Tmp { dir, file };
+        let (v, _) = open_with_key(&there, "main-pass", 1, b"cred-a").unwrap();
+        (there, v)
+    }
+
+    fn add(v: &mut Vault, device: u8, credential: &[u8]) {
+        let salt = v.key_salt().unwrap();
+        let secret = device_secret(device, credential, &salt);
+        let name = String::from_utf8(credential.to_vec()).unwrap();
+        v.add_key(&doc(1), &name, credential, &salt, &secret)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_spare_key_does_not_cut_off_the_earlier_copies() {
+        let p = tmp("spare-key");
+        let (mut v, _) = with_recovery(&p);
+        v.save(&doc(3)).unwrap();
+        add(&mut v, 2, b"cred-b");
+        let before = p.dir.join("before.mrm");
+        fs::copy(backup_file(&p, 1), &before).unwrap();
+        assert_eq!(v.open_sibling::<Doc>(&before, "main-pass").unwrap(), doc(3));
+        assert_eq!(v.verify_file(&before).unwrap(), Verified::SameKey);
+        assert!(v.protected_alike(&before).unwrap());
+        // Seen from the earlier version, the file with the spare key has one more way in.
+        let earlier = Tmp {
+            dir: p.dir.join("earlier"),
+            file: before.clone(),
+        };
+        let (older, _) = open_with_key(&earlier, "main-pass", 1, b"cred-a").unwrap();
+        assert!(!older.protected_alike(&p).unwrap());
+        assert_eq!(older.read_file::<Doc>(&p).unwrap(), Some(doc(1)));
+        // After a removal the copies with the old data key are cut off, as before.
+        let salt = Vault::new_key_salt().unwrap();
+        let stays = [(b"cred-a".to_vec(), device_secret(1, b"cred-a", &salt))];
+        v.remove_key(&doc(4), b"cred-b", &salt, &stays).unwrap();
+        assert!(matches!(
+            v.open_sibling::<Doc>(&before, "main-pass"),
+            Err(Error::NeedsKey)
+        ));
+        assert!(!v.protected_alike(&before).unwrap());
+        // A list with the current salt that was not written with the data key is damage, not
+        // another key.
+        let mut planted = fs::read(&before).unwrap();
+        let at = HEADER_LEN + V2_TAIL;
+        planted[at..at + KEY_SECRET_LEN].copy_from_slice(&salt);
+        assert!(matches!(v.verify_bytes(&planted), Err(Error::Decrypt)));
+        assert_eq!(v.compare_keys(&planted), None);
+    }
+
+    #[test]
+    fn a_replaced_version_leaves_its_keys_and_its_code() {
+        let p = tmp("adopt-keys");
+        let mut a = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        assert_eq!(
+            a.compare_keys(&fs::read(&p).unwrap()),
+            Some(KeyDiff::default())
+        );
+        let salt = Vault::new_key_salt().unwrap();
+        let secret = device_secret(1, b"cred-a", &salt);
+        a.add_key(&doc(1), "Key", b"cred-a", &salt, &secret)
+            .unwrap();
+        let old = fs::read(&p).unwrap();
+
+        // The other computer adds a key and the code, this one changes the content.
+        let (pb, mut b) = elsewhere(&p, "b");
+        let code = RecoveryCode::generate().unwrap();
+        add(&mut b, 2, b"cred-b");
+        b.add_recovery(&doc(1), &code).unwrap();
+        let theirs = fs::read(&pb).unwrap();
+        a.save(&doc(2)).unwrap();
+        assert_eq!(a.compare_keys(&theirs), Some(KeyDiff::default()));
+        let missing = KeyDiff {
+            missing_there: true,
+            ..Default::default()
+        };
+        assert_eq!(b.compare_keys(&fs::read(&p).unwrap()), Some(missing));
+
+        // A changed entry does not come in, and neither does anything when the save fails.
+        let mut broken = theirs.clone();
+        broken[HEADER_LEN + V2_TAIL + KEY_SECRET_LEN + 40] ^= 1;
+        assert_eq!(a.compare_keys(&broken), None);
+        assert!(!a.save_adopting(&doc(2), &broken).unwrap());
+        assert!(!a.has_recovery() && a.keys().len() == 1);
+        let moved = p.dir.with_extension("away");
+        fs::rename(&p.dir, &moved).unwrap();
+        assert!(a.save_adopting(&doc(2), &theirs).is_err());
+        assert!(!a.has_recovery() && a.keys().len() == 1);
+        fs::rename(&moved, &p.dir).unwrap();
+
+        assert!(a.save_adopting(&doc(2), &theirs).unwrap());
+        assert_eq!(open_with_code(&p, "main-pass", &code).unwrap().1, doc(2));
+        for (device, cred) in [(1, b"cred-a"), (2, b"cred-b")] {
+            assert_eq!(
+                open_with_key(&p, "main-pass", device, cred).unwrap().1,
+                doc(2)
+            );
+        }
+        // The later saves keep them, and there is nothing more to take.
+        a.save(&doc(3)).unwrap();
+        assert!(!a.save_adopting(&doc(3), &theirs).unwrap());
+        assert_eq!(open_with_code(&p, "main-pass", &code).unwrap().1, doc(3));
+
+        // Removed on purpose: no earlier version brings the code or the key back.
+        let salt = Vault::new_key_salt().unwrap();
+        let stays = [(b"cred-a".to_vec(), device_secret(1, b"cred-a", &salt))];
+        a.remove_key(&doc(3), b"cred-b", &salt, &stays).unwrap();
+        for version in [&old, &theirs] {
+            assert_eq!(a.compare_keys(version), None);
+            assert!(!a.save_adopting(&doc(4), version).unwrap());
+        }
+        assert!(!a.has_recovery() && a.keys().len() == 1);
+    }
+
+    #[test]
+    fn two_codes_and_too_many_keys_are_reported() {
+        let p = tmp("adopt-limits");
+        let mut a = Vault::create(&p, "main-pass", KdfParams::FAST_FOR_TESTS, &doc(1)).unwrap();
+        let salt = Vault::new_key_salt().unwrap();
+        let secret = device_secret(1, b"cred-a", &salt);
+        a.add_key(&doc(1), "Key", b"cred-a", &salt, &secret)
+            .unwrap();
+        let (pb, mut b) = elsewhere(&p, "b");
+        let codes = [(); 2].map(|()| RecoveryCode::generate().unwrap());
+        a.add_recovery(&doc(1), &codes[0]).unwrap();
+        b.add_recovery(&doc(1), &codes[1]).unwrap();
+        let diff = a.compare_keys(&fs::read(&pb).unwrap()).unwrap();
+        assert!(diff.other_code && !diff.missing_there && !diff.too_many);
+        for i in 0..2 {
+            add(&mut a, 3, &[b'x', b'0' + i]);
+            add(&mut b, 4, &[b'y', b'0' + i]);
+        }
+        let theirs = fs::read(&pb).unwrap();
+        assert!(a.compare_keys(&theirs).unwrap().too_many);
+        // The own code and keys stay.
+        assert!(!a.save_adopting(&doc(2), &theirs).unwrap());
+        assert!(a.recovery_matches(&codes[0]) && !a.recovery_matches(&codes[1]));
+        assert_eq!(a.keys().len(), 3);
+    }
+
+    #[test]
+    fn only_old_temporary_files_of_this_file_are_stale() {
+        use std::time::Duration;
+        let p = tmp("stale");
+        fs::write(&p, b"x").unwrap();
+        let names = [
+            ".v.mrm.1-ab.tmp",
+            ".v.mrm.sync-base.2-3-4.tmp",
+            ".other.mrm.1-ab.tmp",
+            ".v.mrm.notes",
+        ];
+        let file = p.file_name().unwrap().to_str().unwrap().to_owned();
+        for n in names {
+            fs::write(p.dir.join(n.replace("v.mrm", &file)), b"y").unwrap();
+        }
+        assert!(stale_tmp(&p, Duration::from_secs(3600)).is_empty());
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(stale_tmp(&p, Duration::ZERO).len(), 2);
+    }
+
     #[test]
     fn repeated_rotation_after_failed_rename_keeps_older_backups() {
         let p = tmp("bak-rename");
@@ -2793,6 +3104,7 @@ mod tests {
                 protected: false,
                 key_salt: None,
                 credentials: Vec::new(),
+                recovery: None,
             }
         );
         let salt = Vault::new_key_salt().unwrap();

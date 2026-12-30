@@ -42,10 +42,18 @@ fn unsupported() -> &'static str {
 }
 /// This long the file waits for the key after the password is given.
 const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
+/// The same for a file with a recovery code: the note is kept away from the computer and has 28
+/// characters to type. The file waits encrypted.
+const PENDING_CODE_TTL: Duration = Duration::from_secs(15 * 60);
 /// This much time there is to touch all the keys that stay after another one is removed.
 const REMOVAL_TTL: Duration = Duration::from_secs(10 * 60);
 /// This much time there is to write down a new recovery code.
 const NEW_CODE_TTL: Duration = Duration::from_secs(15 * 60);
+/// The longest key operation. More than two system windows of 2 minutes each: only a key that went
+/// silent gets this far, because reading from it has no time limit on Linux.
+const KEY_OP_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// This long a command waits for the end of a key operation in progress.
+const KEY_FREE_WAIT: Duration = Duration::from_secs(2);
 
 pub type Key = Arc<dyn Authenticator>;
 /// Tells the interface that the key has to be touched in a moment: the number of the touch and
@@ -57,6 +65,17 @@ type Pin = Option<Zeroizing<String>>;
 pub struct PendingKey {
     challenge: Arc<KeyChallenge>,
     since: Instant,
+}
+
+impl PendingKey {
+    fn expired(&self, now: Instant) -> bool {
+        let ttl = if self.challenge.has_recovery() {
+            PENDING_CODE_TTL
+        } else {
+            PENDING_TTL
+        };
+        now.duration_since(self.since) > ttl
+    }
 }
 
 /// What a removal takes out of the file: the key with the given credential or the recovery code.
@@ -196,16 +215,53 @@ fn key_err(e: &fido::Error) -> String {
     }
 }
 
-/// Runs a blocking key operation outside the event loop.
+/// Runs a blocking key operation outside the event loop. After `limit` the operation is given up:
+/// its thread cannot be stopped, but its result goes nowhere, and `key_ready` refuses the next
+/// operation until the thread ends.
 async fn with_key<T: Send + 'static>(
+    state: &AppState,
     key: &Key,
+    limit: Duration,
     f: impl FnOnce(&dyn Authenticator) -> Result<T, fido::Error> + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, fido::Error> {
     let key = key.clone();
-    tokio::task::spawn_blocking(move || f(key.as_ref()))
+    let running = Arc::new(());
+    *state.key_thread.lock().expect("key_thread") = Arc::downgrade(&running);
+    let operation = tokio::task::spawn_blocking(move || {
+        let _running = running;
+        f(key.as_ref())
+    });
+    match tokio::time::timeout(limit, operation).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(e)) => Err(fido::Error::Other(e.to_string())),
+        Err(_) => Err(fido::Error::Timeout),
+    }
+}
+
+/// Waits a moment for the end of a key operation: a key that went silent, or a system window left
+/// open when the file was locked, must not hold the next command without a word.
+async fn key_free(state: &AppState) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+    tokio::time::timeout(KEY_FREE_WAIT, state.key_op.lock())
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| key_err(&e))
+        .map_err(|_| key_busy().into())
+}
+
+/// `key_free` for the commands that use the key: also an operation given up after its time may
+/// still hold the key, and another one next to it would only wait with it.
+async fn key_ready(state: &AppState) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+    let op = key_free(state).await?;
+    let given_up = state.key_thread.lock().expect("key_thread").strong_count() > 0;
+    if given_up {
+        return Err(key_busy().into());
+    }
+    Ok(op)
+}
+
+fn key_busy() -> &'static str {
+    lang::pick(
+        "An operation on the security key is still in progress. Finish it or unplug the key and try again.",
+        "Trwa jeszcze operacja na kluczu sprzętowym. Dokończ ją albo odłącz klucz i spróbuj ponownie.",
+    )
 }
 
 /// Reads the secret of one of the `credentials` and writes to the log how it went. A system window
@@ -216,7 +272,7 @@ async fn read_secret(
     credentials: Vec<Vec<u8>>,
     salt: [u8; vault::KEY_SECRET_LEN],
     pin: Pin,
-) -> Result<fido::Secret, String> {
+) -> Result<fido::Secret, fido::Error> {
     let step = format!(
         "reading the secret, keys in the file: {}",
         credentials.len()
@@ -227,18 +283,23 @@ async fn read_secret(
     .await
 }
 
-/// Runs a key operation and writes its result to the log under the name `step`.
+/// Runs a key operation and writes its result to the log under the name `step`. The user is with the
+/// key and not with the program window, so the start and a success count as activity.
 async fn logged<T: Send + 'static>(
     state: &AppState,
     key: &Key,
     step: &str,
     f: impl FnOnce(&dyn Authenticator) -> Result<T, fido::Error> + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, fido::Error> {
+    crate::idle::touch(state);
     let start = Instant::now();
-    let answer = with_key(key, f).await;
+    let answer = with_key(state, key, KEY_OP_LIMIT, f).await;
     let outcome = match &answer {
-        Ok(_) => "done",
-        Err(e) => e.as_str(),
+        Ok(_) => {
+            crate::idle::touch(state);
+            "done".to_owned()
+        }
+        Err(e) => lang::with(lang::Lang::En, || key_err(e)),
     };
     let details = match key.details() {
         d if d.is_empty() => d,
@@ -282,15 +343,16 @@ fn read_twice(
 /// Drops the challenge set aside, the unsaved recovery code and the started removal after their time
 /// is up. They keep waiting while a key operation is in progress (`key_op`), so as not to interrupt a touch.
 pub fn expire(state: &AppState) {
+    expire_at(state, Instant::now());
+}
+
+fn expire_at(state: &AppState, now: Instant) {
     let Ok(_op) = state.key_op.try_lock() else {
         return;
     };
     {
         let mut slot = state.pending_key.lock().expect("pending_key");
-        if slot
-            .as_ref()
-            .is_some_and(|p| p.since.elapsed() > PENDING_TTL)
-        {
+        if slot.as_ref().is_some_and(|p| p.expired(now)) {
             *slot = None;
         }
     }
@@ -298,7 +360,7 @@ pub fn expire(state: &AppState) {
         let mut slot = state.recovery_new.lock().expect("recovery_new");
         if slot
             .as_ref()
-            .is_some_and(|c| c.since.elapsed() > NEW_CODE_TTL)
+            .is_some_and(|c| now.duration_since(c.since) > NEW_CODE_TTL)
         {
             *slot = None;
         }
@@ -306,7 +368,7 @@ pub fn expire(state: &AppState) {
     let mut slot = state.key_removal.lock().expect("key_removal");
     if slot
         .as_ref()
-        .is_some_and(|r| r.since.elapsed() > REMOVAL_TTL)
+        .is_some_and(|r| now.duration_since(r.since) > REMOVAL_TTL)
     {
         *slot = None;
     }
@@ -316,7 +378,7 @@ pub fn expire(state: &AppState) {
 fn waiting(state: &AppState) -> Result<Arc<KeyChallenge>, String> {
     let mut slot = state.pending_key.lock().expect("pending_key");
     match slot.as_ref() {
-        Some(p) if p.since.elapsed() <= PENDING_TTL => Ok(p.challenge.clone()),
+        Some(p) if !p.expired(Instant::now()) => Ok(p.challenge.clone()),
         Some(_) => {
             *slot = None;
             Err(
@@ -336,22 +398,23 @@ fn waiting(state: &AppState) -> Result<Arc<KeyChallenge>, String> {
 /// (another key, the PIN), `KEY_EXPIRED:` goes back to the master password.
 pub(crate) async fn finish_unlock(state: &AppState, key: Key, pin: Pin) -> Result<(), String> {
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
-    let _op = state.key_op.lock().await;
+    let _op = key_ready(state).await.map_err(|e| format!("KEY_BAD:{e}"))?;
     let challenge = waiting(state)?;
     let credentials: Vec<Vec<u8>> = challenge.keys().into_iter().map(|k| k.credential).collect();
     let salt = challenge.salt();
     let answer = read_secret(state, &key, credentials, salt, pin)
         .await
-        .map_err(|e| format!("KEY_BAD:{e}"))?;
+        .map_err(|e| format!("KEY_BAD:{}", key_err(&e)))?;
     let opened = challenge.finish::<Document>(&answer.credential, &answer.secret);
     complete_unlock(state, locks, &challenge, opened, "security key").await
 }
 
 /// The second step of unlocking with the recovery code in place of a key. The errors as in
-/// `finish_unlock`: a mistyped or unknown code is `KEY_BAD:`.
+/// `finish_unlock`: a mistyped or unknown code is `KEY_BAD:`. It does not wait for a key operation in
+/// progress, because the key may be the thing that does not answer: `complete_unlock` gives the file
+/// to whoever comes first.
 pub(crate) async fn finish_recovery(state: &AppState, code: &str) -> Result<(), String> {
     let locks = state.locks.load(std::sync::atomic::Ordering::SeqCst);
-    let _op = state.key_op.lock().await;
     let challenge = waiting(state)?;
     let code = parse_code(code).map_err(|e| format!("KEY_BAD:{e}"))?;
     let opened = challenge.finish_recovery::<Document>(&code);
@@ -359,7 +422,14 @@ pub(crate) async fn finish_recovery(state: &AppState, code: &str) -> Result<(), 
 }
 
 fn parse_code(text: &str) -> Result<RecoveryCode, String> {
-    RecoveryCode::parse(text).ok_or_else(|| {
+    // Text editors turn hyphens into other dashes. The capacity is enough, so no copy of the code
+    // is left behind by a reallocation.
+    let mut plain = Zeroizing::new(String::with_capacity(text.len()));
+    plain.extend(text.chars().map(|c| match c {
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        c => c,
+    }));
+    RecoveryCode::parse(&plain).ok_or_else(|| {
         lang::pick(
             "The recovery code is incomplete or has a typo. It has 28 characters in seven groups.",
             "Kod odzyskiwania jest niepełny albo ma literówkę. Ma 28 znaków w siedmiu grupach.",
@@ -538,7 +608,7 @@ pub(crate) async fn add(
     name: &str,
     progress: Progress,
 ) -> Result<KeyStatus, String> {
-    let _op = state.key_op.lock().await;
+    let _op = key_ready(state).await?;
     let name = name.trim().to_owned();
     if name.is_empty() || name.len() > vault::MAX_KEY_NAME || name.chars().any(char::is_control) {
         return Err(lang::pick(
@@ -572,6 +642,7 @@ pub(crate) async fn add(
         let existing: Vec<Vec<u8>> = keys.into_iter().map(|k| k.credential).collect();
         (existing, salt)
     };
+    let first = existing.is_empty();
     // Two steps, so that the log says which of them failed.
     progress(1, 3);
     let step = format!("registering, keys in the file: {}", existing.len());
@@ -579,23 +650,29 @@ pub(crate) async fn add(
     let credential = logged(state, &key, &step, move |k| {
         k.register(pin_str(&register_pin), &existing)
     })
-    .await?;
+    .await
+    .map_err(|e| key_err(&e))?;
     progress(2, 3);
     let step = "reading the secret of the new credential twice";
     let answer = logged(state, &key, step, move |k| {
         read_twice(k, &[credential], &salt, pin_str(&pin), &|| progress(3, 3))
     })
-    .await?;
+    .await
+    .map_err(|e| key_err(&e))?;
     let pre = {
         let mut guard = state.inner.lock().await;
         let u = guard.as_mut().ok_or(locked())?;
-        let pre = state.sync_pre().await;
+        let pre = state.sync_pre(&u.doc).await;
         state.extend_lineage(&mut u.doc);
         u.vault
             .add_key(&u.doc, &name, &answer.credential, &salt, &answer.secret)
             .map_err(save_err)?;
-        crate::maintenance::drop_old_bases(state);
-        pre
+        // The first key: the base copies still open with the password alone. Another key keeps the
+        // data key, so they can still be read and are needed for a merge.
+        if first {
+            crate::maintenance::drop_old_bases(state);
+        }
+        state.enqueue_upload(pre)
     };
     // Upload after the document lock is released, as in `AppState::mutate`.
     state.upload_saved(pre).await;
@@ -628,8 +705,9 @@ fn write_removal(
 /// Removes a key or the recovery code. The last key has to be touched for that (turning the factor
 /// off requires having it). When other keys stay, each of them has to be touched twice: the file
 /// gets a new data key and a new salt, and a call collects the secret of one key at a time. A result
-/// with `removal` means that the command has to be called again with the next key. Removing a key
-/// also ends the recovery code, because the new data key cannot be wrapped with it.
+/// with `removal` means that the command has to be called again with the next key; with no name in
+/// `waiting` only the save failed, and the next call repeats it without a touch. Removing a key also
+/// ends the recovery code, because the new data key cannot be wrapped with it.
 pub(crate) async fn remove(
     state: &AppState,
     key: Key,
@@ -637,7 +715,7 @@ pub(crate) async fn remove(
     pin: Pin,
     progress: Progress,
 ) -> Result<KeyStatus, String> {
-    let _op = state.key_op.lock().await;
+    let _op = key_ready(state).await?;
     let target = Target::parse(id).ok_or(lang::pick(
         "Invalid key identifier.",
         "Nieprawidłowy identyfikator klucza.",
@@ -667,11 +745,13 @@ pub(crate) async fn remove(
     // Only the removal of the last key leaves none.
     if remaining.is_empty() {
         let wanted = keys[0].credential.clone();
-        let answer = with_key(&key, move |k| {
+        let step = "reading the secret to remove the last key";
+        let answer = logged(state, &key, step, move |k| {
             progress(1, 1);
             k.secret(&[wanted], &salt, pin_str(&pin))
         })
-        .await?;
+        .await
+        .map_err(|e| key_err(&e))?;
         let mut guard = state.inner.lock().await;
         let u = guard.as_mut().ok_or(locked())?;
         if !u.vault.key_matches(&answer.credential, &answer.secret) {
@@ -681,8 +761,13 @@ pub(crate) async fn remove(
             )
             .into());
         }
-        let pre = state.sync_pre().await;
+        // A key taken over from another version of the file meanwhile must not go away with it.
+        if u.vault.keys().len() > 1 {
+            return Err(list_changed().into());
+        }
+        let pre = state.sync_pre(&u.doc).await;
         write_removal(state, u, |vault, doc| vault.remove_all_keys(doc))?;
+        let pre = state.enqueue_upload(pre);
         drop(guard);
         state.upload_saved(pre).await;
         *state.key_removal.lock().expect("key_removal") = None;
@@ -712,65 +797,120 @@ pub(crate) async fn remove(
             .collect();
         (r.new_salt, needed)
     };
-    let answer = with_key(&key, move |k| {
-        progress(1, 2);
-        read_twice(k, &needed, &new_salt, pin_str(&pin), &|| progress(2, 2))
-    })
-    .await?;
-    let complete = {
+    // Everything is collected when only the save failed the last time.
+    if !needed.is_empty() {
+        let waiting: Vec<&str> = keys
+            .iter()
+            .filter(|k| needed.contains(&k.credential))
+            .map(|k| k.name.as_str())
+            .collect();
+        let step = format!(
+            "reading the secret for a removal, keys left: {}",
+            needed.len()
+        );
+        let asked = needed.clone();
+        let answer = logged(state, &key, &step, move |k| {
+            progress(1, 2);
+            read_twice(k, &asked, &new_salt, pin_str(&pin), &|| progress(2, 2))
+        })
+        .await;
         let mut slot = state.key_removal.lock().expect("key_removal");
         let Some(r) = slot
             .as_mut()
             .filter(|r| r.target == target && r.new_salt == new_salt)
         else {
-            return Err(lang::pick(
-                "Key removal was interrupted. Start again.",
-                "Usuwanie klucza przerwano. Zacznij od nowa.",
-            )
-            .into());
+            return Err(interrupted().into());
         };
-        if !r.collected.iter().any(|(c, _)| *c == answer.credential) {
-            r.collected.push((answer.credential, answer.secret));
+        match answer {
+            Ok(a) => {
+                if !r.collected.iter().any(|(c, _)| *c == a.credential) {
+                    r.collected.push((a.credential, a.secret));
+                }
+            }
+            Err(e) => {
+                // Nothing is collected yet, so there is no started removal to come back to.
+                if r.collected.is_empty() {
+                    *slot = None;
+                }
+                return Err(removal_err(&e, key.pin_entry(), &waiting.join(", ")));
+            }
         }
+    }
+    // The secrets stay in the slot until the file is saved: a failed save can then be repeated
+    // without touching all the keys again. A file lock empties the slot.
+    let secrets: Option<Vec<(Vec<u8>, [u8; vault::KEY_SECRET_LEN])>> = {
+        let slot = state.key_removal.lock().expect("key_removal");
+        let Some(r) = slot
+            .as_ref()
+            .filter(|r| r.target == target && r.new_salt == new_salt)
+        else {
+            return Err(interrupted().into());
+        };
         let all = remaining
             .iter()
             .all(|c| r.collected.iter().any(|(d, _)| d == c));
-        if all { slot.take() } else { None }
+        all.then(|| r.collected.iter().map(|(c, s)| (c.clone(), **s)).collect())
     };
-    if let Some(removal) = complete {
-        let mut secrets: Vec<(Vec<u8>, [u8; vault::KEY_SECRET_LEN])> = removal
-            .collected
-            .iter()
-            .map(|(c, s)| (c.clone(), **s))
-            .collect();
+    if let Some(mut secrets) = secrets {
         let written = async {
             let mut guard = state.inner.lock().await;
             let u = guard.as_mut().ok_or(locked())?;
             if u.vault.key_salt() != Some(salt) {
-                return Err(lang::pick(
-                    "The list of keys changed meanwhile. Start again.",
-                    "Lista kluczy zmieniła się w trakcie. Zacznij od nowa.",
-                )
-                .to_string());
+                *state.key_removal.lock().expect("key_removal") = None;
+                return Err(list_changed().to_string());
             }
-            let pre = state.sync_pre().await;
+            let pre = state.sync_pre(&u.doc).await;
             write_removal(state, u, |vault, doc| match &target {
                 Target::Key(c) => vault.remove_key(doc, c, &new_salt, &secrets),
                 Target::Code => vault.remove_recovery(doc, &new_salt, &secrets),
             })
-            .map(|()| pre)
+            .map(|()| state.enqueue_upload(pre))
         }
         .await;
         for (_, s) in &mut secrets {
             s.zeroize();
         }
-        state.upload_saved(written?).await;
+        let pre = written?;
+        *state.key_removal.lock().expect("key_removal") = None;
+        state.upload_saved(pre).await;
         state.log(match target {
             Target::Key(_) => "security key removed from the hosts file",
             Target::Code => "recovery code removed from the hosts file",
         });
     }
     status(state, Some(&key)).await
+}
+
+fn list_changed() -> &'static str {
+    lang::pick(
+        "The list of keys changed meanwhile. Start again.",
+        "Lista kluczy zmieniła się w trakcie. Zacznij od nowa.",
+    )
+}
+
+fn interrupted() -> &'static str {
+    lang::pick(
+        "Key removal was interrupted. Start again.",
+        "Usuwanie klucza przerwano. Zacznij od nowa.",
+    )
+}
+
+/// Error of reading a key during a removal. `waiting` names the keys that can confirm it: the user
+/// often has the one being removed plugged in, and it does not count.
+fn removal_err(e: &fido::Error, entry: PinEntry, waiting: &str) -> String {
+    match e {
+        fido::Error::NotRegistered => lang::tr!(
+            "The connected key cannot confirm this removal: the keys that stay in the file do it. Plug in: {waiting}.",
+            "Podłączony klucz nie potwierdzi tego usunięcia: robią to klucze, które zostają w pliku. Podłącz: {waiting}."
+        ),
+        // A system window that does not recognize the key ends like a cancelled one.
+        fido::Error::Cancelled if entry == PinEntry::System => lang::tr!(
+            "{} The removal is confirmed by the keys that stay in the file: {waiting}.",
+            "{} Usunięcie potwierdzają klucze, które zostają w pliku: {waiting}.",
+            key_err(e)
+        ),
+        e => key_err(e),
+    }
 }
 
 fn no_code() -> &'static str {
@@ -803,6 +943,8 @@ pub(crate) async fn begin_code(state: &AppState) -> Result<String, String> {
     }
     let code = RecoveryCode::generate().map_err(|e| e.to_string())?;
     let text = code.text().to_string();
+    // The code is written down on paper now, away from the keyboard and the mouse.
+    crate::idle::touch(state);
     *state.recovery_new.lock().expect("recovery_new") = Some(NewCode {
         code: Arc::new(code),
         since: Instant::now(),
@@ -810,13 +952,14 @@ pub(crate) async fn begin_code(state: &AppState) -> Result<String, String> {
     Ok(text)
 }
 
-/// Saves the shown recovery code in the file when `last_group` is its last group.
+/// Saves the shown recovery code in the file when `last_group` is its last group. The
+/// `CODE_EXPIRED:` error means that the code on the screen can no longer be confirmed.
 pub(crate) async fn confirm_code(
     state: &AppState,
     key: Option<&Key>,
     last_group: &str,
 ) -> Result<KeyStatus, String> {
-    let _op = state.key_op.lock().await;
+    let _op = key_free(state).await?;
     let code = {
         let mut slot = state.recovery_new.lock().expect("recovery_new");
         match slot.as_ref() {
@@ -824,8 +967,8 @@ pub(crate) async fn confirm_code(
             _ => {
                 *slot = None;
                 return Err(lang::pick(
-                    "The code has expired and was not saved. Create a new one.",
-                    "Kod wygasł i nie został zapisany. Utwórz nowy.",
+                    "CODE_EXPIRED:The code has expired and was not saved. Create a new one.",
+                    "CODE_EXPIRED:Kod wygasł i nie został zapisany. Utwórz nowy.",
                 )
                 .into());
             }
@@ -841,10 +984,10 @@ pub(crate) async fn confirm_code(
     let pre = {
         let mut guard = state.inner.lock().await;
         let u = guard.as_mut().ok_or(locked())?;
-        let pre = state.sync_pre().await;
+        let pre = state.sync_pre(&u.doc).await;
         state.extend_lineage(&mut u.doc);
         u.vault.add_recovery(&u.doc, &code).map_err(save_err)?;
-        pre
+        state.enqueue_upload(pre)
     };
     *state.recovery_new.lock().expect("recovery_new") = None;
     // The base copies stay: the code does not change the data key, so they can still be read.
@@ -862,7 +1005,7 @@ pub(crate) async fn reset_keys(
     key: Option<&Key>,
     code: &str,
 ) -> Result<KeyStatus, String> {
-    let _op = state.key_op.lock().await;
+    let _op = key_free(state).await?;
     let code = parse_code(code)?;
     let pre = {
         let mut guard = state.inner.lock().await;
@@ -877,9 +1020,9 @@ pub(crate) async fn reset_keys(
             )
             .into());
         }
-        let pre = state.sync_pre().await;
+        let pre = state.sync_pre(&u.doc).await;
         write_removal(state, u, |vault, doc| vault.remove_all_keys(doc))?;
-        pre
+        state.enqueue_upload(pre)
     };
     state.upload_saved(pre).await;
     *state.key_removal.lock().expect("key_removal") = None;
@@ -892,7 +1035,7 @@ pub(crate) async fn reset_keys(
 /// Checks whether the connected key opens this file, without changing anything. Used to confirm
 /// that a key registered on another system works here too.
 pub(crate) async fn check(state: &AppState, key: Key, pin: Pin) -> Result<String, String> {
-    let _op = state.key_op.lock().await;
+    let _op = key_ready(state).await?;
     let (keys, salt) = {
         let guard = state.inner.lock().await;
         let u = guard.as_ref().ok_or(locked())?;
@@ -903,7 +1046,9 @@ pub(crate) async fn check(state: &AppState, key: Key, pin: Pin) -> Result<String
         "Plik nie ma kluczy sprzętowych.",
     ))?;
     let credentials: Vec<Vec<u8>> = keys.iter().map(|k| k.credential.clone()).collect();
-    let answer = read_secret(state, &key, credentials, salt, pin).await?;
+    let answer = read_secret(state, &key, credentials, salt, pin)
+        .await
+        .map_err(|e| key_err(&e))?;
     let guard = state.inner.lock().await;
     let u = guard.as_ref().ok_or(locked())?;
     if !u.vault.key_matches(&answer.credential, &answer.secret) {
@@ -1006,6 +1151,13 @@ pub async fn recovery_confirm(
 ) -> Result<KeyStatus, String> {
     let key = authenticator(&app, &state);
     confirm_code(&state, key.as_ref(), &last_group).await
+}
+
+/// Drops a recovery code that was shown and will not be confirmed.
+#[tauri::command]
+pub async fn recovery_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    *state.recovery_new.lock().expect("recovery_new") = None;
+    Ok(())
 }
 
 /// Removes all hardware keys after checking the recovery code.
@@ -1220,28 +1372,28 @@ mod tests {
     async fn expire_drops_stale_removal_only_when_no_key_operation_runs() {
         let d = dir("expiry");
         let state = unlocked_state(&d).await;
-        let old = Instant::now() - REMOVAL_TTL - Duration::from_secs(1);
-        let stale = || Removal {
+        // The time after the removal, not a removal in the past: on Windows the clock starts with the
+        // system, so on a machine turned on just now it does not go that far back.
+        let since = Instant::now();
+        let later = since + REMOVAL_TTL + Duration::from_secs(1);
+        let removal = || Removal {
             target: Target::Key(vec![1]),
             base_salt: [0; vault::KEY_SECRET_LEN],
             new_salt: [1; vault::KEY_SECRET_LEN],
             collected: Vec::new(),
-            since: old,
+            since,
         };
         // A key operation is in progress (e.g. waiting for a touch): the removal keeps waiting.
-        *state.key_removal.lock().unwrap() = Some(stale());
+        *state.key_removal.lock().unwrap() = Some(removal());
         {
             let _op = state.key_op.lock().await;
-            expire(&state);
+            expire_at(&state, later);
             assert!(state.key_removal.lock().unwrap().is_some());
         }
         // Without an operation an expired removal disappears, and a fresh one stays.
-        expire(&state);
+        expire_at(&state, later);
         assert!(state.key_removal.lock().unwrap().is_none());
-        *state.key_removal.lock().unwrap() = Some(Removal {
-            since: Instant::now(),
-            ..stale()
-        });
+        *state.key_removal.lock().unwrap() = Some(removal());
         expire(&state);
         assert!(state.key_removal.lock().unwrap().is_some());
     }
@@ -1289,10 +1441,17 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("identifier"), "{e}");
+        // The key being removed does not count, and nothing is started by it.
         let e = remove(&state, a.clone(), &id_a, pin("1234"), quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("is not registered"), "{e}");
+        assert!(e.contains("Plug in: B, C."), "{e}");
+        assert!(status(&state, Some(&a)).await.unwrap().removal.is_none());
+        let entry = state.diag.lock().unwrap().back().cloned().unwrap();
+        assert!(
+            entry.contains("for a removal, keys left: 2") && entry.contains("is not registered"),
+            "{entry}"
+        );
         let (b_before, c_before) = (b_dev.touches(), c_dev.touches());
         let partial = remove(&state, c.clone(), &id_a, pin("1234"), quiet())
             .await
@@ -1309,7 +1468,8 @@ mod tests {
         let e = remove(&state, c.clone(), &id_a, pin("1234"), quiet())
             .await
             .unwrap_err();
-        assert!(e.contains("is not registered"), "{e}");
+        assert!(e.contains("Plug in: B."), "{e}");
+        assert!(status(&state, Some(&a)).await.unwrap().removal.is_some());
         let done = remove(&state, b.clone(), &id_a, pin("1234"), quiet())
             .await
             .unwrap();
@@ -1358,6 +1518,104 @@ mod tests {
             .unwrap_err();
         assert!(e.contains("has no security keys"), "{e}");
         let _ = a_dev;
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_of_a_removal_is_repeated_without_touches() {
+        let d = dir("removal-save");
+        let state = unlocked_state(&d).await;
+        let (_, a) = soft(1);
+        let (b_dev, b) = soft(2);
+        add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let two = add(&state, b.clone(), pin("1234"), "B", quiet())
+            .await
+            .unwrap();
+        let id_a = two.keys[0].id.clone();
+        // A directory in the place of the oldest backup cannot be removed, so the save fails.
+        let backups = state.config.lock().unwrap().backup_count;
+        state
+            .inner
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .vault
+            .set_backup_count(backups);
+        let blocked: Vec<PathBuf> = (1..=backups)
+            .map(|n| vault::backup_file(&state.path, n))
+            .collect();
+        for path in &blocked {
+            let _ = std::fs::remove_file(path);
+            std::fs::create_dir(path).unwrap();
+        }
+        let e = remove(&state, b.clone(), &id_a, pin("1234"), quiet())
+            .await
+            .unwrap_err();
+        assert!(e.contains("Could not save"), "{e}");
+        let after = status(&state, Some(&b)).await.unwrap();
+        assert_eq!(names(&after), ["A", "B"]);
+        assert_eq!(
+            after.removal,
+            Some(RemovalView {
+                id: id_a.clone(),
+                waiting: Vec::new()
+            })
+        );
+        for path in &blocked {
+            std::fs::remove_dir(path).unwrap();
+        }
+        // The next call needs neither the PIN nor the key.
+        let touches = b_dev.touches();
+        b_dev.set_present(false);
+        let done = remove(&state, b.clone(), &id_a, None, quiet())
+            .await
+            .unwrap();
+        assert_eq!(names(&done), ["B"]);
+        assert!(done.removal.is_none());
+        assert!(state.key_removal.lock().unwrap().is_none());
+        assert_eq!(b_dev.touches(), touches);
+        b_dev.set_present(true);
+        lock(&state).await;
+        crate::commands::unlock_with(&state, PASS.into(), Some(b.clone()))
+            .await
+            .unwrap_err();
+        finish_unlock(&state, b, pin("1234")).await.unwrap();
+    }
+
+    /// Another version of the file, kept or merged while the program waits for the touch, brings its
+    /// own keys (`Vault::save_adopting`).
+    #[tokio::test]
+    async fn removing_the_last_key_spares_a_key_that_came_meanwhile() {
+        let d = dir("removal-last");
+        let state = Arc::new(unlocked_state(&d).await);
+        let (_, a) = soft(1);
+        let one = add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let meanwhile = state.clone();
+        let progress: Progress = Arc::new(move |_, _| {
+            let mut guard = meanwhile.inner.try_lock().unwrap();
+            let u = guard.as_mut().unwrap();
+            let salt = u.vault.key_salt().unwrap();
+            u.vault
+                .add_key(&u.doc, "B", b"cred-b", &salt, &[7; vault::KEY_SECRET_LEN])
+                .unwrap();
+        });
+        let e = remove(&state, a.clone(), &one.keys[0].id, pin("1234"), progress)
+            .await
+            .unwrap_err();
+        assert!(e.contains("changed meanwhile"), "{e}");
+        assert_eq!(names(&status(&state, Some(&a)).await.unwrap()), ["A", "B"]);
+    }
+
+    #[test]
+    fn a_window_cancelled_by_the_system_names_the_keys_of_a_removal() {
+        let e = removal_err(&fido::Error::Cancelled, PinEntry::System, "B, C");
+        assert!(e.contains("was cancelled") && e.contains("B, C"), "{e}");
+        let e = removal_err(&fido::Error::Cancelled, PinEntry::App, "B, C");
+        assert!(!e.contains("B, C"), "{e}");
     }
 
     #[tokio::test]
@@ -1494,6 +1752,127 @@ mod tests {
         );
     }
 
+    /// A key that went silent holds `key_op`.
+    #[tokio::test]
+    async fn a_silent_key_does_not_hold_the_recovery_code() {
+        let d = dir("recovery-silent");
+        let state = unlocked_state(&d).await;
+        let (_, a) = soft(1);
+        add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let shown = begin_code(&state).await.unwrap();
+        let last = shown.rsplit('-').next().unwrap();
+        {
+            let _op = state.key_op.lock().await;
+            let e = confirm_code(&state, Some(&a), last).await.unwrap_err();
+            assert!(e.contains("still in progress"), "{e}");
+            let e = reset_keys(&state, Some(&a), &shown).await.unwrap_err();
+            assert!(e.contains("still in progress"), "{e}");
+        }
+        confirm_code(&state, Some(&a), last).await.unwrap();
+        lock(&state).await;
+        crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
+            .await
+            .unwrap_err();
+        let _op = state.key_op.lock().await;
+        // Dashes put in by a text editor count as hyphens.
+        finish_recovery(&state, &shown.replace('-', "\u{2013}"))
+            .await
+            .unwrap();
+        assert!(is_unlocked(&state).await);
+    }
+
+    /// The thread of an operation given up after its time still has the key.
+    #[tokio::test]
+    async fn an_operation_given_up_keeps_the_key_until_it_ends() {
+        let d = dir("given-up");
+        let state = unlocked_state(&d).await;
+        let (_, a) = soft(1);
+        add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let shown = begin_code(&state).await.unwrap();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let e = with_key(&state, &a, Duration::from_millis(20), move |_| {
+            let _ = wait.recv();
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(e, fido::Error::Timeout);
+        let e = check(&state, a.clone(), pin("1234")).await.unwrap_err();
+        assert!(e.contains("still in progress"), "{e}");
+        // The commands that do not use the key work.
+        confirm_code(&state, Some(&a), shown.rsplit('-').next().unwrap())
+            .await
+            .unwrap();
+        lock(&state).await;
+        crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
+            .await
+            .unwrap_err();
+        let e = finish_unlock(&state, a.clone(), pin("1234"))
+            .await
+            .unwrap_err();
+        assert!(
+            e.starts_with("KEY_BAD:") && e.contains("still in progress"),
+            "{e}"
+        );
+        // The key is unplugged: the thread ends, and the file still waits for the key.
+        drop(release);
+        while state.key_thread.lock().unwrap().strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        finish_unlock(&state, a, pin("1234")).await.unwrap();
+        assert!(is_unlocked(&state).await);
+    }
+
+    #[tokio::test]
+    async fn a_file_with_a_code_waits_longer_and_an_old_shown_code_says_so() {
+        let d = dir("recovery-time");
+        let state = unlocked_state(&d).await;
+        let (_, a) = soft(1);
+        add(&state, a.clone(), pin("1234"), "A", quiet())
+            .await
+            .unwrap();
+        let shown = begin_code(&state).await.unwrap();
+        let last = shown.rsplit('-').next().unwrap();
+        let ago = |t: Duration| Instant::now().checked_sub(t);
+        let (Some(hours), Some(minutes)) = (
+            ago(PENDING_CODE_TTL * 2),
+            ago(PENDING_TTL + Duration::from_secs(5)),
+        ) else {
+            // The monotonic clock of a computer started just now does not go that far back.
+            return;
+        };
+        state.recovery_new.lock().unwrap().as_mut().unwrap().since = hours;
+        let e = confirm_code(&state, Some(&a), last).await.unwrap_err();
+        assert!(e.starts_with("CODE_EXPIRED:"), "{e}");
+        for (with_code, waits) in [(false, false), (true, true)] {
+            if with_code {
+                new_code(&state, &a).await;
+            }
+            lock(&state).await;
+            crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
+                .await
+                .unwrap_err();
+            state.pending_key.lock().unwrap().as_mut().unwrap().since = minutes;
+            expire(&state);
+            assert_eq!(state.pending_key.lock().unwrap().is_some(), waits);
+            crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
+                .await
+                .unwrap_err();
+            finish_unlock(&state, a.clone(), pin("1234")).await.unwrap();
+        }
+        lock(&state).await;
+        crate::commands::unlock_with(&state, PASS.into(), Some(a.clone()))
+            .await
+            .unwrap_err();
+        state.pending_key.lock().unwrap().as_mut().unwrap().since = hours;
+        expire(&state);
+        assert!(state.pending_key.lock().unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn recovery_code_ends_with_its_removal_or_the_removal_of_a_key() {
         let d = dir("recovery-removal");
@@ -1592,13 +1971,23 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.contains("Wrong password for this backup"), "{e}");
-        // After the key list changes an older backup with a key cannot be read.
-        add(&state, b.clone(), pin("1234"), "B", quiet())
+        // A spare key does not cut the older backups off, and a removed key does.
+        let two = add(&state, b.clone(), pin("1234"), "B", quiet())
             .await
             .unwrap();
+        crate::maintenance::read_backup(&state, 1, PASS.into())
+            .await
+            .unwrap();
+        remove(&state, a.clone(), &two.keys[1].id, pin("1234"), quiet())
+            .await
+            .unwrap();
+        // No. 1 is now the version with both keys.
         let e = crate::maintenance::read_backup(&state, 1, PASS.into())
             .await
             .unwrap_err();
-        assert!(e.contains("a different list of security keys"), "{e}");
+        assert!(
+            e.contains("before a security key or the recovery code was removed"),
+            "{e}"
+        );
     }
 }

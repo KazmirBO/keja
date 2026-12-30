@@ -83,17 +83,33 @@ pub fn keep_day(path: &Path) -> io::Result<()> {
     keep_day_as(path, today)
 }
 
+/// Keeps the file at `path` also as `copy`. The file is always replaced through `rename`, never
+/// written in place, so a hard link stays as it is. A file system without links gets a copy; one cut
+/// by a full disk is removed, because it would pass for a backup.
+pub(crate) fn link_or_copy(path: &Path, copy: &Path) -> io::Result<()> {
+    if fs::hard_link(path, copy).is_err()
+        && let Err(e) = fs::copy(path, copy)
+    {
+        let _ = fs::remove_file(copy);
+        return Err(e);
+    }
+    Ok(())
+}
+
 fn keep_day_as(path: &Path, today: u64) -> io::Result<()> {
     let copy = day_file(path, today);
     if copy.exists() || !path.exists() {
         return Ok(());
     }
-    // The file is always replaced through `rename`, so a hard link stays as it is.
-    if fs::hard_link(path, &copy).is_err() {
-        fs::copy(path, &copy)?;
-    }
-    for day in day_files(path).into_iter().skip(DAYS) {
-        fs::remove_file(day_file(path, day))?;
+    link_or_copy(path, &copy)?;
+    let mut days = day_files(path);
+    // Days still to come are left by a clock that was set ahead. They go first, so that they do not
+    // push out the copy just made.
+    days.sort_by_key(|&day| day > today);
+    for day in days.into_iter().skip(DAYS) {
+        // A copy open in another program (Windows) goes away on another day: it is no reason to
+        // refuse the save.
+        let _ = fs::remove_file(day_file(path, day));
     }
     Ok(())
 }
@@ -155,6 +171,59 @@ mod tests {
             );
         }
         assert!(dir.join("hosts.mrm.day-2020-1-1").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_removed_does_not_fail_the_save() {
+        let dir = std::env::temp_dir().join(format!("keja-days-busy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        fs::write(&path, b"now").unwrap();
+        // A directory stands in for a copy open in another program: `remove_file` refuses it.
+        fs::create_dir(day_file(&path, 9_000)).unwrap();
+        for day in 19_993..20_000 {
+            fs::write(day_file(&path, day), b"old").unwrap();
+        }
+        keep_day_as(&path, 20_000).unwrap();
+        let mut expected: Vec<u64> = (19_994..=20_000).rev().collect();
+        expected.push(9_000);
+        assert_eq!(day_files(&path), expected);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_cut_by_a_full_disk_does_not_stay() {
+        let dir = std::env::temp_dir().join(format!("keja-days-full-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (path, copy) = (dir.join("hosts.mrm"), dir.join("hosts.mrm.bak1"));
+        fs::write(&path, b"now").unwrap();
+        // The link fails because the name is taken, and every write to the device says "disk full".
+        std::os::unix::fs::symlink("/dev/full", &copy).unwrap();
+        let e = link_or_copy(&path, &copy).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+        assert!(fs::symlink_metadata(&copy).is_err(), "nothing left");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copies_from_a_clock_set_ahead_do_not_push_out_today() {
+        let dir = std::env::temp_dir().join(format!("keja-days-ahead-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        fs::write(&path, b"now").unwrap();
+        for day in 30_000..30_007 {
+            fs::write(day_file(&path, day), b"ahead").unwrap();
+        }
+        keep_day_as(&path, 20_000).unwrap();
+        keep_day_as(&path, 20_001).unwrap();
+        let days = day_files(&path);
+        assert_eq!(days.len(), DAYS, "{days:?}");
+        assert!(days.ends_with(&[20_001, 20_000]), "{days:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -86,6 +86,15 @@ pub fn activity(app: &AppHandle) {
     }
 }
 
+/// The user has just done something outside the program window (touched a security key). It never
+/// hides a time that has already passed: the periodic check locks the file then. The caller must not
+/// hold the document lock.
+pub fn touch(state: &AppState) {
+    if !overdue(state) {
+        state.touch_activity();
+    }
+}
+
 /// The interface reports activity (keyboard, mouse in the program window).
 #[tauri::command]
 pub fn user_activity(app: AppHandle) {
@@ -101,6 +110,32 @@ mod tests {
         assert!(!should_lock(0, Duration::from_secs(36000)));
         assert!(!should_lock(5, Duration::from_secs(299)));
         assert!(should_lock(5, Duration::from_secs(300)));
+    }
+
+    #[tokio::test]
+    async fn a_touch_of_a_key_counts_unless_the_time_has_passed() {
+        let dir = std::env::temp_dir().join(format!("keja-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        let mut doc = model::Document::default();
+        doc.settings.auto_lock_minutes = 5;
+        let kdf = vault::KdfParams::FAST_FOR_TESTS;
+        let vault = vault::Vault::create(&path, "main-pass", kdf, &doc).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(crate::state::Unlocked { vault, doc });
+        let idle_since = |secs: u64| {
+            *state.activity.lock().unwrap() = Activity {
+                mono: Instant::now(),
+                wall: SystemTime::now() - Duration::from_secs(secs),
+            };
+            touch(&state);
+            state.activity.lock().unwrap().idle_for()
+        };
+        assert!(idle_since(200) < Duration::from_secs(100));
+        // E.g. a key window left open while the computer slept: the file still gets locked.
+        assert!(idle_since(400) >= Duration::from_secs(400));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

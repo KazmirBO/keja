@@ -64,10 +64,14 @@ pub fn clear(state: &AppState) {
 /// this also with the file locked, because otherwise an abandoned code step would keep the
 /// decrypted document in memory until the program exits.
 pub fn expire(state: &AppState) {
+    expire_at(state, Instant::now());
+}
+
+fn expire_at(state: &AppState, now: Instant) {
     let mut slot = state.pending_unlock.lock().expect("pending_unlock");
     if slot
         .as_ref()
-        .is_some_and(|p| p.since.elapsed() > PENDING_TTL)
+        .is_some_and(|p| now.duration_since(p.since) > PENDING_TTL)
     {
         *slot = None;
     }
@@ -75,7 +79,7 @@ pub fn expire(state: &AppState) {
     let mut slot = state.totp_enroll.lock().expect("totp_enroll");
     if slot
         .as_ref()
-        .is_some_and(|e| e.since.elapsed() > ENROLL_TTL)
+        .is_some_and(|e| now.duration_since(e.since) > ENROLL_TTL)
     {
         *slot = None;
     }
@@ -122,8 +126,8 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
                 ))
             } else {
                 Err(lang::pick(
-                    "TOTP_BAD:Wrong code. Check that the clock of your phone is set correctly.",
-                    "TOTP_BAD:Nieprawidłowy kod. Sprawdź, czy zegar telefonu jest dobrze ustawiony.",
+                    "TOTP_BAD:Wrong code. Check that the clocks of this computer and of your phone are set correctly.",
+                    "TOTP_BAD:Nieprawidłowy kod. Sprawdź, czy zegary tego komputera i telefonu są dobrze ustawione.",
                 ))
             }
         }
@@ -379,9 +383,12 @@ mod tests {
             state.pending_unlock.lock().unwrap().is_some(),
             "the fresh one stays"
         );
-        let old = Instant::now() - PENDING_TTL - Duration::from_secs(1);
-        state.pending_unlock.lock().unwrap().as_mut().unwrap().since = old;
-        expire(&state);
+        // The time after the first step, not a first step in the past: on Windows the clock starts
+        // with the system, so on a machine turned on just now it does not go that far back.
+        expire_at(
+            &state,
+            Instant::now() + PENDING_TTL + Duration::from_secs(1),
+        );
         assert!(state.pending_unlock.lock().unwrap().is_none());
         let e = finish_unlock(&state, "000000", NOW).await.unwrap_err();
         assert!(e.starts_with("TOTP_EXPIRED:"), "{e}");

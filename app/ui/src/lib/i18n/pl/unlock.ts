@@ -19,6 +19,7 @@ export const unlock = {
   'unlock.touch_key_step': 'Dotknij klucza ({step} z {of})...',
   'unlock.use_recovery': 'Użyj kodu odzyskiwania',
   'unlock.recovery_label': 'Kod odzyskiwania',
+  'unlock.recovery_kept': 'Wpisany kod odzyskiwania jest pamiętany przez kilka minut: podaj hasło, a wrócisz do niego.',
   'unlock.back_to_key': 'Wróć do klucza sprzętowego',
   'unlock.back_to_password': 'Wróć do hasła',
   'unlock.code_label': 'Kod z aplikacji albo kod zapasowy',

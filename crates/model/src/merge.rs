@@ -26,6 +26,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::diff::{self, Item, Side};
+use crate::mfa::Mfa;
 use crate::snippet::Snippet;
 use crate::transfer::{FieldPart, differing};
 use crate::{Document, Folder, Host, Id, Protocol, Tree, TrustedKey, Unknown};
@@ -178,17 +179,31 @@ impl Placed for Host {
     }
 }
 
-/// `three` for an item that all versions have, with the place decided separately: the outcome has
-/// the final place in every version it gives.
+/// `three` for an item that both sides have, with the place decided separately: the outcome has the
+/// final place in every version it gives.
 fn three_placed<T: Placed>(b: Option<&T>, l: Option<&T>, r: Option<&T>) -> Outcome<T> {
-    let (Some(b), Some(l), Some(r)) = (b, l, r) else {
+    let (Some(l), Some(r)) = (l, r) else {
         return three(b, l, r);
     };
     let place = |item: &T| *item.clone().position();
-    let (pb, pl, pr) = (place(b), place(l), place(r));
+    let (pl, pr) = (place(l), place(r));
     if pl == pr {
-        return three(Some(&b.at(pl)), Some(l), Some(r));
+        return three(b.map(|b| b.at(pl)).as_ref(), Some(l), Some(r));
     }
+    let Some(b) = b else {
+        // Without a common version nobody can tell who moved it: the local place wins, unless only
+        // the other side has one.
+        if l.parent() != r.parent() {
+            return three(None, Some(l), Some(r));
+        }
+        let p = pl.or(pr);
+        return match three(None, Some(&l.at(p)), Some(&r.at(p))) {
+            Outcome::Same(item) if pl.is_none() => Outcome::Remote(item),
+            Outcome::Same(item) => Outcome::Local(item),
+            out => out,
+        };
+    };
+    let pb = place(b);
     let remote_place = if l.parent() == r.parent() {
         pl == pb
     } else {
@@ -202,6 +217,23 @@ fn three_placed<T: Placed>(b: Option<&T>, l: Option<&T>, r: Option<&T>) -> Outco
         Outcome::Same(item) => Outcome::Local(item),
         out => out,
     }
+}
+
+/// `three` for the additional factor. A backup code used on either side is used up, so when only the
+/// lists of the unused codes differ, the codes that both sides still have stay and nothing is asked:
+/// taking one whole side would bring back a code used on the other.
+fn three_mfa(b: &Mfa, l: &Mfa, r: &Mfa) -> Outcome<Mfa> {
+    let out = three(Some(b), Some(l), Some(r));
+    if let (Outcome::Conflict { .. }, Some(lt), Some(rt)) = (&out, &l.totp, &r.totp)
+        && lt.secret == rt.secret
+    {
+        let mut both = l.clone();
+        if let Some(t) = &mut both.totp {
+            t.recovery.retain(|code| rt.recovery.contains(code));
+        }
+        return Outcome::Local(Some(both));
+    }
+    out
 }
 
 /// The differences that a choice between the versions of an item decides about.
@@ -486,7 +518,7 @@ fn run(
 
     let mfa = m
         .take(
-            three(Some(&base.mfa), Some(&local.mfa), Some(&remote.mfa)),
+            three_mfa(&base.mfa, &local.mfa, &remote.mfa),
             Key::Mfa,
             |_, _| Conflict {
                 key: Key::Mfa,
@@ -754,7 +786,7 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mfa::{Mfa, Totp};
+    use crate::mfa::Totp;
 
     struct Sample {
         doc: Document,
@@ -847,6 +879,73 @@ mod tests {
         assert_eq!(p.conflicts.len(), 1);
         let item = p.conflicts[0].item.as_ref().unwrap();
         assert!(!item.changes.contains(&diff::Change::Order));
+    }
+
+    #[test]
+    fn the_order_is_not_asked_about_without_a_common_version_either() {
+        let empty = Document::default();
+        let mut s = sample();
+        let mail = s
+            .doc
+            .tree
+            .add_host("mail", "10.0.0.7", Protocol::Ssh, Some(s.office))
+            .unwrap();
+        let unordered = s.doc.clone();
+        let mut local = s.doc.clone();
+        local
+            .tree
+            .order_hosts(Some(s.office), &[s.web, s.db, mail])
+            .unwrap();
+        // Only one side has an order: it stays, whichever side it is.
+        for (l, r) in [(&local, &unordered), (&unordered, &local)] {
+            assert_eq!(plan(&empty, l, r).unwrap().conflicts, []);
+            let mut got = apply(&empty, l, r, &none()).unwrap();
+            assert_eq!(host(&mut got, s.web).position, Some(0));
+            assert_eq!(host(&mut got, mail).position, Some(2));
+        }
+        // Both have one: the local order.
+        let mut remote = unordered.clone();
+        remote
+            .tree
+            .order_hosts(Some(s.office), &[mail, s.db, s.web])
+            .unwrap();
+        assert_eq!(plan(&empty, &local, &remote).unwrap().conflicts, []);
+        let mut got = apply(&empty, &local, &remote, &none()).unwrap();
+        assert_eq!(host(&mut got, s.web).position, Some(0));
+        // Another difference is still asked about, and either version keeps the local place.
+        host(&mut remote, s.web).name = "www".into();
+        assert_eq!(plan(&empty, &local, &remote).unwrap().conflicts.len(), 1);
+        let picks = HashMap::from([(Key::Host { id: s.web }, Pick::Remote)]);
+        let mut got = apply(&empty, &local, &remote, &picks).unwrap();
+        let web = host(&mut got, s.web);
+        assert_eq!((web.name.as_str(), web.position), ("www", Some(0)));
+    }
+
+    #[test]
+    fn a_backup_code_used_on_either_side_stays_used() {
+        let texts = ["AAAAA-BBBBB", "CCCCC-DDDDD", "EEEEE-FFFFF"].map(String::from);
+        let mut base = sample().doc;
+        base.mfa.totp = Some(Totp::new(vec![7; crate::mfa::SECRET_LEN], &texts));
+        let mut local = base.clone();
+        let mut remote = base.clone();
+        let totp = |d: &mut Document| d.mfa.totp.clone().unwrap();
+        assert!(local.mfa.totp.as_mut().unwrap().use_recovery(&texts[0]));
+        assert!(remote.mfa.totp.as_mut().unwrap().use_recovery(&texts[1]));
+        for base in [&base, &Document::default()] {
+            assert!(
+                !plan(base, &local, &remote)
+                    .unwrap()
+                    .conflicts
+                    .iter()
+                    .any(|c| c.key == Key::Mfa)
+            );
+        }
+        let mut got = apply(&base, &local, &remote, &none()).unwrap();
+        let left = texts.map(|t| totp(&mut got).has_recovery(&t));
+        assert_eq!(left, [false, false, true]);
+        // Another secret is still a choice.
+        remote.mfa.totp = Some(Totp::new(vec![8; crate::mfa::SECRET_LEN], &[]));
+        assert_eq!(plan(&base, &local, &remote).unwrap().conflicts.len(), 1);
     }
 
     #[test]
