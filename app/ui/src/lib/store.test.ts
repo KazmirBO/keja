@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const userActivity = vi.fn(async () => {});
 const getDoc = vi.fn();
@@ -166,6 +166,63 @@ describe('lock', () => {
     await lockVault();
     await expect(p).resolves.toBeNull();
     expect(ui.passwordQueue.length).toBe(0);
+  });
+});
+
+describe('answers that come late', async () => {
+  const { afterUnlock, refresh } = await import('./store.svelte');
+  const doc = (name: string) => ({ hosts: [host(name)], folders: [], settings: { theme: 'dark' } });
+  /** The next read of the document, answered by the returned function. */
+  function read() {
+    let answer!: (name: string) => void;
+    getDoc.mockReturnValueOnce(new Promise((resolve) => (answer = (name) => resolve(doc(name)))));
+    return answer;
+  }
+  beforeEach(() => {
+    vi.stubGlobal('document', { documentElement: { dataset: {} } });
+    getDoc.mockReset();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('the document read before a lock does not come back after it', async () => {
+    const answer = read();
+    const done = refresh();
+    await lockVault();
+    answer('a');
+    await expect(done).rejects.toMatch('zablokowany');
+    expect(ui.doc).toBeNull();
+    // A change that was being saved when the file was locked reads nothing more.
+    await expect(refresh()).rejects.toMatch('zablokowany');
+    expect(getDoc).toHaveBeenCalledTimes(1);
+  });
+
+  it('a lock during the unlock stays', async () => {
+    ui.phase = 'locked';
+    let answer = read();
+    let done = afterUnlock();
+    onLocked();
+    answer('a');
+    await done;
+    expect(ui.phase).toBe('locked');
+    expect(ui.doc).toBeNull();
+    answer = read();
+    done = afterUnlock();
+    answer('a');
+    await done;
+    expect(ui.phase).toBe('unlocked');
+    expect(ui.doc?.hosts[0].name).toBe('a');
+  });
+
+  it('an older document does not replace a newer one', async () => {
+    const older = read();
+    const first = refresh();
+    const newer = read();
+    const second = refresh();
+    newer('new');
+    await second;
+    older('old');
+    await first;
+    expect(ui.doc?.hosts[0].name).toBe('new');
   });
 });
 

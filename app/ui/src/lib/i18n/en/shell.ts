@@ -10,6 +10,7 @@ export const shell = {
 
   // Main window
   'shell.app.loading': 'Loading...',
+  'shell.app.locked_meanwhile': 'The hosts file was locked in the meantime.',
   'shell.app.link_waiting': 'The link is waiting for the file to be unlocked.',
   'shell.app.link_after_dialog': 'The link will open after the current window is closed.',
   'shell.app.sessions': 'Sessions',

@@ -10,6 +10,7 @@ export const shell = {
 
   // Main window
   'shell.app.loading': 'Ładowanie...',
+  'shell.app.locked_meanwhile': 'Plik hostów został w międzyczasie zablokowany.',
   'shell.app.link_waiting': 'Link czeka na odblokowanie pliku.',
   'shell.app.link_after_dialog': 'Link otworzy się po zamknięciu bieżącego okna.',
   'shell.app.sessions': 'Sesje',

@@ -194,7 +194,7 @@
   }
 
   async function run(action: () => Promise<unknown>) {
-    try { await action(); await refresh(); } catch (e) { notify(String(e), true); }
+    try { await action(); await refresh(); } catch (e) { if (ui.phase === 'unlocked') notify(String(e), true); }
   }
 
   function askDelete(kind: 'host' | 'folder', id: Id) {

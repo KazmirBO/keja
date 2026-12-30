@@ -142,12 +142,32 @@ function renameTabs(before: HostView[], after: HostView[]) {
   }
 }
 
+/** Grows with every lock. An answer asked for before a lock may come after it, and then it must not bring
+ *  the contents of the file back. */
+let locks = 0;
+let docAsked = 0;
+let docShown = 0;
+
+/** Reads the document again. Fails when the file was locked meanwhile, also while the lock is still on its
+ *  way to the backend, so that whoever saved a change says nothing about it above the unlock screen. */
 export async function refresh() {
+  if (ui.phase !== 'unlocked' || !(await loadDoc())) throw t('shell.app.locked_meanwhile');
+}
+
+/** `false` when the file was locked before the answer. */
+async function loadDoc(): Promise<boolean> {
+  const at = locks;
+  const asked = ++docAsked;
   const doc = await api.getDoc();
+  if (at !== locks) return false;
+  // Of two calls at once the later one brings the newer document, also when its answer comes first.
+  if (asked < docShown) return true;
+  docShown = asked;
   renameTabs(ui.doc?.hosts ?? [], doc.hosts);
   ui.doc = doc;
   applyTheme(ui.doc.settings);
   void refreshSync();
+  return true;
 }
 
 export async function init() {
@@ -195,7 +215,7 @@ export function startUpdate(version: string, unsaved = false) {
 }
 
 export async function afterUnlock() {
-  await refresh();
+  if (!(await loadDoc())) return;
   ui.phase = 'unlocked';
 }
 
@@ -221,6 +241,7 @@ export function mayBeTyping(): boolean {
  * remote version).
  */
 export function onLocked() {
+  locks++;
   ui.closeConfirm = null;
   ui.quitConfirm = null;
   ui.lockConfirm = null;
