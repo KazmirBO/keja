@@ -16,8 +16,55 @@ use std::time::{Duration, Instant};
 
 /// Pause between write attempts when the send buffer is full.
 const WRITE_RETRY: Duration = Duration::from_millis(1);
+/// `push` runs in every pass of the session loop, so a longer pause means that the computer slept (on
+/// Windows its clock goes on then) or the process was stopped.
+const SLEPT: Duration = Duration::from_secs(5);
 /// The most data waiting for the system in polling mode.
 const MAX_PENDING: usize = 1024 * 1024;
+
+/// The server sent nothing within the time limit of a blocking read. Without it the error would be
+/// the one of the system: "Resource temporarily unavailable" outside Windows.
+#[derive(Debug)]
+pub(crate) struct NoAnswer(Duration);
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let seconds = self.0.as_secs();
+        f.write_str(&lang::tr!(
+            "the server did not answer within {seconds} s",
+            "serwer nie odpowiedział w ciągu {seconds} s"
+        ))
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+/// The connection ended while the session was writing or reading. The error of the system says
+/// "Broken pipe" or "Connection reset by peer", which does not tell the user what happened.
+#[derive(Debug)]
+pub(crate) struct Broken;
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(lang::pick(
+            "the connection was broken (the server closed it or the network failed)",
+            "połączenie zostało przerwane (serwer je zamknął albo zawiodła sieć)",
+        ))
+    }
+}
+
+impl std::error::Error for Broken {}
+
+/// Only the text changes, the kind stays. `TimedOut` and the codes of a silent server on Windows
+/// have a message of their own in the session loop.
+fn broken(e: io::Error) -> io::Error {
+    match e.kind() {
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset => {
+            io::Error::new(e.kind(), Broken)
+        }
+        _ => e,
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Sock {
@@ -29,6 +76,8 @@ pub(crate) struct Sock {
     sent: usize,
     /// Moment of the last progress of `pending`.
     progress: Instant,
+    /// Moment of the last refusal of the system to take more.
+    refused: Instant,
 }
 
 impl Sock {
@@ -40,6 +89,7 @@ impl Sock {
             pending: Vec::new(),
             sent: 0,
             progress: Instant::now(),
+            refused: Instant::now(),
         }
     }
 
@@ -49,19 +99,28 @@ impl Sock {
     }
 
     /// Hands waiting data to the system, as much as it accepts now. An error of a connection that
-    /// takes nothing for `write_timeout` is not of the kind `TimedOut`, which on a read means only
-    /// that there is no data.
+    /// takes nothing for `write_timeout` is not of the kind `TimedOut`, which means that the system
+    /// gave the connection up.
     pub(crate) fn push(&mut self) -> io::Result<()> {
+        self.push_at(Instant::now())
+    }
+
+    fn push_at(&mut self, now: Instant) -> io::Result<()> {
         while self.sent < self.pending.len() {
             match self.tcp.write(&self.pending[self.sent..]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
                     self.sent += n;
-                    self.progress = Instant::now();
+                    self.progress = now;
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if self.progress.elapsed() >= self.write_timeout {
+                    if now.duration_since(self.refused.max(self.progress)) > SLEPT {
+                        // The network has had no time to take anything yet.
+                        self.progress = now;
+                    }
+                    self.refused = now;
+                    if now.duration_since(self.progress) >= self.write_timeout {
                         return Err(io::Error::other(lang::pick(
                             "writing to the server timed out",
                             "zapis do serwera przekroczył limit czasu",
@@ -69,7 +128,7 @@ impl Sock {
                     }
                     return Ok(());
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(broken(e)),
             }
         }
         self.pending.clear();
@@ -101,15 +160,38 @@ impl Read for Sock {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.nonblocking {
             self.push()?;
+            return self.tcp.read(buf).map_err(broken);
         }
-        self.tcp.read(buf)
+        // On Linux a read with a time limit ends early with `Interrupted` when the computer goes to
+        // sleep or the process is stopped for a moment. Not every reader above tries again: IronRDP
+        // and the system TLS library would end the connection.
+        let got = loop {
+            match self.tcp.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                got => break got,
+            }
+        };
+        got.map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => match self.tcp.read_timeout() {
+                Ok(Some(limit)) => io::Error::new(io::ErrorKind::TimedOut, NoAnswer(limit)),
+                _ => e,
+            },
+            _ => e,
+        })
     }
 }
 
 impl Write for Sock {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if !self.nonblocking {
-            return self.tcp.write(buf);
+            // The same `Interrupted` as in `read`: rustls and the system TLS library do not repeat
+            // such a write.
+            return loop {
+                match self.tcp.write(buf) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    done => break done,
+                }
+            };
         }
         loop {
             self.push()?;
@@ -244,6 +326,64 @@ mod tests {
     }
 
     #[test]
+    fn the_write_limit_does_not_count_a_sleep() {
+        let (mut sock, _server) = pair();
+        sock.set_polling().unwrap();
+        // Until the system takes nothing more: at first it still moves data to the receiver.
+        let mut full = Instant::now();
+        while full.elapsed() < Duration::from_millis(300) {
+            sock.push().unwrap();
+            if sock.pending() == 0 {
+                sock.write_all(&[1u8; 64 * 1024]).unwrap();
+                full = Instant::now();
+            }
+        }
+        // An hour later the server is still there, only the network needs a moment to come back.
+        let woken = Instant::now() + Duration::from_secs(3600);
+        sock.push_at(woken).unwrap();
+        // The limit itself still works afterwards (the system may take a little more first).
+        let mut at = woken;
+        let err = loop {
+            at += Duration::from_secs(2);
+            if let Err(e) = sock.push_at(at) {
+                break e;
+            }
+            assert!(at < woken + Duration::from_secs(600));
+        };
+        assert_eq!(err.to_string(), "writing to the server timed out");
+    }
+
+    #[test]
+    fn a_connection_the_server_dropped_is_described_without_the_error_of_the_system() {
+        let (mut sock, server) = pair();
+        sock.set_polling().unwrap();
+        drop(server);
+        let started = Instant::now();
+        let err = loop {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            if let Err(e) = sock.write(b"key") {
+                break e;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        // Windows may also report an aborted connection, which the session loop describes.
+        if cfg!(windows) && err.kind() == io::ErrorKind::ConnectionAborted {
+            return;
+        }
+        assert!(
+            matches!(
+                err.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "the connection was broken (the server closed it or the network failed)"
+        );
+    }
+
+    #[test]
     fn blocking_mode_restores_read_timeout() {
         let (mut sock, _server) = pair();
         sock.set_polling().unwrap();
@@ -251,10 +391,8 @@ mod tests {
         let mut buf = [0u8; 4];
         let started = Instant::now();
         let err = sock.read(&mut buf).unwrap_err();
-        assert!(matches!(
-            err.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-        ));
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(err.get_ref().is_some_and(|e| e.is::<NoAnswer>()));
         assert!(started.elapsed() >= Duration::from_millis(40));
     }
 }

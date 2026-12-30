@@ -23,7 +23,7 @@ pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// or gave a different one. Increase it with every change of `ToWorker`, `FromWorker` or the
 /// frames: an old process next to a new application silently ran without the newer features (e.g.
 /// without the clipboard), which looked like a bug in the application.
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 const KIND_JSON: u8 = 1;
 const KIND_IMAGE: u8 = 2;
 const KIND_CLIP: u8 = 3;
@@ -151,7 +151,7 @@ pub enum ToWorker {
         x: u16,
         y: u16,
     },
-    /// 0 left, 1 middle, 2 right.
+    /// 0 left, 1 middle, 2 right, 3 and 4 the side buttons.
     MouseButton {
         button: u8,
         down: bool,
@@ -188,8 +188,8 @@ pub enum ToWorker {
         num: bool,
         scroll: bool,
     },
-    /// The interface lost its image (a lost WebGL context): ask the server to draw the whole
-    /// desktop again.
+    /// The interface lost its image (a lost WebGL context): the process sends the whole desktop
+    /// again, without asking the server.
     Refresh,
     /// The view of the session gained or lost the focus. Without it the server cannot reach the
     /// security key of the user (a WebAuthn operation, challenge-response).
@@ -207,7 +207,7 @@ pub enum ToWorker {
         paths: Vec<String>,
     },
     /// Fetch the data of the remote clipboard in the given format (answer: a [`Message::Clip`]
-    /// frame).
+    /// frame or [`FromWorker::ClipFailed`]).
     ClipFetch {
         kind: ClipKind,
     },
@@ -301,6 +301,13 @@ pub enum FromWorker {
     /// Files downloaded to the directory; `paths` are the top-level items.
     ClipFilesDone {
         paths: Vec<String>,
+    },
+    /// The data asked for with [`ToWorker::ClipFetch`] will not come: the server refused, sent
+    /// something unreadable, or more than the process accepts (`too_large`). The application can
+    /// then try another format of the same clipboard.
+    ClipFailed {
+        kind: ClipKind,
+        too_large: bool,
     },
     /// The server restored the default system pointer (the local cursor goes back to the arrow).
     PointerDefault,
@@ -1050,7 +1057,11 @@ mod tests {
                     modern: false,
                     summary: "TLS 1.2".into(),
                 }),
-                FromWorker::Tls { .. } => None,
+                FromWorker::Tls { .. } => Some(FromWorker::ClipFailed {
+                    kind: ClipKind::Html,
+                    too_large: true,
+                }),
+                FromWorker::ClipFailed { .. } => None,
             }
         }
         let mut to = Vec::new();
@@ -1092,7 +1103,7 @@ mod tests {
         );
         // The snapshot is recorded for the current value of PROTOCOL; on a bump update both
         // constants and the number in the assertion below.
-        assert_eq!(PROTOCOL, 9, "after bumping PROTOCOL update the snapshot");
+        assert_eq!(PROTOCOL, 10, "after bumping PROTOCOL update the snapshot");
     }
 
     /// Snapshot of the binary layout: a change of the frame kind numbers, of the `ClipKind` bytes,
@@ -1214,5 +1225,6 @@ mod tests {
         r#"{"t":"pointer_hidden"}"#,
         r#"{"t":"video","decoder":"vah264dec","hardware":true}"#,
         r#"{"t":"tls","modern":false,"summary":"TLS 1.2"}"#,
+        r#"{"t":"clip_failed","kind":"html","too_large":true}"#,
     ];
 }

@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::attempt::Attempt;
-use crate::clipboard::{Arrived, ClipSync, Outcome, Ready, Resume};
+use crate::clipboard::{self, Arrived, ClipSync, Outcome, Put, Ready, Resume};
 use crate::flow::Flow;
 use crate::sessions::{CLOSED_IN_PROGRAM, Peer, ask_trust, duration_text, session_tag};
 use crate::state::AppState;
@@ -28,6 +28,9 @@ const CLIP_POLL: Duration = Duration::from_secs(1);
 /// End of a session whose view the interface no longer receives (e.g. the window was closed).
 const NO_INTERFACE: &str = "the interface no longer receives the session";
 const CLIP_POLL_MAX: Duration = Duration::from_secs(10);
+/// How often the files that were on the clipboard when their session ended are checked. They are
+/// removed when the clipboard does not point at them any more.
+const LEFTOVER_CHECK: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Interval until the next check of the local clipboard. A check reads and hashes the whole
 /// contents, and with a big image takes hundreds of milliseconds, so the interval grows with the
@@ -118,8 +121,11 @@ pub async fn connect_rdp(
         .await?;
     let (host, port) = (params.host.clone(), params.port);
     params.window = crate::hwkey::window_handle(&app).and_then(|w| i64::try_from(w).ok());
-    let tls_key = (host.to_lowercase(), port);
-    params.modern_tls = state.rdp_modern_tls.lock().expect("tls").contains(&tls_key);
+    params.modern_tls = state
+        .rdp_modern_tls
+        .lock()
+        .expect("tls")
+        .contains(&peer.address());
     // The identifier from the start: every entry of the session carries its tag, so that entries of
     // two sessions to one host (e.g. a reconnection while the old one is still closing) can be told
     // apart.
@@ -193,7 +199,7 @@ pub async fn connect_rdp(
     // Checking the local clipboard while the session window has focus: changes are announced to the
     // server.
     {
-        let (app, sync, client, clip) = (app.clone(), sync.clone(), client.clone(), clip.clone());
+        let (app, client, clip) = (app.clone(), client.clone(), clip.clone());
         tokio::spawn(async move {
             let mut delay = CLIP_POLL;
             loop {
@@ -207,17 +213,14 @@ pub async fn connect_rdp(
                 {
                     break;
                 }
-                if !sync.watching.load(Ordering::Relaxed) || !clip.enabled() {
+                if !clip.sync.watching.load(Ordering::Relaxed) || !clip.enabled() {
                     delay = CLIP_POLL;
                     continue;
                 }
-                let s = sync.clone();
+                let (clip, client) = (clip.clone(), client.clone());
                 let started = Instant::now();
-                if let Ok(Some(msg)) =
-                    tauri::async_runtime::spawn_blocking(move || s.local_announcement()).await
-                {
-                    let _ = client.send(&msg);
-                }
+                let _ =
+                    tauri::async_runtime::spawn_blocking(move || clip.check_local(&client)).await;
                 delay = clip_poll_delay(started.elapsed());
             }
         });
@@ -230,6 +233,9 @@ pub async fn connect_rdp(
     tokio::spawn(async move {
         // Why the loop ended, for the log; `None` when the entry was already written.
         let mut end_reason = Some("the events of the RDP process ended");
+        // The handshake used modern ciphers. It counts for the next connections only when the
+        // certificate is accepted (`rdp_modern_tls`): a stranger's server says nothing about ours.
+        let mut modern_tls = false;
         while let Some(ev) = rx.recv().await {
             match ev {
                 Event::Image(img) => {
@@ -276,8 +282,9 @@ pub async fn connect_rdp(
                     let (app, peer, client) = (app.clone(), peer.clone(), client.clone());
                     let mut ended = session_end.subscribe();
                     tokio::spawn(async move {
+                        let address = peer.address();
                         let accept = ask_trust(
-                            app,
+                            app.clone(),
                             Protocol::Rdp,
                             peer,
                             model::RDP_CERT_ALGORITHM.into(),
@@ -287,6 +294,13 @@ pub async fn connect_rdp(
                             },
                         )
                         .await;
+                        if accept && modern_tls {
+                            app.state::<AppState>()
+                                .rdp_modern_tls
+                                .lock()
+                                .expect("tls")
+                                .insert(address);
+                        }
                         let _ = client.send(&ToWorker::Trust { accept });
                     });
                 }
@@ -323,12 +337,7 @@ pub async fn connect_rdp(
                             "with the system library, because the server has no modern ciphers"
                         }
                     ));
-                    if modern {
-                        st.rdp_modern_tls
-                            .lock()
-                            .expect("tls")
-                            .insert(tls_key.clone());
-                    }
+                    modern_tls = modern;
                     let json = serde_json::to_string(&FromWorker::Tls { modern, summary })
                         .unwrap_or_default();
                     if on_event.send(InvokeResponseBody::Json(json)).is_err() {
@@ -340,6 +349,7 @@ pub async fn connect_rdp(
                 // notifications.
                 Event::Worker(
                     FromWorker::ClipRemote { .. }
+                    | FromWorker::ClipFailed { .. }
                     | FromWorker::ClipFiles { .. }
                     | FromWorker::ClipFilesDone { .. },
                 )
@@ -362,14 +372,11 @@ pub async fn connect_rdp(
                 }
                 Event::Clip { kind, data } => {
                     let outcome = sync.remote.lock().expect("clip").on_blob(kind, data);
-                    match outcome {
-                        // Without focus the data waits for it to return (see `ClipSync::arrived`).
-                        Outcome::Set(item) => clip.arrived(Ready::Item(item)),
-                        Outcome::Fetch(kind) => {
-                            let _ = client.send(&ToWorker::ClipFetch { kind });
-                        }
-                        Outcome::Ignore => {}
-                    }
+                    clip.fetched(outcome, &client);
+                }
+                Event::Worker(FromWorker::ClipFailed { kind, too_large }) => {
+                    let outcome = sync.remote.lock().expect("clip").on_failed(kind, too_large);
+                    clip.fetched(outcome, &client);
                 }
                 Event::Worker(FromWorker::ClipFiles { files }) => {
                     if !files.is_empty() {
@@ -451,12 +458,29 @@ pub async fn connect_rdp(
         }
         // The key capture belongs to the session: it ends together with it.
         st.keys.release_for(id);
+        tokio::spawn(clean_downloads(sync));
         if let Some(tunnel) = tunnel {
             tunnel.close().await;
             st.log(format!("SSH tunnel: {who}: closed"));
         }
     });
     Ok(id)
+}
+
+/// Removes the files downloaded through the clipboard of a session that has ended: those on the
+/// clipboard only after they have been replaced there.
+async fn clean_downloads(sync: Arc<ClipSync>) {
+    let s = sync.clone();
+    let mut left = tauri::async_runtime::spawn_blocking(move || s.close())
+        .await
+        .unwrap_or(false);
+    while left {
+        tokio::time::sleep(LEFTOVER_CHECK).await;
+        let s = sync.clone();
+        left = !tauri::async_runtime::spawn_blocking(move || s.remove_leftovers())
+            .await
+            .unwrap_or(true);
+    }
 }
 
 /// Session clipboard: the sync state and the way to the diagnostic log and to the notifications in
@@ -490,6 +514,41 @@ impl SessionClip {
             .send(InvokeResponseBody::Json(msg.to_string()));
     }
 
+    /// Checks the local clipboard (blocking). A change is announced to the server and wins over the
+    /// deferred remote one; if there is none, the data fetched without focus is set or the deferred
+    /// remote change is fetched. When the clipboard could not be read, both wait for the next check.
+    fn check_local(&self, client: &RdpClient) {
+        let change = self.sync.local_announcement();
+        if change.too_large {
+            self.notice(&clipboard::local_too_large());
+        }
+        if let Some(msg) = change.message {
+            let _ = client.send(&msg);
+            return;
+        }
+        match self.sync.take_pending() {
+            Some(Resume::Fetch(f)) => {
+                let _ = client.send(&f.command());
+            }
+            Some(Resume::Put(ready, number)) => self.put(ready, number),
+            None => {}
+        }
+    }
+
+    /// Next step after data of the remote clipboard came or failed.
+    fn fetched(&self, outcome: Outcome, client: &RdpClient) {
+        match outcome {
+            // Without focus the data waits for it to return (see `ClipSync::arrived`).
+            Outcome::Set(item) => self.arrived(Ready::Item(item)),
+            Outcome::Fetch(kind) => {
+                let _ = client.send(&ToWorker::ClipFetch { kind });
+            }
+            Outcome::TooLarge => self.notice(&clipboard::remote_too_large()),
+            Outcome::Unusable => self.log("no format of the remote clipboard could be used"),
+            Outcome::Ignore => {}
+        }
+    }
+
     /// Data from the remote clipboard arrived: with focus it goes to the local clipboard (in the
     /// background), without focus it waits ready for focus to return, and the user gets a
     /// notification about it.
@@ -499,49 +558,54 @@ impl SessionClip {
             Ready::Item(_) => None,
         };
         match self.sync.arrived(ready) {
-            Arrived::Apply(ready) => {
+            Arrived::Apply(ready, number) => {
                 let clip = self.clone();
-                tauri::async_runtime::spawn_blocking(move || clip.put(ready));
+                tauri::async_runtime::spawn_blocking(move || clip.put(ready, number));
             }
-            Arrived::Held => self.notice(&match files {
-                Some(count) => lang::tr!(
-                    "Items from the remote session clipboard were downloaded ({count}). They will go to the clipboard when you return to the session window.", "Pobrano elementy ze schowka zdalnej sesji ({count}). Trafią do schowka po powrocie do okna sesji."
-                ),
-                None => lang::pick("Data from the remote session clipboard will go to the clipboard when you return to the session window.", "Dane ze schowka zdalnej sesji trafią do schowka po powrocie do okna sesji.")
-                    .to_string(),
-            }),
+            Arrived::Held => self.held(files),
             Arrived::Superseded => {}
         }
     }
 
+    /// Data waits for the focus; `files` is the number of items when these are files.
+    fn held(&self, files: Option<usize>) {
+        // Focus has just returned, so the data goes in after the check of the local clipboard.
+        if self.sync.watching.load(Ordering::Relaxed) {
+            return;
+        }
+        self.notice(&match files {
+            Some(count) => lang::tr!(
+                "Items from the remote session clipboard were downloaded ({count}). They will go to the clipboard when you return to the session window.", "Pobrano elementy ze schowka zdalnej sesji ({count}). Trafią do schowka po powrocie do okna sesji."
+            ),
+            None => lang::pick("Data from the remote session clipboard will go to the clipboard when you return to the session window.", "Dane ze schowka zdalnej sesji trafią do schowka po powrocie do okna sesji.")
+                .to_string(),
+        });
+    }
+
     /// Puts ready data on the local clipboard (blocking, called from `spawn_blocking`).
-    fn put(&self, ready: Ready) {
-        match ready {
-            Ready::Item(item) => {
-                if let Err(e) = self.sync.apply(item) {
-                    self.log(&e);
-                }
-            }
+    fn put(&self, ready: Ready, number: u64) {
+        let files = match &ready {
+            Ready::Files(paths) => Some(paths.len()),
+            Ready::Item(_) => None,
+        };
+        match (self.sync.put(ready, number), files) {
             // The notification only after setting: earlier it also went out when the system
             // clipboard refused, and the old contents stayed on the clipboard.
-            Ready::Files(paths) => {
-                let count = paths.len();
-                let message = match self.sync.apply_files(paths) {
-                    Ok(()) => lang::tr!(
-                        "Items from the remote session were copied to the clipboard ({count}).",
-                        "Skopiowano do schowka elementy ze zdalnej sesji ({count})."
-                    ),
-                    Err(e) => {
-                        self.log(&e);
-                        lang::pick(
-                            "Could not put the items from the remote session into the clipboard.",
-                            "Nie udało się wstawić do schowka elementów ze zdalnej sesji.",
-                        )
-                        .to_string()
-                    }
-                };
-                self.notice(&message);
+            (Put::Done, Some(count)) => self.notice(&lang::tr!(
+                "Items from the remote session were copied to the clipboard ({count}).",
+                "Skopiowano do schowka elementy ze zdalnej sesji ({count})."
+            )),
+            (Put::Failed(e), files) => {
+                self.log(&e);
+                if files.is_some() {
+                    self.notice(lang::pick(
+                        "Could not put the items from the remote session into the clipboard.",
+                        "Nie udało się wstawić do schowka elementów ze zdalnej sesji.",
+                    ));
+                }
             }
+            (Put::Held, files) => self.held(files),
+            (Put::Done, None) | (Put::Superseded, _) => {}
         }
     }
 }
@@ -677,27 +741,14 @@ pub fn rdp_clipboard_focus(
             "The session no longer exists.",
             "Sesja już nie istnieje.",
         ))?;
-    clip.sync.watching.store(focused, Ordering::Relaxed);
+    clip.sync.focus(focused);
     if focused && clip.enabled() {
-        // A local change from the time without focus is announced and wins over the deferred remote
-        // one; if there is none, we set the data fetched without focus or fetch the deferred remote
-        // change. The announcement is not forced, so as not to overwrite the remote clipboard with
-        // old local contents.
+        // The announcement is not forced, so as not to overwrite the remote clipboard with old local
+        // contents.
         tauri::async_runtime::spawn_blocking(move || {
             // Focus may have gone before the task started.
-            if !clip.sync.watching.load(Ordering::Relaxed) {
-                return;
-            }
-            if let Some(msg) = clip.sync.local_announcement() {
-                let _ = client.send(&msg);
-                return;
-            }
-            match clip.sync.take_pending() {
-                Some(Resume::Fetch(f)) => {
-                    let _ = client.send(&f.command());
-                }
-                Some(Resume::Put(ready)) => clip.put(ready),
-                None => {}
+            if clip.sync.watching.load(Ordering::Relaxed) {
+                clip.check_local(&client);
             }
         });
     }

@@ -1,14 +1,22 @@
-//! Executor of redirected key operations on Windows. It adds to the one of `ironrdp-rdpewa-native`
-//! the only thing Keja needs beyond it: a sign-in and a registration with the hmac-secret extension
-//! (`webauthn_hmac`); everything else goes to that crate unchanged. `unsafe`: the calls of
-//! `webauthn.dll` and the reading of the structures it returns.
+//! Executor of redirected key operations on Windows, in three ways:
+//!
+//! - whole to the handler of the channel in `webauthn.dll`, as in the Remote Desktop client of
+//!   Windows, whenever the request may go there (`webauthn_system`);
+//! - a sign-in with the hmac-secret extension through the public functions of that library: this way
+//!   is known to open a hosts file of Keja with a real key. A registration with it, when the
+//!   handler cannot be used (`webauthn_hmac`);
+//! - everything else through `ironrdp-rdpewa-native`.
+//!
+//! `unsafe`: the calls of `webauthn.dll` and the reading of the structures it returns.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::{ptr, slice, thread};
 
+use ironrdp_dvc_com_plugin::process_webauthn_dll_request;
 use ironrdp_rdpewa::{
-    CredentialMetadata, DeviceInfo, E_BUSY, E_FAIL, E_INVALIDARG, RdpewaClientHandler,
+    CredentialMetadata, DeviceInfo, E_ABORT, E_BUSY, E_FAIL, E_INVALIDARG, RdpewaClientHandler,
     RdpewaHandlerError, RdpewaResponse, RdpewaResponseSender, RdpewaResult, S_OK, WebAuthnDispatch,
     WebAuthnOperationRequest,
 };
@@ -37,6 +45,7 @@ use windows::Win32::Networking::WindowsWebServices::{
 use windows::core::{BOOL, Error, GUID, PCWSTR};
 
 use crate::webauthn_hmac::{Pair, Registered, Registration, SECRET_LEN, Salts, SignIn, Signed};
+use crate::webauthn_system::takes_whole;
 
 /// The oldest API of Windows that takes the salts and returns the secrets.
 const MIN_API: u32 = 4;
@@ -50,8 +59,10 @@ const DEFAULT_TIMEOUT_MS: u32 = 60_000;
 #[derive(Default)]
 pub(crate) struct State {
     native: Arc<WindowsRdpewaSessionState>,
-    /// The operation with hmac-secret in progress.
+    /// The operation this module performs, also when the system has it whole.
     running: Mutex<Option<GUID>>,
+    /// A failure of the handler of Windows is in the log already.
+    failure_logged: AtomicBool,
 }
 
 impl State {
@@ -59,8 +70,16 @@ impl State {
         *self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_running(&self, id: Option<GUID>) {
-        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = id;
+    fn start(&self, id: GUID) {
+        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+    }
+
+    /// The operation is over. After a cancellation the next one may already be in its place.
+    fn finish(&self, id: GUID) {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if *running == Some(id) {
+            *running = None;
+        }
     }
 }
 
@@ -120,7 +139,11 @@ impl RdpewaClientHandler for Backend {
                 // SAFETY: the pointer is to a local variable that lives until the end of the call.
                 unsafe { WebAuthNCancelCurrentOperation(&raw const id) }.map_err(|e| {
                     RdpewaHandlerError::new(code(&e), "WebAuthNCancelCurrentOperation failed")
-                })
+                })?;
+                // Like in the other crate: the server starts the next operation at once, before
+                // the thread of this one is back from the system.
+                self.state.finish(id);
+                Ok(())
             }
             _ => self.native.cancel_current_operation(cancellation_id),
         }
@@ -137,9 +160,12 @@ impl RdpewaClientHandler for Backend {
                 "a WebAuthn operation is already in progress",
             ));
         }
-        let Some(operation) = self.with_hmac_secret(&request) else {
+        let operation = self.with_hmac_secret(&request);
+        let whole =
+            !matches!(operation, Some(Operation::SignIn(..))) && takes_whole(&request.raw_request);
+        if operation.is_none() && !whole {
             return self.native.begin_webauthn(request, reply);
-        };
+        }
         let id = match request.para.cancellation_id.as_deref() {
             Some(id) => guid(id).ok_or_else(|| {
                 RdpewaHandlerError::new(E_INVALIDARG, "invalid WebAuthn cancellation ID")
@@ -150,26 +176,57 @@ impl RdpewaClientHandler for Backend {
             })?,
         };
         let (window, state) = (self.window, Arc::clone(&self.state));
-        state.set_running(Some(id));
+        let mut native = WindowsRdpewaBackend::new_with_session_state(
+            self.window,
+            Arc::clone(&self.state.native),
+        );
+        state.start(id);
         let started = thread::Builder::new()
-            .name("webauthn-hmac".to_owned())
+            .name("webauthn".to_owned())
             .spawn(move || {
+                if whole {
+                    match process_webauthn_dll_request(&request.raw_request) {
+                        Ok(answer) => {
+                            state.finish(id);
+                            reply.send_raw(answer);
+                            return;
+                        }
+                        // The handler could not be started or gave no answer.
+                        Err(e) => {
+                            if !state.failure_logged.swap(true, Ordering::Relaxed) {
+                                crate::log(format!(
+                                    "WebAuthn: the channel handler of Windows failed ({e}), trying the public functions"
+                                ));
+                            }
+                        }
+                    }
+                    // Cancelled in the meantime: no other window for it.
+                    if state.running() != Some(id) {
+                        reply.send(RdpewaResponse::from_hresult(E_ABORT));
+                        return;
+                    }
+                }
                 let answer = match operation {
-                    Operation::SignIn(sign_in, salts) => {
+                    Some(Operation::SignIn(sign_in, salts)) => {
                         sign_in_with(window, &request, sign_in, salts, id)
                     }
-                    Operation::Register(registration) => {
+                    Some(Operation::Register(registration)) => {
                         register_with(window, &request, registration, id)
                     }
+                    None => {
+                        state.finish(id);
+                        begin_native(&mut native, request, reply);
+                        return;
+                    }
                 };
-                state.set_running(None);
+                state.finish(id);
                 reply.send(match answer {
                     Ok(payload) => RdpewaResponse::with_payload(S_OK, payload),
                     Err(hresult) => RdpewaResponse::from_hresult(hresult),
                 });
             });
         if started.is_err() {
-            self.state.set_running(None);
+            self.state.finish(id);
             return Err(RdpewaHandlerError::fail(
                 "failed to start the WebAuthn thread",
             ));
@@ -179,6 +236,29 @@ impl RdpewaClientHandler for Backend {
 
     fn get_credentials(&mut self, rp_id: &str) -> RdpewaResult<Vec<CredentialMetadata>> {
         self.native.get_credentials(rp_id)
+    }
+}
+
+/// Hands the operation over to the other crate from a thread of this module: a refusal comes back
+/// here as a value, and the server has to get it as an answer.
+fn begin_native(
+    native: &mut WindowsRdpewaBackend,
+    request: WebAuthnOperationRequest,
+    reply: RdpewaResponseSender,
+) {
+    let reply = Arc::new(Mutex::new(reply));
+    let later = Arc::clone(&reply);
+    let sender = RdpewaResponseSender::new(move |answer| {
+        later
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send_raw(answer);
+    });
+    if let Err(e) = native.begin_webauthn(request, sender) {
+        reply
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(RdpewaResponse::from_hresult(e.hresult));
     }
 }
 

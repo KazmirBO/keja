@@ -20,8 +20,9 @@
 //! process asks the server for a new stream.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ironrdp_egfx::decode::{
     DecodedFrame, DecoderError, DecoderFactory, DecoderResult, H264Decoder, Yuv420Frame,
@@ -44,6 +45,10 @@ pub const ENV_DECODER: &str = "KEJA_H264_DECODER";
 /// can be a damaged picture from the server; a hardware decoder that lost its device fails on every
 /// picture.
 const FAILURES_BEFORE_SWITCH: u32 = 3;
+
+/// Shortest time between two starts of the last decoder left: opening one takes a while and fills
+/// the log, and a stream that is damaged itself fails in every decoder.
+const REOPEN_PAUSE: Duration = Duration::from_secs(30);
 
 /// One decoder implementation: decodes one access unit (Annex B) into the planes of exactly that
 /// picture.
@@ -102,7 +107,9 @@ fn picture_bytes(sps: &sps::Sps) -> u64 {
 /// What the decoders report to the main loop of the session.
 #[derive(Default)]
 pub struct Status {
-    /// The decoder that decoded the last picture, when it changed since the last
+    /// The decoder of every live stream that has decoded a picture: (name, hardware).
+    decoders: BTreeMap<u32, (String, bool)>,
+    /// The decoder of the session (see [`Shared::decoded_by`]), when it changed since the last
     /// [`Shared::take_report`].
     report: Option<(String, bool)>,
     /// The last reported decoder, so that the same one is not reported again.
@@ -119,6 +126,8 @@ pub struct Status {
     max_area: u64,
     /// A picture larger than `max_area` was already logged.
     too_large_logged: bool,
+    /// An SPS that cannot be read was already logged.
+    unreadable_logged: bool,
     /// Memory for the pictures of every live stream ([`MAX_PICTURE_BYTES`]).
     picture_bytes: HashMap<u32, u64>,
     /// A stream over the limit was already logged.
@@ -144,15 +153,36 @@ impl Shared {
         self.with(|s| s.log.push(message));
     }
 
-    fn decoded_by(&self, name: &str, hardware: bool) {
+    /// A stream decoded a picture. The session has one decoder to show: the first one that works on
+    /// the processor, when any stream has such, otherwise the one of the first stream. Two streams
+    /// with different decoders would otherwise replace each other in the report at every picture.
+    fn decoded_by(&self, stream: u32, name: &str, hardware: bool) {
         self.with(|s| {
-            if s.reported
-                .as_ref()
+            if s.decoders
+                .get(&stream)
                 .is_none_or(|(n, h)| n != name || *h != hardware)
             {
-                let now = Some((name.to_owned(), hardware));
-                s.reported.clone_from(&now);
-                s.report = now;
+                s.decoders.insert(stream, (name.to_owned(), hardware));
+            }
+            let shown = s
+                .decoders
+                .values()
+                .find(|(_, hardware)| !hardware)
+                .or_else(|| s.decoders.values().next());
+            if shown != s.reported.as_ref() {
+                s.reported = shown.cloned();
+                s.report.clone_from(&s.reported);
+            }
+        });
+    }
+
+    /// Logs the first SPS that cannot be read.
+    fn unreadable_sps(&self, stream: u32) {
+        self.with(|s| {
+            if !std::mem::replace(&mut s.unreadable_logged, true) {
+                s.log.push(format!(
+                    "H.264 stream {stream}: the parameters from the server are unreadable; such pictures are skipped"
+                ));
             }
         });
     }
@@ -269,7 +299,7 @@ impl Shared {
         self.with(|s| s.max_area = area);
     }
 
-    /// The decoder of the last picture, when it changed: (name, hardware).
+    /// The decoder of the session, when it changed: (name, hardware).
     pub fn take_report(&self) -> Option<(String, bool)> {
         self.with(|s| s.report.take())
     }
@@ -324,8 +354,11 @@ pub struct Chain {
     /// All candidates, for a new start after a reset when none was left.
     all: Vec<Candidate>,
     failures: u32,
-    /// The current decoder has not decoded a picture yet and needs an IDR.
+    /// The current decoder has not decoded a picture yet, or a picture was skipped, so an IDR is
+    /// needed.
     need_key: bool,
+    /// When the last decoder left was started again after errors ([`REOPEN_PAUSE`]).
+    reopened: Option<Instant>,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
     /// Coded size from the last SPS.
@@ -369,6 +402,7 @@ impl Chain {
             all,
             failures: 0,
             need_key: true,
+            reopened: None,
             sps: None,
             pps: None,
             coded: None,
@@ -432,6 +466,7 @@ impl Chain {
         // cannot be read could hide any size: such an access unit is not decoded.
         for nal in sps::nal_units(access_unit).filter(|n| sps::nal_type(n) == sps::NAL_SPS) {
             let Some(parsed) = sps::parse(nal) else {
+                self.shared.unreadable_sps(self.stream);
                 return false;
             };
             let size = (parsed.coded_width, parsed.coded_height);
@@ -488,15 +523,22 @@ impl Chain {
         Some(Cow::Owned(out))
     }
 
+    /// A picture that must not go to the decoder. The next pictures build on it, so the stream has
+    /// to start again.
+    fn refused(&mut self) -> DecoderError {
+        self.stats.errors += 1;
+        self.need_key = true;
+        self.shared.want_key_frame();
+        DecoderError::msg("the H.264 parameters are unreadable or the pictures are too large")
+    }
+
     fn decode_planes(&mut self, data: &[u8]) -> DecoderResult<Yuv420Frame> {
-        if self.current.is_none() && !self.start_next("for the first picture of the stream") {
+        if self.current.is_none() && !self.start_first() {
             return Err(DecoderError::msg("no H.264 decoder is available"));
         }
         let access_unit = annex_b(data);
         if !self.note_parameter_sets(&access_unit) {
-            return Err(DecoderError::msg(
-                "the H.264 parameters are unreadable or the pictures are too large",
-            ));
+            return Err(self.refused());
         }
         // The key unit borrows the access unit when it already has its parameter sets, so it is
         // copied only when they are put in front.
@@ -504,6 +546,11 @@ impl Chain {
         let access_unit: &[u8] = if self.need_key {
             match self.key_unit(&access_unit) {
                 Some(unit) => {
+                    // The remembered parameter sets may come from before a reset, when the desktop
+                    // was larger.
+                    if matches!(unit, Cow::Owned(_)) && !self.note_parameter_sets(&unit) {
+                        return Err(self.refused());
+                    }
                     keyed = unit;
                     &keyed
                 }
@@ -527,7 +574,8 @@ impl Chain {
                 self.failures = 0;
                 self.need_key = false;
                 self.stats.decoded += 1;
-                self.shared.decoded_by(&candidate.name, candidate.hardware);
+                self.shared
+                    .decoded_by(self.stream, &candidate.name, candidate.hardware);
                 if !self.first_logged {
                     self.first_logged = true;
                     let size = self
@@ -555,33 +603,61 @@ impl Chain {
         }
     }
 
-    /// The current decoder failed too many times: the next one starts and waits for a key frame.
-    /// The last one is kept (a software decoder that fails is almost always a damaged stream, not a
-    /// broken decoder), so the chain never ends up without a decoder while AVC is negotiated.
-    fn switch(&mut self, name: &str, error: &str) {
-        if self.rest.is_empty() {
-            self.shared.log(format!(
-                "H.264 stream {}: decoder {name} failed {} times in a row ({error}), no other decoder, waiting for a key frame",
-                self.stream, self.failures
-            ));
-            self.failures = 0;
-            self.need_key = true;
-            self.shared.want_key_frame();
-            return;
-        }
-        self.shared.log(format!(
-            "H.264 stream {}: decoder {name} failed {} times in a row ({error}), switching to the next one",
-            self.stream, self.failures
-        ));
-        self.shared.mark_failed(name);
-        if let Some((_, backend)) = self.current.take() {
+    /// Starts a decoder for a stream that has none. The last decoder left that did not start again
+    /// is tried again only after [`REOPEN_PAUSE`].
+    fn start_first(&mut self) -> bool {
+        let Some(at) = self.reopened else {
+            return self.start_next("for the first picture of the stream");
+        };
+        at.elapsed() >= REOPEN_PAUSE && self.reopen()
+    }
+
+    /// Starts the last decoder left from scratch: one that lost its device (or a GStreamer pipeline
+    /// that failed) refuses every further picture. The candidate stays in the order, so that a
+    /// start that failed can be repeated.
+    fn reopen(&mut self) -> bool {
+        if let Some((candidate, backend)) = self.current.take() {
             discard(backend);
+            self.rest.push_front(candidate);
         }
-        if self.start_next(&format!("in place of {name}")) {
-            self.shared.want_key_frame();
-        } else {
-            self.shared
-                .log("H.264: no decoder left, H.264 pictures are skipped".into());
+        self.reopened = Some(Instant::now());
+        let last = self.rest.front().cloned();
+        let started = self.start_next("again after repeated errors");
+        if !started {
+            self.rest.extend(last);
+        }
+        started
+    }
+
+    /// The current decoder failed too many times: the next one starts and waits for a key frame.
+    /// When no other one starts, it is kept and started again (a software decoder that fails is
+    /// almost always a damaged stream, not a broken decoder), so the chain never ends up without a
+    /// decoder while AVC is negotiated.
+    fn switch(&mut self, name: &str, error: &str) {
+        let last = self.rest.is_empty();
+        self.shared.log(format!(
+            "H.264 stream {}: decoder {name} failed {} times in a row ({error}), {}",
+            self.stream,
+            self.failures,
+            if last {
+                "no other decoder, waiting for a key frame"
+            } else {
+                "switching to the next one"
+            }
+        ));
+        self.shared.want_key_frame();
+        if !last && let Some((candidate, backend)) = self.current.take() {
+            discard(backend);
+            if self.start_next(&format!("in place of {name}")) {
+                self.shared.mark_failed(name);
+                return;
+            }
+            self.rest.push_front(candidate);
+        }
+        self.failures = 0;
+        self.need_key = true;
+        if self.reopened.is_none_or(|at| at.elapsed() >= REOPEN_PAUSE) {
+            self.reopen();
         }
     }
 }
@@ -607,6 +683,7 @@ impl Drop for Chain {
         self.shared.with(|s| {
             s.chains = s.chains.saturating_sub(1);
             s.picture_bytes.remove(&self.stream);
+            s.decoders.remove(&self.stream);
         });
         if let Some((_, backend)) = self.current.take() {
             discard(backend);
@@ -636,10 +713,17 @@ impl H264Decoder for Chain {
         self.current.is_some() || self.start_next("when the stream was opened")
     }
 
-    // The pipeline resets the decoder of a surface that was deleted and all decoders at Reset
-    // Graphics (also after a change of the desktop size) and at a reset of the channel.
+    // The pipeline resets the decoder of a surface that was deleted or created anew, and all
+    // decoders at a reset of the protocol (`request_protocol_reset`). Reset Graphics (a change of
+    // the desktop size) does not reset them: the surfaces and their streams go on.
     fn reset(&mut self) {
         self.log_stats();
+        // The new decoder does not know the parameter sets of the previous stream, so their size and
+        // memory do not count any more. The last SPS and PPS stay for a server that starts with an
+        // IDR alone; they are checked again when they are used.
+        self.sps_by_id.clear();
+        self.coded = None;
+        self.shared.with(|s| s.picture_bytes.remove(&self.stream));
         // A new stream starts with a key frame: the same decoder is started again from scratch,
         // without the reference pictures of the previous stream. When none was left, the order
         // starts over (minus the decoders that failed in this session).
@@ -659,7 +743,8 @@ impl H264Decoder for Chain {
             }
             None => {}
         }
-        self.start_next("after a reset of the stream (a deleted surface or Reset Graphics)");
+        self.reopened = None;
+        self.start_next("after a reset of the stream (a surface deleted or created anew, or a reset of the graphics pipeline)");
     }
 }
 
@@ -930,7 +1015,7 @@ mod tests {
                 "H.264 stream 1: decoder gpu (graphics card) started when the stream was opened",
                 "H.264 stream 1: first picture (size unknown) decoded by gpu",
                 "H.264 stream 1: ended: pictures decoded 1, skipped while waiting for a key frame 1, decoding errors 0",
-                "H.264 stream 1: decoder gpu (graphics card) started after a reset of the stream (a deleted surface or Reset Graphics)",
+                "H.264 stream 1: decoder gpu (graphics card) started after a reset of the stream (a surface deleted or created anew, or a reset of the graphics pipeline)",
             ]
         );
     }
@@ -972,6 +1057,135 @@ mod tests {
             log.contains("no other decoder, waiting for a key frame"),
             "{log}"
         );
+        assert!(log.contains("started again after repeated errors"), "{log}");
+        // A decoder that keeps failing is not opened over and over.
+        for _ in 0..10 * FAILURES_BEFORE_SWITCH {
+            assert!(chain.decode_yuv420(IDR).is_err());
+        }
+        let log = shared.take_log().join("\n");
+        assert!(!log.contains("started"), "{log}");
+    }
+
+    thread_local! {
+        /// How many times the decoders of a test were opened.
+        static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn the_last_decoder_that_died_is_opened_again() {
+        // The first instance is dead for good, like a GStreamer pipeline after an error; the second
+        // does not start, the third works.
+        fn open(_: &str) -> Result<Box<dyn Backend>, String> {
+            let n = OPENED.get() + 1;
+            OPENED.set(n);
+            match n {
+                1 => open_failing(""),
+                2 => Err("busy".into()),
+                _ => open_working(""),
+            }
+        }
+        OPENED.set(0);
+        let mut chain = Chain::new(vec![Candidate::new("hw", true, open)], Shared::default());
+        for _ in 0..FAILURES_BEFORE_SWITCH + 20 {
+            assert!(chain.decode_yuv420(IDR).is_err());
+        }
+        assert_eq!(OPENED.get(), 2, "the next try only after a pause");
+        chain.reopened = None;
+        assert!(chain.decode_yuv420(IDR).is_ok());
+        assert_eq!(OPENED.get(), 3);
+    }
+
+    #[test]
+    fn a_failed_decoder_stays_when_no_other_one_starts() {
+        // The first instance is dead for good, the next one works; the software decoder is
+        // registered in the system, but does not start.
+        fn open(_: &str) -> Result<Box<dyn Backend>, String> {
+            OPENED.set(OPENED.get() + 1);
+            if OPENED.get() == 1 {
+                open_failing("")
+            } else {
+                open_working("")
+            }
+        }
+        OPENED.set(0);
+        let shared = Shared::default();
+        let list = vec![
+            Candidate::new("gpu", true, open),
+            Candidate::new("cpu", false, open_missing),
+        ];
+        let mut chain = Chain::new(list.clone(), shared.clone());
+        for _ in 0..FAILURES_BEFORE_SWITCH {
+            assert!(chain.decode_yuv420(IDR).is_err());
+        }
+        assert!(shared.take_key_frame());
+        assert!(chain.decode_yuv420(IDR).is_ok());
+        // The next surfaces do not lose the only decoder that starts.
+        assert!(Chain::new(list, shared).wait_until_ready());
+    }
+
+    #[test]
+    fn a_reset_forgets_the_sizes_of_the_previous_stream() {
+        let shared = Shared::default();
+        let mut chain = Chain::new(
+            vec![Candidate::new("cpu", false, open_working)],
+            shared.clone(),
+        );
+        shared.set_desktop(3840, 2160);
+        let old = sps::Sps {
+            id: 1,
+            coded_width: 3840,
+            coded_height: 2160,
+            kept_pictures: 4,
+        };
+        assert!(shared.reserve(chain.stream, picture_bytes(&old)));
+        chain.sps_by_id.insert(1, old);
+        // The desktop shrinks, and the server starts a new stream with another SPS identifier.
+        shared.set_desktop(80, 64);
+        chain.reset();
+        assert!(shared.with(|s| s.picture_bytes.is_empty()));
+        assert!(chain.decode_yuv420(testdata::STREAM[0]).is_ok());
+        assert!(!shared.take_log().join("\n").contains("larger than"));
+    }
+
+    #[test]
+    fn remembered_parameter_sets_are_checked_against_the_new_desktop() {
+        let shared = Shared::default();
+        let mut chain = Chain::new(
+            vec![Candidate::new("cpu", false, open_working)],
+            shared.clone(),
+        );
+        assert!(chain.decode_yuv420(testdata::STREAM[0]).is_ok());
+        shared.set_desktop(64, 48);
+        chain.reset();
+        // An IDR alone would get the remembered SPS, which is too large now.
+        assert!(chain.decode_yuv420(IDR).is_err());
+        assert!(shared.take_log().join("\n").contains("larger than"));
+    }
+
+    #[test]
+    fn streams_on_different_decoders_give_one_report() {
+        let shared = Shared::default();
+        let stream = |name: &str, hardware| {
+            Chain::new(
+                vec![Candidate::new(name, hardware, open_working)],
+                shared.clone(),
+            )
+        };
+        let (mut a, mut b) = (stream("hw", true), stream("sw", false));
+        a.decode_yuv420(IDR).unwrap();
+        assert_eq!(shared.take_report(), Some(("hw".into(), true)));
+        b.decode_yuv420(IDR).unwrap();
+        assert_eq!(shared.take_report(), Some(("sw".into(), false)));
+        for _ in 0..50 {
+            a.decode_yuv420(IDR).unwrap();
+            assert_eq!(shared.take_report(), None);
+            b.decode_yuv420(IDR).unwrap();
+            assert_eq!(shared.take_report(), None);
+        }
+        // Without the stream on the processor the session is on the graphics card again.
+        drop(b);
+        a.decode_yuv420(IDR).unwrap();
+        assert_eq!(shared.take_report(), Some(("hw".into(), true)));
     }
 
     #[test]
@@ -1025,7 +1239,11 @@ mod tests {
         let unit = [0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x65, 0x88];
         assert!(chain.decode_yuv420(&unit).is_err());
         assert_eq!(chain.failures, 0, "not an error of the decoder");
-        assert_eq!(chain.stats.decoded, 0);
+        assert_eq!((chain.stats.decoded, chain.stats.errors), (0, 1));
+        assert!(shared.take_key_frame(), "the skipped picture is missing");
+        assert!(chain.decode_yuv420(&unit).is_err());
+        let log = shared.take_log().join("\n");
+        assert_eq!(log.matches("unreadable").count(), 1, "{log}");
         // A readable stream still works.
         assert!(chain.decode_yuv420(testdata::STREAM[0]).is_ok());
     }

@@ -17,7 +17,8 @@ use ironrdp_connector::connection_activation::{
 };
 use ironrdp_connector::credssp::{CredsspAuth, KerberosConfig};
 use ironrdp_connector::{
-    BitmapConfig, ConnectionResult, ConnectorErrorKind, Credentials, Sequence as _,
+    BitmapConfig, ConnectionOutcome, ConnectionResult, ConnectorErrorKind, Credentials,
+    Sequence as _,
 };
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
@@ -36,15 +37,20 @@ use ironrdp_pdu::rdp::capability_sets::{
     BitmapCodecs, MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
 };
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_pdu::rdp::headers::{ShareControlPdu, ShareDataPdu, decode_share_control};
+use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_session::fast_path;
 use ironrdp_session::image::DecodedImage;
-use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, SessionError};
+use ironrdp_session::{
+    ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason, SessionError,
+};
 use ironrdp_svc::SvcProcessorMessages;
 use rdp_proto::{
     Area, CardRedirect, ClipKind, ConnectParams, FromWorker, LinkProfile, Message, Pointer,
     ToWorker,
 };
 use sha2::{Digest as _, Sha256};
+use sspi::credssp::NStatusCode;
 use sspi::network_client::reqwest_network_client::ReqwestNetworkClient;
 use tokio_rustls::rustls;
 
@@ -54,6 +60,7 @@ mod finalize;
 mod focus;
 mod h264;
 mod link;
+mod log_cap;
 #[allow(unsafe_code)]
 mod memlimit;
 // Outside Windows there is no card service, so there these modules work only in tests.
@@ -72,6 +79,7 @@ mod webauthn;
 // Outside Windows there is no executor of the operations: only the summary for the log is used.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod webauthn_hmac;
+mod webauthn_system;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod webauthn_win;
@@ -112,6 +120,12 @@ const MAX_PENDING_READS: u32 = 2000;
 /// without end.
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// How long sent data may wait for a confirmation (Linux). Keepalive does not work then, so with
+/// the mouse moved after the network was lost the image would stand still until the system gives up,
+/// about 15 minutes. As long as keepalive takes with its 9 probes, because on Linux this limit ends
+/// the probes too.
+#[cfg(target_os = "linux")]
+const UNCONFIRMED_LIMIT: Duration = Duration::from_secs(120);
 /// The longest time of one write to the socket; exceeding it ends the session like any write error.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Send buffer of the system: small enough that a key press behind a piece of the clipboard reaches
@@ -130,6 +144,9 @@ const RESIZE_WAIT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 thread_local! {
     pub(crate) static EMITTED: std::cell::RefCell<Vec<FromWorker>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Clipboard data travels in its own frames.
+    pub(crate) static EMITTED_CLIP: std::cell::RefCell<Vec<(ClipKind, Vec<u8>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -188,7 +205,9 @@ fn clip_log(mut message: String) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn emit_clip(_kind: ClipKind, _data: &[u8]) {}
+pub(crate) fn emit_clip(kind: ClipKind, data: &[u8]) {
+    EMITTED_CLIP.with(|e| e.borrow_mut().push((kind, data.to_vec())));
+}
 
 #[cfg(not(test))]
 pub(crate) fn emit_clip(kind: ClipKind, data: &[u8]) {
@@ -295,7 +314,13 @@ fn main() {
             });
         }
         Err(e) => {
-            log(format!("session failed after {}", elapsed(started)));
+            // The message for the user no longer says which error of the system it was.
+            let kind = e
+                .chain()
+                .find_map(|inner| inner.downcast_ref::<io::Error>())
+                .map(|inner| format!(" ({:?})", inner.kind()))
+                .unwrap_or_default();
+            log(format!("session failed after {}{kind}", elapsed(started)));
             emit(&FromWorker::Error {
                 message: format!("{e:#}"),
             });
@@ -369,7 +394,7 @@ fn run(
     }
     // Card reader redirection: the channels are created only for hosts with the setting enabled and
     // only where there is a card service (Windows). Without them the session works as before.
-    let (scard_tx, scard_rx) = mpsc::channel::<scard::Reply>();
+    let (scard_tx, scard_rx) = mpsc::channel::<scard::Answer>();
     let smartcard = match params.smartcard {
         CardRedirect::Off => None,
         mode => {
@@ -463,10 +488,7 @@ fn run(
     let mut last_event = Instant::now();
     // Consecutive reads ended with `WSA_IO_PENDING` (see `is_pending_read`).
     let mut pending_reads = 0u32;
-    // A resolution change request waiting for the channel to be ready (the size and the moment it
-    // was made).
-    let mut pending_resize: Option<(u32, u32, Instant)> = None;
-    let mut resize_refused = false;
+    let mut resize = PendingResize::default();
     let mut last_key_request: Option<Instant> = None;
     // The view is hidden: the server is asked to stop sending the image.
     let mut hidden = false;
@@ -504,9 +526,8 @@ fn run(
                         u32::from(width.clamp(200, 8192) & !1),
                         u32::from(height.clamp(200, 8192)),
                     );
-                    // A newer request replaces the waiting one; it is sent below, when the channel
-                    // is ready.
-                    pending_resize = Some((w, h, Instant::now()));
+                    // It is sent below, when the channel is ready.
+                    resize.request(w, h);
                 }
                 // The interface lost its image (a lost WebGL context): the process holds the whole
                 // desktop, so it sends it again itself, without a request to the server (which may
@@ -546,13 +567,14 @@ fn run(
         // WebAuthn responses ready after a while: the user answered in the system window.
         while let Ok(reply) = webauthn_rx.try_recv() {
             match webauthn::encode_reply(reply) {
-                Ok(messages) => match stage.encode_dvc_messages(messages) {
+                Ok(Some(messages)) => match stage.encode_dvc_messages(messages) {
                     Ok(frame) => link.send(&frame).context(lang::pick(
                         "sending the WebAuthn response",
                         "wysyłka odpowiedzi WebAuthn",
                     ))?,
                     Err(e) => log(format!("WebAuthn: could not encode the response: {e}")),
                 },
+                Ok(None) => {}
                 Err(e) => log(format!("WebAuthn: could not encode the response: {e}")),
             }
         }
@@ -560,8 +582,11 @@ fn run(
         // Card service responses ready after a while (the card answered or someone touched the
         // key). Each goes separately: an encoding error of one goes to the log and does not take
         // the others with it.
-        while let Ok(reply) = scard_rx.try_recv() {
-            let messages = SvcProcessorMessages::<scard::Channel>::new(vec![scard::encode(reply)]);
+        while let Ok(answer) = scard_rx.try_recv() {
+            let Some(message) = answer.into_message() else {
+                continue;
+            };
+            let messages = SvcProcessorMessages::<scard::Channel>::new(vec![message]);
             match stage.process_svc_processor_messages(messages) {
                 Ok(frame) => link.send(&frame).context(lang::pick(
                     "sending the smart card reader response",
@@ -571,32 +596,21 @@ fn run(
             }
         }
 
-        if let Some((w, h, since)) = pending_resize {
-            let sent = match resize_step(display_control_ready(&mut stage), since.elapsed()) {
-                ResizeStep::Wait => None,
-                ResizeStep::GiveUp => Some(false),
-                ResizeStep::Send => match stage.encode_resize(w, h, Some(scale), None) {
-                    Some(Ok(frame)) => {
-                        link.send(&frame).context(lang::pick(
-                            "writing the resize request",
-                            "zapis zmiany rozmiaru",
-                        ))?;
-                        Some(true)
-                    }
-                    _ => Some(false),
-                },
-            };
-            if sent.is_some() {
-                pending_resize = None;
+        if let Some((w, h)) = resize.ready(display_control_ready(&mut stage)) {
+            match stage.encode_resize(w, h, Some(scale), None) {
+                Some(Ok(frame)) => link.send(&frame).context(lang::pick(
+                    "writing the resize request",
+                    "zapis zmiany rozmiaru",
+                ))?,
+                _ => resize.refused = true,
             }
-            // We report the lack of support once per session, so that the window does not flood
-            // with notifications on every resize.
-            if sent == Some(false) && !resize_refused {
-                resize_refused = true;
-                emit(&FromWorker::Notice {
-                    message: lang::pick("The server does not support changing the resolution during a session. The desktop stays at the size from the moment of connecting.", "Serwer nie obsługuje zmiany rozdzielczości w trakcie sesji. Pulpit zostaje w rozmiarze z chwili połączenia.").into(),
-                });
-            }
+        }
+        // We report the lack of support once per session, so that the window does not flood with
+        // notifications on every resize.
+        if resize.report_refusal() {
+            emit(&FromWorker::Notice {
+                message: lang::pick("The server does not support changing the resolution during a session. The desktop stays at the size from the moment of connecting.", "Serwer nie obsługuje zmiany rozdzielczości w trakcie sesji. Pulpit zostaje w rozmiarze z chwili połączenia.").into(),
+            });
         }
 
         while !link.congested()
@@ -604,7 +618,7 @@ fn run(
         {
             clip.on_event(ev, &mut stage, &mut |b| link.send(b))?;
         }
-        clip.tick();
+        clip.tick(&mut stage, &mut |b| link.send(b))?;
         link.pump()
             .context(lang::pick("clipboard: write", "schowek: zapis"))?;
 
@@ -670,6 +684,10 @@ fn run(
                     match o {
                         ActiveStageOutput::DeactivateAll => reactivate_needed = true,
                         ActiveStageOutput::GraphicsUpdate(_) => {}
+                        ActiveStageOutput::Terminate(reason) => {
+                            flush_all(&image, &mut dirty, &mut pointer);
+                            return Ok(ended_by_server(&reason, stage.take_server_error_info()));
+                        }
                         other => {
                             if let Some(reason) =
                                 handle_one(other, &mut link, &mut dirty, &mut pointer)?
@@ -748,6 +766,13 @@ fn run(
                     .into()
                 }));
             }
+            Err(e) if silent_server(&e) => {
+                flush_all(&image, &mut dirty, &mut pointer);
+                return Err(anyhow::Error::new(e).context(lang::pick(
+                    "the connection was lost (the server does not answer)",
+                    "połączenie zostało utracone (serwer nie odpowiada)",
+                )));
+            }
             Err(e) => {
                 return Err(anyhow::Error::new(e)
                     .context(lang::pick("reading from the server", "odczyt z serwera")));
@@ -770,23 +795,37 @@ fn display_control_ready(stage: &mut ActiveStage) -> bool {
         .is_some_and(|dvc| dvc.processor().ready())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ResizeStep {
-    Send,
-    Wait,
-    GiveUp,
+/// A resolution change request waiting for Display Control. The server opens the channel shortly
+/// after connecting, and after `RESIZE_WAIT` the user hears that it does not support the change. A
+/// slow server may still open it later (e.g. when the user signs in only then), so the request keeps
+/// waiting and goes out at that moment.
+#[derive(Default)]
+struct PendingResize {
+    /// The size and the moment of the request; a newer one replaces it.
+    waiting: Option<(u32, u32, Instant)>,
+    refused: bool,
+    reported: bool,
 }
 
-/// What to do with a waiting resolution change request: send it when the channel is ready, wait a
-/// moment for the server (the channel opens shortly after connecting), and then decide that the
-/// server does not support it.
-fn resize_step(ready: bool, waited: Duration) -> ResizeStep {
-    if ready {
-        ResizeStep::Send
-    } else if waited >= RESIZE_WAIT {
-        ResizeStep::GiveUp
-    } else {
-        ResizeStep::Wait
+impl PendingResize {
+    fn request(&mut self, width: u32, height: u32) {
+        self.waiting = Some((width, height, Instant::now()));
+    }
+
+    /// The size to send now, when the channel is `ready`.
+    fn ready(&mut self, ready: bool) -> Option<(u32, u32)> {
+        let (width, height, since) = self.waiting?;
+        if !ready {
+            self.refused |= since.elapsed() >= RESIZE_WAIT;
+            return None;
+        }
+        self.waiting = None;
+        Some((width, height))
+    }
+
+    /// Whether to tell the user now that the server does not change the resolution.
+    fn report_refusal(&mut self) -> bool {
+        self.refused && !std::mem::replace(&mut self.reported, true)
     }
 }
 
@@ -820,10 +859,44 @@ fn validate_desktop_size(width: u16, height: u16) -> anyhow::Result<(u16, u16)> 
     Ok((width, height))
 }
 
+/// What to do with a packet of the I/O channel during a reactivation.
+#[derive(Debug, PartialEq, Eq)]
+enum IoPacket {
+    /// A part of the sequence, or something only the sequence can judge.
+    Step,
+    /// The server deactivates the desktop again: the sequence starts from the beginning.
+    Restart,
+    /// Unrelated to the sequence; the session loop gets it afterwards.
+    Keep,
+    /// Drawing on the desktop that is just being replaced.
+    Skip,
+}
+
+/// Sorts a packet of the I/O channel. `finalizing`: Demand Active has already come, so the packet
+/// belongs to the new activation.
+fn sort_io_packet(pdu: &[u8], finalizing: bool) -> IoPacket {
+    let share = ironrdp_pdu::mcs::decode_send_data_indication(pdu).and_then(decode_share_control);
+    match share.map(|share| share.pdu) {
+        Ok(ShareControlPdu::ServerDeactivateAll(_)) => IoPacket::Restart,
+        Ok(ShareControlPdu::Data(data)) => match data.share_data_pdu {
+            ShareDataPdu::SaveSessionInfo(_)
+            | ShareDataPdu::SetKeyboardIndicators(_)
+            | ShareDataPdu::SetKeyboardImeStatus(_)
+            | ShareDataPdu::PlaySound(_)
+            | ShareDataPdu::ArcStatusPdu(_) => IoPacket::Keep,
+            ShareDataPdu::Pointer(_) if finalizing => IoPacket::Keep,
+            ShareDataPdu::Pointer(_) | ShareDataPdu::Update(_) => IoPacket::Skip,
+            _ => IoPacket::Step,
+        },
+        _ => IoPacket::Step,
+    }
+}
+
 /// The deactivation and reactivation sequence (MS-RDPBCGR 1.3.1.3): the server changes the desktop
 /// parameters. The library takes every packet for a part of the sequence, but the server may still
 /// send the data of other channels (sound) and measure the connection: a measurement is answered at
-/// once, and the data waits in `link` until the new activation is complete.
+/// once, and the data waits in `link` until the new activation is complete. The I/O channel carries
+/// packets from outside the sequence as well (`sort_io_packet`).
 fn reactivate(
     link: &mut Link,
     factory: &ConnectionActivationFactory,
@@ -837,6 +910,14 @@ fn reactivate(
     let mut seq = factory.create();
     let mut buf = WriteBuf::new();
     let (desktop, share_id, server_pointer, software_pointer, chunk_size, redraw) = loop {
+        let state = seq.connection_activation_state();
+        if matches!(state, ConnectionActivationState::Redirected { .. }) {
+            bail!(redirected());
+        }
+        let finalizing = matches!(
+            state,
+            ConnectionActivationState::ConnectionFinalization { .. }
+        );
         if let ConnectionActivationState::Finalized {
             desktop_size,
             share_id,
@@ -846,7 +927,7 @@ fn reactivate(
             refresh_rect_support,
             suppress_output_support,
             ..
-        } = seq.connection_activation_state()
+        } = state
         {
             break (
                 desktop_size,
@@ -869,21 +950,30 @@ fn reactivate(
                     .context(lang::pick("reactivation: read", "reaktywacja: odczyt"))?;
                 let received_at = link.framed.last_read_at();
                 let channel = link::received_channel(&pdu);
-                if channel.is_some_and(|c| c != factory.io_channel_id()) {
-                    let kept = if channel == message_channel {
-                        let outs = stage.process(image, Action::X224, &pdu, received_at)?;
-                        for out in outs {
-                            if let ActiveStageOutput::ResponseFrame(frame) = out {
-                                link.framed.write_all(&frame).context(lang::pick(
-                                    "reactivation: write",
-                                    "reaktywacja: zapis",
-                                ))?;
-                            }
+                let kept = if channel.is_none_or(|c| c == factory.io_channel_id()) {
+                    match sort_io_packet(&pdu, finalizing) {
+                        IoPacket::Step => None,
+                        IoPacket::Restart => {
+                            seq = factory.create();
+                            Some(true)
                         }
-                        true
-                    } else {
-                        link.hold(&pdu)
-                    };
+                        IoPacket::Keep => Some(link.hold(&pdu)),
+                        IoPacket::Skip => Some(true),
+                    }
+                } else if channel == message_channel {
+                    let outs = stage.process(image, Action::X224, &pdu, received_at)?;
+                    for out in outs {
+                        if let ActiveStageOutput::ResponseFrame(frame) = out {
+                            link.framed
+                                .write_all(&frame)
+                                .context(lang::pick("reactivation: write", "reaktywacja: zapis"))?;
+                        }
+                    }
+                    Some(true)
+                } else {
+                    Some(link.hold(&pdu))
+                };
+                if let Some(kept) = kept {
                     if !kept || started.elapsed() > REACTIVATION_LIMIT {
                         bail!(lang::pick(
                             "reactivation: the server does not finish it",
@@ -1205,24 +1295,103 @@ fn handle_one(
         // mouse, and the server sends the position back only as an echo of our moves (moving the
         // cursor at the server's request would give jumps and lag).
         ActiveStageOutput::PointerPosition { .. } => {}
-        ActiveStageOutput::Terminate(reason) => {
-            return Ok(Some(Ended::new(|| {
-                lang::tr!(
-                    "the server ended the session: {reason:?}",
-                    "serwer zakończył sesję: {reason:?}"
-                )
-            })));
-        }
+        ActiveStageOutput::Terminate(reason) => return Ok(Some(ended_by_server(&reason, None))),
         // The server now waits for a disconnect and a new connection to another target; we do not
         // support that.
         ActiveStageOutput::ServerRedirection(_) => {
-            return Ok(Some(Ended::new(|| {
-                lang::pick("the server redirected the session to another host (redirections are not supported)", "serwer przekierował sesję na inny host (przekierowania nie są obsługiwane)").into()
-            })));
+            return Ok(Some(Ended::new(|| redirected().into())));
         }
         _ => {}
     }
     Ok(None)
+}
+
+/// The server sends the session to another host; it may do so in a session, while connecting and
+/// during a reactivation.
+fn redirected() -> &'static str {
+    lang::pick(
+        "the server redirected the session to another host (redirections are not supported)",
+        "serwer przekierował sesję na inny host (przekierowania nie są obsługiwane)",
+    )
+}
+
+/// The end of the session by the server: the usual reasons in the language of the session, the
+/// other ones as the library describes them. The log gets the description of the library.
+fn ended_by_server(reason: &GracefulDisconnectReason, info: Option<ErrorInfo>) -> Ended {
+    use ProtocolIndependentCode as Code;
+    // "No error" only clears an earlier report.
+    let info = info.filter(|info| *info != ErrorInfo::ProtocolIndependentCode(Code::None));
+    let known = match (info, reason) {
+        (Some(ErrorInfo::ProtocolIndependentCode(code)), _) => match code {
+            Code::RpcInitiatedDisconnect => Some(lang::pick(
+                "an administrator disconnected it",
+                "rozłączył ją administrator",
+            )),
+            Code::RpcInitiatedLogoff => Some(lang::pick(
+                "an administrator signed the user out",
+                "administrator wylogował użytkownika",
+            )),
+            Code::IdleTimeout => Some(lang::pick(
+                "the time limit of an idle session is up",
+                "upłynął limit czasu bezczynności",
+            )),
+            Code::LogonTimeout => Some(lang::pick(
+                "the time limit of a session is up",
+                "upłynął limit czasu sesji",
+            )),
+            Code::DisconnectedByOtherconnection => Some(lang::pick(
+                "another connection took it over",
+                "przejęło ją inne połączenie",
+            )),
+            Code::ServerDeniedConnection => Some(lang::pick(
+                "the server denied the connection",
+                "serwer odmówił połączenia",
+            )),
+            Code::ServerInsufficientPrivileges => Some(lang::pick(
+                "the user has no right to sign in remotely",
+                "użytkownik nie ma prawa logować się zdalnie",
+            )),
+            Code::RpcInitiatedDisconnectByuser => Some(lang::pick(
+                "the user disconnected it",
+                "rozłączył ją użytkownik",
+            )),
+            Code::LogoffByUser => Some(lang::pick(
+                "the user signed out",
+                "użytkownik się wylogował",
+            )),
+            Code::ServerShutdown => Some(lang::pick(
+                "the server is shutting down",
+                "serwer jest wyłączany",
+            )),
+            Code::ServerReboot => Some(lang::pick(
+                "the server is restarting",
+                "serwer uruchamia się ponownie",
+            )),
+            Code::SessionLocked => Some(lang::pick("it was locked", "została zablokowana")),
+            _ => None,
+        },
+        (_, GracefulDisconnectReason::ServerInitiated) => Some(""),
+        (_, GracefulDisconnectReason::UserInitiated) => Some(lang::pick(
+            "the user disconnected it",
+            "rozłączył ją użytkownik",
+        )),
+        _ => None,
+    };
+    let described = reason.to_string();
+    // The library puts the group of the code in front: "[Protocol independent error] ...".
+    let what = known.unwrap_or_else(|| match described.split_once(']') {
+        Some((group, rest)) if group.starts_with('[') => rest.trim_start_matches(':').trim(),
+        _ => &described,
+    });
+    let ended = lang::pick("the server ended the session", "serwer zakończył sesję");
+    Ended {
+        text: if what.is_empty() {
+            ended.to_owned()
+        } else {
+            format!("{ended}: {what}")
+        },
+        log: format!("the server ended the session: {described}"),
+    }
 }
 
 /// Turns a pointer bitmap from the library into a protocol frame. The library does not check the
@@ -1578,14 +1747,20 @@ fn is_pending_read(e: &io::Error) -> bool {
     cfg!(windows) && e.raw_os_error() == Some(WSA_IO_PENDING)
 }
 
-/// Whether a read error only means that there is no data for now: the polling timeout or
-/// `WSA_IO_PENDING`, provided it does not repeat without end (`pending_reads` is the number of
-/// consecutive occurrences).
+/// Whether a read error only means that there is no data for now: a non-blocking read without data
+/// or `WSA_IO_PENDING`, provided it does not repeat without end (`pending_reads` is the number of
+/// consecutive occurrences). `TimedOut` is no such error: it is the end of a connection whose other
+/// side stopped answering (`tune_socket`), and the system reports it only once.
 fn no_data_yet(e: &io::Error, pending_reads: u32) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-    ) || (is_pending_read(e) && pending_reads < MAX_PENDING_READS)
+    e.kind() == io::ErrorKind::WouldBlock
+        || (is_pending_read(e) && pending_reads < MAX_PENDING_READS)
+}
+
+/// Whether the system gave up a connection whose other side stopped answering. Windows reports it
+/// also as WSAENETRESET (the keepalive probes) and WSAECONNABORTED (data nobody acknowledged).
+fn silent_server(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::TimedOut
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(10052 | 10053)))
 }
 
 fn set_polling(framed: &mut Framed) -> io::Result<()> {
@@ -1635,7 +1810,7 @@ fn performance_flags(profile: LinkProfile) -> PerformanceFlags {
 
 /// Sets up the socket of a long-lived session: without delaying small packets (mouse moves, keys),
 /// with keepalive (the first probe after `KEEPALIVE_IDLE`, the next ones every
-/// `KEEPALIVE_INTERVAL`) and a write time limit. It tries all the settings and returns the first
+/// `KEEPALIVE_INTERVAL`), a write time limit and a limit of the wait for a confirmation. It tries all the settings and returns the first
 /// error; the caller may ignore it (the session works without them too).
 fn tune_socket(tcp: &TcpStream) -> io::Result<()> {
     let keepalive = socket2::TcpKeepalive::new()
@@ -1646,6 +1821,8 @@ fn tune_socket(tcp: &TcpStream) -> io::Result<()> {
         tcp.set_write_timeout(Some(WRITE_TIMEOUT)),
         socket2::SockRef::from(tcp).set_tcp_keepalive(&keepalive),
         socket2::SockRef::from(tcp).set_send_buffer_size(SEND_BUFFER),
+        #[cfg(target_os = "linux")]
+        socket2::SockRef::from(tcp).set_tcp_user_timeout(Some(UNCONFIRMED_LIMIT)),
     ];
     results.into_iter().collect()
 }
@@ -1664,7 +1841,7 @@ fn credssp_auth(p: &ConnectParams) -> anyhow::Result<CredsspAuth> {
         return Ok(CredsspAuth::Ntlm);
     }
     // Kerberos asks the KDC for a ticket for the name of the server, and an address has none.
-    if p.host.parse::<std::net::IpAddr>().is_ok() {
+    if server_name(&p.host).parse::<std::net::IpAddr>().is_ok() {
         bail!(lang::pick(
             "Kerberos needs the full name of the server, and this host has an IP address. Enter the name in the host editor, or turn Kerberos off there to sign in with NTLM",
             "Kerberos wymaga pełnej nazwy serwera, a ten host ma adres IP. Wpisz nazwę w edycji hosta albo wyłącz tam Kerberos, żeby zalogować się przez NTLM"
@@ -1781,12 +1958,12 @@ fn webauthn_handlers(_window: Option<i64>) -> Option<webauthn::HandlerFactory> {
 }
 
 /// Card reader redirection channel: `rdpdr` with the Windows card service (the sound channel
-/// required next to it comes from `sound_channels`). `neutral` shows the readers to the server under neutral names and turns on
+/// required next to it comes from `sound`). `neutral` shows the readers to the server under neutral names and turns on
 /// the OTP bridge (KeePassXC with a YubiKey, `otp_bridge`).
 #[cfg(windows)]
 fn smartcard_channels(
     neutral: bool,
-    replies: mpsc::Sender<scard::Reply>,
+    replies: mpsc::Sender<scard::Answer>,
     focus: Arc<Focus>,
 ) -> Option<scard::Channel> {
     let mut engine = scard::Engine::new(scard_pcsc::System, replies, neutral);
@@ -1803,7 +1980,7 @@ fn smartcard_channels(
 #[cfg(not(windows))]
 fn smartcard_channels(
     _neutral: bool,
-    _replies: mpsc::Sender<scard::Reply>,
+    _replies: mpsc::Sender<scard::Answer>,
     _focus: Arc<Focus>,
 ) -> Option<scard::Channel> {
     None
@@ -1813,6 +1990,54 @@ fn smartcard_channels(
 struct Devices {
     cards: Option<scard::Channel>,
     sound: Option<sound::Sound>,
+}
+
+/// The name of the server for TLS and NLA. The scope of a link-local IPv6 address
+/// (`fe80::1%eth0`) means something only on this computer, and no certificate or TLS library takes
+/// it.
+fn server_name(host: &str) -> &str {
+    match host.split_once('%') {
+        Some((address, _)) if address.parse::<std::net::Ipv6Addr>().is_ok() => address,
+        _ => host,
+    }
+}
+
+/// An error of a stage of connecting. When the server was silent, this says all: the error of the
+/// library is only about the read that ended.
+fn stage_error(e: anyhow::Error, stage: &'static str) -> anyhow::Error {
+    let silent = e
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<io::Error>()?.get_ref())
+        .find(|inner| inner.is::<sock::NoAnswer>())
+        .map(ToString::to_string);
+    match silent {
+        Some(silent) => anyhow!(silent).context(stage),
+        None => e.context(stage),
+    }
+}
+
+/// The reason of a refused login in plain words. The status comes from the server (CredSSP); without
+/// it the user saw "InvalidToken: ... STATUS_LOGON_FAILURE" after an ordinary wrong password. `None`
+/// for a status that says nothing about the account: then the whole chain of causes is shown.
+fn refused_login(status: NStatusCode) -> Option<&'static str> {
+    Some(match status {
+        NStatusCode::LOGON_FAILURE => lang::pick(
+            "the server rejected the user name, the domain or the password",
+            "serwer odrzucił nazwę użytkownika, domenę albo hasło",
+        ),
+        NStatusCode::PASSWORD_EXPIRED | NStatusCode::PASSWORD_MUST_CHANGE => lang::pick(
+            "the password of this account has expired or has to be changed before signing in",
+            "hasło tego konta wygasło albo trzeba je zmienić przed zalogowaniem",
+        ),
+        NStatusCode::ACCOUNT_LOCKED_OUT => lang::pick(
+            "the account is locked out, usually after too many wrong passwords",
+            "konto jest zablokowane, zwykle po zbyt wielu błędnych hasłach",
+        ),
+        NStatusCode::ACCOUNT_DISABLED => {
+            lang::pick("the account is disabled", "konto jest wyłączone")
+        }
+        _ => return None,
+    })
 }
 
 fn connect(
@@ -1825,6 +2050,7 @@ fn connect(
     devices: Devices,
 ) -> anyhow::Result<(ConnectionResult, Framed)> {
     let Devices { cards, sound } = devices;
+    let name = server_name(&p.host);
     let started = Instant::now();
     let addrs = match p.tunnel_port {
         // The tunnel of the application through an SSH bastion: only the TCP connection goes to
@@ -1871,13 +2097,13 @@ fn connect(
             Some(stream) => stream,
             None => open_tcp(&addrs)?,
         };
-        let mut framed = ironrdp_blocking::Framed::new(stream);
-        let should_upgrade =
-            ironrdp_blocking::connect_begin(&mut framed, &mut connector).context("negotiation")?;
+        let mut framed = ironrdp_blocking::Framed::new(sock::Sock::new(stream, WRITE_TIMEOUT));
+        let should_upgrade = ironrdp_blocking::connect_begin(&mut framed, &mut connector)
+            .map_err(|e| stage_error(e.into(), lang::pick("negotiation", "negocjacja")))?;
         let stream = framed.into_inner_no_leftover();
         let Some(rustls_error) = first_failure.take() else {
             let tls_started = Instant::now();
-            match tls_handshake(stream, &p.host) {
+            match tls_handshake(stream, name) {
                 Ok((tls, cert)) => {
                     log(format!("TLS: handshake done in {}", elapsed(tls_started)));
                     emit(&FromWorker::Tls {
@@ -1892,7 +2118,7 @@ fn connect(
                     return Err(handshake_error(e)
                         .context(lang::pick(
                             "the TLS handshake was broken off, although this server completed one with modern ciphers before. Keja does not fall back to older ciphers for it; try again, and if the server was replaced or reconfigured, restart Keja",
-                            "uzgadnianie TLS zostało przerwane, choć ten serwer wcześniej przeszedł je z nowoczesnymi szyframi. Keja nie przechodzi dla niego na starsze szyfry; spróbuj ponownie, a jeśli serwer wymieniono lub przestawiono, uruchom Keja ponownie",
+                            "uzgadnianie TLS zostało przerwane, choć ten serwer wcześniej przeszedł je z nowoczesnymi szyframi. Keja nie przechodzi dla niego na starsze szyfry; spróbuj ponownie, a jeśli serwer wymieniono lub przestawiono, uruchom Keję ponownie",
                         ))
                         .context("TLS"));
                 }
@@ -1909,8 +2135,7 @@ fn connect(
                 Err(e) => return Err(handshake_error(e).context("TLS")),
             }
         };
-        let sock = sock::Sock::new(stream, WRITE_TIMEOUT);
-        match tls::connect_system(sock, &p.host) {
+        match tls::connect_system(stream, name) {
             Ok(system) => {
                 log(format!(
                     "TLS: connected with the system library ({})",
@@ -1944,12 +2169,12 @@ fn connect(
     // An error of this stage does not have to concern NLA: it also covers licensing and activation,
     // and the source of the error (e.g. which PDU element failed to decode) shows only in the chain
     // of causes.
-    let result = finalize::connect_finalize(
+    let outcome = finalize::connect_finalize(
         upgraded,
         connector,
         &mut framed,
         &mut network,
-        p.host.clone().into(),
+        name.to_owned().into(),
         server_public_key,
         auth,
     )
@@ -1960,11 +2185,24 @@ fn connect(
                 "logowanie przez Kerberos nie powiodło się (przy włączonym Kerberosie NTLM nie jest używany). Sprawdź nazwę serwera, użytkownika z domeną i KDC albo wyłącz Kerberos w edycji hosta",
             ));
         }
-        anyhow::Error::new(e).context(lang::pick(
-            "authentication (NLA) and licensing",
-            "uwierzytelnianie (NLA) i licencjonowanie",
-        ))
+        if let ConnectorErrorKind::Credssp(refusal) = e.kind()
+            && let Some(status) = refusal.nstatus
+            && let Some(reason) = refused_login(status)
+        {
+            return anyhow!("{reason} ({status})");
+        }
+        stage_error(
+            e.into(),
+            lang::pick(
+                "authentication (NLA) and licensing",
+                "uwierzytelnianie (NLA) i licencjonowanie",
+            ),
+        )
     })?;
+    let result = match outcome {
+        ConnectionOutcome::Connected(result) => result,
+        ConnectionOutcome::Redirected(_) => bail!(redirected()),
+    };
     log(format!(
         "connection: authentication (NLA), licensing and activation done in {}; connected {} after the start, desktop {}x{}",
         elapsed(nla_started),
@@ -2081,14 +2319,14 @@ fn open_tcp(addrs: &[std::net::SocketAddr]) -> anyhow::Result<TcpStream> {
 }
 
 /// Does the TLS handshake through rustls. Returns the connection and the server certificate (DER).
-fn tls_handshake(stream: TcpStream, host: &str) -> io::Result<(Tls, Vec<u8>)> {
+fn tls_handshake(stream: sock::Sock, host: &str) -> io::Result<(Tls, Vec<u8>)> {
     let name = host
         .to_owned()
         .try_into()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let client = rustls::ClientConnection::new(Arc::new(tls_client_config()), name)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let mut tls = rustls::StreamOwned::new(client, sock::Sock::new(stream, WRITE_TIMEOUT));
+    let mut tls = rustls::StreamOwned::new(client, stream);
     tls.flush()?;
     let cert = tls
         .conn
@@ -2217,10 +2455,31 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// Sound and a measurement of the connection between Demand Active and Font Map used to end the
-    /// session: the library decodes every packet as a part of the sequence.
+    /// What the user can act on is said in words, in the language of the process; other statuses
+    /// keep the technical message.
     #[test]
-    fn other_channels_do_not_break_a_reactivation() {
+    fn a_refused_login_is_explained() {
+        for status in [
+            NStatusCode::LOGON_FAILURE,
+            NStatusCode::PASSWORD_EXPIRED,
+            NStatusCode::PASSWORD_MUST_CHANGE,
+            NStatusCode::ACCOUNT_LOCKED_OUT,
+            NStatusCode::ACCOUNT_DISABLED,
+        ] {
+            let english = refused_login(status).unwrap();
+            let polish = lang::with(lang::Lang::Pl, || refused_login(status)).unwrap();
+            assert_ne!(english, polish);
+        }
+        assert!(
+            refused_login(NStatusCode::LOGON_FAILURE)
+                .unwrap()
+                .contains("password")
+        );
+        assert_eq!(refused_login(NStatusCode::SUCCESS), None);
+    }
+
+    /// The server side of a reactivation (`reactivate`).
+    mod reactivation {
         use ironrdp_pdu::rdp::autodetect::{AutoDetectReqPdu, AutoDetectRequest};
         use ironrdp_pdu::rdp::capability_sets::{
             Bitmap, BitmapDrawingFlags, CapabilitySet, DemandActive, General, ServerDemandActive,
@@ -2228,109 +2487,278 @@ pub(crate) mod tests {
         use ironrdp_pdu::rdp::client_info::CompressionType;
         use ironrdp_pdu::rdp::finalization_messages::FontPdu;
         use ironrdp_pdu::rdp::headers::{
-            CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
+            CompressionFlags, ServerDeactivateAll, ShareControlHeader, ShareDataHeader,
             StreamPriority,
         };
+        use ironrdp_pdu::rdp::session_info::{InfoData, InfoType, SaveSessionInfoPdu};
+
+        use super::super::*;
+        use super::{connect_params, from_server};
+
         const IO: u16 = 1003;
         const SOUND: u16 = 1005;
         const MESSAGES: u16 = 1008;
-        let share = |share_control_pdu| ShareControlHeader {
-            share_control_pdu,
-            pdu_source: 1002,
-            share_id: 0x1_03ea,
-        };
-        let demand = share(ShareControlPdu::ServerDemandActive(ServerDemandActive {
-            pdu: DemandActive {
-                source_descriptor: String::new(),
-                capability_sets: vec![
-                    CapabilitySet::General(General {
-                        suppress_output_support: true,
-                        ..General::default()
-                    }),
-                    CapabilitySet::Bitmap(Bitmap {
-                        pref_bits_per_pix: 32,
-                        desktop_width: 1024,
-                        desktop_height: 768,
-                        desktop_resize_flag: true,
-                        drawing_flags: BitmapDrawingFlags::empty(),
-                    }),
-                ],
-            },
-        }));
-        let font_map = share(ShareControlPdu::Data(ShareDataHeader {
-            share_data_pdu: ShareDataPdu::FontMap(FontPdu::default()),
-            stream_priority: StreamPriority::Medium,
-            compression_flags: CompressionFlags::empty(),
-            compression_type: CompressionType::K8,
-        }));
-        let sound = from_server(
-            SOUND,
-            &AutoDetectReqPdu::new(AutoDetectRequest::rtt_connect_time(1)),
-        );
-        let rtt = from_server(
-            MESSAGES,
-            &AutoDetectReqPdu::new(AutoDetectRequest::rtt_continuous(7)),
-        );
-        let sent = [
-            sound.clone(),
-            from_server(IO, &demand),
-            sound.clone(),
-            rtt,
-            from_server(IO, &font_map),
-        ]
-        .concat();
 
+        fn share(share_control_pdu: ShareControlPdu) -> Vec<u8> {
+            let header = ShareControlHeader {
+                share_control_pdu,
+                pdu_source: 1002,
+                share_id: 0x1_03ea,
+            };
+            from_server(IO, &header)
+        }
+
+        fn data(share_data_pdu: ShareDataPdu) -> Vec<u8> {
+            share(ShareControlPdu::Data(ShareDataHeader {
+                share_data_pdu,
+                stream_priority: StreamPriority::Medium,
+                compression_flags: CompressionFlags::empty(),
+                compression_type: CompressionType::K8,
+            }))
+        }
+
+        fn demand() -> Vec<u8> {
+            share(ShareControlPdu::ServerDemandActive(ServerDemandActive {
+                pdu: DemandActive {
+                    source_descriptor: String::new(),
+                    capability_sets: vec![
+                        CapabilitySet::General(General {
+                            suppress_output_support: true,
+                            ..General::default()
+                        }),
+                        CapabilitySet::Bitmap(Bitmap {
+                            pref_bits_per_pix: 32,
+                            desktop_width: 1024,
+                            desktop_height: 768,
+                            desktop_resize_flag: true,
+                            drawing_flags: BitmapDrawingFlags::empty(),
+                        }),
+                    ],
+                },
+            }))
+        }
+
+        fn font_map() -> Vec<u8> {
+            data(ShareDataPdu::FontMap(FontPdu::default()))
+        }
+
+        type Outcome = anyhow::Result<(u16, u16, u32, Redraw)>;
+
+        /// Runs a reactivation with a server that sends these packets.
+        fn run(sent: &[&[u8]]) -> (Outcome, Link, TcpStream) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            server.write_all(&sent.concat()).unwrap();
+            let sock = sock::Sock::new(tcp, WRITE_TIMEOUT);
+            let mut link = Link::new(ironrdp_blocking::Framed::new(Tls::Plain(sock)), None);
+            let config = build_config(&connect_params());
+            let factory = ConnectionActivationFactory::new(config, IO, 1007);
+            let mut stage = ActiveStageBuilder {
+                static_channels: ironrdp_svc::StaticChannelSet::new(),
+                user_channel_id: 1007,
+                io_channel_id: IO,
+                message_channel_id: Some(MESSAGES),
+                share_id: 0,
+                compression_type: None,
+                enable_server_pointer: true,
+                pointer_software_rendering: false,
+            }
+            .build();
+            let mut image = DecodedImage::new(PixelFormat::RgbA32, 800, 600);
+            let result = reactivate(
+                &mut link,
+                &factory,
+                Some(MESSAGES),
+                &mut stage,
+                &mut image,
+                true,
+            );
+            (result, link, server)
+        }
+
+        /// The packets that wait for the session loop.
+        fn kept(link: &mut Link) -> Vec<Vec<u8>> {
+            let mut kept = Vec::new();
+            loop {
+                match link.read_pdu() {
+                    Ok((_, packet, _)) => kept.push(packet),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return kept,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+
+        /// Sound and a measurement of the connection between Demand Active and Font Map used to
+        /// end the session: the library decodes every packet as a part of the sequence.
+        #[test]
+        fn other_channels_do_not_break_it() {
+            let sound = from_server(
+                SOUND,
+                &AutoDetectReqPdu::new(AutoDetectRequest::rtt_connect_time(1)),
+            );
+            let rtt = from_server(
+                MESSAGES,
+                &AutoDetectReqPdu::new(AutoDetectRequest::rtt_continuous(7)),
+            );
+            let (result, mut link, mut server) =
+                run(&[&sound, &demand(), &sound, &rtt, &font_map()]);
+            let (w, h, share_id, redraw) = result.unwrap();
+            assert_eq!((w, h, share_id), (1024, 768, 0x1_03ea));
+            assert!(redraw.suppress_output);
+            // The sound waits for the session loop, in order.
+            assert_eq!(kept(&mut link), [sound.clone(), sound]);
+            // The measurement was answered during the reactivation.
+            drop(link);
+            let mut answers = Vec::new();
+            io::Read::read_to_end(&mut server, &mut answers).unwrap();
+            let mut rest = &answers[..];
+            let mut on_messages = 0;
+            while !rest.is_empty() {
+                let len = usize::from(u16::from_be_bytes([rest[2], rest[3]]));
+                on_messages += usize::from(link::sent_channel(&rest[..len]) == Some(MESSAGES));
+                rest = &rest[len..];
+            }
+            assert_eq!(on_messages, 1);
+        }
+
+        #[test]
+        fn packets_from_outside_the_sequence_do_not_break_it() {
+            let session_info = data(ShareDataPdu::SaveSessionInfo(SaveSessionInfoPdu {
+                info_type: InfoType::PlainNotify,
+                info_data: InfoData::PlainNotify,
+            }));
+            let keyboard = data(ShareDataPdu::SetKeyboardIndicators(vec![0, 0, 2, 0]));
+            let beep = data(ShareDataPdu::PlaySound(vec![0; 8]));
+            let pointer = data(ShareDataPdu::Pointer(vec![1, 0, 0, 0, 0, 0x7f, 0, 0]));
+            let update = data(ShareDataPdu::Update(vec![0; 8]));
+            for packet in [&session_info, &keyboard, &beep] {
+                for sent in [
+                    [packet, &demand(), &font_map()],
+                    [&demand(), packet, &font_map()],
+                ] {
+                    let (result, mut link, _server) = run(&sent.map(Vec::as_slice));
+                    let (w, h, ..) = result.unwrap();
+                    assert_eq!((w, h), (1024, 768));
+                    assert_eq!(kept(&mut link), std::slice::from_ref(packet));
+                }
+            }
+            // Drawing on the old desktop is dropped; a pointer of the new one is not.
+            let (result, mut link, _server) =
+                run(&[&pointer, &update, &demand(), &update, &pointer, &font_map()]);
+            result.unwrap();
+            assert_eq!(kept(&mut link), [pointer]);
+        }
+
+        #[test]
+        fn a_redirection_is_named() {
+            let redirect = share(ShareControlPdu::ServerRedirect(Box::default()));
+            for sent in [&[&redirect[..]][..], &[&demand(), &redirect]] {
+                let (result, _link, _server) = run(sent);
+                let Err(e) = result else {
+                    panic!("the session went on");
+                };
+                assert!(format!("{e:#}").contains("redirected the session"), "{e:#}");
+            }
+        }
+
+        #[test]
+        fn another_deactivation_starts_it_again() {
+            let again = share(ShareControlPdu::ServerDeactivateAll(ServerDeactivateAll));
+            let (result, _link, _server) = run(&[&demand(), &again, &demand(), &font_map()]);
+            let (w, h, ..) = result.unwrap();
+            assert_eq!((w, h), (1024, 768));
+        }
+    }
+
+    #[test]
+    fn the_end_by_the_server_is_described_in_words() {
+        let other = |text: &str| GracefulDisconnectReason::Other(text.to_owned());
+        let code = |code| ErrorInfo::ProtocolIndependentCode(code);
+        let signed_out = code(ProtocolIndependentCode::LogoffByUser);
+        let ended = ended_by_server(&other(&signed_out.description()), Some(signed_out));
+        assert_eq!(
+            ended.text,
+            "the server ended the session: the user signed out"
+        );
+        assert!(
+            ended.log.contains(&signed_out.description()),
+            "{}",
+            ended.log
+        );
+        lang::with(lang::Lang::Pl, || {
+            let ended = ended_by_server(&other("x"), Some(signed_out));
+            assert_eq!(
+                ended.text,
+                "serwer zakończył sesję: użytkownik się wylogował"
+            );
+        });
+        // A code without a text of its own, and descriptions without a code.
+        let memory = code(ProtocolIndependentCode::OutOfMemory);
+        for (reason, info, text) in [
+            (
+                other(&memory.description()),
+                Some(memory),
+                "the server ended the session: The server ran out of available memory resources",
+            ),
+            (
+                other("[RDP specific code]: bad order"),
+                None,
+                "the server ended the session: bad order",
+            ),
+            (other("bye"), None, "the server ended the session: bye"),
+            (
+                GracefulDisconnectReason::ServerInitiated,
+                Some(code(ProtocolIndependentCode::None)),
+                "the server ended the session",
+            ),
+        ] {
+            assert_eq!(ended_by_server(&reason, info).text, text);
+        }
+    }
+
+    #[test]
+    fn the_scope_of_an_address_is_not_a_part_of_the_server_name() {
+        for (host, name) in [
+            ("fe80::1%eth0", "fe80::1"),
+            ("fe80::1%12", "fe80::1"),
+            ("::1", "::1"),
+            ("server.example", "server.example"),
+            ("50%off", "50%off"),
+        ] {
+            assert_eq!(server_name(host), name);
+        }
+        assert!(rustls::pki_types::ServerName::try_from(server_name("fe80::1%eth0")).is_ok());
+        let params = ConnectParams {
+            host: "fe80::1%eth0".into(),
+            kerberos: true,
+            ..connect_params()
+        };
+        assert!(credssp_auth(&params).is_err(), "an address has no ticket");
+    }
+
+    #[test]
+    fn a_silent_server_is_described_without_the_error_of_the_system() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (mut server, _) = listener.accept().unwrap();
-        server.write_all(&sent).unwrap();
-        let sock = sock::Sock::new(tcp, WRITE_TIMEOUT);
-        let mut link = Link::new(ironrdp_blocking::Framed::new(Tls::Plain(sock)), None);
-        let config = build_config(&connect_params());
-        let factory = ConnectionActivationFactory::new(config, IO, 1007);
-        let mut stage = ActiveStageBuilder {
-            static_channels: ironrdp_svc::StaticChannelSet::new(),
-            user_channel_id: 1007,
-            io_channel_id: IO,
-            message_channel_id: Some(MESSAGES),
-            share_id: 0,
-            compression_type: None,
-            enable_server_pointer: true,
-            pointer_software_rendering: false,
-        }
-        .build();
-        let mut image = DecodedImage::new(PixelFormat::RgbA32, 800, 600);
-        let (w, h, share_id, redraw) = reactivate(
-            &mut link,
-            &factory,
-            Some(MESSAGES),
-            &mut stage,
-            &mut image,
-            true,
-        )
-        .unwrap();
-        assert_eq!((w, h, share_id), (1024, 768, 0x1_03ea));
-        assert!(redraw.suppress_output);
-        // The sound waits for the session loop, in order.
-        for _ in 0..2 {
-            assert_eq!(link.read_pdu().unwrap().1, sound);
-        }
+        tcp.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let addr = tcp.local_addr().unwrap();
+        let mut connector =
+            ironrdp_connector::ClientConnector::new(build_config(&connect_params()), addr);
+        let mut framed = ironrdp_blocking::Framed::new(sock::Sock::new(tcp, WRITE_TIMEOUT));
+        let Err(e) = ironrdp_blocking::connect_begin(&mut framed, &mut connector) else {
+            panic!("the server said nothing");
+        };
         assert_eq!(
-            link.read_pdu().unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
+            format!("{:#}", stage_error(e.into(), "negotiation")),
+            "negotiation: the server did not answer within 0 s"
         );
-        // The measurement was answered during the reactivation.
-        drop(link);
-        let mut answers = Vec::new();
-        io::Read::read_to_end(&mut server, &mut answers).unwrap();
-        let mut rest = &answers[..];
-        let mut on_messages = 0;
-        while !rest.is_empty() {
-            let len = usize::from(u16::from_be_bytes([rest[2], rest[3]]));
-            on_messages += usize::from(link::sent_channel(&rest[..len]) == Some(MESSAGES));
-            rest = &rest[len..];
-        }
-        assert_eq!(on_messages, 1);
+        let other = anyhow!("something else");
+        assert_eq!(
+            format!("{:#}", stage_error(other, "negotiation")),
+            "negotiation: something else"
+        );
     }
 
     #[test]
@@ -2352,14 +2780,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn poll_timeouts_and_pending_reads_mean_no_data_yet() {
-        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
-            assert!(no_data_yet(&io::Error::from(kind), 0));
+    fn reads_without_data_mean_no_data_yet_and_a_lost_connection_does_not() {
+        assert!(no_data_yet(&io::Error::from(io::ErrorKind::WouldBlock), 0));
+        // `TimedOut` is a connection the system gave up after the keepalive probes.
+        for kind in [io::ErrorKind::TimedOut, io::ErrorKind::ConnectionReset] {
+            assert!(!no_data_yet(&io::Error::from(kind), 0));
         }
-        assert!(!no_data_yet(
-            &io::Error::from(io::ErrorKind::ConnectionReset),
-            0
-        ));
         // Code 997 means "no data" only on Windows and only as long as it does not repeat without
         // end.
         let pending = io::Error::from_raw_os_error(WSA_IO_PENDING);
@@ -2391,15 +2817,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn resize_waits_for_display_control_then_gives_up() {
-        assert_eq!(resize_step(true, Duration::ZERO), ResizeStep::Send);
-        assert_eq!(resize_step(true, RESIZE_WAIT * 2), ResizeStep::Send);
-        assert_eq!(resize_step(false, Duration::ZERO), ResizeStep::Wait);
-        assert_eq!(
-            resize_step(false, RESIZE_WAIT - Duration::from_millis(1)),
-            ResizeStep::Wait
-        );
-        assert_eq!(resize_step(false, RESIZE_WAIT), ResizeStep::GiveUp);
+    fn a_resize_waits_for_display_control_also_after_the_notice() {
+        let mut resize = PendingResize::default();
+        assert_eq!(resize.ready(true), None);
+        resize.request(800, 600);
+        assert_eq!(resize.ready(false), None);
+        assert!(!resize.report_refusal());
+        // A newer request replaces the waiting one.
+        resize.request(1024, 768);
+        resize.waiting = resize.waiting.map(|(w, h, since)| {
+            let long_ago = since.checked_sub(RESIZE_WAIT).expect("the clock");
+            (w, h, long_ago)
+        });
+        assert_eq!(resize.ready(false), None);
+        assert!(resize.report_refusal());
+        assert_eq!(resize.ready(false), None);
+        assert!(!resize.report_refusal(), "the user is told once");
+        // The channel opened late: the size still goes to the server, once.
+        assert_eq!(resize.ready(true), Some((1024, 768)));
+        assert_eq!(resize.ready(true), None);
     }
 
     #[test]
@@ -2769,7 +3205,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn tune_socket_sets_nodelay_keepalive_and_write_timeout() {
+    fn tune_socket_sets_nodelay_keepalive_and_time_limits() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         tune_socket(&tcp).unwrap();
@@ -2781,6 +3217,7 @@ pub(crate) mod tests {
         {
             assert_eq!(sock.tcp_keepalive_time().unwrap(), KEEPALIVE_IDLE);
             assert_eq!(sock.tcp_keepalive_interval().unwrap(), KEEPALIVE_INTERVAL);
+            assert_eq!(sock.tcp_user_timeout().unwrap(), Some(UNCONFIRMED_LIMIT));
         }
     }
 

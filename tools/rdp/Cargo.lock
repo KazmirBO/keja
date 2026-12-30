@@ -1748,6 +1748,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironrdp-dvc-com-plugin"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fdeb476188d3a17a883d345a218b85d0bf3b0a996eb5bf3615648b7cdd1bb29"
+dependencies = [
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "tracing",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "ironrdp-egfx"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3073,6 +3088,7 @@ dependencies = [
  "ironrdp-core",
  "ironrdp-displaycontrol",
  "ironrdp-dvc",
+ "ironrdp-dvc-com-plugin",
  "ironrdp-egfx",
  "ironrdp-graphics",
  "ironrdp-input",

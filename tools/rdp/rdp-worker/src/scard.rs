@@ -22,25 +22,25 @@
 //!
 //! The server is untrusted: the number of contexts, cards, reader states and the buffer sizes are
 //! limited, an unknown identifier gives an error code, and a message the library cannot decode is
-//! skipped and does not end the session (`Channel`, `Sound`). The content of card commands never
+//! skipped, or answered with an error when it was a call, and does not end the session (`Channel`,
+//! `Sound`). The content of card commands never
 //! goes to the log. A server with redirection enabled can, however, send any command to the card,
 //! which is why the feature is off by default.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ironrdp_core::{EncodeResult, WriteCursor};
+use ironrdp_core::{EncodeResult, ReadCursor, WriteCursor};
 use ironrdp_pdu::PduResult;
 use ironrdp_pdu::gcc::ChannelName;
 use ironrdp_pdu::utils::{CharacterSet, encoded_multistring_len, write_multistring_to_cursor};
-use ironrdp_rdpdr::pdu::RdpdrPdu;
 use ironrdp_rdpdr::pdu::efs::{
-    DeviceControlRequest, DeviceControlResponse, NtStatus, ServerDeviceAnnounceResponse,
-    ServerDriveIoRequest,
+    DeviceControlRequest, DeviceControlResponse, DeviceIoRequest, MajorFunction, NtStatus,
+    ServerDeviceAnnounceResponse, ServerDriveIoRequest,
 };
 use ironrdp_rdpdr::pdu::esc::{
     CardProtocol, CardState, CardStateFlags, ConnectReturn, EstablishContextReturn,
@@ -48,9 +48,11 @@ use ironrdp_rdpdr::pdu::esc::{
     LongReturn, ReadCacheReturn, ReaderStateCommonCall, ReturnCode, ScardCall, ScardContext,
     ScardHandle, ScardIoCtlCode, StatusReturn, TransmitReturn, ndr, rpce,
 };
+use ironrdp_rdpdr::pdu::{PacketId, RdpdrPdu, SharedHeader};
 use ironrdp_rdpdr::{Rdpdr, RdpdrBackend};
 use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
 
+use crate::log_cap::LogCap;
 use crate::otp_bridge::{Bridge, CardBridge};
 
 /// Return code of the card interface (`SCARD_*` values from WinSCard); zero means success.
@@ -108,6 +110,14 @@ const MAX_UNSUPPORTED_LOGGED: u32 = 20;
 /// operation for 5 seconds.
 const SLOW_CARD_STEP: Duration = Duration::from_secs(2);
 const MAX_SLOW_LOGGED: u32 = 40;
+/// This many entries about connected and disconnected cards go to the log in one window of
+/// `LogCap`.
+const MAX_LOGGED: u32 = 60;
+/// This many entries about answers longer than the server wanted go to the log in a session.
+const MAX_OVERSIZED_LOGGED: u32 = 20;
+/// How long the end of the session waits for the threads of the cards to disconnect them. One of
+/// them may wait for a touch, and the application gives the process only a few seconds to end.
+const DISCONNECT_WAIT: Duration = Duration::from_millis(300);
 /// Waiting for a reader state change goes in slices of this length, so that the thread notices the
 /// release of the context also when the cancellation missed the start of the wait.
 const WAIT_SLICE_MS: u32 = 1000;
@@ -190,6 +200,8 @@ pub(crate) struct Names {
     logged: Mutex<Option<String>>,
     /// Entries about slow steps written so far.
     slow_logged: AtomicU32,
+    /// Entries about the cards, which the server can connect and disconnect all the time.
+    log: LogCap,
 }
 
 impl Names {
@@ -199,6 +211,7 @@ impl Names {
             real: Mutex::new(Vec::new()),
             logged: Mutex::new(None),
             slow_logged: AtomicU32::new(0),
+            log: LogCap::new("cards", MAX_LOGGED),
         }
     }
 
@@ -256,7 +269,7 @@ impl Names {
 /// What the thread of a card does now; the engine reads it, because a thread stuck in a call to the
 /// card service or to the key writes nothing itself.
 struct CardThread {
-    /// The thread still works (connected or finishing a call).
+    /// The thread still works (connected, finishing a call or disconnecting).
     alive: AtomicBool,
     step: Mutex<Option<(&'static str, Instant)>>,
 }
@@ -297,9 +310,53 @@ impl CardThread {
 type Req = DeviceControlRequest<ScardIoCtlCode>;
 
 /// Result of a call to send back to the server.
-pub(crate) struct Reply {
+struct Reply {
     req: Req,
     body: Body,
+}
+
+/// A `Reply` on its way to the session loop.
+pub(crate) struct Answer {
+    reply: Reply,
+    /// The server started the channel anew after the call (`Engine::reset`).
+    stale: Arc<AtomicBool>,
+}
+
+impl Answer {
+    /// The message of the `rdpdr` channel. `None` for an answer to a call from before the channel
+    /// started anew: its number may already belong to another call.
+    pub(crate) fn into_message(self) -> Option<SvcMessage> {
+        (!self.stale.load(Ordering::Acquire)).then(|| encode(self.reply))
+    }
+}
+
+/// The way of the results to the session loop, shared by the threads of one start of the channel.
+#[derive(Clone)]
+struct Out {
+    answers: Sender<Answer>,
+    stale: Arc<AtomicBool>,
+}
+
+/// Nobody waits for the results any more: the session ended or the channel started anew.
+struct Closed;
+
+impl Out {
+    fn new(answers: Sender<Answer>) -> Self {
+        Self {
+            answers,
+            stale: Arc::default(),
+        }
+    }
+
+    fn send(&self, reply: Reply) -> Result<(), Closed> {
+        if self.stale.load(Ordering::Acquire) {
+            return Err(Closed);
+        }
+        let stale = Arc::clone(&self.stale);
+        self.answers
+            .send(Answer { reply, stale })
+            .map_err(|_| Closed)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -315,6 +372,8 @@ enum Body {
     DeviceType(Code, u32),
     Cache(Code, Vec<u8>),
     Icon(Code),
+    /// A call we do not support.
+    Unsupported(Box<ScardCall>),
 }
 
 /// Return code in the library's type; an unknown value gives an internal error.
@@ -447,7 +506,7 @@ impl rpce::HeaderlessEncode for ReadersAnsi {
 }
 
 /// Turns a result into a message of the `rdpdr` channel.
-pub(crate) fn encode(reply: Reply) -> SvcMessage {
+fn encode(reply: Reply) -> SvcMessage {
     let Reply { req, body } = reply;
     let output: Box<dyn rpce::Encode> = match body {
         Body::Long(code) => Box::new(LongReturn::new(return_code(code))),
@@ -521,12 +580,34 @@ pub(crate) fn encode(reply: Reply) -> SvcMessage {
         }
         Body::Cache(code, data) => Box::new(ReadCacheReturn::new(return_code(code), data)),
         Body::Icon(code) => Box::new(GetReaderIconReturn::new(return_code(code), Vec::new())),
+        // The server decodes the structure of the call also when only the code matters, so a bare
+        // code would look like a damaged answer.
+        Body::Unsupported(call) => {
+            return SvcMessage::from(RdpdrPdu::DeviceControlResponse(
+                call.error_response(req, ReturnCode::UnsupportedFeature),
+            ));
+        }
     };
+    note_oversized(&req, output.size());
     SvcMessage::from(RdpdrPdu::DeviceControlResponse(DeviceControlResponse::new(
         req,
         NtStatus::SUCCESS,
         Some(output),
     )))
+}
+
+/// An answer longer than the buffer of the server should go back as "buffer overflow"
+/// ([MS-RDPESC] 3.2.5.1). It is sent whole, as always; the entry shows whether this ever happens.
+fn note_oversized(req: &Req, size: usize) {
+    static LOGGED: AtomicU32 = AtomicU32::new(0);
+    if usize::try_from(req.output_buffer_length).is_ok_and(|limit| size > limit)
+        && LOGGED.fetch_add(1, Ordering::Relaxed) < MAX_OVERSIZED_LOGGED
+    {
+        crate::log(format!(
+            "cards: the answer to {:?} has {size} bytes, the server wanted at most {}",
+            req.io_control_code, req.output_buffer_length
+        ));
+    }
 }
 
 /// Performs a reader operation so that a panic in the library (e.g. on an unknown system error
@@ -541,7 +622,13 @@ fn code_of(result: Result<(), Code>) -> Code {
 
 enum CtxJob {
     ListReaders(Req),
-    StatusChange(Req, u32, Vec<StateIo>),
+    StatusChange {
+        req: Req,
+        timeout_ms: u32,
+        states: Vec<StateIo>,
+        /// The cancellations of the context before this call (`Shared::cancels`).
+        cancels: u64,
+    },
     Connect {
         req: Req,
         reader: String,
@@ -565,7 +652,7 @@ impl CtxJob {
                 req,
                 body: Body::Readers(code, Vec::new()),
             },
-            CtxJob::StatusChange(req, _, states) => Reply {
+            CtxJob::StatusChange { req, states, .. } => Reply {
                 req,
                 body: Body::States(code, states),
             },
@@ -619,15 +706,34 @@ struct Shared<X> {
     otp: Option<Arc<Bridge>>,
     /// The context was released: waiting for a state change should end.
     released: AtomicBool,
+    /// Cancellations of the context so far. The card service cancels only a wait in progress, and
+    /// ours may not have started yet, or may be between two slices.
+    cancels: AtomicU64,
+}
+
+impl<X: Ctx> Shared<X> {
+    /// Interrupts waiting for a state change, so that the context's threads can end.
+    fn release(&self) {
+        self.released.store(true, Ordering::Release);
+        let _ = guard(|| self.ctx.cancel());
+    }
 }
 
 /// Waits for a reader state change in slices of `WAIT_SLICE_MS`. Retrying with the same input state
-/// means the same to the card service as one longer wait.
-fn wait_for_change<X: Ctx>(shared: &Shared<X>, timeout_ms: u32, states: &mut [StateIo]) -> Code {
+/// means the same to the card service as one longer wait. `cancels` is the number of cancellations
+/// when the server asked: a later one ends the wait.
+fn wait_for_change<X: Ctx>(
+    shared: &Shared<X>,
+    timeout_ms: u32,
+    states: &mut [StateIo],
+    cancels: u64,
+) -> Code {
     let deadline = (timeout_ms != INFINITE)
         .then(|| Instant::now() + Duration::from_millis(u64::from(timeout_ms)));
     loop {
-        if shared.released.load(Ordering::Acquire) {
+        if shared.released.load(Ordering::Acquire)
+            || shared.cancels.load(Ordering::Acquire) != cancels
+        {
             return E_CANCELLED;
         }
         let left = deadline.map(|deadline| {
@@ -648,7 +754,7 @@ fn wait_for_change<X: Ctx>(shared: &Shared<X>, timeout_ms: u32, states: &mut [St
 
 /// A context thread. A context has two of these: one for operations, the other for waiting for a
 /// state change, so that a wait without a time limit does not hold up connecting to a card.
-fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender<Reply>) {
+fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Out) {
     for job in jobs {
         let reply = match job {
             CtxJob::ListReaders(req) => match guard(|| shared.ctx.list_readers()) {
@@ -678,11 +784,16 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                     }
                 }
             },
-            CtxJob::StatusChange(req, timeout_ms, mut states) => {
+            CtxJob::StatusChange {
+                req,
+                timeout_ms,
+                mut states,
+                cancels,
+            } => {
                 for state in &mut states {
                     state.reader = shared.names.local(&state.reader);
                 }
-                let code = wait_for_change(shared, timeout_ms, &mut states);
+                let code = wait_for_change(shared, timeout_ms, &mut states, cancels);
                 Reply {
                     req,
                     body: Body::States(code, states),
@@ -711,8 +822,8 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                             },
                         );
                         if spawned.is_ok() {
-                            crate::log(format!(
-                                "cards: connected to the card in reader {reader} (connected cards: {open})"
+                            shared.names.log.log(format!(
+                                "connected to the card in reader {reader} (connected cards: {open})"
                             ));
                             Reply {
                                 req,
@@ -728,8 +839,8 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
                     }
                     Err(code) => {
                         thread.end();
-                        crate::log(format!(
-                            "cards: no connection to the card in reader {reader} (code {code:#010x})"
+                        shared.names.log.log(format!(
+                            "no connection to the card in reader {reader} (code {code:#010x})"
                         ));
                         Reply {
                             req,
@@ -745,7 +856,7 @@ fn context_loop<X: Ctx>(shared: &Shared<X>, jobs: Receiver<CtxJob>, out: &Sender
     }
 }
 
-fn spawn_context<X: Ctx>(shared: &Arc<Shared<X>>, out: &Sender<Reply>) -> Option<Sender<CtxJob>> {
+fn spawn_context<X: Ctx>(shared: &Arc<Shared<X>>, out: &Out) -> Option<Sender<CtxJob>> {
     let (jobs, jobs_rx) = channel();
     let (shared, out) = (Arc::clone(shared), out.clone());
     std::thread::Builder::new()
@@ -830,7 +941,7 @@ enum TxEnd {
 fn in_transaction<C: CardDev>(
     tx: C::Tx<'_>,
     jobs: &Receiver<CardJob>,
-    out: &Sender<Reply>,
+    out: &Out,
     (names, thread): (&Names, &CardThread),
     commands: &mut u64,
     otp: &mut CardBridge,
@@ -887,7 +998,7 @@ fn in_transaction<C: CardDev>(
 fn card_loop<C: CardDev>(
     mut card: C,
     jobs: &Receiver<CardJob>,
-    out: &Sender<Reply>,
+    out: &Out,
     names: &Names,
     thread: &CardThread,
     mut otp: CardBridge,
@@ -951,18 +1062,18 @@ fn card_loop<C: CardDev>(
             break None;
         }
     };
-    thread.end();
-    crate::log(if disconnect.is_some() {
-        format!("cards: card disconnected by the server, commands: {commands}")
+    names.log.log(if disconnect.is_some() {
+        format!("card disconnected by the server, commands: {commands}")
     } else {
         format!(
-            "cards: card disconnected by Keja, the server left it connected until it released the \
+            "card disconnected by Keja, the server left it connected until it released the \
              context or the session ended, commands: {commands}"
         )
     });
     match disconnect {
         Some((req, disposition)) => {
             let code = code_of(guard(move || card.disconnect(disposition)));
+            thread.end();
             let _ = out.send(Reply {
                 req,
                 body: Body::Long(code),
@@ -973,6 +1084,7 @@ fn card_loop<C: CardDev>(
         // reset the card.
         None => {
             let _ = guard(move || card.disconnect(LEAVE_CARD));
+            thread.end();
         }
     }
 }
@@ -995,7 +1107,7 @@ struct CardEntry {
 /// context.
 pub(crate) struct Engine<S: Service> {
     service: S,
-    out: Sender<Reply>,
+    out: Out,
     names: Arc<Names>,
     /// The OTP bridge, only in the neutral mode.
     otp: Option<Arc<Bridge>>,
@@ -1007,15 +1119,18 @@ pub(crate) struct Engine<S: Service> {
     cache: HashMap<(Vec<u8>, String), (u32, Vec<u8>)>,
     unsupported_logged: u32,
     establish_failed_logged: bool,
+    context_limit_logged: bool,
     card_limit_logged: bool,
+    /// `DISCONNECT_WAIT`, longer in tests.
+    disconnect_wait: Duration,
 }
 
 impl<S: Service> Engine<S> {
     /// `neutral_names` shows the readers to the server under neutral names (`Names`).
-    pub(crate) fn new(service: S, out: Sender<Reply>, neutral_names: bool) -> Self {
+    pub(crate) fn new(service: S, answers: Sender<Answer>, neutral_names: bool) -> Self {
         Self {
             service,
-            out,
+            out: Out::new(answers),
             names: Arc::new(Names::new(neutral_names)),
             otp: None,
             contexts: HashMap::new(),
@@ -1024,7 +1139,9 @@ impl<S: Service> Engine<S> {
             cache: HashMap::new(),
             unsupported_logged: 0,
             establish_failed_logged: false,
+            context_limit_logged: false,
             card_limit_logged: false,
+            disconnect_wait: DISCONNECT_WAIT,
         }
     }
 
@@ -1042,6 +1159,31 @@ impl<S: Service> Engine<S> {
             if id != 0 && !self.contexts.contains_key(&id) && !self.cards.contains_key(&id) {
                 return id;
             }
+        }
+    }
+
+    /// The server starts the channel anew, e.g. after it moved the connection to another session of
+    /// the user: its contexts and cards no longer exist there, so nobody would release them, and a
+    /// transaction left on a card would keep every other program away from it. Answers to the
+    /// earlier calls are dropped, because the numbers of the calls start over.
+    fn reset(&mut self) {
+        self.out.stale.store(true, Ordering::Release);
+        self.out = Out::new(self.out.answers.clone());
+        self.cache.clear();
+        let contexts = std::mem::take(&mut self.contexts);
+        for entry in contexts.values() {
+            entry.shared.release();
+        }
+        log_stuck(self.cards.values(), |entry| self.names.log.log(entry));
+        let cards = self.live_cards();
+        // Without the senders every thread ends its transaction and disconnects its card.
+        self.cards.clear();
+        if !contexts.is_empty() {
+            self.names.log.log(format!(
+                "the server started the channel anew; contexts released: {}, cards still \
+                 connected: {cards}",
+                contexts.len()
+            ));
         }
     }
 
@@ -1119,9 +1261,19 @@ impl<S: Service> Engine<S> {
                         atr: Vec::new(),
                     })
                     .collect();
+                let context = call.context.value();
+                let cancels = self
+                    .contexts
+                    .get(&context)
+                    .map_or(0, |entry| entry.shared.cancels.load(Ordering::Acquire));
                 self.send_to_waiter(
-                    call.context.value(),
-                    CtxJob::StatusChange(req, call.timeout, states),
+                    context,
+                    CtxJob::StatusChange {
+                        req,
+                        timeout_ms: call.timeout,
+                        states,
+                        cancels,
+                    },
                 );
             }
             ScardCall::ConnectCall(call) => {
@@ -1208,9 +1360,8 @@ impl<S: Service> Engine<S> {
                 self.reply(req, Body::Long(code));
             }
             ScardCall::GetReaderIconCall(_) => self.reply(req, Body::Icon(E_UNSUPPORTED_FEATURE)),
-            // Calls that the library decodes since version 0.9 and that we do not support: the
-            // response as before, when they came here as `Unsupported`.
-            ScardCall::ListReaderGroupsCall(_)
+            // Calls that the library decodes since version 0.9 and that we do not support.
+            call @ (ScardCall::ListReaderGroupsCall(_)
             | ScardCall::LocateCardsCall(_)
             | ScardCall::LocateCardsByAtrCall(_)
             | ScardCall::ReconnectCall(_)
@@ -1221,18 +1372,49 @@ impl<S: Service> Engine<S> {
             | ScardCall::GetTransmitCountCall(_)
             | ScardCall::ContextAndStringCall(_)
             | ScardCall::ContextAndTwoStringCall(_)
-            | ScardCall::Unsupported => {
+            | ScardCall::Unsupported) => {
                 if self.unsupported_logged < MAX_UNSUPPORTED_LOGGED {
                     self.unsupported_logged += 1;
                     crate::log(format!("cards: unsupported call {:?}", req.io_control_code));
                 }
-                self.reply(req, Body::Long(E_UNSUPPORTED_FEATURE));
+                self.reply(req, Body::Unsupported(Box::new(call)));
             }
+        }
+    }
+
+    /// Windows stops its card service when the last reader is pulled out, and every context from
+    /// before is dead then. A program that finds its context invalid may open another one without
+    /// releasing it, so in a long session the dead ones alone could take all the slots.
+    fn drop_dead_contexts(&mut self) {
+        let dead: Vec<u32> = self
+            .contexts
+            .iter()
+            .filter(|(_, entry)| guard(|| entry.shared.ctx.is_valid()).is_err())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &dead {
+            self.release_context(*id);
+        }
+        if !dead.is_empty() {
+            self.names.log.log(format!(
+                "contexts that ended with the card service of this computer: {}",
+                dead.len()
+            ));
         }
     }
 
     fn establish(&mut self, req: Req) {
         if self.contexts.len() >= MAX_CONTEXTS {
+            self.drop_dead_contexts();
+        }
+        if self.contexts.len() >= MAX_CONTEXTS {
+            if !self.context_limit_logged {
+                self.context_limit_logged = true;
+                crate::log(format!(
+                    "cards: {MAX_CONTEXTS} contexts open, the server did not release them; \
+                     further ones refused (code {E_NO_MEMORY:#010x})"
+                ));
+            }
             self.reply(req, Body::Context(E_NO_MEMORY, 0));
             return;
         }
@@ -1254,6 +1436,7 @@ impl<S: Service> Engine<S> {
             names: Arc::clone(&self.names),
             otp: self.otp.clone(),
             released: AtomicBool::new(false),
+            cancels: AtomicU64::new(0),
         });
         let Some(jobs) = spawn_context(&shared, &self.out) else {
             self.reply(req, Body::Context(E_INTERNAL, 0));
@@ -1271,33 +1454,47 @@ impl<S: Service> Engine<S> {
         self.reply(req, Body::Context(OK, id));
     }
 
+    /// Releases a context with the cards connected in it; false when there is none.
+    fn release_context(&mut self, context: u32) -> bool {
+        let Some(entry) = self.contexts.remove(&context) else {
+            return false;
+        };
+        entry.shared.release();
+        log_stuck(
+            self.cards.values().filter(|card| card.context == context),
+            |entry| self.names.log.log(entry),
+        );
+        let before = self.live_cards();
+        self.cards.retain(|_, card| card.context != context);
+        let left = before - self.live_cards();
+        if left > 0 {
+            self.names.log.log(format!(
+                "a context was released with cards still connected: {left}"
+            ));
+        }
+        true
+    }
+
     /// Releasing, checking and cancelling a context: the call code tells them apart.
     fn context_call(&mut self, req: Req, context: u32) {
         let code = match req.io_control_code {
-            ScardIoCtlCode::ReleaseContext => match self.contexts.remove(&context) {
-                Some(entry) => {
-                    // Interrupts waiting for a state change, so that the context's threads can end.
-                    entry.shared.released.store(true, Ordering::Release);
-                    let _ = guard(|| entry.shared.ctx.cancel());
-                    log_stuck(self.cards.values().filter(|card| card.context == context));
-                    let before = self.live_cards();
-                    self.cards.retain(|_, card| card.context != context);
-                    let left = before - self.live_cards();
-                    if left > 0 {
-                        crate::log(format!(
-                            "cards: the server released a context with cards still connected: {left}"
-                        ));
-                    }
+            ScardIoCtlCode::ReleaseContext => {
+                if self.release_context(context) {
                     OK
+                } else {
+                    E_INVALID_HANDLE
                 }
-                None => E_INVALID_HANDLE,
-            },
+            }
             ScardIoCtlCode::IsValidContext => match self.contexts.get(&context) {
                 Some(entry) => code_of(guard(|| entry.shared.ctx.is_valid())),
                 None => E_INVALID_HANDLE,
             },
             ScardIoCtlCode::Cancel => match self.contexts.get(&context) {
-                Some(entry) => code_of(guard(|| entry.shared.ctx.cancel())),
+                Some(entry) => {
+                    // First the counter: a wait that starts now sees it.
+                    entry.shared.cancels.fetch_add(1, Ordering::AcqRel);
+                    code_of(guard(|| entry.shared.ctx.cancel()))
+                }
                 None => E_INVALID_HANDLE,
             },
             _ => E_UNSUPPORTED_FEATURE,
@@ -1365,10 +1562,10 @@ impl<S: Service> Engine<S> {
 
 /// Writes to the log the cards whose thread is still stuck in a step: they show only a number of
 /// commands, or nothing, when the session ends first.
-fn log_stuck<'a>(cards: impl Iterator<Item = &'a CardEntry>) {
+fn log_stuck<'a>(cards: impl Iterator<Item = &'a CardEntry>, log: impl Fn(String)) {
     for (step, took) in cards.filter_map(|card| card.thread.stuck()) {
-        crate::log(format!(
-            "cards: a card left by the server is still busy: {step}, for {} ms so far",
+        log(format!(
+            "a card left by the server is still busy: {step}, for {} ms so far",
             took.as_millis()
         ));
     }
@@ -1376,27 +1573,52 @@ fn log_stuck<'a>(cards: impl Iterator<Item = &'a CardEntry>) {
 
 impl<S: Service> Drop for Engine<S> {
     /// At the end of the session: how many cards the server left connected (each card thread also
-    /// writes its own entry).
+    /// writes its own entry). The process ends right after the session, and the card service resets
+    /// a card whose program ended without disconnecting it, so the threads get a moment for that.
     fn drop(&mut self) {
         let left = self.live_cards();
         if left > 0 {
             crate::log(format!(
                 "cards: the session ends with cards the server did not disconnect: {left}"
             ));
-            log_stuck(self.cards.values());
+            log_stuck(self.cards.values(), |entry| {
+                crate::log(format!("cards: {entry}"));
+            });
         }
+        // Without the senders every thread ends its transaction and disconnects its card.
+        let threads: Vec<_> = self.cards.drain().map(|(_, card)| card.thread).collect();
+        let deadline = Instant::now() + self.disconnect_wait;
+        while threads.iter().any(|thread| thread.is_alive()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// What the channel needs from `Engine`, whatever its card service.
+trait Calls: Send {
+    fn handle(&mut self, req: Req, call: ScardCall);
+    fn reset(&mut self);
+}
+
+impl<S: Service> Calls for Engine<S> {
+    fn handle(&mut self, req: Req, call: ScardCall) {
+        Engine::handle(self, req, call);
+    }
+
+    fn reset(&mut self) {
+        Engine::reset(self);
     }
 }
 
 /// Backend of the `rdpdr` channel: passes card calls to `Engine`. We do not redirect drives.
 pub(crate) struct Backend {
-    handler: Box<dyn FnMut(Req, ScardCall) + Send>,
+    engine: Box<dyn Calls>,
 }
 
 impl Backend {
-    pub(crate) fn new<S: Service>(mut engine: Engine<S>) -> Self {
+    pub(crate) fn new<S: Service>(engine: Engine<S>) -> Self {
         Self {
-            handler: Box::new(move |req, call| engine.handle(req, call)),
+            engine: Box::new(engine),
         }
     }
 }
@@ -1410,6 +1632,12 @@ impl std::fmt::Debug for Backend {
 ironrdp_core::impl_as_any!(Backend);
 
 impl RdpdrBackend for Backend {
+    /// A Server Announce Request: the first one of the session or a new start of the channel.
+    fn reset(&mut self) -> PduResult<()> {
+        self.engine.reset();
+        Ok(())
+    }
+
     fn handle_server_device_announce_response(
         &mut self,
         pdu: ServerDeviceAnnounceResponse,
@@ -1424,7 +1652,7 @@ impl RdpdrBackend for Backend {
     fn handle_scard_call(&mut self, req: Req, call: ScardCall) -> PduResult<Vec<SvcMessage>> {
         // Responses go later through the `Reply` channel (card calls can be long), never right
         // away.
-        (self.handler)(req, call);
+        self.engine.handle(req, call);
         Ok(Vec::new())
     }
 
@@ -1436,24 +1664,40 @@ impl RdpdrBackend for Backend {
     }
 }
 
-/// Result of the channel from the library: a server message the library cannot decode is skipped
-/// with a log entry instead of ending the whole session.
-fn tolerant(channel: &str, result: PduResult<Vec<SvcMessage>>) -> PduResult<Vec<SvcMessage>> {
-    Ok(result.unwrap_or_else(|e| {
-        crate::log(format!(
-            "cards: channel {channel} skipped a server message: {e}"
-        ));
-        Vec::new()
-    }))
+/// The identifier of the only device we announce: the card readers.
+const DEVICE_ID: u32 = 1;
+
+/// The answer to a call for our device that the library could not decode: without one the remote
+/// program would wait for the call for good. `None` for any other message.
+fn undecoded_call(payload: &[u8]) -> Option<SvcMessage> {
+    let mut src = ReadCursor::new(payload);
+    let header = SharedHeader::decode(&mut src).ok()?;
+    if !matches!(header.packet_id, PacketId::CoreDeviceIoRequest) {
+        return None;
+    }
+    let request = DeviceIoRequest::decode(&mut src).ok()?;
+    (request.device_id == DEVICE_ID && request.major_function == MajorFunction::DeviceControl).then(
+        || {
+            SvcMessage::from(RdpdrPdu::DeviceControlResponse(
+                DeviceControlResponse::with_raw_output(request, NtStatus::UNSUCCESSFUL, Vec::new()),
+            ))
+        },
+    )
 }
 
 /// The library's `rdpdr` channel reporting one device to the server: card readers.
 #[derive(Debug)]
-pub(crate) struct Channel(Rdpdr);
+pub(crate) struct Channel {
+    rdpdr: Rdpdr,
+    log: LogCap,
+}
 
 impl Channel {
     pub(crate) fn new(backend: Backend, computer_name: String) -> Self {
-        Self(Rdpdr::new(Box::new(backend), computer_name).with_smartcard(1))
+        Self {
+            rdpdr: Rdpdr::new(Box::new(backend), computer_name).with_smartcard(DEVICE_ID),
+            log: LogCap::new("cards", MAX_LOGGED),
+        }
     }
 }
 
@@ -1461,19 +1705,24 @@ ironrdp_core::impl_as_any!(Channel);
 
 impl SvcProcessor for Channel {
     fn channel_name(&self) -> ChannelName {
-        self.0.channel_name()
+        self.rdpdr.channel_name()
     }
 
     fn compression_condition(&self) -> CompressionCondition {
-        self.0.compression_condition()
+        self.rdpdr.compression_condition()
     }
 
     fn start(&mut self) -> PduResult<Vec<SvcMessage>> {
-        self.0.start()
+        self.rdpdr.start()
     }
 
     fn process(&mut self, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
-        tolerant("rdpdr", self.0.process(payload))
+        // A server message the library cannot decode does not end the whole session.
+        Ok(self.rdpdr.process(payload).unwrap_or_else(|e| {
+            self.log
+                .log(format!("channel rdpdr skipped a server message: {e}"));
+            undecoded_call(payload).into_iter().collect()
+        }))
     }
 }
 
@@ -1484,12 +1733,12 @@ mod tests {
     use std::sync::Condvar;
     use std::sync::mpsc::RecvTimeoutError;
 
-    use ironrdp_rdpdr::pdu::efs::{DeviceIoRequest, MajorFunction, MinorFunction};
+    use ironrdp_rdpdr::pdu::efs::MinorFunction;
     use ironrdp_rdpdr::pdu::esc::{
-        ConnectCall, ConnectCommon, ContextCall, EstablishContextCall, GetDeviceTypeIdCall,
-        GetStatusChangeCall, HCardAndDispositionCall, ListReadersCall, ReadCacheCall,
-        ReadCacheCommon, ReaderState, SCardIORequest, Scope, StatusCall, TransmitCall,
-        WriteCacheCall, WriteCacheCommon,
+        ConnectCall, ConnectCommon, ContextCall, EstablishContextCall, GetAttribCall,
+        GetAttribReturn, GetDeviceTypeIdCall, GetStatusChangeCall, HCardAndDispositionCall,
+        ListReadersCall, ReadCacheCall, ReadCacheCommon, ReaderState, SCardIORequest, Scope,
+        StatusCall, TransmitCall, WriteCacheCall, WriteCacheCommon,
     };
 
     use super::*;
@@ -1497,6 +1746,7 @@ mod tests {
     use crate::otp_hid::tests::{FakeKey, Touch};
 
     const WAIT: Duration = Duration::from_secs(5);
+    const E_SERVICE_STOPPED: Code = 0x8010_001E;
     const YUBI: &str = "Yubico YubiKey OTP+FIDO+CCID 0";
     const ATR: [u8; 23] = YUBIKEY_ATR;
 
@@ -1509,6 +1759,10 @@ mod tests {
         wake: Condvar,
         establish_error: Option<Code>,
         panic_on_list: bool,
+        /// How many times the card service stopped; the contexts from before are dead.
+        stops: AtomicU32,
+        /// How long disconnecting a card takes.
+        disconnect_time: Duration,
     }
 
     impl World {
@@ -1522,7 +1776,7 @@ mod tests {
     }
 
     struct MockService(Arc<World>);
-    struct MockCtx(Arc<World>);
+    struct MockCtx(Arc<World>, u32);
     struct MockCard(Arc<World>);
     struct MockTx<'a>(&'a MockCard);
 
@@ -1531,7 +1785,10 @@ mod tests {
         fn establish(&self) -> Result<MockCtx, Code> {
             match self.0.establish_error {
                 Some(code) => Err(code),
-                None => Ok(MockCtx(Arc::clone(&self.0))),
+                None => Ok(MockCtx(
+                    Arc::clone(&self.0),
+                    self.0.stops.load(Ordering::Relaxed),
+                )),
             }
         }
     }
@@ -1581,7 +1838,11 @@ mod tests {
         }
 
         fn is_valid(&self) -> Result<(), Code> {
-            Ok(())
+            if self.0.stops.load(Ordering::Relaxed) == self.1 {
+                Ok(())
+            } else {
+                Err(E_SERVICE_STOPPED)
+            }
         }
 
         fn connect(
@@ -1645,6 +1906,7 @@ mod tests {
             Ok(())
         }
         fn disconnect(self, disposition: u32) -> Result<(), Code> {
+            std::thread::sleep(self.0.disconnect_time);
             self.0.note(format!("disconnect {disposition}"));
             Ok(())
         }
@@ -1652,7 +1914,7 @@ mod tests {
 
     struct Rig {
         engine: Engine<MockService>,
-        replies: Receiver<Reply>,
+        replies: Receiver<Answer>,
         world: Arc<World>,
         next: u32,
     }
@@ -1702,24 +1964,12 @@ mod tests {
         /// Sends a call and returns the number under which the response will come.
         fn send(&mut self, code: ScardIoCtlCode, call: ScardCall) -> u32 {
             self.next += 1;
-            let req = DeviceControlRequest {
-                header: DeviceIoRequest {
-                    device_id: 1,
-                    file_id: 1,
-                    completion_id: self.next,
-                    major_function: MajorFunction::DeviceControl,
-                    minor_function: MinorFunction::from(0),
-                },
-                output_buffer_length: 2048,
-                input_buffer_length: 0,
-                io_control_code: code,
-            };
-            self.engine.handle(req, call);
+            self.engine.handle(request(code, self.next), call);
             self.next
         }
 
         fn recv(&self) -> (u32, Body) {
-            let reply = self.replies.recv_timeout(WAIT).expect("no response");
+            let reply = self.replies.recv_timeout(WAIT).expect("no response").reply;
             (reply.req.header.completion_id, reply.body)
         }
 
@@ -1776,6 +2026,21 @@ mod tests {
                 assert!(Instant::now() < deadline, "no event {event}");
                 std::thread::sleep(Duration::from_millis(5));
             }
+        }
+    }
+
+    fn request(code: ScardIoCtlCode, id: u32) -> Req {
+        DeviceControlRequest {
+            header: DeviceIoRequest {
+                device_id: DEVICE_ID,
+                file_id: 1,
+                completion_id: id,
+                major_function: MajorFunction::DeviceControl,
+                minor_function: MinorFunction::from(0),
+            },
+            output_buffer_length: 2048,
+            input_buffer_length: 0,
+            io_control_code: code,
         }
     }
 
@@ -2203,9 +2468,11 @@ mod tests {
         rig.connected(other, YUBI);
         logs();
         assert_eq!(rig.release(context), Body::Long(OK));
-        assert!(logs().contains(
-            &"cards: the server released a context with cards still connected: 2".to_owned()
-        ));
+        assert!(
+            logs().contains(
+                &"cards: a context was released with cards still connected: 2".to_owned()
+            )
+        );
         // The card of the released context no longer exists.
         assert_eq!(
             rig.call(ScardIoCtlCode::StatusA, status_call(context, kept)),
@@ -2321,7 +2588,7 @@ mod tests {
         );
         assert_eq!(
             rig.call(ScardIoCtlCode::GetAttrib, ScardCall::Unsupported),
-            Body::Long(E_UNSUPPORTED_FEATURE)
+            Body::Unsupported(Box::new(ScardCall::Unsupported))
         );
         assert_eq!(
             rig.call(
@@ -2373,6 +2640,42 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), MAX_CONTEXTS + MAX_CARDS);
         assert!(!ids.contains(&0));
+    }
+
+    #[test]
+    fn contexts_that_ended_with_the_card_service_free_their_slots() {
+        logs();
+        let mut rig = Rig::with_key(false);
+        // The key is pulled out and put back again and again, and a program opens a new context
+        // each time without releasing the dead one.
+        for _ in 0..MAX_CONTEXTS * 3 {
+            let context = rig.establish();
+            rig.connected(context, YUBI);
+            rig.world.stops.fetch_add(1, Ordering::Relaxed);
+        }
+        assert!(rig.engine.contexts.len() <= MAX_CONTEXTS);
+        assert_eq!(rig.engine.cards.len(), rig.engine.contexts.len());
+
+        // Contexts that work are never taken away; the limit goes to the log once.
+        let alive: Vec<u32> = std::iter::repeat_with(|| {
+            let call = ScardCall::EstablishContextCall(EstablishContextCall { scope: Scope::User });
+            rig.call(ScardIoCtlCode::EstablishContext, call)
+        })
+        .take(MAX_CONTEXTS + 2)
+        .filter_map(|body| match body {
+            Body::Context(OK, id) => Some(id),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(alive.len(), MAX_CONTEXTS);
+        for id in alive {
+            assert_eq!(
+                rig.call(ScardIoCtlCode::IsValidContext, context_call(id)),
+                Body::Long(OK)
+            );
+        }
+        let limit = |entry: &&String| entry.contains("contexts open");
+        assert_eq!(logs().iter().filter(limit).count(), 1);
     }
 
     #[test]
@@ -2540,7 +2843,7 @@ mod tests {
         ];
         for (code, call) in calls {
             let id = rig.send(code, call);
-            let reply = rig.replies.recv_timeout(WAIT).expect("no response");
+            let reply = rig.replies.recv_timeout(WAIT).expect("no response").reply;
             assert_eq!(reply.req.header.completion_id, id);
             // The encoding must not fall over on any response shape.
             let _message = encode(reply);
@@ -2552,11 +2855,293 @@ mod tests {
     }
 
     #[test]
-    fn undecodable_server_messages_are_skipped() {
+    fn undecodable_server_messages_do_not_end_the_session() {
         let (tx, _replies) = channel();
         let engine = Engine::new(MockService(Arc::new(World::default())), tx, false);
         let mut channel = Channel::new(Backend::new(engine), "test".to_owned());
         assert_eq!(channel.channel_name().as_str(), Some("rdpdr"));
         assert!(channel.process(&[0xff; 3]).unwrap().is_empty());
+
+        let call = |device: u32, code: u32, input: &[u8]| {
+            let words = [
+                device,
+                1,
+                77,
+                0x0E,
+                0,
+                2048,
+                u32::try_from(input.len()).unwrap(),
+            ];
+            let mut bytes = vec![0x72, 0x44, 0x52, 0x49];
+            for word in words.into_iter().chain([code]) {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[0; 20]);
+            bytes.extend_from_slice(input);
+            bytes
+        };
+        // A code outside the protocol and a damaged call to connect: both end with an error, so
+        // that the remote program does not wait for them.
+        for (code, input) in [(0x0009_FFFC, &[][..]), (0x0009_00B0, &[1, 2, 3][..])] {
+            let answer = channel.process(&call(DEVICE_ID, code, input)).unwrap();
+            let [answer] = answer.as_slice() else {
+                panic!("no answer to {code:#x}");
+            };
+            assert_eq!(
+                answer.encode_unframed_pdu().unwrap(),
+                [
+                    0x72, 0x44, 0x43, 0x49, 1, 0, 0, 0, 77, 0, 0, 0, 0x01, 0, 0, 0xC0, 0, 0, 0, 0
+                ]
+            );
+        }
+        // A device we did not announce gets nothing.
+        assert!(
+            channel
+                .process(&call(2, 0x0009_FFFC, &[]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// [MS-RDPEFS] 2.2.2.2: the server announces itself, version 1.12, with the given client.
+    fn server_announce(client: u32) -> Vec<u8> {
+        let mut bytes = vec![0x72, 0x44, 0x6E, 0x49, 1, 0, 0x0C, 0];
+        bytes.extend(client.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn a_channel_started_anew_lets_go_of_the_cards_and_drops_old_answers() {
+        let mut rig = Rig::with_key(false);
+        let context = rig.establish();
+        let card = rig.connected(context, YUBI);
+        assert_eq!(
+            rig.call(
+                ScardIoCtlCode::BeginTransaction,
+                card_call(context, card, LEAVE_CARD)
+            ),
+            Body::Long(OK)
+        );
+        // A program that waits for a key without end, and an answer the session loop did not take
+        // yet.
+        rig.send(
+            ScardIoCtlCode::GetStatusChangeW,
+            wait_call(context, INFINITE, YUBI, 0x22),
+        );
+        rig.wait_for_event(&format!("wait {YUBI} {WAIT_SLICE_MS}"));
+        let waiting = rig.send(ScardIoCtlCode::IsValidContext, context_call(context));
+
+        let Rig {
+            engine,
+            replies,
+            world,
+            ..
+        } = rig;
+        let mut channel = Channel::new(Backend::new(engine), "test".to_owned());
+        assert_eq!(channel.process(&server_announce(7)).unwrap().len(), 2);
+
+        // The transaction ends and the card is free for other programs.
+        let deadline = Instant::now() + WAIT;
+        while world.events().last().map(String::as_str) != Some("disconnect 0") {
+            assert!(Instant::now() < deadline, "{:?}", world.events());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(world.events().contains(&"end 0".to_owned()));
+        // The answer from before does not go to the server, and the wait gives none.
+        let old = replies.recv_timeout(WAIT).expect("the queued answer");
+        assert_eq!(old.reply.req.header.completion_id, waiting);
+        assert!(old.into_message().is_none());
+        assert!(
+            replies.recv_timeout(Duration::from_millis(1500)).is_err(),
+            "an answer to a call of the earlier start"
+        );
+    }
+
+    #[test]
+    fn calls_work_after_a_new_start_of_the_channel() {
+        let mut rig = Rig::with_key(true);
+        let old = rig.establish();
+        // The number of the reader comes from the list.
+        rig.list(old);
+        rig.connected(old, "Smart Card Reader 1");
+        rig.engine.reset();
+        assert_eq!(rig.list(old), Body::Readers(E_INVALID_HANDLE, Vec::new()));
+        let context = rig.establish();
+        assert_eq!(
+            rig.list(context),
+            Body::Readers(OK, vec!["Smart Card Reader 1".to_owned()])
+        );
+        rig.connected(context, "Smart Card Reader 1");
+        rig.send(ScardIoCtlCode::IsValidContext, context_call(context));
+        let answer = rig.replies.recv_timeout(WAIT).expect("no response");
+        assert!(answer.into_message().is_some());
+    }
+
+    /// Like WinSCard: a cancellation ends only a wait in progress.
+    #[derive(Default)]
+    struct StrictWait {
+        waiting: u32,
+        cancels: u64,
+    }
+    struct StrictService;
+    struct StrictCtx(Mutex<StrictWait>, Condvar);
+
+    impl Service for StrictService {
+        type Ctx = StrictCtx;
+        fn establish(&self) -> Result<StrictCtx, Code> {
+            Ok(StrictCtx(Mutex::default(), Condvar::new()))
+        }
+    }
+
+    impl Ctx for StrictCtx {
+        type Card = MockCard;
+        fn list_readers(&self) -> Result<Vec<String>, Code> {
+            Ok(Vec::new())
+        }
+        fn status_change(&self, timeout_ms: u32, _states: &mut [StateIo]) -> Result<(), Code> {
+            let mut wait = lock(&self.0);
+            wait.waiting += 1;
+            let before = wait.cancels;
+            let time = Duration::from_millis(timeout_ms.into());
+            let (mut wait, _) = self
+                .1
+                .wait_timeout_while(wait, time, |wait| wait.cancels == before)
+                .unwrap();
+            wait.waiting -= 1;
+            Err(if wait.cancels == before {
+                E_TIMEOUT
+            } else {
+                E_CANCELLED
+            })
+        }
+        fn cancel(&self) -> Result<(), Code> {
+            let mut wait = lock(&self.0);
+            if wait.waiting > 0 {
+                wait.cancels += 1;
+            }
+            self.1.notify_all();
+            Ok(())
+        }
+        fn is_valid(&self) -> Result<(), Code> {
+            Ok(())
+        }
+        fn connect(&self, _: &str, _: u32, _: u32) -> Result<(MockCard, u32), Code> {
+            Err(E_UNKNOWN_READER)
+        }
+    }
+
+    #[test]
+    fn a_cancellation_right_after_the_wait_is_not_lost() {
+        let (tx, replies) = channel();
+        let mut engine = Engine::new(StrictService, tx, false);
+        engine.handle(
+            request(ScardIoCtlCode::EstablishContext, 1),
+            ScardCall::EstablishContextCall(EstablishContextCall { scope: Scope::User }),
+        );
+        let Body::Context(OK, context) = replies.recv_timeout(WAIT).unwrap().reply.body else {
+            panic!("no context");
+        };
+        let mut wait = |id, timeout| {
+            engine.handle(
+                request(ScardIoCtlCode::GetStatusChangeA, id),
+                wait_call(context, timeout, YUBI, 0x10),
+            );
+            id
+        };
+        // The second wait is still in the queue behind the first one.
+        let (first, second) = (wait(2, INFINITE), wait(3, INFINITE));
+        engine.handle(request(ScardIoCtlCode::Cancel, 4), context_call(context));
+        let mut codes: Vec<_> = (0..3)
+            .map(|_| {
+                let reply = replies.recv_timeout(WAIT).expect("the wait goes on").reply;
+                let code = match reply.body {
+                    Body::Long(code) | Body::States(code, _) => code,
+                    other => panic!("{other:?}"),
+                };
+                (reply.req.header.completion_id, code)
+            })
+            .collect();
+        codes.sort_unstable();
+        assert_eq!(
+            codes,
+            [(first, E_CANCELLED), (second, E_CANCELLED), (4, OK)]
+        );
+        // A wait after the cancellation is a new one.
+        engine.handle(
+            request(ScardIoCtlCode::GetStatusChangeA, 5),
+            wait_call(context, 20, YUBI, 0x10),
+        );
+        assert!(matches!(
+            replies.recv_timeout(WAIT).unwrap().reply.body,
+            Body::States(E_TIMEOUT, _)
+        ));
+    }
+
+    #[test]
+    fn an_unsupported_call_is_answered_in_its_own_shape() {
+        let mut rig = Rig::with_key(false);
+        let context = rig.establish();
+        let handle = rig.connected(context, YUBI);
+        let call = ScardCall::GetAttribCall(GetAttribCall {
+            handle: ScardHandle::new(ScardContext::new(context), handle),
+            attr_id: 0x0009_0303,
+            attr_is_null: false,
+            attr_length: 32,
+        });
+        let id = rig.send(ScardIoCtlCode::GetAttrib, call);
+        let answer = encode(rig.replies.recv_timeout(WAIT).unwrap().reply);
+        let expected =
+            SvcMessage::from(RdpdrPdu::DeviceControlResponse(DeviceControlResponse::new(
+                request(ScardIoCtlCode::GetAttrib, id),
+                NtStatus::SUCCESS,
+                Some(Box::new(GetAttribReturn::attr_probe(
+                    ReturnCode::UnsupportedFeature,
+                    0,
+                ))),
+            )));
+        assert_eq!(
+            answer.encode_unframed_pdu().unwrap(),
+            expected.encode_unframed_pdu().unwrap()
+        );
+    }
+
+    #[test]
+    fn an_answer_longer_than_the_server_wanted_goes_to_the_log() {
+        let reply = |len| Reply {
+            req: request(ScardIoCtlCode::Transmit, 1),
+            body: Body::Transmitted(OK, vec![7; len]),
+        };
+        logs();
+        let _short = encode(reply(258));
+        assert!(logs().is_empty());
+        let _long = encode(reply(3000));
+        let entries = logs();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(entries[0].contains("the server wanted at most 2048"));
+    }
+
+    #[test]
+    fn the_end_of_the_session_waits_for_the_cards_to_disconnect() {
+        let mut rig = Rig::new(
+            World {
+                readers: vec![YUBI.to_owned()],
+                disconnect_time: Duration::from_millis(100),
+                ..World::default()
+            },
+            false,
+        );
+        rig.engine.disconnect_wait = WAIT;
+        let context = rig.establish();
+        let handle = rig.connected(context, YUBI);
+        assert_eq!(
+            rig.call(
+                ScardIoCtlCode::BeginTransaction,
+                card_call(context, handle, 0)
+            ),
+            Body::Long(OK)
+        );
+        let Rig { engine, world, .. } = rig;
+        drop(engine);
+        assert_eq!(world.events()[1..], ["begin", "end 0", "disconnect 0"]);
     }
 }

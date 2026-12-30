@@ -350,10 +350,7 @@ async fn wrong_password_is_reported_as_error() {
     loop {
         match next(&mut rx).await {
             Event::Worker(FromWorker::Error { message }) => {
-                assert!(
-                    message.contains("NLA") || message.contains("authenticat"),
-                    "{message}"
-                );
+                assert!(message.contains("rejected the user name"), "{message}");
                 assert!(
                     !message.contains("wrong-pass"),
                     "the message must not contain the password"

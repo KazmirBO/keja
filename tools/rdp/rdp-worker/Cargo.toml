@@ -30,7 +30,7 @@ ironrdp-rdpewa = "0.4"
 lang = { path = "../../../crates/lang" }
 rdp-proto = { path = "../../../crates/rdp-proto" }
 sha2 = "0.11.3"
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 sspi = { version = "0.24", features = ["network_client"] }
 tokio-rustls = "0.26"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
@@ -42,6 +42,8 @@ x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 # The OTP interface of a YubiKey (HID feature reports) for the OTP bridge (`otp_hid`); the native
 # Windows backend, without the C library.
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
+# Gives a request of the WebAuthn channel to the handler in the `webauthn.dll` of the system.
+ironrdp-dvc-com-plugin = "0.4"
 ironrdp-rdpewa-native = "0.4"
 pcsc = "2.9"
 schannel = "0.1"

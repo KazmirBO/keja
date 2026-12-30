@@ -30,11 +30,12 @@ use ironrdp_rdpsnd::pdu::{AudioFormat, AudioFormatFlags, PitchPdu, VolumePdu};
 use ironrdp_rdpsnd_native::cpal::RdpsndBackend;
 use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
 
+use crate::log_cap::LogCap;
+
 fn tolerant(channel: &str, result: PduResult<Vec<SvcMessage>>) -> PduResult<Vec<SvcMessage>> {
+    static LOG: LogCap = LogCap::new("sound", 20);
     Ok(result.unwrap_or_else(|e| {
-        crate::log(format!(
-            "sound: channel {channel} skipped a server message: {e}"
-        ));
+        LOG.log(format!("channel {channel} skipped a server message: {e}"));
         Vec::new()
     }))
 }
@@ -262,7 +263,9 @@ mod tests {
         }
         assert!(player.dropped);
         drop(player);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // A session that waited for the player would never get here; the limit only has room for a
+        // loaded machine.
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

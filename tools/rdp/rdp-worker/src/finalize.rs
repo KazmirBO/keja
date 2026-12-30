@@ -17,7 +17,7 @@ use ironrdp_connector::sspi::credssp::ClientState;
 use ironrdp_connector::sspi::generator::GeneratorState;
 use ironrdp_connector::sspi::network_client::NetworkClient;
 use ironrdp_connector::{
-    ClientConnector, ClientConnectorState, ConnectionResult, ConnectorError, ConnectorErrorKind,
+    ClientConnector, ClientConnectorState, ConnectionOutcome, ConnectorError, ConnectorErrorKind,
     ConnectorResult, Sequence as _, ServerName, custom_err, general_err,
 };
 use ironrdp_core::{WriteBuf, decode};
@@ -28,6 +28,7 @@ use ironrdp_pdu::x224::X224;
 /// round-trip measurements; the limit only stops a server that never moves to the next phase.
 const MAX_SIDE_PDUS: u32 = 1024;
 
+/// Ends with the connection, or with the redirection to another server the caller has to describe.
 pub(crate) fn connect_finalize<S>(
     _: Upgraded,
     mut connector: ClientConnector,
@@ -36,7 +37,7 @@ pub(crate) fn connect_finalize<S>(
     server_name: ServerName,
     server_public_key: Vec<u8>,
     auth: CredsspAuth,
-) -> ConnectorResult<ConnectionResult>
+) -> ConnectorResult<ConnectionOutcome>
 where
     S: Read + Write,
 {
@@ -103,9 +104,7 @@ where
                     "connecting: handled message channel PDUs outside the auto-detect phase: {side_pdus}"
                 ));
             }
-            // We do not support redirection to another server (Server Redirection): it ends with an
-            // error.
-            return outcome.into_connected();
+            return Ok(outcome);
         }
     }
 }
