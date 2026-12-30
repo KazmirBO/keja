@@ -391,6 +391,29 @@ async fn refused_renames_lose_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_directory_that_took_the_name_is_not_moved_away() {
+    for posix_rename in [false, true] {
+        let dir = TempDir::new("taken");
+        let target = dir.0.join("data");
+        std::fs::write(&target, "OLD").unwrap();
+        let (_session, sftp, _) = connect(Behavior {
+            posix_rename,
+            ..Default::default()
+        })
+        .await;
+        let place = dir.0.display().to_string();
+        let mut up = sftp.begin_upload(&place, "data", true).await.unwrap();
+        up.write(b"NEW").await.unwrap();
+        std::fs::remove_file(&target).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("precious"), "p").unwrap();
+        up.finish().await.unwrap_err();
+        assert!(target.join("precious").exists(), "{posix_rename}");
+        assert_eq!(dir.names(), ["data"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn replaced_file_keeps_its_owner_and_group() {
     // Giving a file away needs root; without it the test has nothing to check.
     let dir = TempDir::new("owner");

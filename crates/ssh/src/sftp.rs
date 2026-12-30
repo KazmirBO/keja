@@ -156,6 +156,14 @@ fn sftp_err(what: &str, e: SftpErr) -> Error {
     Error::Sftp(format!("{what}: {}", describe(&e)))
 }
 
+/// An upload over a directory of the same name (never a question about replacing it).
+fn dir_named(name: &str) -> Error {
+    Error::Sftp(lang::tr!(
+        "the target directory contains a directory named {name}",
+        "w katalogu docelowym jest katalog o nazwie {name}"
+    ))
+}
+
 /// An error of writing to a file already opened. OpenSSH answers a full disk and a used up quota
 /// only with "Failure", so the text names them.
 fn write_err(e: std::io::Error) -> Error {
@@ -491,10 +499,7 @@ impl Sftp {
         };
         if let Some(m) = &existing {
             if m.is_dir() {
-                return Err(Error::Sftp(lang::tr!(
-                    "the target directory contains a directory named {name}",
-                    "w katalogu docelowym jest katalog o nazwie {name}"
-                )));
+                return Err(dir_named(name));
             }
             if !overwrite {
                 return Err(Error::FileExists(name.to_string()));
@@ -686,6 +691,15 @@ impl Upload {
         let dir = target.rsplit_once('/').map_or("", |(d, _)| d);
         let backup = join(if dir.is_empty() { "/" } else { dir }, &temp_name());
         let what = lang::pick("replacing the file", "zastąpienie pliku");
+        // A rename moves a directory as well, and one may have taken the name during the upload.
+        if self
+            .sftp
+            .symlink_metadata(target)
+            .await
+            .is_ok_and(|m| m.is_dir())
+        {
+            return Err(dir_named(&self.name));
+        }
         // After a lost connection nobody knows how far the server got, so both names are given.
         let both = |e: Error| {
             Error::Sftp(lang::tr!(
