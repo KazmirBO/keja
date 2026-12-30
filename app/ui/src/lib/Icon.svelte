@@ -16,3 +16,8 @@
 >
   {@html iconPaths[name] ?? ''}
 </svg>
+
+<style>
+  /* Next to a text that wraps, a flex row would squeeze the icon to a dot. */
+  svg { flex: none; }
+</style>
