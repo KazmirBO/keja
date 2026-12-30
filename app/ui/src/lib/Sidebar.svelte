@@ -95,8 +95,9 @@
     try { localStorage.setItem(EXPANDED_KEY, JSON.stringify([...next])); } catch { /* no local storage */ }
   }
 
-  // Showing a host from outside (a link): we expand the folders above it, select it and scroll to
-  // it.
+  // Showing a host from outside (a link, a new host): we expand the folders above it, select it and
+  // scroll to it. The arrows go on from it: after its form closes, focus is back on the row the
+  // form was opened from.
   $effect(() => {
     const id = ui.reveal;
     if (!id) return;
@@ -109,7 +110,12 @@
       expanded = next;
       query = '';
       selected = { kind: 'host', id };
-      queueMicrotask(() => document.querySelector(`[data-host="${id}"]`)?.scrollIntoView({ block: 'nearest' }));
+      queueMicrotask(() => {
+        document.querySelector(`[data-host="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+        const key = `host-${id}`;
+        if (!modalOpen() && treeEl.contains(document.activeElement)) rowEl(key)?.focus();
+        else rowFocused(key);
+      });
     });
   });
 
