@@ -119,6 +119,12 @@ const MAX_PENDING_READS: u32 = 2000;
 /// without end.
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// How long sent data may wait for a confirmation (Linux). Keepalive does not work then, so with
+/// the mouse moved after the network was lost the image would stand still until the system gives up,
+/// about 15 minutes. As long as keepalive takes with its 9 probes, because on Linux this limit ends
+/// the probes too.
+#[cfg(target_os = "linux")]
+const UNCONFIRMED_LIMIT: Duration = Duration::from_secs(120);
 /// The longest time of one write to the socket; exceeding it ends the session like any write error.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Send buffer of the system: small enough that a key press behind a piece of the clipboard reaches
@@ -1800,7 +1806,7 @@ fn performance_flags(profile: LinkProfile) -> PerformanceFlags {
 
 /// Sets up the socket of a long-lived session: without delaying small packets (mouse moves, keys),
 /// with keepalive (the first probe after `KEEPALIVE_IDLE`, the next ones every
-/// `KEEPALIVE_INTERVAL`) and a write time limit. It tries all the settings and returns the first
+/// `KEEPALIVE_INTERVAL`), a write time limit and a limit of the wait for a confirmation. It tries all the settings and returns the first
 /// error; the caller may ignore it (the session works without them too).
 fn tune_socket(tcp: &TcpStream) -> io::Result<()> {
     let keepalive = socket2::TcpKeepalive::new()
@@ -1811,6 +1817,8 @@ fn tune_socket(tcp: &TcpStream) -> io::Result<()> {
         tcp.set_write_timeout(Some(WRITE_TIMEOUT)),
         socket2::SockRef::from(tcp).set_tcp_keepalive(&keepalive),
         socket2::SockRef::from(tcp).set_send_buffer_size(SEND_BUFFER),
+        #[cfg(target_os = "linux")]
+        socket2::SockRef::from(tcp).set_tcp_user_timeout(Some(UNCONFIRMED_LIMIT)),
     ];
     results.into_iter().collect()
 }
@@ -3193,7 +3201,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn tune_socket_sets_nodelay_keepalive_and_write_timeout() {
+    fn tune_socket_sets_nodelay_keepalive_and_time_limits() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         tune_socket(&tcp).unwrap();
@@ -3205,6 +3213,7 @@ pub(crate) mod tests {
         {
             assert_eq!(sock.tcp_keepalive_time().unwrap(), KEEPALIVE_IDLE);
             assert_eq!(sock.tcp_keepalive_interval().unwrap(), KEEPALIVE_INTERVAL);
+            assert_eq!(sock.tcp_user_timeout().unwrap(), Some(UNCONFIRMED_LIMIT));
         }
     }
 

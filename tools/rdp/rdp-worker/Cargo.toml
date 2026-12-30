@@ -30,7 +30,7 @@ ironrdp-rdpewa = "0.4"
 lang = { path = "../../../crates/lang" }
 rdp-proto = { path = "../../../crates/rdp-proto" }
 sha2 = "0.11.3"
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 sspi = { version = "0.24", features = ["network_client"] }
 tokio-rustls = "0.26"
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
