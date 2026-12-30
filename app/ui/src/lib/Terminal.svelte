@@ -631,7 +631,11 @@
       else void api.cancelConnect(connecting).catch(() => {});
       untrackAtlas();
       resultsSub.dispose();
+      // xterm leaves the WebGL context of a closed terminal to the garbage collector, and a page has a
+      // limit of live ones (about 16): Chromium then takes the oldest, e.g. of an RDP session still open.
+      const canvases = [...(term?.element?.querySelectorAll<HTMLCanvasElement>('canvas:not(.xterm-link-layer)') ?? [])];
       term?.dispose();
+      for (const c of canvases) c.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
     };
   });
 </script>
