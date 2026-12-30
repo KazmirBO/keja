@@ -58,7 +58,7 @@ When the window stays blank (on Linux usually the NVIDIA driver with WebKitGTK),
 
 ### Updating
 
-When there is a newer version, "Update to ..." appears at the bottom of the window, in Settings, Tools and in About. After a click Keja downloads the package from the GitHub release, checks it against the SHA-256 checksum given by GitHub and installs it. When sessions are open, it asks first, because the restart disconnects them.
+When there is a newer version, "Update to ..." appears at the bottom of the window, in Settings, Tools and in About. It is also on the unlock screen, next to "Check for updates", so the hosts file does not have to be unlocked. After a click Keja downloads the package from the GitHub release, checks it against the SHA-256 checksum given by GitHub and installs it. When sessions are open, it asks first, because the restart disconnects them.
 
 - **Windows**: the installer runs with a progress bar only and starts Keja again.
 - **Debian, Ubuntu**: `apt-get` installs the package after the system asks for the administrator password (`pkexec`), then Keja starts again.

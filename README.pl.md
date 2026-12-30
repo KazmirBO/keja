@@ -60,7 +60,7 @@ Gdy okno zostaje puste (na Linuksie zwykle sterownik NVIDIA z WebKitGTK), urucho
 
 ### Aktualizacja
 
-Gdy jest nowsza wersja, na dole okna, w Ustawieniach, Narzędzia i w "O programie" pojawia się "Zaktualizuj do ...". Po kliknięciu Keja pobiera pakiet z wydania na GitHubie, sprawdza go sumą SHA-256 podaną przez GitHuba i instaluje. Gdy są otwarte sesje, najpierw pyta, bo ponowne uruchomienie je rozłącza.
+Gdy jest nowsza wersja, na dole okna, w Ustawieniach, Narzędzia i w "O programie" pojawia się "Zaktualizuj do ...". Przycisk jest też na ekranie odblokowania, razem ze "Sprawdź aktualizacje", więc pliku hostów nie trzeba odblokowywać. Po kliknięciu Keja pobiera pakiet z wydania na GitHubie, sprawdza go sumą SHA-256 podaną przez GitHuba i instaluje. Gdy są otwarte sesje, najpierw pyta, bo ponowne uruchomienie je rozłącza.
 
 - **Windows**: instalator pokazuje tylko pasek postępu i uruchamia Keję ponownie.
 - **Debian, Ubuntu**: pakiet instaluje `apt-get`, gdy system zapyta o hasło administratora (`pkexec`), a potem Keja uruchamia się ponownie.

@@ -5,7 +5,7 @@ import { loadRecent, pushRecent, saveRecent } from './recent';
 import { dropIndex, moveItem } from './tabOrder';
 import { MAX_PANES, contains, dropResult, neighborPane, nextHiddenTab, normalize, pane, panes, removePane, replacePane, setRatio, splitPane, type Dir, type Layout, type Size, type SplitError, type SplitResult, type Zone } from './split';
 import type { SnippetSend } from './snippets';
-import { checkForUpdate } from './updateCheck';
+import { checkForUpdate, fetchUpdate } from './updateCheck';
 import { forgetDirs } from './upload';
 import { untrack } from 'svelte';
 
@@ -224,6 +224,28 @@ async function checkUpdates() {
   } catch {
     /* the version check must not get in the way of work */
   }
+}
+
+/**
+ * The check for a newer version after a click (Settings, the unlock screen); works also with the
+ * check after startup turned off. Remembers the found number and returns the text to show.
+ */
+export async function askForUpdate(includePre: boolean): Promise<{ text: string; newer: boolean; error: boolean }> {
+  let current = '0.0.0';
+  try {
+    const { getVersion } = await import('@tauri-apps/api/app');
+    current = await getVersion();
+  } catch {
+    /* outside Tauri the placeholder number stays */
+  }
+  const r = await fetchUpdate(current, includePre);
+  if (r.status === 'error') return { text: t('settings.tools.update_error'), newer: false, error: true };
+  if (r.status === 'current') {
+    ui.update = null;
+    return { text: t('settings.tools.update_current', { current }), newer: false, error: false };
+  }
+  ui.update = r.version;
+  return { text: t('settings.tools.update_newer', { version: r.version, current }), newer: true, error: false };
 }
 
 /** Opens the update window, which starts at once unless there is something to ask about. */

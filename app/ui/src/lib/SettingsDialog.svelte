@@ -20,9 +20,9 @@
   import { CATEGORIES, type SettingsCategory } from './settings/categories';
   import { SCHEMES } from './terminalThemes';
   import { binding } from './shortcuts';
-  import { applyTheme, notify, offerOldCopies, refresh, startUpdate, ui } from './store.svelte';
+  import { applyTheme, askForUpdate, notify, offerOldCopies, refresh, startUpdate, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
-  import { fetchUpdate, parseVersion, stillOffered } from './updateCheck';
+  import { parseVersion, stillOffered } from './updateCheck';
   import { rebaseSettings } from './settings/rebase';
   import { unfinished } from './settings/unfinished';
 
@@ -74,23 +74,7 @@
   async function checkNow() {
     updateState = { busy: true, text: t('settings.tools.checking'), newer: false, error: false };
     releasesError = '';
-    let current = '0.0.0';
-    try {
-      const { getVersion } = await import('@tauri-apps/api/app');
-      current = await getVersion();
-    } catch {
-      /* outside Tauri the placeholder number stays */
-    }
-    const r = await fetchUpdate(current, local?.prerelease_updates ?? false);
-    if (r.status === 'newer') {
-      ui.update = r.version;
-      updateState = { busy: false, text: t('settings.tools.update_newer', { version: r.version, current }), newer: true, error: false };
-    } else if (r.status === 'current') {
-      ui.update = null;
-      updateState = { busy: false, text: t('settings.tools.update_current', { current }), newer: false, error: false };
-    } else {
-      updateState = { busy: false, text: t('settings.tools.update_error'), newer: false, error: true };
-    }
+    updateState = { busy: false, ...(await askForUpdate(local?.prerelease_updates ?? false)) };
   }
 
   function update(version: string) {
