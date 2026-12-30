@@ -10,6 +10,7 @@
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { loadTerminalFont, terminalOptions } from './terminalOptions';
+  import { stopCursorBlink } from './webglCursor';
   import { clearAllGlyphAtlases, fontReady, measureCell, trackAtlasOwner } from './glyphAtlas';
   import { terminalTheme } from './terminalThemes';
   import Icon from './Icon.svelte';
@@ -428,15 +429,17 @@
     // The WebGL renderer (on the graphics card) is faster than DOM. When it fails (no WebGL2) or
     // the context is lost, the addon is removed and xterm goes back to the DOM renderer. With
     // hardware acceleration off in the settings the DOM renderer is used from the start.
+    let webgl: WebglAddon | null = null;
     if (ui.gpu) {
       try {
-        const webgl = new WebglAddon();
-        webgl.onContextLoss(() => {
-          webgl.dispose();
+        const addon = (webgl = new WebglAddon());
+        addon.onContextLoss(() => {
+          addon.dispose();
+          stopCursorBlink(addon);
           // The cells of the DOM renderer have another width (WebGL rounds it to whole pixels).
           refit();
         });
-        term.loadAddon(webgl);
+        term.loadAddon(addon);
       } catch {
         // the DOM renderer stays
       }
@@ -635,6 +638,7 @@
       // limit of live ones (about 16): Chromium then takes the oldest, e.g. of an RDP session still open.
       const canvases = [...(term?.element?.querySelectorAll<HTMLCanvasElement>('canvas:not(.xterm-link-layer)') ?? [])];
       term?.dispose();
+      if (webgl) stopCursorBlink(webgl);
       for (const c of canvases) c.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
     };
   });
