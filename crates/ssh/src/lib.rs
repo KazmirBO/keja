@@ -2159,13 +2159,20 @@ impl Session {
                 };
                 let (mut second, _) =
                     log_in(&mut handle, &hop, &asking, responder, limit, &mut notes).await;
-                // The message names the methods of both connections.
+                // The error names the methods of both connections and the keys the first one tried.
                 if let (
-                    Err(Error::AuthFailed { tried: first, .. }),
-                    Err(Error::AuthFailed { tried, .. }),
+                    Err(Error::AuthFailed {
+                        tried: first,
+                        tried_keys: keys,
+                        ..
+                    }),
+                    Err(Error::AuthFailed {
+                        tried, tried_keys, ..
+                    }),
                 ) = (&result, &mut second)
                 {
                     *tried = format!("{first}, {tried}");
+                    tried_keys.extend_from_slice(keys);
                 }
                 result = second;
             }

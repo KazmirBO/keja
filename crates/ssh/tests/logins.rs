@@ -427,10 +427,11 @@ async fn a_saved_password_gets_its_turn_after_keys_used_up_the_attempts() {
     );
 
     let err = connect(&[hop(port, methods("wrong".into()))]).await;
-    // The message names also the methods of the first connection.
+    // The error names also the methods of the first connection, and its keys: the program would
+    // otherwise ask for the passphrase of a key that the server has already rejected.
     assert!(
-        matches!(&err, Err(Error::AuthFailed { dropped: false, tried, .. })
-            if tried == "key from the hosts file, password"),
+        matches!(&err, Err(Error::AuthFailed { dropped: false, tried, tried_keys, .. })
+            if tried == "key from the hosts file, password" && tried_keys.len() == 3),
         "{:?}",
         err.err()
     );
