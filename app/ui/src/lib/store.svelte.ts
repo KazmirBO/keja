@@ -117,8 +117,20 @@ export function applyTheme(settings: Settings | undefined) {
   if (document.documentElement.dataset.theme !== before) ui.themeRev++;
 }
 
+/** Open tabs follow a new name of their host, like the bar and the messages of the session do. The
+ *  number of a further tab ("name (2)") stays. */
+function renameTabs(before: HostView[], after: HostView[]) {
+  for (const tab of ui.tabs) {
+    const old = before.find((h) => h.id === tab.hostId)?.name;
+    const name = after.find((h) => h.id === tab.hostId)?.name;
+    if (old && name && old !== name && tab.title.startsWith(old)) tab.title = name + tab.title.slice(old.length);
+  }
+}
+
 export async function refresh() {
-  ui.doc = await api.getDoc();
+  const doc = await api.getDoc();
+  renameTabs(ui.doc?.hosts ?? [], doc.hosts);
+  ui.doc = doc;
   applyTheme(ui.doc.settings);
   void refreshSync();
 }

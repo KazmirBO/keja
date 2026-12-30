@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const userActivity = vi.fn(async () => {});
-vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }));
+const getDoc = vi.fn();
+vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity, getDoc, syncStatus: async () => null } }));
 
 const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, liveCount, notify, reportActivity, setTabLive, onLocked, requestPassword, ui,
   reconnect, selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
@@ -30,13 +31,29 @@ beforeEach(() => {
   userActivity.mockClear();
 });
 
-describe('tab titles', () => {
+describe('tab titles', async () => {
+  const { refresh } = await import('./store.svelte');
+
   it('does not repeat a title after the middle tab is closed', () => {
     for (let i = 0; i < 3; i++) openHost(host('a'));
     expect(ui.tabs.map((t) => t.title)).toEqual(['a', 'a (2)', 'a (3)']);
     closeTab(ui.tabs[1].id);
     openHost(host('a'));
     expect(ui.tabs.map((t) => t.title)).toEqual(['a', 'a (3)', 'a (2)']);
+  });
+
+  it('follow a new name of the host and stay when the host is gone', async () => {
+    vi.stubGlobal('document', { documentElement: { dataset: {} } });
+    const settings = { theme: 'dark' };
+    ui.doc = { hosts: [host('a'), host('b')], folders: [], settings } as never;
+    for (const id of ['a', 'a', 'b']) openHost(host(id));
+    getDoc.mockResolvedValueOnce({ hosts: [{ ...host('a'), name: 'web (2)' }, host('b')], folders: [], settings });
+    await refresh();
+    expect(ui.tabs.map((t) => t.title)).toEqual(['web (2)', 'web (2) (2)', 'b']);
+    getDoc.mockResolvedValueOnce({ hosts: [host('b')], folders: [], settings });
+    await refresh();
+    expect(ui.tabs.map((t) => t.title)).toEqual(['web (2)', 'web (2) (2)', 'b']);
+    vi.unstubAllGlobals();
   });
 });
 
