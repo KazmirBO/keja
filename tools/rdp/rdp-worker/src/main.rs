@@ -2443,6 +2443,29 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// What the user can act on is said in words, in the language of the process; other statuses
+    /// keep the technical message.
+    #[test]
+    fn a_refused_login_is_explained() {
+        for status in [
+            NStatusCode::LOGON_FAILURE,
+            NStatusCode::PASSWORD_EXPIRED,
+            NStatusCode::PASSWORD_MUST_CHANGE,
+            NStatusCode::ACCOUNT_LOCKED_OUT,
+            NStatusCode::ACCOUNT_DISABLED,
+        ] {
+            let english = refused_login(status).unwrap();
+            let polish = lang::with(lang::Lang::Pl, || refused_login(status)).unwrap();
+            assert_ne!(english, polish);
+        }
+        assert!(
+            refused_login(NStatusCode::LOGON_FAILURE)
+                .unwrap()
+                .contains("password")
+        );
+        assert_eq!(refused_login(NStatusCode::SUCCESS), None);
+    }
+
     /// The server side of a reactivation (`reactivate`).
     mod reactivation {
         use ironrdp_pdu::rdp::autodetect::{AutoDetectReqPdu, AutoDetectRequest};
@@ -2552,29 +2575,6 @@ pub(crate) mod tests {
                     Err(e) => panic!("{e}"),
                 }
             }
-        }
-
-        /// What the user can act on is said in words, in the language of the process; other statuses keep
-        /// the technical message.
-        #[test]
-        fn a_refused_login_is_explained() {
-            for status in [
-                NStatusCode::LOGON_FAILURE,
-                NStatusCode::PASSWORD_EXPIRED,
-                NStatusCode::PASSWORD_MUST_CHANGE,
-                NStatusCode::ACCOUNT_LOCKED_OUT,
-                NStatusCode::ACCOUNT_DISABLED,
-            ] {
-                let english = refused_login(status).unwrap();
-                let polish = lang::with(lang::Lang::Pl, || refused_login(status)).unwrap();
-                assert_ne!(english, polish);
-            }
-            assert!(
-                refused_login(NStatusCode::LOGON_FAILURE)
-                    .unwrap()
-                    .contains("password")
-            );
-            assert_eq!(refused_login(NStatusCode::SUCCESS), None);
         }
 
         /// Sound and a measurement of the connection between Demand Active and Font Map used to
