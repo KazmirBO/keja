@@ -421,8 +421,12 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, attempt: Attempt)
     };
     if answer.is_none() {
         // An interrupted question is no longer "unanswered in time": the entry disappears here, not
-        // in `PromptGuard`.
-        state.prompts.lock().expect("prompts").remove(&id);
+        // in `PromptGuard`. The dialog of a closed tab must go too (it may still wait behind another
+        // window); after a lock the entry and the dialog are already gone.
+        let waiting = state.prompts.lock().expect("prompts").remove(&id).is_some();
+        if waiting {
+            let _ = app.emit("ssh-prompt-expired", id);
+        }
     }
     state.log(format!(
         "{}: {}",
