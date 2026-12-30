@@ -1061,14 +1061,14 @@ impl ClipState {
         let repeated = self.refusals > 0;
         if too_big > 0 && !repeated {
             notice(lang::tr!(
-                "Skipped {too_big} files larger than 4 GB, which the server does not support in the clipboard.",
-                "Pominięto {too_big} plików większych niż 4 GB, których serwer nie obsługuje w schowku."
+                "Files skipped because they are larger than 4 GB, which the server does not support in the clipboard: {too_big}.",
+                "Pominięte pliki większe niż 4 GB, których serwer nie obsługuje w schowku: {too_big}."
             ));
         }
         if skipped > 0 && !repeated {
             notice(lang::tr!(
-                "Skipped {skipped} items (links, names that are too long, nesting that is too deep or unreadable folders, limit {MAX_ENTRIES}).",
-                "Pominięto {skipped} elementów (dowiązania, zbyt długie nazwy, zbyt głęboko zagnieżdżone albo nieczytelne katalogi, limit {MAX_ENTRIES})."
+                "Items skipped (links, names that are too long, nesting that is too deep or unreadable folders, limit {MAX_ENTRIES}): {skipped}.",
+                "Pominięte elementy (dowiązania, zbyt długie nazwy, zbyt głęboko zagnieżdżone albo nieczytelne katalogi, limit {MAX_ENTRIES}): {skipped}."
             ));
         }
         self.local_files = entries;
@@ -1402,8 +1402,8 @@ impl ClipState {
         }
         if skipped > 0 {
             notice(lang::tr!(
-                "Skipped {skipped} items with unsafe or too long names.",
-                "Pominięto {skipped} elementów o niebezpiecznych albo zbyt długich nazwach."
+                "Items skipped because of an unsafe or too long name: {skipped}.",
+                "Pominięte elementy o niebezpiecznych albo zbyt długich nazwach: {skipped}."
             ));
         }
         // A file system error (e.g. a full disk) ends only the download, not the whole RDP session.

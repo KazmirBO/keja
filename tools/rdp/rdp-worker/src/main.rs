@@ -2100,7 +2100,7 @@ fn connect(
                     return Err(handshake_error(e)
                         .context(lang::pick(
                             "the TLS handshake was broken off, although this server completed one with modern ciphers before. Keja does not fall back to older ciphers for it; try again, and if the server was replaced or reconfigured, restart Keja",
-                            "uzgadnianie TLS zostało przerwane, choć ten serwer wcześniej przeszedł je z nowoczesnymi szyframi. Keja nie przechodzi dla niego na starsze szyfry; spróbuj ponownie, a jeśli serwer wymieniono lub przestawiono, uruchom Keja ponownie",
+                            "uzgadnianie TLS zostało przerwane, choć ten serwer wcześniej przeszedł je z nowoczesnymi szyframi. Keja nie przechodzi dla niego na starsze szyfry; spróbuj ponownie, a jeśli serwer wymieniono lub przestawiono, uruchom Keję ponownie",
                         ))
                         .context("TLS"));
                 }

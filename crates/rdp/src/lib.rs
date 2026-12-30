@@ -97,7 +97,7 @@ fn mismatch_message(worker: &Path, development: bool) -> String {
     if !development {
         return lang::pick(
             "Keja was updated while it was running, and this window is still the old version. Close Keja and start it again.",
-            "Keja została zaktualizowana w trakcie działania, a to okno to nadal stara wersja. Zamknij Keja i uruchom ponownie.",
+            "Keja została zaktualizowana w trakcie działania, a to okno to nadal stara wersja. Zamknij Keję i uruchom ją ponownie.",
         )
         .to_owned();
     }
