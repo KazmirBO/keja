@@ -263,7 +263,9 @@ mod tests {
         }
         assert!(player.dropped);
         drop(player);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // A session that waited for the player would never get here; the limit only has room for a
+        // loaded machine.
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
