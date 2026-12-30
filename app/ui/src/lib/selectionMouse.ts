@@ -1,3 +1,5 @@
+import { system, type System } from './platform';
+
 /**
  * Follows selecting text in the terminal with the left button: `drag` while the mouse moves with the
  * button down, `done` after it is released. A selection often ends outside the terminal, so the
@@ -6,9 +8,9 @@
  *
  * WebKitGTK reports the side buttons ("back", "forward") as the left one, but without its bit in
  * `buttons`. Such a press must not reach the terminal: it would select text (and copy it), or click in
- * a program that uses the mouse.
+ * a program that uses the mouse. macOS is left out as in `rdpButton`.
  */
-export function watchSelection(el: EventTarget, doc: EventTarget, on: { drag: () => void; done: () => void }): () => void {
+export function watchSelection(el: EventTarget, doc: EventTarget, on: { drag: () => void; done: () => void }, os: System = system()): () => void {
   const onMove = (e: Event) => { if ((e as MouseEvent).buttons & 1) on.drag(); };
   const onUp = (e: Event) => {
     if ((e as MouseEvent).button !== 0) return;
@@ -18,7 +20,7 @@ export function watchSelection(el: EventTarget, doc: EventTarget, on: { drag: ()
   const onDown = (e: Event) => {
     const { button, buttons } = e as MouseEvent;
     if (button !== 0) return;
-    if (!(buttons & 1)) {
+    if (os !== 'mac' && !(buttons & 1)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
