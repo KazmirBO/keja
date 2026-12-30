@@ -73,10 +73,8 @@ where
 /// more than a silence. Between equal ones the later address counts.
 fn clearer(earlier: Option<io::Error>, later: io::Error) -> io::Error {
     let weight = |e: &io::Error| match e.kind() {
-        io::ErrorKind::HostUnreachable
-        | io::ErrorKind::NetworkUnreachable
-        | io::ErrorKind::NetworkDown
-        | io::ErrorKind::AddrNotAvailable => 0,
+        _ if no_route(e) => 0,
+        io::ErrorKind::AddrNotAvailable => 0,
         io::ErrorKind::TimedOut => 1,
         _ => 2,
     };
@@ -84,6 +82,18 @@ fn clearer(earlier: Option<io::Error>, later: io::Error) -> io::Error {
         Some(e) if weight(&e) > weight(&later) => e,
         _ => later,
     }
+}
+
+/// Whether nothing leads to the address. About a computer of the local network that is turned off
+/// macOS often says "Host is down" (EHOSTDOWN, 64) instead of "No route to host", and the standard
+/// library has no kind for it.
+pub(crate) fn no_route(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::NetworkDown
+    ) || (cfg!(target_os = "macos") && e.raw_os_error() == Some(64))
 }
 
 #[cfg(test)]
@@ -102,6 +112,14 @@ mod tests {
             3 => Err(io::ErrorKind::NetworkUnreachable.into()),
             n => Ok(n),
         }
+    }
+
+    #[test]
+    fn a_computer_turned_off_has_no_route_on_macos_too() {
+        assert!(no_route(&io::ErrorKind::HostUnreachable.into()));
+        assert!(!no_route(&io::ErrorKind::ConnectionRefused.into()));
+        let down = io::Error::from_raw_os_error(64);
+        assert_eq!(no_route(&down), cfg!(target_os = "macos"));
     }
 
     const WAIT: Duration = Duration::from_millis(50);

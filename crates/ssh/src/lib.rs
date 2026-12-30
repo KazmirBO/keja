@@ -169,7 +169,7 @@ fn connect_text(target: &str, lookup: bool, error: &std::io::Error) -> String {
             "{target} refused the connection (nothing listens on this port or a firewall blocks it)",
             "{target} odrzuca połączenie (nic nie nasłuchuje na tym porcie albo blokuje je zapora)"
         ),
-        Kind::HostUnreachable | Kind::NetworkUnreachable | Kind::NetworkDown => lang::tr!(
+        _ if dial::no_route(error) => lang::tr!(
             "no route to {target} (check the network and the VPN)",
             "brak trasy do {target} (sprawdź sieć i VPN)"
         ),
