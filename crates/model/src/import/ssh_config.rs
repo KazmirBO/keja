@@ -143,6 +143,9 @@ struct Matcher {
 /// Most character comparisons for matching all the aliases of a file with its patterns. A real file
 /// stays far below; one made to keep the program busy is refused.
 const MAX_MATCHING: u64 = 2_000_000_000;
+/// What taking the options of a matching block costs, in character comparisons. Without it a file
+/// with a long list of `Host *` blocks would pass the check and still take a minute.
+const VISIT: u64 = 64;
 
 impl Matcher {
     fn new(blocks: &[Block]) -> Self {
@@ -175,15 +178,18 @@ impl Matcher {
         m
     }
 
-    /// Upper bound of the comparisons for aliases with `chars` characters in total.
-    fn cost(&self, chars: usize) -> u64 {
+    /// Upper bound of the work for `aliases` names with `chars` characters in total.
+    fn cost(&self, aliases: usize, chars: usize) -> u64 {
         let patterns: usize = self
             .patterns
             .iter()
             .flat_map(|(_, p)| p)
             .map(|(_, p)| p.len() + 1)
             .sum();
-        (patterns as u64).saturating_mul(chars as u64)
+        let visits = (self.patterns.len() as u64).saturating_mul(aliases as u64);
+        (patterns as u64)
+            .saturating_mul(chars as u64)
+            .saturating_add(visits.saturating_mul(VISIT))
     }
 
     /// Blocks that apply to the alias, in the order of the file: a positive pattern matches and no
@@ -396,7 +402,7 @@ pub fn package(data: &[u8]) -> Result<Converted, Error> {
     }
     let matcher = Matcher::new(&blocks);
     if aliases.len() > MAX_ITEMS
-        || matcher.cost(aliases.iter().map(String::len).sum()) > MAX_MATCHING
+        || matcher.cost(aliases.len(), aliases.iter().map(String::len).sum()) > MAX_MATCHING
     {
         return Err(Error::TooMany);
     }
@@ -884,6 +890,9 @@ Host web
         for i in 0..MAX_ITEMS {
             text.push_str(&format!("Host *a*b*c{i}\n"));
         }
+        assert_eq!(package(text.as_bytes()).err(), Some(Error::TooMany));
+        // Short patterns: here the options of the matching blocks take the time.
+        let text = hosts(2000) + &"Host *\n User a\n".repeat(MAX_ITEMS);
         assert_eq!(package(text.as_bytes()).err(), Some(Error::TooMany));
     }
 

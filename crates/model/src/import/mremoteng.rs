@@ -48,6 +48,10 @@ const MAX_ITERATIONS: u32 = 100_000;
 /// 100 000 with the default of mRemoteNG. That is about a minute of work.
 const MAX_TOTAL_ITERATIONS: u64 = 100_000_000;
 
+/// Longest path of a container kept as it is. Every node without `Id` below the container copies and
+/// hashes it, so a name of a megabyte would keep the program busy for minutes.
+const MAX_PATH: usize = 4096;
+
 type Aes256Gcm16 = aes_gcm::AesGcm<aes::Aes256, aes_gcm::aead::consts::U16>;
 
 /// How the passwords of the file are encrypted.
@@ -171,7 +175,7 @@ fn cut(s: &str, max: usize) -> String {
 /// An open container.
 struct Container {
     id: Id,
-    /// Names of the containers from the top one to this one.
+    /// Names of the containers from the top one to this one, or a digest of a very long one.
     path: String,
     /// Port in force in the container: its own or the one it inherits.
     port: Option<u16>,
@@ -191,14 +195,30 @@ struct Builder {
     ids: HashSet<Id>,
     /// Containers read so far under the same key, for telling apart those with a repeated one.
     repeated: HashMap<Id, usize>,
-    /// Open nodes: a container, `None` for a connection with child elements.
-    stack: Vec<Option<Container>>,
+    /// Open nodes: whether each one is a container (a connection may have child elements too).
+    stack: Vec<bool>,
+    /// The containers among them.
+    open: Vec<Container>,
 }
 
 impl Builder {
     /// The innermost open container.
     fn container(&self) -> Option<&Container> {
-        self.stack.iter().rev().flatten().next()
+        self.open.last()
+    }
+
+    /// Opens a node: a container or, with `None`, something else.
+    fn push(&mut self, container: Option<Container>) {
+        self.stack.push(container.is_some());
+        self.open.extend(container);
+    }
+
+    /// Closes the innermost open node.
+    fn pop(&mut self) -> Result<(), Error> {
+        if self.stack.pop().ok_or(Error::BadXml)? {
+            self.open.pop();
+        }
+        Ok(())
     }
 
     fn parent(&self) -> Option<Id> {
@@ -253,7 +273,7 @@ impl Builder {
         let node_id = get(attrs, "Id");
         let name = get(attrs, "Name");
         if get(attrs, "Type").eq_ignore_ascii_case("Container") {
-            if self.stack.iter().flatten().count() >= MAX_DEPTH {
+            if self.open.len() >= MAX_DEPTH {
                 return Err(Error::TooDeep);
             }
             let path = self.path(name);
@@ -277,6 +297,11 @@ impl Builder {
             f.fields = self.credentials(attrs, crypto, true);
             let has_password = f.fields.password.is_some();
             let up = self.container();
+            let path = if path.len() > MAX_PATH {
+                stable_id("mremoteng-path", &path).to_string()
+            } else {
+                path
+            };
             let opened = Container {
                 id,
                 path,
@@ -422,14 +447,14 @@ fn read(
                     let c = crypto.as_ref().ok_or(Error::NotMremoteng)?;
                     let opened = b.node(&attributes(e)?, c)?;
                     if !empty {
-                        b.stack.push(opened);
+                        b.push(opened);
                     }
                 } else if crypto.is_none() {
                     return Err(Error::NotMremoteng);
                 }
             }
             Event::End(ref e) if e.local_name().as_ref().eq_ignore_ascii_case("Node") => {
-                b.stack.pop().ok_or(Error::BadXml)?;
+                b.pop()?;
             }
             Event::Text(ref t) if full => {
                 sealed.push_str(&t.xml_content(XmlVersion::Implicit1_0));
@@ -746,6 +771,60 @@ mod tests {
             .collect();
         let deep = file(&gcm_root(&default_master(), false), &deep);
         assert_eq!(package(deep.as_bytes(), "").err(), Some(Error::TooDeep));
+    }
+
+    #[test]
+    fn a_very_long_path_is_not_kept_for_every_node() {
+        let crypto = root(&[], "").unwrap().0;
+        let attrs = |kind: &str, name: &str| {
+            [
+                ("Type", kind),
+                ("Name", name),
+                ("Hostname", "h"),
+                ("Protocol", "SSH2"),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        };
+        let mut b = Builder::default();
+        // The two names differ only at the end: the hosts below them stay different entries.
+        for end in ["a", "b"] {
+            let name = "x".repeat(2 * MAX_PATH) + end;
+            let c = b.node(&attrs("Container", &name), &crypto).unwrap();
+            assert!(c.as_ref().unwrap().path.len() <= MAX_PATH);
+            b.push(c);
+            assert!(
+                b.node(&attrs("Connection", "n"), &crypto)
+                    .unwrap()
+                    .is_none()
+            );
+            b.pop().unwrap();
+        }
+        assert_eq!((b.folders.len(), b.hosts.len(), b.skipped), (2, 2, 0));
+    }
+
+    #[test]
+    fn a_node_inside_a_connection_belongs_to_the_container_around_it() {
+        let host = |name: &str, inner: &str| {
+            format!(
+                "<Node Name=\"{name}\" Type=\"Connection\" Hostname=\"{name}\" Protocol=\"SSH2\">{inner}</Node>"
+            )
+        };
+        let nodes = format!(
+            "<Node Name=\"f\" Type=\"Container\">{}{}</Node>{}",
+            host("a", &host("b", "")),
+            host("c", ""),
+            host("d", "")
+        );
+        let p = package(file("", &nodes).as_bytes(), "").unwrap().package;
+        let inside: Vec<_> = p
+            .hosts
+            .iter()
+            .map(|h| (&h.name[..], h.folder.is_some()))
+            .collect();
+        assert_eq!(
+            inside,
+            [("a", true), ("b", true), ("c", true), ("d", false)]
+        );
     }
 
     #[test]
