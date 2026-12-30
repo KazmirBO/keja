@@ -137,6 +137,22 @@ fn sftp_err(what: &str, e: SftpErr) -> Error {
     Error::Sftp(format!("{what}: {}", describe(&e)))
 }
 
+/// An error of writing to a file already opened. OpenSSH answers a full disk and a used up quota
+/// only with "Failure", so the text names them.
+fn write_err(e: std::io::Error) -> Error {
+    let msg = e.to_string();
+    let bare = msg.trim().is_empty() || msg.trim().eq_ignore_ascii_case("failure");
+    Error::Sftp(if bare {
+        lang::pick(
+            "the server could not save the data (its disk or the quota of the account may be full)",
+            "serwer nie mógł zapisać danych (być może brakuje miejsca na jego dysku albo wyczerpał się limit konta)",
+        )
+        .into()
+    } else {
+        lang::tr!("write: {e}", "zapis: {e}")
+    })
+}
+
 pub(crate) fn is_no_such_file(e: &SftpErr) -> bool {
     matches!(e, SftpErr::Status(s) if s.status_code == StatusCode::NoSuchFile)
 }
@@ -557,9 +573,7 @@ impl Upload {
         let file = self.file.as_mut().ok_or_else(|| {
             Error::Sftp(lang::pick("the file is already closed", "plik jest już zamknięty").into())
         })?;
-        file.write_all(data)
-            .await
-            .map_err(|e| Error::Sftp(lang::tr!("write: {e}", "zapis: {e}")))?;
+        file.write_all(data).await.map_err(write_err)?;
         self.written += data.len() as u64;
         Ok(())
     }
@@ -605,9 +619,7 @@ impl Upload {
 
     async fn complete(&mut self, keep_temp: &mut bool) -> Result<()> {
         if let Some(mut file) = self.file.take() {
-            file.shutdown()
-                .await
-                .map_err(|e| Error::Sftp(lang::tr!("write: {e}", "zapis: {e}")))?;
+            file.shutdown().await.map_err(write_err)?;
         }
         // Before the permissions, because a change of the owner clears the setuid bits.
         self.restore_owner().await;
@@ -706,6 +718,16 @@ impl Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_that_failed_without_a_reason_names_the_likely_one() {
+        for bare in ["Failure", "failure", ""] {
+            let text = write_err(std::io::Error::other(bare)).to_string();
+            assert!(text.contains("may be full"), "{text}");
+        }
+        let text = write_err(std::io::Error::other("Disk quota exceeded")).to_string();
+        assert!(text.ends_with("write: Disk quota exceeded"), "{text}");
+    }
 
     #[test]
     fn file_names() {
