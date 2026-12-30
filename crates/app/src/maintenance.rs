@@ -435,9 +435,9 @@ async fn set_folder_in(state: &AppState, folder: Option<PathBuf>) -> Result<(), 
     Ok(())
 }
 
-/// Keeps the version both sides have after a synchronization as the base copy for a later
-/// three-way merge. A failure only goes to the log: without the copy a conflict offers the choice of
-/// a whole version, as before.
+/// Keeps `data` as the base copy for a later three-way merge: the version both sides have after a
+/// synchronization, or the one from the folder replaced by `keep_local` or a merge. A failure only
+/// goes to the log: without the copy a conflict offers the choice of a whole version, as before.
 pub(crate) fn keep_base(state: &AppState, data: &[u8]) {
     if let Err(e) = sync::save_base(&state.path, data) {
         state.log(format!("sync: the base copy was not saved: {e}"));

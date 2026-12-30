@@ -321,8 +321,9 @@ pub fn base_copy(local: &Path, n: usize) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Keeps `data` (the version both sides have after a synchronization) as the newest base copy; the
-/// oldest one drops out. A version that is already the newest one changes nothing.
+/// Keeps `data` (the version both sides have after a synchronization, or the one from the folder that
+/// the user's choice or a merge replaces) as the newest base copy; the oldest one drops out. A version
+/// that is already the newest one changes nothing.
 pub fn save_base(local: &Path, data: &[u8]) -> Result<()> {
     if let Ok(Some(newest)) = read_capped(&base_copy(local, 0)) {
         if newest == data {
