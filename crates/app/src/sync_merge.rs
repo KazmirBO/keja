@@ -633,6 +633,18 @@ mod tests {
         let hashes = (p.local.as_str(), p.remote.as_str());
         let merge = merge_in(&state, &remote, Some(&base), Vec::new(), hashes);
         tokio::pin!(merge);
+        // The first poll of the merge starts the read. On a slow disk it takes longer than any fixed
+        // time, and a folder removed before its end would stop the merge itself.
+        let read = async {
+            while !state.folder_now().idle() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            r = &mut merge => panic!("the merge did not wait for the document: {r:?}"),
+            () = read => {}
+        }
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(500), &mut merge)
                 .await

@@ -336,6 +336,12 @@ impl FolderIo {
         release
     }
 
+    /// Whether every operation started so far has ended.
+    #[cfg(test)]
+    pub fn idle(&self) -> bool {
+        self.pending.load(Ordering::SeqCst) == 0
+    }
+
     /// Whether the operation in progress has already taken longer than `limit`: another one would only
     /// wait behind it.
     fn stuck(&self, limit: std::time::Duration) -> bool {
@@ -1054,7 +1060,7 @@ mod tests {
         }
         // The folder is back.
         drop(answer);
-        while state.folder_now().pending.load(Ordering::SeqCst) > 0 {
+        while !state.folder_now().idle() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(sync_pre(&state).await.is_some());
