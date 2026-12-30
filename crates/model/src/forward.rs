@@ -101,14 +101,15 @@ fn address_ok(a: &str) -> bool {
 }
 
 /// Brings the forwards to the saved form: addresses trimmed, an empty listening address replaced
-/// with `DEFAULT_BIND`, the target of a dynamic forward cleared.
+/// with `DEFAULT_BIND`, the target without the brackets of an IPv6 address, the target of a dynamic
+/// forward cleared.
 pub fn normalize(forwards: &mut [Forward]) {
     for f in forwards {
         f.bind = f.bind.trim().to_owned();
         if f.bind.is_empty() {
             f.bind = default_bind();
         }
-        f.host = f.host.trim().to_owned();
+        f.host = crate::bare_address(f.host.trim()).to_owned();
         if f.kind == ForwardKind::Dynamic {
             f.host.clear();
             f.host_port = 0;
@@ -178,7 +179,7 @@ mod tests {
                 kind: ForwardKind::Remote,
                 bind: "".into(),
                 port: 15432,
-                host: "localhost".into(),
+                host: "[::1]".into(),
                 host_port: 3000,
                 enabled: true,
             },
@@ -193,6 +194,7 @@ mod tests {
         ];
         normalize(&mut list);
         assert_eq!(list[1].bind, DEFAULT_BIND);
+        assert_eq!(list[1].host, "::1");
         assert_eq!(list[2].bind, "localhost");
         assert_eq!((list[2].host.as_str(), list[2].host_port), ("", 0));
         // The same port on the two sides is not a clash.

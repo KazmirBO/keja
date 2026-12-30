@@ -26,7 +26,7 @@ export type DirState =
 
 export type Row =
   | { type: 'entry'; path: string; name: string; depth: number; kind: EntryKind; size: number | null; expanded: boolean }
-  | { type: 'loading' | 'error' | 'more' | 'empty'; path: string; depth: number; text?: string; count?: number };
+  | { type: 'loading' | 'error' | 'more' | 'empty' | 'hidden'; path: string; depth: number; text?: string; count?: number };
 
 export const ROOT = '/';
 
@@ -86,17 +86,40 @@ export function sortEntries(entries: RemoteEntry[]): RemoteEntry[] {
   return [...entries].sort((a, b) => Number(isDir(b.kind)) - Number(isDir(a.kind)) || compareText(a.name, b.name));
 }
 
-/** List of rows to show: the root and expanded directories in depth, with state rows. */
-export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHidden: boolean): Row[] {
+/** Name of the entry of `dir` that leads to `current`; `null` when `current` is not below `dir`. */
+function stepTo(dir: string, current: string | null): string | null {
+  const prefix = dir === ROOT ? ROOT : `${dir}/`;
+  return current?.startsWith(prefix) ? current.slice(prefix.length).split('/')[0] || null : null;
+}
+
+/**
+ * List of rows to show: the root and expanded directories in depth, with state rows. The way to
+ * `current` is shown also where the filter of hidden names or the listing leaves it out: a home
+ * directory often stands in a directory that the account may not read.
+ */
+export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHidden: boolean, current: string | null = null): Row[] {
   const out: Row[] = [];
+  const entry = (path: string, e: RemoteEntry, depth: number) => {
+    const p = childPath(path, e.name);
+    const open = isDir(e.kind) && expanded.has(p);
+    out.push({ type: 'entry', path: p, name: e.name, depth, kind: e.kind, size: e.size, expanded: open });
+    if (open) walk(p, depth + 1);
+  };
+  /** The step to `current` that the listing did not give, when something on that way was read. */
+  const missing = (path: string, step: string | null): RemoteEntry | null => {
+    if (!step || !current) return null;
+    const p = childPath(path, step);
+    const read = ancestors(current).some((a) => (a === p || a.startsWith(`${p}/`)) && dirs.get(a)?.status === 'ok');
+    return read ? { name: step, kind: 'dir', size: null } : null;
+  };
   const walk = (path: string, depth: number) => {
     const state = dirs.get(path);
-    if (!state || state.status === 'loading') {
-      out.push({ type: 'loading', path, depth });
-      return;
-    }
-    if (state.status === 'error') {
-      out.push({ type: 'error', path, depth, text: state.error });
+    const step = stepTo(path, current);
+    if (!state || state.status !== 'ok') {
+      if (state?.status === 'error') out.push({ type: 'error', path, depth, text: state.error });
+      else out.push({ type: 'loading', path, depth });
+      const e = missing(path, step);
+      if (e) entry(path, e, depth);
       return;
     }
     // A name that is empty, contains `/` or is repeated would give a row with the same path as
@@ -108,15 +131,17 @@ export function rows(dirs: Map<string, DirState>, expanded: Set<string>, showHid
       names.add(e.name);
       return true;
     });
-    const shown = sortEntries(unique.filter((e) => showHidden || !e.name.startsWith('.')));
-    if (!shown.length && !state.more) out.push({ type: 'empty', path, depth });
-    for (const e of shown) {
-      const p = childPath(path, e.name);
-      const open = isDir(e.kind) && expanded.has(p);
-      out.push({ type: 'entry', path: p, name: e.name, depth, kind: e.kind, size: e.size, expanded: open });
-      if (open) walk(p, depth + 1);
+    // The limit of entries may have cut the listing before the step.
+    let more = state.more;
+    const cut = more && step && !names.has(step) ? missing(path, step) : null;
+    if (cut) {
+      unique.push(cut);
+      more--;
     }
-    if (state.more) out.push({ type: 'more', path, depth, count: state.more });
+    const shown = sortEntries(unique.filter((e) => showHidden || !e.name.startsWith('.') || e.name === step));
+    if (!shown.length && !more) out.push({ type: unique.length ? 'hidden' : 'empty', path, depth });
+    for (const e of shown) entry(path, e, depth);
+    if (more) out.push({ type: 'more', path, depth, count: more });
   };
   out.push({ type: 'entry', path: ROOT, name: ROOT, depth: 0, kind: 'dir', size: null, expanded: expanded.has(ROOT) });
   if (expanded.has(ROOT)) walk(ROOT, 1);

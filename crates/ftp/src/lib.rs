@@ -15,7 +15,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsStream, ImplAsyncFtpStream};
 use suppaftp::types::FileType;
@@ -34,6 +34,9 @@ type Transfer = suppaftp::tokio::TransferStream<AsyncRustlsStream>;
 
 /// Limit of opening a TCP connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Limit of opening a data connection. The server answered on the control connection a moment ago,
+/// so a longer silence means a firewall that lets only the control port through.
+const DATA_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Limit of one exchange with the server (a command and its reply, a chunk of data).
 const OP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Idle transfer connections kept for the next transfer.
@@ -41,6 +44,30 @@ const MAX_IDLE: usize = 2;
 /// How long an idle transfer connection is used again. Servers drop idle connections (vsftpd after
 /// 300 s, IIS after 120 s) and the pool gets no keepalive, so an older one is closed instead.
 const IDLE_FRESH: Duration = Duration::from_secs(60);
+/// Since when a connection is idle.
+#[derive(Clone, Copy)]
+struct Rest {
+    mono: Instant,
+    wall: SystemTime,
+}
+
+impl Rest {
+    fn now() -> Self {
+        Self {
+            mono: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// The longer of the times by both clocks: on Linux the monotonic one stands still while the
+    /// computer sleeps, and the server or a router has forgotten the connection by then.
+    fn lasts(&self) -> Duration {
+        self.mono
+            .elapsed()
+            .max(self.wall.elapsed().unwrap_or(Duration::ZERO))
+    }
+}
+
 /// TCP keepalive of every connection: the control connection of a transfer is quiet for as long as
 /// the data flows, and NAT routers drop quiet connections (some after 300 s).
 const TCP_KEEPALIVE: Duration = Duration::from_secs(60);
@@ -76,6 +103,11 @@ pub enum Error {
     CertRejected(String),
     #[error("{}", lang::tr!("login to {0} failed: {1}", "logowanie do {0} nie powiodło się: {1}", .0, .1))]
     AuthFailed(String, String, Option<u32>),
+    /// The server answered 530 to the password itself (not to the user name): the server and its
+    /// text. Another password may help, although some servers say 530 also over their limit of
+    /// connections.
+    #[error("{}", lang::tr!("login to {0} failed: {1}", "logowanie do {0} nie powiodło się: {1}", .0, .1))]
+    PasswordRejected(String, String),
     #[error("{}", lang::tr!("{0} does not respond (timed out)", "{0} nie odpowiada (przekroczono czas oczekiwania)", .0))]
     Timeout(String),
     #[error("{}", lang::tr!("the file {0} already exists", "plik {0} już istnieje", .0))]
@@ -94,6 +126,14 @@ pub enum Error {
     Server(String),
     #[error("{}", lang::tr!("the connection to {0} was lost: {1}", "połączenie z {0} zostało zerwane: {1}", .0, .1))]
     Lost(String, String),
+    /// The control connection works, but the port for the data does not open.
+    #[error("{}", lang::tr!("cannot open the data connection to {0} (passive mode): {1}. A firewall may block the ports the server uses for data", "nie udało się otworzyć połączenia danych z {0} (tryb pasywny): {1}. Zapora może blokować porty, których serwer używa do danych", .0, .1))]
+    DataConnection(String, String),
+    #[error(
+        "{}",
+        lang::pick("the scan was cancelled", "przegląd został anulowany")
+    )]
+    Cancelled,
     #[error(
         "{}",
         lang::pick("the FTP session has ended", "sesja FTP się zakończyła")
@@ -107,12 +147,17 @@ fn no_rename_text(reason: &str, temp: &str, left: bool) -> String {
         "serwer odmówił nadania wysłanemu plikowi nazwy: {reason}. Wyślij go jeszcze raz: w tej sesji nowe pliki trafią od razu pod swoje nazwy"
     );
     if left {
-        text += &lang::tr!(
-            ". The file {temp} stayed on the server",
-            ". Na serwerze został plik {temp}"
-        );
+        text += &left_text(temp);
     }
     text
+}
+
+/// The end of a message about a temporary file that could not be removed.
+pub(crate) fn left_text(temp: &str) -> String {
+    lang::tr!(
+        ". The file {temp} stayed on the server",
+        ". Na serwerze został plik {temp}"
+    )
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -163,7 +208,7 @@ struct Inner {
     home: String,
     /// `None` after the connection broke; the next operation opens a new one.
     control: Mutex<Option<Stream>>,
-    idle: std::sync::Mutex<Vec<(Stream, Instant)>>,
+    idle: std::sync::Mutex<Vec<(Stream, Rest)>>,
     closed: AtomicBool,
     /// The server does not list hidden names on `LIST -a` (or refuses it), so `LIST` goes plain.
     plain_list: AtomicBool,
@@ -173,24 +218,15 @@ struct Inner {
     /// The account may not rename (a drop box, anonymous FTP): new files go straight under their
     /// names.
     no_rename: AtomicBool,
+    /// The server refuses even to begin a rename (`RNFR`), so no file can be replaced.
+    no_replace: AtomicBool,
 }
 
 /// Readable description of an error of the FTP library.
 pub(crate) fn describe(e: &FtpError) -> String {
     match e {
         FtpError::UnexpectedResponse(r) => {
-            let text = String::from_utf8_lossy(&r.body);
-            let text: String = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let text = text
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(300)
-                .collect::<String>();
+            let text = ssh::server_text(&String::from_utf8_lossy(&r.body));
             if text.is_empty() {
                 lang::tr!(
                     "the server answered {}",
@@ -200,6 +236,14 @@ pub(crate) fn describe(e: &FtpError) -> String {
             } else {
                 text
             }
+        }
+        // The text of the TLS library for this is an English sentence with an address of its manual.
+        FtpError::ConnectionError(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
+            lang::pick(
+                "the server closed the connection",
+                "serwer zamknął połączenie",
+            )
+            .into()
         }
         FtpError::ConnectionError(io) => io.to_string(),
         FtpError::SecureError(s) => s.clone(),
@@ -239,10 +283,39 @@ pub(crate) fn server(what: &str, e: &FtpError) -> Error {
     Error::Server(format!("{what}: {}", describe(e)))
 }
 
+/// Marks the error of a data connection that did not open, so that `op_err` does not take it for a
+/// lost control connection.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct DataConnectionFailed(String);
+
+/// Opens a data connection to the passive port.
+async fn open_data(addr: SocketAddr) -> std::result::Result<tokio::net::TcpStream, FtpError> {
+    let failed = |kind, text| {
+        FtpError::ConnectionError(std::io::Error::new(kind, DataConnectionFailed(text)))
+    };
+    let connecting = tokio::net::TcpStream::connect(addr);
+    match tokio::time::timeout(DATA_CONNECT_TIMEOUT, connecting).await {
+        Ok(Ok(tcp)) => {
+            keep_alive(&tcp);
+            Ok(tcp)
+        }
+        Ok(Err(e)) => Err(failed(e.kind(), e.to_string())),
+        Err(_) => Err(failed(
+            std::io::ErrorKind::TimedOut,
+            lang::pick("timed out", "przekroczono czas oczekiwania").into(),
+        )),
+    }
+}
+
 /// Error of an operation on the connection to `target`: `Error::Lost` when the connection cannot
 /// be used any more, otherwise `Error::Server`.
 pub(crate) fn op_err(target: &str, what: &str, e: &FtpError) -> Error {
-    if is_broken(e) {
+    if let FtpError::ConnectionError(io) = e
+        && io.get_ref().is_some_and(|e| e.is::<DataConnectionFailed>())
+    {
+        Error::DataConnection(target.to_string(), describe(e))
+    } else if is_broken(e) {
         Error::Lost(target.to_string(), describe(e))
     } else {
         server(what, e)
@@ -260,8 +333,10 @@ impl Error {
         match self {
             Error::Greeting(_, _, code) => with_code("the server refused the connection", code),
             Error::AuthFailed(_, _, code) => with_code("login failed", code),
+            Error::PasswordRejected(..) => with_code("login failed", &Some(530)),
             Error::Server(_) => "the server refused a command".into(),
             Error::Lost(..) => "the connection was lost".into(),
+            Error::DataConnection(..) => "the data connection did not open".into(),
             Error::FileExists(_) => "file already exists".into(),
             Error::NameTaken(_) => "name already taken".into(),
             Error::NotADirectory(_) => "the directory does not exist".into(),
@@ -271,9 +346,13 @@ impl Error {
         }
     }
 
-    /// The connection the error came from cannot be used any more.
+    /// The connection the error came from cannot be used any more. A data connection that did not
+    /// open counts too: every other listing and file would wait for it again.
     fn breaks_connection(&self) -> bool {
-        matches!(self, Error::Lost(..) | Error::Timeout(_))
+        matches!(
+            self,
+            Error::Lost(..) | Error::Timeout(_) | Error::DataConnection(..)
+        )
     }
 }
 
@@ -380,6 +459,7 @@ impl Client {
                 plain_list: AtomicBool::new(false),
                 mlst_proven: AtomicBool::new(false),
                 no_rename: AtomicBool::new(false),
+                no_replace: AtomicBool::new(false),
             }),
         })
     }
@@ -491,7 +571,7 @@ impl Client {
         }
         let fresh = {
             let mut idle = self.inner.idle.lock().expect("idle");
-            idle.retain(|(_, since)| since.elapsed() < IDLE_FRESH);
+            idle.retain(|(_, since)| since.lasts() < IDLE_FRESH);
             idle.pop()
         };
         match fresh {
@@ -507,7 +587,7 @@ impl Client {
         }
         let mut idle = self.inner.idle.lock().expect("idle");
         if idle.len() < MAX_IDLE {
-            idle.push((stream, Instant::now()));
+            idle.push((stream, Rest::now()));
         }
     }
 
@@ -533,6 +613,14 @@ impl Client {
 
     pub(crate) fn set_no_rename(&self) {
         self.inner.no_rename.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn no_replace(&self) -> bool {
+        self.inner.no_replace.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_no_replace(&self) {
+        self.inner.no_replace.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn plain_list(&self) -> bool {
@@ -575,11 +663,15 @@ async fn open_tcp(target: &str, addr: SocketAddr) -> Result<tokio::net::TcpStrea
         .map_err(|_| Error::Timeout(target.to_string()))?
         .map_err(|e| Error::Connect(format!("{target}: {e}")))?;
     let _ = tcp.set_nodelay(true);
+    keep_alive(&tcp);
+    Ok(tcp)
+}
+
+fn keep_alive(tcp: &tokio::net::TcpStream) {
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(TCP_KEEPALIVE)
         .with_interval(TCP_KEEPALIVE / 3);
-    let _ = socket2::SockRef::from(&tcp).set_tcp_keepalive(&keepalive);
-    Ok(tcp)
+    let _ = socket2::SockRef::from(tcp).set_tcp_keepalive(&keepalive);
 }
 
 /// Asks for names in UTF-8 (some servers, e.g. IIS and FileZilla Server, send them only after
@@ -595,6 +687,7 @@ async fn utf8_on(target: &str, stream: &mut Stream) -> Result<()> {
 async fn greet(target: &str, tcp: tokio::net::TcpStream) -> Result<Stream> {
     timed(target, Stream::connect_with_stream(tcp))
         .await?
+        .map(|s| s.passive_stream_builder(|addr| Box::pin(open_data(addr))))
         .map_err(|e| Error::Greeting(target.to_string(), describe(&e), code(&e)))
 }
 
@@ -670,16 +763,25 @@ async fn login(target: &str, stream: &mut Stream, params: &Params, addr: SocketA
             None,
         ));
     }
-    match timed(target, stream.login(user, params.password.as_str())).await? {
-        Ok(()) => {}
-        Err(e @ FtpError::UnexpectedResponse(_)) => {
-            return Err(Error::AuthFailed(
-                target.to_string(),
-                describe(&e),
-                code(&e),
-            ));
-        }
-        Err(e) => return Err(server(lang::pick("login", "logowanie"), &e)),
+    // Not `Stream::login`: it does not say whether the server refused the user name or the password.
+    let refused = |e: FtpError, password: bool| match code(&e) {
+        Some(530) if password => Error::PasswordRejected(target.to_string(), describe(&e)),
+        Some(c) => Error::AuthFailed(target.to_string(), describe(&e), Some(c)),
+        None => server(lang::pick("login", "logowanie"), &e),
+    };
+    let command = format!("USER {user}");
+    let expected = [Status::LoggedIn, Status::NeedPassword];
+    let reply = timed(target, stream.custom_command(command, &expected))
+        .await?
+        .map_err(|e| refused(e, false))?;
+    if reply.status == Status::NeedPassword {
+        let command = Zeroizing::new(format!("PASS {}", params.password.as_str()));
+        timed(
+            target,
+            stream.custom_command(command.as_str(), &[Status::LoggedIn]),
+        )
+        .await?
+        .map_err(|e| refused(e, true))?;
     }
     timed(target, stream.transfer_type(FileType::Binary))
         .await?
@@ -691,4 +793,37 @@ async fn login(target: &str, stream: &mut Stream, params: &Params, addr: SocketA
         stream.set_passive_nat_workaround(true);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// During sleep only the wall clock moves on Linux.
+    #[test]
+    fn a_connection_from_before_a_sleep_is_not_fresh() {
+        let hour = Duration::from_secs(3600);
+        let mut rest = Rest::now();
+        assert!(rest.lasts() < IDLE_FRESH);
+        rest.wall = SystemTime::now() - hour;
+        assert!(rest.lasts() >= hour);
+        // A clock set back does not hide the monotonic time and does not fail.
+        rest.wall = SystemTime::now() + hour;
+        assert!(rest.lasts() < IDLE_FRESH);
+    }
+
+    /// A server that drops an idle connection is ordinary; its message must not quote the library.
+    #[test]
+    fn a_connection_closed_by_the_server_is_said_in_words() {
+        let raw = std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "peer closed connection without sending TLS close_notify: https://docs.rs/rustls",
+        );
+        let e = FtpError::ConnectionError(raw);
+        assert_eq!(describe(&e), "the server closed the connection");
+        assert_eq!(
+            lang::with(lang::Lang::Pl, || describe(&e)),
+            "serwer zamknął połączenie"
+        );
+    }
 }

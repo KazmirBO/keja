@@ -19,6 +19,7 @@ use russh_sftp::client::{Config, RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
+use crate::fetch::is_bidi_control;
 use crate::{Error, Result, Session};
 
 /// Longest file name in bytes (the typical limit of file systems).
@@ -96,6 +97,24 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
     }
 }
 
+/// Longest text of a server quoted in a message, in characters.
+const MAX_SERVER_TEXT: usize = 300;
+
+/// Text of a server in one row to quote in a message, without control characters and the ones that
+/// change the direction of text: with them the server could rewrite the sentence around its text.
+pub fn server_text(raw: &str) -> String {
+    let rows: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    rows.join(" ")
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .take(MAX_SERVER_TEXT)
+        .collect()
+}
+
 /// Readable description of an SFTP error (status codes in the current language, with the message of
 /// the server when it gave one).
 pub(crate) fn describe(e: &SftpErr) -> String {
@@ -116,7 +135,7 @@ pub(crate) fn describe(e: &SftpErr) -> String {
                 ),
                 _ => lang::pick("the operation failed", "operacja nie powiodła się"),
             };
-            let msg = s.error_message.trim();
+            let msg = server_text(&s.error_message);
             if msg.is_empty() || msg.eq_ignore_ascii_case(&s.status_code.to_string()) {
                 what.to_string()
             } else {
@@ -128,13 +147,50 @@ pub(crate) fn describe(e: &SftpErr) -> String {
             "serwer nie odpowiedział w czasie",
         )
         .to_string(),
+        // The words of the library for a request whose channel is gone.
+        SftpErr::UnexpectedBehavior(m) if m == "sender dropped" || m == "session closed" => {
+            lang::pick("connection lost", "połączenie przerwane").to_string()
+        }
         SftpErr::UnexpectedBehavior(m) => m.clone(),
         other => other.to_string(),
     }
 }
 
+/// Like `describe`, for an error of reading or writing an open file. An answer of the server comes
+/// here only as its text.
+pub(crate) fn describe_io(e: &io::Error) -> String {
+    match e.get_ref().and_then(|e| e.downcast_ref::<SftpErr>()) {
+        Some(e) => describe(e),
+        None => server_text(&e.to_string()),
+    }
+}
+
 fn sftp_err(what: &str, e: SftpErr) -> Error {
     Error::Sftp(format!("{what}: {}", describe(&e)))
+}
+
+/// An upload over a directory of the same name (never a question about replacing it).
+fn dir_named(name: &str) -> Error {
+    Error::Sftp(lang::tr!(
+        "the target directory contains a directory named {name}",
+        "w katalogu docelowym jest katalog o nazwie {name}"
+    ))
+}
+
+/// An error of writing to a file already opened. OpenSSH answers a full disk and a used up quota
+/// only with "Failure", so the text names them.
+fn write_err(e: std::io::Error) -> Error {
+    let msg = describe_io(&e);
+    let bare = msg.is_empty() || msg.eq_ignore_ascii_case("failure");
+    Error::Sftp(if bare {
+        lang::pick(
+            "the server could not save the data (its disk or the quota of the account may be full)",
+            "serwer nie mógł zapisać danych (być może brakuje miejsca na jego dysku albo wyczerpał się limit konta)",
+        )
+        .into()
+    } else {
+        lang::tr!("write: {msg}", "zapis: {msg}")
+    })
 }
 
 pub(crate) fn is_no_such_file(e: &SftpErr) -> bool {
@@ -456,10 +512,7 @@ impl Sftp {
         };
         if let Some(m) = &existing {
             if m.is_dir() {
-                return Err(Error::Sftp(lang::tr!(
-                    "the target directory contains a directory named {name}",
-                    "w katalogu docelowym jest katalog o nazwie {name}"
-                )));
+                return Err(dir_named(name));
             }
             if !overwrite {
                 return Err(Error::FileExists(name.to_string()));
@@ -557,9 +610,7 @@ impl Upload {
         let file = self.file.as_mut().ok_or_else(|| {
             Error::Sftp(lang::pick("the file is already closed", "plik jest już zamknięty").into())
         })?;
-        file.write_all(data)
-            .await
-            .map_err(|e| Error::Sftp(lang::tr!("write: {e}", "zapis: {e}")))?;
+        file.write_all(data).await.map_err(write_err)?;
         self.written += data.len() as u64;
         Ok(())
     }
@@ -578,17 +629,22 @@ impl Upload {
 
     /// Gives the temporary file the owner and the group of the replaced one. An extra like the
     /// permissions: only root can change the owner, and an ordinary user only the group to one of
-    /// their own, so after a refusal at least the group is tried.
-    async fn restore_owner(&self) {
+    /// their own, so after a refusal at least the group is tried. Returns the bits of the
+    /// permissions that may be given back: setuid and setgid only together with the user or the
+    /// group they belonged to, otherwise a program would run with the rights of somebody else.
+    async fn restore_owner(&self) -> u32 {
+        const SETUID: u32 = 0o4000;
+        const SETGID: u32 = 0o2000;
+        let all = 0o7777;
         let Some((uid, gid)) = self.keep_owner else {
-            return;
+            return all & !(SETUID | SETGID);
         };
         let temp = self.temp.as_str();
         let Ok(now) = self.sftp.symlink_metadata(temp).await else {
-            return;
+            return all & !(SETUID | SETGID);
         };
         if now.uid == Some(uid) && now.gid == Some(gid) {
-            return;
+            return all;
         }
         // SFTP sends both numbers together, so one alone would reset the other.
         let owner = |uid, gid| FileAttributes {
@@ -596,24 +652,32 @@ impl Upload {
             gid: Some(gid),
             ..FileAttributes::empty()
         };
-        if self.sftp.set_metadata(temp, owner(uid, gid)).await.is_err()
-            && let Some(own) = now.uid
-        {
-            let _ = self.sftp.set_metadata(temp, owner(own, gid)).await;
+        if self.sftp.set_metadata(temp, owner(uid, gid)).await.is_ok() {
+            return all;
         }
+        let mut group = now.gid == Some(gid);
+        if let Some(own) = now.uid {
+            group |= self.sftp.set_metadata(temp, owner(own, gid)).await.is_ok();
+        }
+        let mut lost = 0;
+        if now.uid != Some(uid) {
+            lost |= SETUID;
+        }
+        if !group {
+            lost |= SETGID;
+        }
+        all & !lost
     }
 
     async fn complete(&mut self, keep_temp: &mut bool) -> Result<()> {
         if let Some(mut file) = self.file.take() {
-            file.shutdown()
-                .await
-                .map_err(|e| Error::Sftp(lang::tr!("write: {e}", "zapis: {e}")))?;
+            file.shutdown().await.map_err(write_err)?;
         }
         // Before the permissions, because a change of the owner clears the setuid bits.
-        self.restore_owner().await;
+        let allowed = self.restore_owner().await;
         if let Some(mode) = self.keep_mode {
             let attrs = FileAttributes {
-                permissions: Some(mode),
+                permissions: Some(mode & allowed),
                 ..FileAttributes::empty()
             };
             // The permissions are an extra: their absence does not interrupt the upload. The
@@ -655,8 +719,21 @@ impl Upload {
         let dir = target.rsplit_once('/').map_or("", |(d, _)| d);
         let backup = join(if dir.is_empty() { "/" } else { dir }, &temp_name());
         let what = lang::pick("replacing the file", "zastąpienie pliku");
+        // A rename moves a directory as well, and one may have taken the name during the upload.
+        if self
+            .sftp
+            .symlink_metadata(target)
+            .await
+            .is_ok_and(|m| m.is_dir())
+        {
+            return Err(dir_named(&self.name));
+        }
         // After a lost connection nobody knows how far the server got, so both names are given.
         let both = |e: Error| {
+            let e = match e {
+                Error::Sftp(text) => text,
+                e => e.to_string(),
+            };
             Error::Sftp(lang::tr!(
                 "{e}; the previous file may now be {backup} and the sent one {temp}",
                 "{e}; poprzedni plik może mieć teraz nazwę {backup}, a wysłany {temp}"
@@ -706,6 +783,46 @@ impl Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_of_a_server_cannot_rewrite_the_message() {
+        let e = SftpErr::Status(russh_sftp::protocol::Status {
+            id: 1,
+            status_code: StatusCode::Failure,
+            error_message: format!("quota\r\n\u{202e}\u{1b}[2J exceeded{}", "!".repeat(5000)),
+            language_tag: String::new(),
+        });
+        let text = describe(&e);
+        assert!(
+            text.starts_with("the operation failed (quota [2J exceeded!"),
+            "{text}"
+        );
+        assert!(text.len() < 400, "{}", text.len());
+        let text = write_err(std::io::Error::other("a\u{202e}b\nc")).to_string();
+        assert!(text.ends_with("write: ab c"), "{text}");
+    }
+
+    #[test]
+    fn a_write_that_failed_without_a_reason_names_the_likely_one() {
+        for bare in ["Failure", "failure", ""] {
+            let text = write_err(std::io::Error::other(bare)).to_string();
+            assert!(text.contains("may be full"), "{text}");
+        }
+        let text = write_err(std::io::Error::other("Disk quota exceeded")).to_string();
+        assert!(text.ends_with("write: Disk quota exceeded"), "{text}");
+    }
+
+    #[test]
+    fn a_lost_channel_is_said_in_words() {
+        for raw in ["sender dropped", "session closed"] {
+            let e = SftpErr::UnexpectedBehavior(raw.into());
+            assert_eq!(describe(&e), "connection lost");
+            let text = write_err(e.into()).to_string();
+            assert!(text.ends_with("write: connection lost"), "{text}");
+        }
+        let text = write_err(SftpErr::Timeout.into()).to_string();
+        assert!(text.ends_with("did not respond in time"), "{text}");
+    }
 
     #[test]
     fn file_names() {

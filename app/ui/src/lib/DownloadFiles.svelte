@@ -5,9 +5,10 @@
   import PathPickButton from './PathPickButton.svelte';
   import { inFolder } from './pathPick';
   import { api, downloadStart, type DownloadEvent, type DownloadPlan } from './api';
-  import { notify } from './store.svelte';
+  import { notify, ui } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
   import { formatSize } from './upload';
+  import { downloadNotice } from './transferNotice';
   import { displayName } from './remoteTree';
 
   // Downloading a file or directory from the server: the scan, a window with the save path and a
@@ -16,10 +17,10 @@
   let { sessionId, hostName }: { sessionId: string | null; hostName: string } = $props();
 
   let plan = $state<{
-    name: string; loading: boolean; error: string; info: DownloadPlan | null; target: string; formError: string; starting: boolean;
+    scan: string; name: string; loading: boolean; error: string; info: DownloadPlan | null; target: string; formError: string; starting: boolean;
   } | null>(null);
   let progress = $state<{
-    token: string; name: string; bytes: number; total: number; files: number; totalFiles: number; started: number; now: number;
+    token: string; name: string; bytes: number; total: number; unsized: boolean; files: number; totalFiles: number; started: number; now: number;
   } | null>(null);
   let seq = 0;
 
@@ -38,9 +39,10 @@
       return;
     }
     const mine = ++seq;
-    plan = { name: lastPart(path), loading: true, error: '', info: null, target: '', formError: '', starting: false };
+    const scan = crypto.randomUUID();
+    plan = { scan, name: lastPart(path), loading: true, error: '', info: null, target: '', formError: '', starting: false };
     api
-      .downloadPrepare(sessionId, path)
+      .downloadPrepare(sessionId, path, scan)
       .then((info) => {
         // Window closed or opened for another path during the scan.
         if (mine !== seq || !plan) {
@@ -56,8 +58,21 @@
 
   function close() {
     seq++;
-    if (plan?.info) void api.downloadCancel(plan.info.token).catch(() => {});
+    giveUp();
     plan = null;
+  }
+
+  /** The window that waits for the scan or for the answer is gone. */
+  function giveUp() {
+    if (plan?.info) void api.downloadCancel(plan.info.token).catch(() => {});
+    else if (plan?.loading) void api.scanCancel(plan.scan).catch(() => {});
+  }
+
+  /** The window opens before the path is known, so its field takes the focus from the window when it
+   *  comes: Enter then starts the download. Focus the user has already moved stays. */
+  function takeFocus(field: HTMLInputElement) {
+    const at = document.activeElement;
+    if (at === field.closest('[role="dialog"]')) field.focus();
   }
 
   async function go() {
@@ -71,21 +86,13 @@
         return;
       }
       progress = null;
-      if (e.t === 'error') {
-        notify(t('shell.download.failed', { name, error: e.message }), true);
-        return;
-      }
-      if (e.cancelled) {
-        notify(info.kind === 'file' ? t('shell.download.cancelled_file') : t('shell.download.cancelled', { n: e.files, path: e.path }));
-        return;
-      }
-      const parts = [tn('shell.download.done', e.files, { path: e.path })];
-      if (e.renamed) parts.push(t('shell.download.renamed', { n: e.renamed }));
-      if (e.unreadable) parts.push(t('shell.download.unreadable_files', { n: e.unreadable }));
-      notify(parts.join(' '), e.unreadable > 0);
+      // A lock stops the download, and its end comes after it: names and paths stay off the unlock screen.
+      if (ui.phase !== 'unlocked') return;
+      const { text, error } = downloadNotice(e, name, info.kind);
+      notify(text, error);
     };
     try {
-      progress = { token: info.token, name, bytes: 0, total: info.size, files: 0, totalFiles: info.files, started, now: started };
+      progress = { token: info.token, name, bytes: 0, total: info.size, unsized: info.unsized_files > 0, files: 0, totalFiles: info.files, started, now: started };
       await downloadStart(info.token, plan.target, onEvent);
       seq++;
       plan = null;
@@ -96,11 +103,11 @@
   }
 
   onDestroy(() => {
-    if (plan?.info) void api.downloadCancel(plan.info.token).catch(() => {});
+    giveUp();
     if (progress) void api.downloadCancel(progress.token).catch(() => {});
   });
 
-  const percent = $derived(progress && progress.total > 0 ? Math.min(100, (progress.bytes / progress.total) * 100) : 0);
+  const percent = $derived(progress && progress.total > 0 && !progress.unsized ? Math.min(100, (progress.bytes / progress.total) * 100) : 0);
   const speed = $derived.by(() => {
     if (!progress) return '';
     const secs = (progress.now - progress.started) / 1000;
@@ -122,9 +129,10 @@
           {tn('shell.download.summary_dir', i.files, { name: displayName(i.name), size: formatSize(i.size, dateLocale()) })}
         {/if}
       </p>
-      {#if i.dirs || i.skipped_links || i.skipped_other || i.unreadable}
+      {#if i.dirs || i.unsized_files || i.skipped_links || i.skipped_other || i.unreadable}
         <ul class="notes muted">
           {#if i.dirs}<li>{tn('shell.download.subdirs', i.dirs)}</li>{/if}
+          {#if i.unsized_files}<li>{tn('shell.download.unsized', i.unsized_files)}</li>{/if}
           {#if i.skipped_links}<li>{tn('shell.download.skipped_links', i.skipped_links)}</li>{/if}
           {#if i.skipped_other}<li>{tn('shell.download.skipped_other', i.skipped_other)}</li>{/if}
           {#if i.unreadable}<li>{t('shell.download.unreadable', { n: i.unreadable })}</li>{/if}
@@ -137,6 +145,7 @@
             <input
               id="download-target" type="text" class="mono" spellcheck="false" autocomplete="off" value={p.target}
               oninput={(e) => (plan = { ...p, target: e.currentTarget.value, formError: '' })}
+              {@attach takeFocus}
             />
             <!-- The window picks the folder and the name stays from the field: the program
                  overwrites nothing. -->
@@ -173,7 +182,7 @@
       <div class="fill" style="width:{percent}%"></div>
     </div>
     <div class="bytes muted">
-      {t('shell.upload.progress_bytes', { sent: formatSize(p.bytes, dateLocale()), total: formatSize(p.total, dateLocale()), speed })}
+      {t('shell.upload.progress_bytes', { sent: formatSize(p.bytes, dateLocale()), total: p.unsized ? '?' : formatSize(p.total, dateLocale()), speed })}
       {#if p.totalFiles > 1} · {tn('shell.download.progress_files', p.files, { total: p.totalFiles })}{/if}
     </div>
   </div>

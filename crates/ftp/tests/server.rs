@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex};
 use ftp::{Client, EntryKind, Error, Params, RemovalKind, TreeKind};
 use zeroize::Zeroizing;
 
+/// A walk that nobody cancels.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
 /// A unique temporary directory, removed at the end.
 struct TempDir(PathBuf);
 
@@ -189,7 +192,7 @@ async fn exercise(client: &Client, root: &Path) {
         Err(Error::NameTaken(_))
     ));
 
-    let tree = client.scan("/a b").await.unwrap();
+    let tree = client.scan("/a b", &NEVER).await.unwrap();
     assert_eq!(tree.kind, TreeKind::Dir);
     assert_eq!((tree.files, tree.dirs, tree.size), (2, 1, 7));
     let local = TempDir::new("download");
@@ -204,7 +207,7 @@ async fn exercise(client: &Client, root: &Path) {
         std::fs::read(target.join("inner/deep.txt")).unwrap(),
         b"deep"
     );
-    let file = client.scan("/a b/renamed.bin").await.unwrap();
+    let file = client.scan("/a b/renamed.bin", &NEVER).await.unwrap();
     assert_eq!((file.kind, file.size), (TreeKind::File, 3));
     let one = local.0.join("one.bin");
     ssh::fetch_to(client, &file, &one, &cancel, &|_, _| {}, cfg!(windows))
@@ -212,11 +215,11 @@ async fn exercise(client: &Client, root: &Path) {
         .unwrap();
     assert_eq!(std::fs::read(&one).unwrap(), b"new");
 
-    let plan = client.plan_removal("/a b").await.unwrap();
+    let plan = client.plan_removal("/a b", &NEVER).await.unwrap();
     assert_eq!((plan.kind, plan.files, plan.dirs), (RemovalKind::Dir, 2, 2));
     assert!(client.remove("/a b", 1, 2).await.is_err());
     assert!(root.join("a b/inner/deep.txt").exists());
-    assert!(client.plan_removal("/").await.is_err());
+    assert!(client.plan_removal("/", &NEVER).await.is_err());
     let removed = client.remove("/a b", 2, 2).await.unwrap();
     assert_eq!((removed.files, removed.dirs), (2, 2));
     assert!(!root.join("a b").exists());
@@ -367,7 +370,7 @@ async fn cut_ftps_download_is_an_error() {
         ..params(relayed, true)
     };
     let client = Client::connect(params, |_| async { true }).await.unwrap();
-    let tree = client.scan("/backup.tar").await.unwrap();
+    let tree = client.scan("/backup.tar", &NEVER).await.unwrap();
     for (n, whole) in [(usize::MAX, true), (5, false), (0, false)] {
         records.store(n, Ordering::SeqCst);
         let to = dst.0.join(format!("got-{n}"));

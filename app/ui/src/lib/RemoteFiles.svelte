@@ -59,7 +59,7 @@
   let dropTarget = $state<string | null>(null);
   let menu = $state<{ x: number; y: number; path: string; dir: boolean; kind: EntryKind } | null>(null);
 
-  const list = $derived(rows(dirs, expanded, showHidden));
+  const list = $derived(rows(dirs, expanded, showHidden, current));
   const entries = $derived(list.filter((r): r is Extract<Row, { type: 'entry' }> => r.type === 'entry'));
 
   const rowId = (path: string) => `rf-${encodeURIComponent(path)}`;
@@ -69,9 +69,10 @@
     if (!id) return;
     const known = dirs.get(path);
     if (!force && known && known.status !== 'error') return;
-    // Re-reading a loaded directory keeps the old list until the server replies, so that the tree
-    // does not flicker with a "Loading" row.
-    if (known?.status !== 'ok') dirs.set(path, { status: 'loading' });
+    // Re-reading a directory keeps the old list, or the old error (the way to the current directory
+    // may lead through one that cannot be read), until the server replies, so that the tree does
+    // not flicker with a "Loading" row after every command in the terminal.
+    if (!known || !force) dirs.set(path, { status: 'loading' });
     try {
       const r = await api.remoteList(id, path);
       const shown = dirs.get(path);
@@ -92,7 +93,7 @@
       for (const p of refreshOrder(openDirs(list), current, limit)) {
         // The refreshed parent may no longer have this directory, and the first read may still be
         // running.
-        if (!openDirs(rows(dirs, expanded, showHidden)).includes(p) || dirs.get(p)?.status === 'loading') continue;
+        if (!openDirs(rows(dirs, expanded, showHidden, current)).includes(p) || dirs.get(p)?.status === 'loading') continue;
         await load(p, true);
       }
     } finally {
@@ -186,7 +187,11 @@
     for (const p of ancestors(cwd)) {
       expanded.add(p);
       await load(p);
-      if (dirs.get(p)?.status !== 'ok') break;
+      if (p === cwd || dirs.get(p)?.status === 'ok') continue;
+      // A directory on the way may be closed to this account while the one below it is open
+      // (`/home` with 0711). When that one cannot be read either, there is nothing to go on to.
+      await load(cwd);
+      if (dirs.get(cwd)?.status !== 'ok') break;
     }
     locating = false;
     focused = cwd;
@@ -352,6 +357,7 @@
         <div class="info muted" class:loading={r.type === 'loading'} class:error={r.type === 'error'} style="padding-left:{26 + r.depth * 14}px" role={r.type === 'error' ? 'alert' : undefined}>
           {#if r.type === 'loading'}{t('shell.files.loading')}
           {:else if r.type === 'empty'}{t('shell.files.empty')}
+          {:else if r.type === 'hidden'}{t('shell.files.only_hidden')}
           {:else if r.type === 'more'}{tn('shell.files.more', r.count ?? 0)}
           {:else}<Icon name="alert" size={12} /> {r.text}{/if}
         </div>

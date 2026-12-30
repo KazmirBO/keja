@@ -20,6 +20,7 @@ use tauri::{Manager, State};
 use uuid::Uuid;
 
 use crate::files::{files, files_alive};
+use crate::remote_files::Scan;
 use crate::state::AppState;
 
 /// A prepared or running download.
@@ -89,6 +90,8 @@ pub struct PrepareView {
     files: usize,
     dirs: usize,
     size: u64,
+    /// Files whose size the server did not say (not counted in `size`).
+    unsized_files: usize,
     skipped_links: usize,
     skipped_other: usize,
     unreadable: usize,
@@ -111,6 +114,8 @@ pub enum Event {
         renamed: usize,
         /// Files skipped because they could not be opened (e.g. no permissions).
         unreadable: usize,
+        /// Items skipped because their names cannot be used on this computer.
+        unnamed: usize,
         cancelled: bool,
     },
     Error {
@@ -157,16 +162,22 @@ pub fn cancel_all(state: &AppState) {
     map.clear();
 }
 
-/// Scans a file or directory on the server before a download.
+/// Scans a file or directory on the server before a download. `scan` names the walk for
+/// `scan_cancel`.
 #[tauri::command]
 pub async fn download_prepare(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: Uuid,
     path: String,
+    scan: Option<Uuid>,
 ) -> Result<PrepareView, String> {
+    let scan = Scan::begin(&state, scan);
     let (files, host) = files(&state, id).await?;
-    let tree = files.scan(&path).await.map_err(|e| e.message)?;
+    let tree = files
+        .scan(&path, &scan.cancel)
+        .await
+        .map_err(|e| e.message)?;
     let dir = crate::picker::default_dir(&app).unwrap_or_default();
     let is_dir = tree.kind == ssh::TreeKind::Dir;
     let name = ssh::local_name(&tree.name, cfg!(windows)).unwrap_or_else(|| "download".into());
@@ -181,6 +192,7 @@ pub async fn download_prepare(
         files: tree.files,
         dirs: tree.dirs,
         size: tree.size,
+        unsized_files: tree.unsized_files,
         skipped_links: tree.skipped_links,
         skipped_other: tree.skipped_other,
         unreadable: tree.unreadable,
@@ -258,6 +270,7 @@ pub async fn download_start(
                     files: done.files,
                     renamed: done.renamed,
                     unreadable: done.unreadable,
+                    unnamed: done.unnamed,
                     cancelled: done.cancelled,
                 }
             }

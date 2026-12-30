@@ -16,6 +16,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, Sleep, sleep};
 
+/// A limit noticed this long after its moment was not up on a running program: the computer slept (on
+/// Windows its clock goes on then) or the process was stopped.
+const SLEPT: Duration = Duration::from_secs(5);
+
 /// Held while a hop is being connected; dropping it without `keep` ends the connection. The task of
 /// `russh` does not notice an abandoned handle during the key exchange, so a cancelled or timed out
 /// attempt would leave it and its socket waiting for the server.
@@ -65,9 +69,15 @@ impl<S> Link<S> {
             return got;
         }
         let timer = self.waiting.get_or_insert_with(|| Box::pin(sleep(stall)));
-        if timer.as_mut().poll(cx).is_ready() {
+        while timer.as_mut().poll(cx).is_ready() {
+            let now = Instant::now();
+            let late = now.duration_since(timer.deadline());
             // A later write starts with a new limit instead of a timer that has already ended.
-            timer.as_mut().reset(Instant::now() + stall);
+            timer.as_mut().reset(now + stall);
+            if late > SLEPT {
+                // The network has had no time to take anything yet, so it gets a whole new limit.
+                continue;
+            }
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "the network does not take the data",
@@ -122,7 +132,9 @@ mod tests {
 
     const STALL: Duration = Duration::from_millis(200);
 
-    #[tokio::test]
+    // The clock of the test moves only when every task waits: on a real one a loaded machine could be
+    // late with the slow reads by more than the limit.
+    #[tokio::test(start_paused = true)]
     async fn a_write_the_network_does_not_take_ends() {
         let (near, mut far) = tokio::io::duplex(1000);
         let (mut link, hold) = Link::new(near, Some(STALL));
@@ -138,6 +150,30 @@ mod tests {
         });
         link.write_all(&[0; 5000]).await.unwrap();
         let _far = reader.await.unwrap();
+        let err = link.write_all(&[0; 5000]).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_write_waiting_during_sleep_gets_a_new_limit() {
+        let (near, mut far) = tokio::io::duplex(1000);
+        let (mut link, hold) = Link::new(near, Some(STALL));
+        hold.keep();
+        let writer = tokio::spawn(async move {
+            let sent = link.write_all(&[0; 2000]).await;
+            (sent, link)
+        });
+        // The write waits with its limit running, and then an hour passes at once.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        tokio::time::sleep(STALL / 2).await;
+        tokio::time::timeout(STALL, far.read_exact(&mut [0u8; 2000]))
+            .await
+            .expect("the writer goes on")
+            .unwrap();
+        let (sent, mut link) = writer.await.unwrap();
+        sent.unwrap();
+        // The limit itself still works afterwards.
         let err = link.write_all(&[0; 5000]).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }

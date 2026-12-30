@@ -5,7 +5,8 @@
   import { api, uploadChunk, type Id } from './api';
   import { notify } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
-  import { fileSource, formatSize, lastDir, rememberDir, runUploads, type Conflict, type Progress } from './upload';
+  import { fileSource, formatSize, lastDir, listedDir, rememberDir, runUploads, targetDir, type Conflict, type Progress } from './upload';
+  import { uploadNotice } from './transferNotice';
 
   // Uploading files to an SSH session: the target directory window, the question about an existing
   // file and the progress bar above the terminal (without a modal window, so that typing can go on
@@ -14,8 +15,8 @@
     sessionId: string | null; hostId: Id; hostName: string;
     /** What carries the files, for the note under the target directory. */
     transport?: 'sftp' | 'ftps' | 'ftp';
-    /** After an upload in which at least one file reached the server (the directory as it was
-     *  typed). */
+    /** After an upload in which at least one file reached the server (the full path of the
+     *  directory). */
     ondone?: (dir: string) => void;
   } = $props();
 
@@ -28,13 +29,16 @@
   let plan = $state<{ files: File[]; dir: string; loading: boolean; error: string; invalid: boolean } | null>(null);
   let conflict = $state<{ name: string; dir: string; answer: (c: Conflict) => void } | null>(null);
   let progress = $state<(Progress & { started: number; now: number }) | null>(null);
-  let stopRequested = false;
+  /** The user stopped the upload: the bar says so until the server has let go of the file. */
+  let stopping = $state(false);
   let current: string | null = null;
   let destroyed = false;
 
   /** Directory given when choosing files from the files panel (instead of the last one for the
    *  host). */
   let pickedDir: string | null = null;
+  /** The directory the upload window opened with (`targetDir`). */
+  let given = '';
 
   /** Opens the system file picker (must be called in a click handler). `dir` sets the target
    * directory in the upload window. */
@@ -51,13 +55,17 @@
   export function start(files: File[], dir: string | null = null) {
     if (!files.length || !ready()) return;
     const remembered = dir ?? lastDir(hostId);
+    given = remembered ?? '';
     plan = { files, dir: remembered ?? '', loading: remembered === null, error: '', invalid: false };
     if (remembered !== null) return;
     const id = sessionId!;
     api
       .sftpHome(id)
       .then((home) => {
-        if (plan && plan.loading) plan = { ...plan, dir: home, loading: false };
+        if (plan && plan.loading) {
+          given = home;
+          plan = { ...plan, dir: home, loading: false };
+        }
       })
       .catch((e) => {
         if (plan) plan = { ...plan, loading: false, error: String(e) };
@@ -81,18 +89,31 @@
     pickedDir = null;
   }
 
+  /** For a host without a remembered directory the field waits for the home directory, so the window
+   *  opens with the focus on itself. The field takes it over when it is ready: Enter then sends the
+   *  files, but not an Enter still held from the choice of the files. Focus the user has already
+   *  moved stays. */
+  function takeFocus(field: HTMLInputElement) {
+    if (document.activeElement === field.closest('[role="dialog"]')) field.focus();
+  }
+
   async function send() {
     if (!plan || plan.loading || plan.error) return;
-    const dir = plan.dir.trim();
+    const dir = targetDir(plan.dir, given);
     if (!dir) {
       plan = { ...plan, invalid: true };
       return;
     }
+    // The session may have ended while the window was open.
+    const id = sessionId;
+    if (!id) {
+      plan = { ...plan, error: t('shell.upload.not_connected') };
+      return;
+    }
     const files = plan.files;
-    const id = sessionId!;
     plan = null;
     rememberDir(hostId, dir);
-    stopRequested = false;
+    stopping = false;
     const started = performance.now();
     progress = { index: 1, count: files.length, name: files[0].name, sent: 0, size: files[0].size, totalSent: 0, total: 0, started, now: started };
     const result = await runUploads(files.map(fileSource), {
@@ -108,22 +129,23 @@
       },
       askConflict: (name) => new Promise<Conflict>((answer) => (conflict = { name, dir, answer })),
       progress: (p) => (progress = { ...p, started, now: performance.now() }),
-      cancelled: () => stopRequested || destroyed,
+      cancelled: () => stopping || destroyed,
     });
     progress = null;
     current = null;
     if (destroyed) return;
-    if (result.error) {
-      notify(t('shell.upload.failed', { name: result.error.name, error: result.error.message }), true);
-    } else if (result.cancelled) {
-      notify(t('shell.upload.cancelled', { n: result.sent }));
-    } else {
-      const parts = [];
-      if (result.sent) parts.push(tn('shell.upload.done', result.sent, { dir }));
-      if (result.skipped) parts.push(tn('shell.upload.skipped', result.skipped));
-      notify(parts.join(' '));
-    }
-    if (result.sent) ondone?.(dir);
+    const { text, error } = uploadNotice(result, dir);
+    notify(text, error);
+    if (!result.sent || !ondone) return;
+    const home = dir.startsWith('/') ? null : await api.sftpHome(id).catch(() => null);
+    const listed = listedDir(dir, home);
+    if (listed) ondone(listed);
+  }
+
+  /** Stops the upload at once: the chunk being sent does not have to reach the server. */
+  function stop() {
+    stopping = true;
+    if (current) void api.uploadCancel(current).catch(() => {});
   }
 
   function answer(c: Conflict) {
@@ -169,6 +191,8 @@
           id="upload-dir" type="text" class="mono" class:invalid={p.invalid} spellcheck="false" autocomplete="off"
           placeholder={p.loading ? t('shell.upload.loading_home') : ''} disabled={p.loading || !!p.error}
           value={p.dir} oninput={(e) => (plan = { ...p, dir: e.currentTarget.value, invalid: false })}
+          onkeydown={(e) => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); }}
+          {@attach !p.loading && takeFocus}
         />
         {#if p.invalid}
           <span class="error"><Icon name="alert" size={14} /> {t('shell.upload.no_dir')}</span>
@@ -205,8 +229,8 @@
   <div class="progress">
     <div class="line">
       <Icon name="upload" size={14} />
-      <span class="name">{t('shell.upload.progress', { index: p.index, count: p.count, name: p.name })}</span>
-      <button class="icon-btn" type="button" aria-label={t('shell.upload.stop')} title={t('shell.upload.stop')} onclick={() => (stopRequested = true)}>
+      <span class="name">{stopping ? t('shell.upload.stopping') : t('shell.upload.progress', { index: p.index, count: p.count, name: p.name })}</span>
+      <button class="icon-btn" type="button" aria-label={t('shell.upload.stop')} title={t('shell.upload.stop')} disabled={stopping} onclick={stop}>
         <Icon name="close" size={14} />
       </button>
     </div>

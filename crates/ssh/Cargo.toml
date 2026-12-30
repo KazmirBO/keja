@@ -22,4 +22,4 @@ tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "s
 zeroize = "1.9.2"
 
 [dev-dependencies]
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "io-util"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "io-util", "test-util"] }

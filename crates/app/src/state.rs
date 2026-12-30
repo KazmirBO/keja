@@ -40,9 +40,21 @@ pub struct FtpLive {
     pub name: String,
 }
 
-pub struct TrustAnswer {
-    pub accept: bool,
-    pub remember: bool,
+pub enum TrustAnswer {
+    Reject,
+    /// Trust for this connection only.
+    Once,
+    Remember,
+    /// The user remembered the same key in another question.
+    Remembered,
+}
+
+/// An open question about trusting a server.
+pub struct TrustQuestion {
+    pub key: model::TrustedKey,
+    /// The server presented another key than the remembered one.
+    pub changed: bool,
+    pub answer: oneshot::Sender<TrustAnswer>,
 }
 
 /// The user's answers to a question from the SSH server (keyboard-interactive), one per field;
@@ -117,7 +129,7 @@ pub struct AppState {
     pub sessions: Mutex<HashMap<Uuid, Arc<Live>>>,
     /// FTP sessions (files tabs of FTP hosts).
     pub ftp: Mutex<HashMap<Uuid, Arc<FtpLive>>>,
-    pub trust: Mutex<HashMap<Uuid, oneshot::Sender<TrustAnswer>>>,
+    pub trust: Mutex<HashMap<Uuid, TrustQuestion>>,
     /// Open questions from SSH servers to the user (keyboard-interactive, e.g. a one-time code).
     pub prompts: Mutex<HashMap<Uuid, oneshot::Sender<PromptAnswer>>>,
     pub rdp: Mutex<HashMap<Uuid, rdp::RdpClient>>,
@@ -137,6 +149,8 @@ pub struct AppState {
     pub uploads: crate::upload::Uploads,
     /// Prepared and running downloads over SFTP (`download.rs`).
     pub downloads: crate::download::Downloads,
+    /// Walks over a directory on the server that the interface may cancel (`remote_files.rs`).
+    pub scans: crate::remote_files::Scans,
     /// A newer release being downloaded or waiting for the installation (`updates.rs`).
     pub updates: crate::updates::Updates,
     /// Capture of system keys by an RDP session (at most one at a time).
@@ -422,6 +436,7 @@ impl AppState {
             ssh_flow: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
+            scans: Mutex::new(HashMap::new()),
             updates: crate::updates::Updates::default(),
             keys: crate::keys::Grabs::default(),
             reloads: AtomicU64::new(0),
@@ -737,6 +752,27 @@ impl AppState {
     pub fn cancel_trust(&self) {
         self.trust.lock().expect("trust").clear();
         self.prompts.lock().expect("prompts").clear();
+    }
+
+    /// Puts an open trust question into the map.
+    #[cfg(test)]
+    pub fn open_trust_question(&self) -> oneshot::Receiver<TrustAnswer> {
+        let (answer, rx) = oneshot::channel();
+        let key = model::TrustedKey {
+            protocol: model::Protocol::Ssh,
+            host: "srv".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: "SHA256:a".into(),
+            via: None,
+        };
+        let question = TrustQuestion {
+            key,
+            changed: false,
+            answer,
+        };
+        self.trust.lock().unwrap().insert(Uuid::new_v4(), question);
+        rx
     }
 
     pub async fn read<R>(
@@ -1199,8 +1235,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_trust_drops_pending_questions() {
         let state = AppState::new(tmp("cancel-trust"));
-        let (tx, rx) = oneshot::channel::<TrustAnswer>();
-        state.trust.lock().unwrap().insert(Uuid::new_v4(), tx);
+        let rx = state.open_trust_question();
         let (ptx, prx) = oneshot::channel::<PromptAnswer>();
         state.prompts.lock().unwrap().insert(Uuid::new_v4(), ptx);
         state.cancel_trust();
@@ -1339,8 +1374,7 @@ mod tests {
     async fn reload_closes_sessions_and_trust_but_keeps_file_unlocked() {
         let state = unlocked("reload").await;
         *state.pending_link.lock().unwrap() = Some("ssh://srv".into());
-        let (tx, rx) = oneshot::channel::<TrustAnswer>();
-        state.trust.lock().unwrap().insert(Uuid::new_v4(), tx);
+        let rx = state.open_trust_question();
         let erx = insert_fake_rdp(&state);
         crate::commands::reset_after_reload(&state).await;
         assert!(state.sessions.lock().unwrap().is_empty());

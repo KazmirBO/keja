@@ -4,6 +4,10 @@
 //! Paths and names do not go to the diagnostic log, only the host, the kind of change and the
 //! numbers.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
 use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
@@ -11,6 +15,47 @@ use uuid::Uuid;
 use crate::files::{Removal, files};
 use crate::state::AppState;
 use crate::upload::live;
+
+/// Walks in progress by the identifier from the interface.
+pub type Scans = Mutex<HashMap<Uuid, Arc<AtomicBool>>>;
+
+/// One walk over a directory (`remote_remove_scan`, `download_prepare`), in `AppState::scans` for as
+/// long as its command runs. Over FTP a walk holds the only connection of the panel, so closing its
+/// window ends it (`scan_cancel`).
+pub(crate) struct Scan<'a> {
+    state: &'a AppState,
+    id: Option<Uuid>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl<'a> Scan<'a> {
+    /// Must be called before the first `await` of the command.
+    pub fn begin(state: &'a AppState, id: Option<Uuid>) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(id) = id {
+            let mut scans = state.scans.lock().expect("scans");
+            scans.insert(id, cancel.clone());
+        }
+        Scan { state, id, cancel }
+    }
+}
+
+impl Drop for Scan<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            self.state.scans.lock().expect("scans").remove(&id);
+        }
+    }
+}
+
+/// The window that waited for the walk was closed. An unknown identifier is not an error: the walk
+/// may have ended already.
+#[tauri::command]
+pub fn scan_cancel(state: State<'_, AppState>, scan: Uuid) {
+    if let Some(cancel) = state.scans.lock().expect("scans").get(&scan) {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
 
 #[derive(Serialize)]
 pub struct EntryView {
@@ -136,15 +181,21 @@ fn removal_view(plan: Removal) -> RemovalView {
     }
 }
 
-/// Counts what removing `path` would remove (the numbers for the question to the user).
+/// Counts what removing `path` would remove (the numbers for the question to the user). `scan`
+/// names the walk for `scan_cancel`.
 #[tauri::command]
 pub async fn remote_remove_scan(
     state: State<'_, AppState>,
     id: Uuid,
     path: String,
+    scan: Option<Uuid>,
 ) -> Result<RemovalView, String> {
+    let scan = Scan::begin(&state, scan);
     let (files, _) = files(&state, id).await?;
-    let plan = files.plan_removal(&path).await.map_err(|e| e.message)?;
+    let plan = files
+        .plan_removal(&path, &scan.cancel)
+        .await
+        .map_err(|e| e.message)?;
     Ok(removal_view(plan))
 }
 
@@ -168,4 +219,23 @@ pub async fn remote_remove(
         Err(e) => state.log(format!("{p}: {host}: removal failed: {}", e.log)),
     }
     res.map(|_| ()).map_err(|e| e.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walk_can_be_cancelled_only_while_it_runs() {
+        let dir = std::env::temp_dir().join(format!("keja-scan-{}", Uuid::new_v4()));
+        let state = AppState::new(dir.clone());
+        let id = Uuid::new_v4();
+        let scan = Scan::begin(&state, Some(id));
+        let shared = state.scans.lock().unwrap().get(&id).cloned().unwrap();
+        shared.store(true, Ordering::Relaxed);
+        assert!(scan.cancel.load(Ordering::Relaxed));
+        drop(scan);
+        assert!(state.scans.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

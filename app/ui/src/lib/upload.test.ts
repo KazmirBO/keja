@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHUNK, existingName, formatSize, runUploads, type Conflict, type Source, type UploadDeps } from './upload';
+import { CHUNK, existingName, formatSize, listedDir, runUploads, targetDir, type Conflict, type Source, type UploadDeps } from './upload';
 
 function source(name: string, size: number): Source {
   return {
@@ -102,11 +102,48 @@ describe('runUploads', () => {
     expect(log).toEqual(['start a 1 false', 'finish a', 'start b 1 false', 'cancel b']);
   });
 
+  it('an error after a request to stop is only its consequence', async () => {
+    let stop = false;
+    const { deps } = fakeDeps();
+    deps.cancelled = () => stop;
+    deps.chunk = async () => { stop = true; throw 'The upload was interrupted.'; };
+    expect(await runUploads([source('a', 3), source('b', 3)], deps)).toEqual({ sent: 0, skipped: 0, cancelled: true, error: null });
+    // Also while starting; no question about an existing file then.
+    stop = false;
+    const second = fakeDeps({ existing: ['a'] });
+    const start = second.deps.start;
+    second.deps.cancelled = () => stop;
+    second.deps.start = (...args) => { stop = true; return start(...args); };
+    expect((await runUploads([source('a', 3)], second.deps)).cancelled).toBe(true);
+    expect(second.log).toEqual(['start a 3 false']);
+  });
+
   it('an error at the start (other than an existing file) ends the upload', async () => {
     const { deps } = fakeDeps();
     deps.start = async () => { throw 'The target directory /x does not exist or is not a directory'; };
     const res = await runUploads([source('a', 1)], deps);
     expect(res.error).toEqual({ name: 'a', message: 'The target directory /x does not exist or is not a directory' });
+  });
+});
+
+describe('target directory', () => {
+  it('keeps the spaces that belong to a name and drops those of a pasted path', () => {
+    expect(targetDir('/srv/a ', '/srv/a ')).toBe('/srv/a ');
+    expect(targetDir('/srv/www ', '/home/u')).toBe('/srv/www');
+    expect(targetDir('  /srv/a', '/home/u')).toBe('/srv/a');
+    expect(targetDir(' ~/x', '')).toBe('~/x');
+    expect(targetDir('  ', '/home/u')).toBeNull();
+    expect(targetDir('', '')).toBeNull();
+  });
+
+  it('gives the path of the files panel', () => {
+    expect(listedDir('/srv/www/', null)).toBe('/srv/www');
+    expect(listedDir('/srv//a ', null)).toBe('/srv/a ');
+    expect(listedDir('/', null)).toBe('/');
+    expect(listedDir('~', '/home/u')).toBe('/home/u');
+    expect(listedDir('~/x/', '/home/u')).toBe('/home/u/x');
+    expect(listedDir('x', '/')).toBe('/x');
+    expect(listedDir('~/x', null)).toBeNull();
   });
 });
 

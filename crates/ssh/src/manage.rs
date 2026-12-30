@@ -6,13 +6,16 @@
 //! stays) and works in two steps: `plan_removal` counts what would go, the interface asks the user
 //! with these numbers, and `remove` walks the tree again and removes only when it still has the
 //! same number of items, so a directory that changed in the meantime is not removed blindly.
-//! SFTP works on paths, so a directory swapped for a link between that second walk and the removal
-//! of its contents cannot be detected; the window is the time of one removal.
+//! SFTP works on paths, so a directory swapped for a link after that second walk would lead the
+//! removal to its target. Before the files of every directory the way to it is therefore checked
+//! again; a swap in the middle of the files of one directory cannot be detected.
 
 use russh_sftp::protocol::FileType;
 
 use crate::fetch::{MAX_FETCH_DEPTH, MAX_FETCH_ITEMS};
-use crate::sftp::{MAX_DIR_LEN, Sftp, describe, is_no_such_file, join, valid_file_name};
+use crate::sftp::{
+    MAX_DIR_LEN, Sftp, describe, is_no_such_file, join, server_answered, valid_file_name,
+};
 use crate::{Error, Result};
 
 /// The most directory entries read in one removal plan, including the skipped ones (names that
@@ -100,6 +103,34 @@ impl Sftp {
         }
     }
 
+    /// Whether the directory has an entry with exactly this name. A listing that was cut gives an
+    /// error, because the name may be in the rest.
+    async fn listed(&self, dir: &str, name: &str) -> Result<bool> {
+        let read = self
+            .read_dir_limited(dir, MAX_PLAN_ENTRIES, MAX_PLAN_ENTRIES)
+            .await
+            .map_err(|e| {
+                Error::Sftp(lang::tr!(
+                    "reading the directory: {}",
+                    "odczyt katalogu: {}",
+                    describe(&e)
+                ))
+            })?;
+        if read.items.iter().any(|i| i.name == name) {
+            return Ok(true);
+        }
+        if read.truncated || read.extra > 0 {
+            return Err(Error::Sftp(
+                lang::pick(
+                    "the directory is too large to check the name",
+                    "katalog jest za duży, żeby sprawdzić nazwę",
+                )
+                .into(),
+            ));
+        }
+        Ok(false)
+    }
+
     /// Creates the directory `name` in the directory `dir` (an absolute path). Returns the path of
     /// the new directory.
     pub async fn make_dir(&self, dir: &str, name: &str) -> Result<String> {
@@ -128,6 +159,9 @@ impl Sftp {
     /// Gives the file, directory or link `path` the name `new_name` in the same directory. A name
     /// that is already taken gives `Error::NameTaken` (SFTP version 3 does not say whether a rename
     /// replaces the target, so it is checked before). Returns the new path.
+    ///
+    /// A server that does not tell letter case apart (OpenSSH on Windows and macOS) finds the entry
+    /// itself under a name that differs only in case, so there the listing of the directory decides.
     pub async fn rename_entry(&self, path: &str, new_name: &str) -> Result<String> {
         if !valid_file_name(new_name) {
             return Err(Error::InvalidFileName);
@@ -138,14 +172,28 @@ impl Sftp {
         if name == new_name {
             return Ok(target);
         }
+        let failed = |e| Error::Sftp(lang::tr!("rename: {}", "zmiana nazwy: {}", describe(&e)));
+        let mut itself = false;
         if self.taken(&target).await? {
-            return Err(Error::NameTaken(new_name.to_string()));
+            itself = name.to_lowercase() == new_name.to_lowercase()
+                && !self.listed(dir, new_name).await?;
+            if !itself {
+                return Err(Error::NameTaken(new_name.to_string()));
+            }
         }
-        self.inner
-            .rename(path, target.as_str())
-            .await
-            .map_err(|e| Error::Sftp(lang::tr!("rename: {}", "zmiana nazwy: {}", describe(&e))))?;
-        Ok(target)
+        match self.inner.rename(path, target.as_str()).await {
+            Ok(()) => Ok(target),
+            // OpenSSH renames a file through a hard link, which cannot be made under the name of the
+            // file itself. The other rename replaces a file, but here there is no other file.
+            Err(e) if itself && server_answered(&e) => {
+                match self.inner.posix_rename(path, target.as_str()).await {
+                    Ok(true) => Ok(target),
+                    Ok(false) => Err(failed(e)),
+                    Err(e) => Err(failed(e)),
+                }
+            }
+            Err(e) => Err(failed(e)),
+        }
     }
 
     /// Counts what removing `path` would remove. A directory is walked to the bottom (links inside
@@ -262,6 +310,34 @@ impl Sftp {
         Ok(plan)
     }
 
+    /// Checks that `root` and every directory from it down to `dir` is still a directory and not a
+    /// link. The error is the reason for the user.
+    async fn check_way(&self, root: &str, dir: &str) -> std::result::Result<(), String> {
+        let ends = dir.match_indices('/').map(|(i, _)| i);
+        let ends = ends.filter(|&i| i >= root.len()).chain([dir.len()]);
+        // All at once: a tree with many directories on a slow link pays one round trip for each.
+        let mut asked = tokio::task::JoinSet::new();
+        for end in ends {
+            let (sftp, way) = (self.inner.clone(), dir[..end].to_string());
+            asked.spawn(async move { (sftp.symlink_metadata(way.as_str()).await, way) });
+        }
+        while let Some(answer) = asked.join_next().await {
+            match answer.map_err(|e| e.to_string())? {
+                (Ok(m), _) if m.is_dir() => {}
+                // Removed from outside, and its files with it.
+                (Err(e), _) if is_no_such_file(&e) => {}
+                (Ok(_), way) => {
+                    return Err(lang::tr!(
+                        "{way} is no longer a directory (a link?)",
+                        "{way} nie jest już katalogiem (dowiązanie?)"
+                    ));
+                }
+                (Err(e), _) => return Err(describe(&e)),
+            }
+        }
+        Ok(())
+    }
+
     /// Removes `path` when it still has `files` items other than directories and `dirs`
     /// directories (the numbers the user confirmed, from `plan_removal`). Stops at the first error
     /// and says how many items were removed before it.
@@ -276,7 +352,23 @@ impl Sftp {
                 .into(),
             ));
         }
+        let stopped = |done: usize, why: String| {
+            Error::Sftp(lang::tr!(
+                "removal stopped after {done} of {} items: {why}",
+                "usuwanie przerwane po {done} z {} elementów: {why}",
+                plan.items.len()
+            ))
+        };
+        let mut checked = "";
         for (done, (item, is_dir)) in plan.items.iter().enumerate() {
+            // Only for files: `rmdir` cannot take away anything but an empty directory.
+            let dir = split(item).0;
+            if plan.kind == RemovalKind::Dir && !is_dir && dir != checked {
+                self.check_way(&plan.path, dir)
+                    .await
+                    .map_err(|why| stopped(done, why))?;
+                checked = dir;
+            }
             let res = if *is_dir {
                 self.inner.remove_dir(item.as_str()).await
             } else {
@@ -287,12 +379,7 @@ impl Sftp {
                 // Already gone (removed from outside in the meantime): the goal is reached.
                 Err(e) if is_no_such_file(&e) => {}
                 Err(e) => {
-                    return Err(Error::Sftp(lang::tr!(
-                        "removal stopped after {done} of {} items: {}",
-                        "usuwanie przerwane po {done} z {} elementów: {}",
-                        plan.items.len(),
-                        describe(&e)
-                    )));
+                    return Err(stopped(done, describe(&e)));
                 }
             }
         }

@@ -29,6 +29,8 @@ struct Behavior {
     readdir_follows: bool,
     /// Only the group can be changed, as for an ordinary user.
     not_root: bool,
+    /// The first removed file makes this directory a link to the other one.
+    swap: Option<(PathBuf, PathBuf)>,
     /// Ends the SFTP channels, but not the connection.
     stop: Arc<Notify>,
 }
@@ -212,6 +214,10 @@ impl russh_sftp::server::Handler for Files {
 
     async fn remove(&mut self, id: u32, p: String) -> Result<Status, StatusCode> {
         std::fs::remove_file(p).map_err(err)?;
+        if let Some((dir, to)) = self.behavior.swap.take() {
+            std::fs::remove_dir_all(&dir).map_err(err)?;
+            symlink(to, dir).map_err(err)?;
+        }
         Ok(ok(id))
     }
 
@@ -380,7 +386,31 @@ async fn refused_renames_lose_nothing() {
         if left == 2 {
             let e = res.unwrap_err().to_string();
             assert!(dir.names().iter().all(|n| e.contains(n)), "{e}");
+            assert_eq!(e.matches("SFTP: ").count(), 1, "{e}");
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_directory_that_took_the_name_is_not_moved_away() {
+    for posix_rename in [false, true] {
+        let dir = TempDir::new("taken");
+        let target = dir.0.join("data");
+        std::fs::write(&target, "OLD").unwrap();
+        let (_session, sftp, _) = connect(Behavior {
+            posix_rename,
+            ..Default::default()
+        })
+        .await;
+        let place = dir.0.display().to_string();
+        let mut up = sftp.begin_upload(&place, "data", true).await.unwrap();
+        up.write(b"NEW").await.unwrap();
+        std::fs::remove_file(&target).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("precious"), "p").unwrap();
+        up.finish().await.unwrap_err();
+        assert!(target.join("precious").exists(), "{posix_rename}");
+        assert_eq!(dir.names(), ["data"]);
     }
 }
 
@@ -395,7 +425,7 @@ async fn replaced_file_keeps_its_owner_and_group() {
         eprintln!("skipped: not root");
         return;
     }
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o6750)).unwrap();
     for not_root in [false, true] {
         let (_session, sftp, log) = connect(Behavior {
             posix_rename: true,
@@ -405,8 +435,9 @@ async fn replaced_file_keeps_its_owner_and_group() {
         .await;
         replace(&sftp, &dir, "config.php").await.unwrap();
         let m = std::fs::metadata(&file).unwrap();
-        assert_eq!(m.mode() & 0o7777, 0o640);
-        // An ordinary user keeps at least the group.
+        // An ordinary user keeps at least the group. Without the user the setuid bit goes too: the
+        // program would run with the rights of whoever sent it.
+        assert_eq!(m.mode() & 0o7777, if not_root { 0o2750 } else { 0o6750 });
         let owner = if not_root { me } else { 1000 };
         assert_eq!((m.uid(), m.gid()), (owner, 33), "{:?}", log.lock());
     }
@@ -433,6 +464,36 @@ async fn removal_leaves_the_targets_of_links() {
         sftp.remove(&tree, 2, 2).await.unwrap();
         assert!(!root.join("tree").exists());
         assert!(root.join("outside/precious").exists());
+    }
+}
+
+/// A directory that becomes a link after its contents were counted: the names under it now lead
+/// somewhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_stops_at_a_directory_swapped_for_a_link() {
+    // The swapped directory itself, or one above the next file.
+    for (made, swapped) in [("tree/sub", "tree/sub"), ("tree/sub/deep", "tree/sub")] {
+        let dir = TempDir::new("swapped");
+        let root = &dir.0;
+        let (made, swapped) = (root.join(made), root.join(swapped));
+        let outside = root
+            .join("outside")
+            .join(made.strip_prefix(&swapped).unwrap());
+        for d in [&made, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("a"), "a").unwrap();
+        }
+        std::fs::write(root.join("tree/first"), "f").unwrap();
+        let (_session, sftp, _) = connect(Behavior {
+            swap: Some((swapped, root.join("outside"))),
+            ..Default::default()
+        })
+        .await;
+        let tree = root.join("tree").display().to_string();
+        let plan = sftp.plan_removal(&tree).await.unwrap();
+        let e = sftp.remove(&tree, plan.files, plan.dirs).await.unwrap_err();
+        assert!(outside.join("a").exists(), "{e}");
+        assert!(e.to_string().contains("after 1 of"), "{e}");
     }
 }
 

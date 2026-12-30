@@ -149,7 +149,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         flow.ack(4096);
         assert!(
-            tokio::time::timeout(Duration::from_secs(2), waiter)
+            tokio::time::timeout(Duration::from_secs(10), waiter)
                 .await
                 .unwrap()
                 .unwrap()

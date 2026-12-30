@@ -736,6 +736,8 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
         )
         .into());
     }
+    // An IPv6 address pasted from a URL.
+    input.address = model::bare_address(input.address.trim()).to_owned();
     // The RDP, FTP and VNC forms do not show the key section, so text pasted earlier (before the
     // protocol change) must not end up in the file as a hidden secret.
     if input.protocol != Protocol::Ssh {
@@ -766,7 +768,7 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
     let name = input.name.trim().to_owned();
     let logged = import_summary(imported.as_ref());
     let key_path = input.fields.ssh_key_path.clone();
-    let (id, entered) = state
+    let (id, entered, kept) = state
         .mutate(|doc| {
             let before = doc.tree.clone();
             // A copy of an existing host starts from its fields, so the saved password and key
@@ -780,7 +782,6 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
                             "The host to copy from does not exist.",
                             "Nie ma hosta, z którego miała powstać kopia.",
                         ))?
-                        .fields
                         .clone(),
                 ),
                 _ => None,
@@ -797,7 +798,7 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
                     .tree
                     .add_host(
                         input.name.trim(),
-                        input.address.trim(),
+                        input.address.as_str(),
                         input.protocol,
                         input.folder,
                     )
@@ -810,25 +811,43 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
                 .find(|h| h.id == id)
                 .expect("exists");
             h.name = input.name.trim().to_owned();
-            h.address = input.address.trim().to_owned();
+            h.address = input.address;
             h.protocol = input.protocol;
             h.notes = input.notes;
             // What is new or changed was entered here, on this computer. The rest may have come with
-            // a synchronization and the user may not even have looked at it.
+            // a synchronization and the user may not even have looked at it: it stays approved only
+            // if it was approved in the host the form was filled from. A forward written before
+            // `normalize` changed is not new either.
             let mut entered = Vec::new();
+            let mut kept = Vec::new();
             if let Some(list) = input.forwards {
-                entered.extend(list.iter().filter(|f| !h.forwards.contains(f)).cloned());
+                let source = copied
+                    .as_ref()
+                    .map_or((id, &h.forwards), |c| (c.id, &c.forwards));
+                let mut normal = source.1.clone();
+                model::forward::normalize(&mut normal);
+                for f in &list {
+                    match normal.iter().position(|n| n == f) {
+                        Some(i) => kept.push((source.0, source.1[i].clone(), f.clone())),
+                        None => entered.push(f.clone()),
+                    }
+                }
                 h.forwards = list;
             }
-            let base = copied.unwrap_or_else(|| h.fields.clone());
+            let base = copied.map_or_else(|| h.fields.clone(), |c| c.fields);
             h.fields = input.fields.apply(&base, imported);
             // A bastion must not lead to a cycle or break the chains of other hosts (e.g. changing
             // the bastion's protocol to RDP).
             doc.tree.jump_chain(id).map_err(err)?;
             check_jumps(&before, &doc.tree)?;
-            Ok((id, entered))
+            Ok((id, entered, kept))
         })
         .await?;
+    let approved = kept
+        .iter()
+        .filter(|(source, old, _)| !crate::approvals::forward_waits(state, *source, old))
+        .map(|(_, _, new)| new);
+    crate::approvals::approve_forwards(state, id, approved);
     crate::approvals::approve_forwards(state, id, &entered);
     crate::approvals::approve_key_path(state, key_path.as_deref());
     log_import(state, logged, "host", &name);
@@ -1412,6 +1431,73 @@ mod tests {
             .await
             .unwrap();
         assert!(forwards(&state, id).await.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_copied_forward_keeps_waiting_until_it_is_allowed() {
+        use crate::approvals::{approve_forwards, forward_waits};
+        use crate::dto::{FieldsIo, HostInput};
+        use crate::state::Unlocked;
+        use model::forward::{Forward, ForwardKind};
+        use vault::{KdfParams, Vault};
+        let dir = std::env::temp_dir().join(format!("mrm-copyfwd-{}", Id::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        let mut doc = Document::default();
+        let remote = |port, host: &str| Forward {
+            kind: ForwardKind::Remote,
+            bind: model::forward::DEFAULT_BIND.into(),
+            port,
+            host: host.into(),
+            host_port: 22,
+            enabled: true,
+        };
+        // A host that came with a synchronization; the second target is in an old form.
+        let synced = vec![remote(8001, "srv"), remote(8002, "[::1]")];
+        let src = doc
+            .tree
+            .add_host("gw", "10.0.0.1", Protocol::Ssh, None)
+            .unwrap();
+        doc.tree.hosts[0].forwards = synced.clone();
+        let master = format!("main-{}", "copy");
+        let vault = Vault::create(&path, &master, KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(Unlocked { vault, doc });
+        let save = |id, copy_from, address: &str, forwards| {
+            let input = HostInput {
+                id,
+                name: "gw".into(),
+                address: address.into(),
+                protocol: Protocol::Ssh,
+                folder: None,
+                notes: String::new(),
+                fields: FieldsIo::default(),
+                copy_from,
+                forwards: Some(forwards),
+            };
+            save_host_in(&state, input)
+        };
+        let waits = |id, port, host: &str| forward_waits(&state, id, &remote(port, host));
+
+        let mut list = synced.clone();
+        list.push(remote(8003, "new"));
+        let copy = save(None, Some(src), "10.0.0.2", list.clone())
+            .await
+            .unwrap();
+        assert!(waits(copy, 8001, "srv") && waits(copy, 8002, "::1"));
+        assert!(!waits(copy, 8003, "new"), "entered in the form");
+        // Saving the source without a change of its forwards allows nothing either.
+        save(Some(src), None, " [::1] ", synced.clone())
+            .await
+            .unwrap();
+        assert!(waits(src, 8001, "srv") && waits(src, 8002, "::1"));
+        let address = |d: &Document| Ok(d.tree.host(src).unwrap().address.clone());
+        assert_eq!(state.read(address).await.unwrap(), "::1");
+        // What was allowed in the source is allowed in the copy.
+        approve_forwards(&state, src, [&remote(8001, "srv")]);
+        let copy = save(None, Some(src), "10.0.0.2", list).await.unwrap();
+        assert!(!waits(copy, 8001, "srv") && waits(copy, 8002, "::1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

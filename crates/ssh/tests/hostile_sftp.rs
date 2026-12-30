@@ -6,15 +6,15 @@ mod common;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use russh::server::{Auth as ServerAuth, Config, Handler, Msg, Session as ServerSession};
 use russh::{Channel, ChannelId, MethodKind, MethodSet};
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, Status, StatusCode,
-    Version,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, Status,
+    StatusCode, Version,
 };
 use ssh::{Auth, Hop, HostKeyVerifier, Session};
 use zeroize::Zeroizing;
@@ -30,12 +30,26 @@ enum Fs {
     EndlessFile,
     /// The server does not answer a file read.
     SilentRead,
+    /// READDIR gives the attributes of the target of a link (stat instead of lstat): `/d/link` is
+    /// shown as a directory. `/d/odd` cannot be checked at all.
+    LinksAsDirs,
+    /// Letter case does not matter in names, and an ordinary rename does not take the name of the
+    /// file itself (OpenSSH on macOS). The names are in `CASE_BLIND`.
+    CaseBlind,
+}
+
+/// The files of `Fs::CaseBlind` (one test uses it).
+static CASE_BLIND: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn last_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap()
 }
 
 struct SftpSrv {
     fs: Fs,
     counter: usize,
     served: bool,
+    dir: String,
 }
 
 fn ok(id: u32) -> Status {
@@ -74,7 +88,58 @@ impl russh_sftp::server::Handler for SftpSrv {
         _version: u32,
         _extensions: HashMap<String, String>,
     ) -> Result<Version, Self::Error> {
-        Ok(Version::new())
+        let mut version = Version::new();
+        if self.fs == Fs::CaseBlind {
+            let name = "posix-rename@openssh.com".to_string();
+            version.extensions.insert(name, "1".into());
+        }
+        Ok(version)
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let name = last_name(&path);
+        let attrs = match self.fs {
+            Fs::LinksAsDirs if name == "link" => FileAttributes {
+                permissions: Some(0o120_777),
+                ..Default::default()
+            },
+            Fs::LinksAsDirs if name == "odd" => return Err(StatusCode::PermissionDenied),
+            Fs::CaseBlind => {
+                let names = CASE_BLIND.lock().unwrap();
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                    return Err(StatusCode::NoSuchFile);
+                }
+                file_attrs(1)
+            }
+            _ => dir_attrs(),
+        };
+        Ok(Attrs { id, attrs })
+    }
+
+    async fn rename(
+        &mut self,
+        _id: u32,
+        _old: String,
+        _new: String,
+    ) -> Result<Status, Self::Error> {
+        Err(StatusCode::Failure)
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<Packet, Self::Error> {
+        assert_eq!(request, "posix-rename@openssh.com");
+        // Two strings, each after its length.
+        let len = u32::from_be_bytes(data[..4].try_into().unwrap()) as usize;
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        let (old, new) = (text(&data[4..4 + len]), text(&data[8 + len..]));
+        let mut names = CASE_BLIND.lock().unwrap();
+        names.retain(|n| !n.eq_ignore_ascii_case(last_name(&old)));
+        names.push(last_name(&new).to_string());
+        Ok(Packet::Status(ok(id)))
     }
 
     async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
@@ -93,8 +158,9 @@ impl russh_sftp::server::Handler for SftpSrv {
         Ok(Attrs { id, attrs })
     }
 
-    async fn opendir(&mut self, id: u32, _path: String) -> Result<Handle, Self::Error> {
+    async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
         self.served = false;
+        self.dir = path;
         Ok(Handle {
             id,
             handle: "d".into(),
@@ -112,6 +178,25 @@ impl russh_sftp::server::Handler for SftpSrv {
                     .iter()
                     .map(|n| File::new(*n, file_attrs(1)))
                     .collect();
+                Ok(Name { id, files })
+            }
+            Fs::LinksAsDirs | Fs::CaseBlind => {
+                if self.served {
+                    return Err(StatusCode::Eof);
+                }
+                self.served = true;
+                let files = match self.fs {
+                    Fs::CaseBlind => {
+                        let names = CASE_BLIND.lock().unwrap();
+                        let names = names.iter();
+                        names.map(|n| File::new(n, file_attrs(1))).collect()
+                    }
+                    _ if self.dir == "/d" => ["real", "link", "odd"]
+                        .iter()
+                        .map(|n| File::new(*n, dir_attrs()))
+                        .collect(),
+                    _ => vec![File::new("x", file_attrs(1))],
+                };
                 Ok(Name { id, files })
             }
             _ => {
@@ -196,6 +281,7 @@ impl Handler for Srv {
                     fs: self.fs,
                     counter: 0,
                     served: false,
+                    dir: String::new(),
                 };
                 russh_sftp::server::run(ch.into_stream(), handler).await;
             }
@@ -339,4 +425,36 @@ async fn cancel_does_not_wait_for_a_silent_server() {
     assert!(!target.exists());
     drop(sftp);
     drop(session);
+}
+
+#[tokio::test]
+async fn a_scan_does_not_enter_a_link_shown_as_a_directory() {
+    let (session, sftp) = connect(Fs::LinksAsDirs).await;
+    let tree = sftp.scan("/d").await.unwrap();
+    let rels: Vec<String> = tree.items.iter().map(|i| i.rel.join("/")).collect();
+    assert_eq!(rels, ["real", "odd", "real/x"]);
+    assert_eq!((tree.skipped_links, tree.unreadable), (1, 1));
+    session.disconnect().await;
+}
+
+#[tokio::test]
+async fn letter_case_of_a_name_can_be_changed_where_it_does_not_matter() {
+    let (session, sftp) = connect(Fs::CaseBlind).await;
+    let set = |names: &[&str]| {
+        *CASE_BLIND.lock().unwrap() = names.iter().map(|n| n.to_string()).collect();
+    };
+    set(&["readme", "other"]);
+    let path = sftp.rename_entry("/d/readme", "README").await.unwrap();
+    assert_eq!(path, "/d/README");
+    assert_eq!(*CASE_BLIND.lock().unwrap(), ["other", "README"]);
+    // Another file stays, also one that differs only in the letter case.
+    set(&["readme", "README", "other"]);
+    for taken in ["README", "OTHER"] {
+        let e = sftp.rename_entry("/d/readme", taken).await.unwrap_err();
+        assert!(matches!(e, ssh::Error::NameTaken(_)), "{e}");
+    }
+    // The replacing rename is never used for a new name.
+    assert!(sftp.rename_entry("/d/readme", "new").await.is_err());
+    assert_eq!(CASE_BLIND.lock().unwrap().len(), 3);
+    session.disconnect().await;
 }

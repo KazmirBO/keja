@@ -2,7 +2,7 @@
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import { api, type RemovalPlan } from './api';
-  import { notify } from './store.svelte';
+  import { notify, ui } from './store.svelte';
   import { t } from './i18n/index.svelte';
   import { displayName, parentPath } from './remoteTree';
 
@@ -16,7 +16,7 @@
   type Ask =
     | { t: 'mkdir'; dir: string; name: string; busy: boolean; error: string }
     | { t: 'rename'; path: string; old: string; name: string; busy: boolean; error: string }
-    | { t: 'remove'; path: string; plan: RemovalPlan | null; busy: boolean; error: string };
+    | { t: 'remove'; path: string; scan: string; plan: RemovalPlan | null; busy: boolean; error: string };
 
   let ask = $state<Ask | null>(null);
   let input = $state<HTMLInputElement>();
@@ -43,18 +43,23 @@
   export function remove(path: string) {
     const id = sessionId;
     if (!id) return;
-    const current: Ask = { t: 'remove', path, plan: null, busy: true, error: '' };
-    ask = current;
-    api.remoteRemoveScan(id, path).then(
-      (plan) => { if (ask?.t === 'remove' && ask.path === path) ask = { ...ask, plan, busy: false }; },
-      (e) => { if (ask?.t === 'remove' && ask.path === path) ask = { ...ask, busy: false, error: String(e) }; },
+    const scan = crypto.randomUUID();
+    ask = { t: 'remove', path, scan, plan: null, busy: true, error: '' };
+    // By the scan and not by the path: a window closed and opened again must not get the result of the
+    // cancelled count.
+    api.remoteRemoveScan(id, path, scan).then(
+      (plan) => { if (ask?.t === 'remove' && ask.scan === scan) ask = { ...ask, plan, busy: false }; },
+      (e) => { if (ask?.t === 'remove' && ask.scan === scan) ask = { ...ask, busy: false, error: String(e) }; },
     );
   }
 
   function close() {
     // Counting before a removal can be left; a confirmed change runs to its end, so that its
     // result (also a partial removal) is shown.
-    if (!ask?.busy || (ask.t === 'remove' && ask.plan === null)) ask = null;
+    const counting = ask?.t === 'remove' && ask.busy && ask.plan === null;
+    if (ask?.busy && !counting) return;
+    if (ask?.t === 'remove' && counting) void api.scanCancel(ask.scan).catch(() => {});
+    ask = null;
   }
 
   async function submit() {
@@ -75,7 +80,8 @@
         ondone(parentPath(a.path), a.path);
       } else if (a.plan) {
         await api.remoteRemove(id, a.path, a.plan.files, a.plan.dirs);
-        notify(t('shell.manage.deleted', { name: displayName(a.plan.name) }));
+        // The file may have been locked meanwhile: the name stays off the unlock screen.
+        if (ui.phase === 'unlocked') notify(t('shell.manage.deleted', { name: displayName(a.plan.name) }));
         ondone(parentPath(a.path), a.path);
       }
       ask = null;

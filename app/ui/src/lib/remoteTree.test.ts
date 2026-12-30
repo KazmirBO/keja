@@ -58,9 +58,60 @@ describe('rows', () => {
     expect(paths).toEqual(['/', '/b', '/a']);
   });
 
-  it('an empty directory has an information row', () => {
-    const d = new Map<string, DirState>([['/', { status: 'ok', entries: [e('.only-hidden')], more: 0 }]]);
+  it('an empty directory has an information row, and one with only hidden files another', () => {
+    const d = new Map<string, DirState>([['/', { status: 'ok', entries: [], more: 0 }]]);
     expect(rows(d, new Set(['/']), false).map((x) => x.type)).toEqual(['entry', 'empty']);
+    d.set('/', { status: 'ok', entries: [e('.only-hidden')], more: 0 });
+    expect(rows(d, new Set(['/']), false).map((x) => x.type)).toEqual(['entry', 'hidden']);
+  });
+
+  const line = (x: ReturnType<typeof rows>[number]) => `${x.depth} ${x.type} ${x.path}`;
+
+  it('shows the way to the current directory through directories that cannot be read', () => {
+    const way = new Set(['/', '/home', '/home/u']);
+    const d = new Map<string, DirState>([
+      ['/', { status: 'ok', entries: [e('home', 'dir')], more: 0 }],
+      ['/home', { status: 'error', error: 'permission denied' }],
+      ['/home/u', { status: 'ok', entries: [e('a')], more: 0 }],
+    ]);
+    const shown = ['0 entry /', '1 entry /home', '2 error /home', '2 entry /home/u', '3 entry /home/u/a'];
+    expect(rows(d, way, false, '/home/u').map(line)).toEqual(shown);
+    expect(openDirs(rows(d, way, false, '/home/u'))).toEqual(['/', '/home', '/home/u']);
+    // It stays while the closed directory is read again.
+    d.set('/home', { status: 'loading' });
+    expect(rows(d, way, false, '/home/u').map(line)).toEqual(shown.map((x) => x.replace('error', 'loading')));
+    // Two closed directories in a row.
+    const deep = new Map<string, DirState>([...d, ['/home/u', { status: 'error', error: 'x' }], ['/home/u/w', { status: 'ok', entries: [], more: 0 }]]);
+    expect(rows(deep, new Set([...way, '/home/u/w']), false, '/home/u/w').map((x) => x.path)).toContain('/home/u/w');
+    // Nothing known below, or the terminal is elsewhere: only the state row.
+    d.set('/home/u', { status: 'error', error: 'x' });
+    expect(rows(d, way, false, '/home/u').map(line)).toHaveLength(3);
+    d.set('/home/u', { status: 'ok', entries: [], more: 0 });
+    expect(rows(d, way, false, '/home2').map(line)).toHaveLength(3);
+  });
+
+  it('shows the way to the current directory beyond the limit of a listing, once', () => {
+    const way = new Set(['/', '/u']);
+    const d = new Map<string, DirState>([
+      ['/', { status: 'ok', entries: [e('a', 'dir')], more: 7 }],
+      ['/u', { status: 'ok', entries: [e('x')], more: 0 }],
+    ]);
+    expect(rows(d, way, false, '/u').map(line)).toEqual(['0 entry /', '1 entry /a', '1 entry /u', '2 entry /u/x', '1 more /']);
+    expect(rows(d, way, false, '/u').at(-1)).toMatchObject({ count: 6 });
+    d.set('/', { status: 'ok', entries: [e('a', 'dir'), e('u', 'dir')], more: 7 });
+    expect(rows(d, way, false, '/u').filter((x) => x.type === 'entry' && x.path === '/u')).toHaveLength(1);
+    // A complete listing without it: the directory is gone.
+    d.set('/', { status: 'ok', entries: [e('a', 'dir')], more: 0 });
+    expect(rows(d, way, false, '/u').map((x) => x.path)).not.toContain('/u');
+  });
+
+  it('shows hidden directories on the way to the current directory', () => {
+    const d = new Map<string, DirState>([
+      ['/', { status: 'ok', entries: [e('.config', 'dir'), e('.cache', 'dir')], more: 0 }],
+      ['/.config', { status: 'ok', entries: [e('app', 'dir')], more: 0 }],
+    ]);
+    const paths = rows(d, new Set(['/', '/.config']), false, '/.config/app').map((x) => x.path);
+    expect(paths).toEqual(['/', '/.config', '/.config/app']);
   });
 });
 

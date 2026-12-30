@@ -124,6 +124,9 @@ fn start_agent(
         Command::new(agent)
             .args(["-D", "-a"])
             .arg(&sock)
+            // Nobody confirms the use of a key added with `ssh-add -c`.
+            .env("SSH_ASKPASS", "/bin/false")
+            .env_remove("DISPLAY")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -222,6 +225,7 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
     // parallel, each with its own sshd). Our sshd then exits right away, and the readiness check
     // would connect to the neighboring test's server, which later disappears. That is why sshd must
     // also stay alive for a moment after a successful connection; otherwise we try a new port.
+    let errors = dir.join("sshd.err");
     let start = |port: u16| {
         Command::new(&sshd)
             .arg("-D")
@@ -249,7 +253,7 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
             .arg(format!("AuthorizedKeysFile={}", authorized.display()))
             .args(sshd_options.iter().flat_map(|o| ["-o", o]))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&errors).unwrap())
             .spawn()
             .ok()
     };
@@ -286,7 +290,12 @@ fn setup_with(sshd_options: &[&str]) -> Option<Env> {
         }
         let _ = child.wait();
     }
-    assert!(ready, "sshd did not start (last port {port})");
+    // E.g. as root without /run/sshd: "Missing privilege separation directory".
+    assert!(
+        ready,
+        "sshd did not start (last port {port}): {}",
+        std::fs::read_to_string(&errors).unwrap_or_default()
+    );
     let good_agent = start_agent(&dir, "good", &[good], &mut guard, &add, &agent);
     let bad_agent = start_agent(&dir, "bad", &[bad], &mut guard, &add, &agent);
     let many_bad_agent = start_agent(&dir, "many_bad", &bads, &mut guard, &add, &agent);
@@ -427,7 +436,11 @@ async fn unknown_key_fails_authentication() {
     .await
     .err()
     .unwrap();
-    assert!(matches!(err, Error::AuthFailed { .. }), "{err:?}");
+    let key = env.fingerprint("bad");
+    assert!(
+        matches!(&err, Error::AuthFailed { tried_keys, .. } if *tried_keys == [key]),
+        "{err:?}"
+    );
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
@@ -834,6 +847,138 @@ async fn agent_after_rejected_key() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
+/// Adds keys to a running agent with the given options of `ssh-add`.
+fn add_to_agent(sock: &Path, args: &[&std::ffi::OsStr]) {
+    run(Command::new(find("ssh-add").unwrap())
+        .args(args)
+        .env("SSH_AUTH_SOCK", sock));
+}
+
+/// The agent refuses to sign with its first key (like a confirmation the user rejects or a security
+/// key that is not plugged in): the next key and the next method still get their turn.
+#[tokio::test]
+async fn refused_signature_does_not_end_the_login() {
+    let Some(env) = setup() else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let mut guard = Guard(Vec::new());
+    let agent = find("ssh-agent").unwrap();
+    let add = find("ssh-add").unwrap();
+    let bad = [env.key_path("bad")];
+    let sock = start_agent(&env.dir, "refusing", &bad, &mut guard, &add, &agent);
+    add_to_agent(&sock, &["-c".as_ref(), env.key_path("rsa").as_os_str()]);
+    let methods = || vec![Auth::AgentSocket(sock.clone())];
+
+    let err = connect_one(&env, methods()).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::AuthFailed { tried, .. } if tried.contains("refused to sign, keys: 1")),
+        "{err:?}"
+    );
+    let (stored, info) = env.stored_key("ecdsa_p8");
+    let next = [methods(), vec![stored]].concat();
+    assert_eq!(
+        connect_one(&env, next).await.unwrap(),
+        AuthUsed::StoredKey(info)
+    );
+    add_to_agent(&sock, &[env.key_path("good").as_os_str()]);
+    let (verifier, _) = accept_all();
+    let session = Session::connect(&[hop(&env, methods())], verifier)
+        .await
+        .unwrap();
+    assert!(matches!(session.auth_used(), [AuthUsed::Agent(_)]));
+    // The log says why the first key was passed over.
+    assert!(
+        session.notes().iter().any(|n| n.contains("did not sign")),
+        "{:?}",
+        session.notes()
+    );
+    session.disconnect().await;
+}
+
+/// A key limited to one server (`ssh-add -h`): the agent shows it only to a connection bound to that
+/// server.
+#[tokio::test]
+async fn key_limited_to_a_destination_works_only_there() {
+    let (Some(env), Some(other)) = (setup(), setup()) else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let known = env.dir.join("known");
+    let host = std::fs::read_to_string(env.dir.join("host.pub")).unwrap();
+    std::fs::write(&known, format!("here {host}")).unwrap();
+    let mut guard = Guard(Vec::new());
+    let agent = find("ssh-agent").unwrap();
+    let add = find("ssh-add").unwrap();
+    let bad = [env.key_path("bad")];
+    let sock = start_agent(&env.dir, "limited", &bad, &mut guard, &add, &agent);
+    let limited = env.key_path("good");
+    let added = Command::new(&add)
+        .args(["-h", "here", "-H"])
+        .args([&known, &limited])
+        .env("SSH_AUTH_SOCK", &sock)
+        .output()
+        .unwrap();
+    if !added.status.success() {
+        return eprintln!("skipped: ssh-add without -h");
+    }
+    let used = connect_one(&env, vec![Auth::AgentSocket(sock.clone())]).await;
+    assert!(matches!(used, Ok(AuthUsed::Agent(_))), "{used:?}");
+    // Another server that would take the same key.
+    std::fs::copy(
+        env.dir.join("authorized_keys"),
+        other.dir.join("authorized_keys"),
+    )
+    .unwrap();
+    let used = connect_one(&other, vec![Auth::AgentSocket(sock)]).await;
+    assert!(matches!(used, Err(Error::AuthFailed { .. })), "{used:?}");
+}
+
+/// A key of a type the program does not know (`ssh-ed448` of gpg-agent) in front of a good one.
+#[tokio::test]
+async fn unknown_key_type_in_the_agent_is_passed_over() {
+    /// SSH_AGENT_IDENTITIES_ANSWER.
+    const IDENTITIES: u8 = 12;
+    fn put(out: &mut Vec<u8>, text: &[u8]) {
+        out.extend((text.len() as u32).to_be_bytes());
+        out.extend(text);
+    }
+    let Some(env) = setup() else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let real = env.good_agent.clone();
+    let sock = env.dir.join("odd.sock");
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let Ok(mut agent) = tokio::net::UnixStream::connect(&real).await else {
+                return;
+            };
+            tokio::spawn(async move {
+                while let Some(request) = read_agent_msg(&mut client).await {
+                    write_agent_msg(&mut agent, &request).await;
+                    let Some(mut answer) = read_agent_msg(&mut agent).await else {
+                        return;
+                    };
+                    if answer[0] == IDENTITIES {
+                        let count = u32::from_be_bytes(answer[1..5].try_into().unwrap()) + 1;
+                        let mut key = Vec::new();
+                        put(&mut key, b"ssh-ed448");
+                        put(&mut key, &[1; 57]);
+                        let mut longer = vec![IDENTITIES];
+                        longer.extend(count.to_be_bytes());
+                        put(&mut longer, &key);
+                        put(&mut longer, b"odd");
+                        longer.extend(&answer[5..]);
+                        answer = longer;
+                    }
+                    write_agent_msg(&mut client, &answer).await;
+                }
+            });
+        }
+    });
+    let used = connect_one(&env, vec![Auth::AgentSocket(sock)]).await;
+    assert!(matches!(used, Ok(AuthUsed::Agent(_))), "{used:?}");
+}
+
 /// An agent with six bad keys must not use up all attempts before the key from a file: without the
 /// reserve sshd (MaxAuthTries 6) would disconnect before trying it.
 #[tokio::test]
@@ -850,6 +995,22 @@ async fn attempt_budget_leaves_room_for_later_methods() {
     .unwrap();
     assert_eq!(used, AuthUsed::StoredKey(info));
     let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+/// A key from a file that the agent has too is not tried twice: with the second attempt the server
+/// would hang up before the good key.
+#[tokio::test]
+async fn a_rejected_file_key_is_not_tried_again_from_the_agent() {
+    let Some(env) = setup_with(&["MaxAuthTries=2"]) else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let mut guard = Guard(Vec::new());
+    let (agent, add) = (find("ssh-agent").unwrap(), find("ssh-add").unwrap());
+    let keys = [env.key_path("bad1"), env.key_path("good")];
+    let sock = start_agent(&env.dir, "mixed", &keys, &mut guard, &add, &agent);
+    let (rejected, _) = env.stored_key("bad1");
+    let used = connect_one(&env, vec![rejected, Auth::AgentSocket(sock)]).await;
+    assert!(matches!(used, Ok(AuthUsed::Agent(_))), "{used:?}");
 }
 
 /// The attempt limit ends with a readable `AuthFailed` before the server disconnects after the
@@ -1066,6 +1227,16 @@ async fn login_command_is_sent_after_shell_opens() {
     shell.send_line("echo MRM-$((40+2))").unwrap();
     read_until(&mut rx, "MRM-42").await;
     assert!(shell.send_line("ls\nrm").is_err());
+    shell.close().await.unwrap();
+    // The line ends like the Enter key, which the PTY above turned into a new line.
+    let bytes = "stty raw -echo; echo ready; head -c 4 | od -An -c";
+    let (shell, mut rx) = session
+        .open_command(ssh::DEFAULT_TERM, 100, 30, bytes)
+        .await
+        .unwrap();
+    read_until(&mut rx, "ready").await;
+    shell.send_line("abc").unwrap();
+    read_until(&mut rx, "a   b   c  \\r").await;
     shell.close().await.unwrap();
     session.disconnect().await;
     let _ = std::fs::remove_dir_all(&env.dir);
@@ -1390,7 +1561,10 @@ async fn sftp_scans_trees_and_reads_files() {
 
     // Reading a file in chunks.
     let item = &tree.items[pos(&["sub", "b.bin"])];
-    let mut f = sftp.open_file(&tree.remote_path(item)).await.unwrap();
+    let mut f = sftp
+        .open_file(&tree.remote_path(item), item.size)
+        .await
+        .unwrap();
     let mut got = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -1606,6 +1780,57 @@ async fn sftp_fetches_trees_to_local_disk() {
     assert!(!part_dir.exists());
     assert_eq!(temp_leftovers(&out), Vec::<PathBuf>::new());
     session.disconnect().await;
+}
+
+/// Empty files, files of `/proc` (which say that they are empty), two transfers at once and an upload
+/// cut by a lost connection.
+#[tokio::test]
+async fn sftp_transfers_unusual_files_and_two_at_once() {
+    use std::sync::atomic::AtomicBool;
+    let Some((env, session)) = sftp_env().await else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let sftp = session.open_sftp().await.unwrap();
+    let out = env.dir.join("unusual");
+    std::fs::create_dir(&out).unwrap();
+    let dir = out.display().to_string();
+    let never = AtomicBool::new(false);
+    let fetch = async |from: &str, to: &str| {
+        let tree = sftp.scan(from).await.unwrap();
+        let to = out.join(to);
+        let done = ssh::fetch_to(&sftp, &tree, &to, &never, &|_, _| {}, false).await;
+        assert_eq!(done.unwrap().files, 1);
+        std::fs::read(to).unwrap()
+    };
+    upload(&sftp, &dir, "empty", false, b"").await;
+    upload(&sftp, &dir, "full", false, b"content").await;
+    upload(&sftp, &dir, "full", true, b"").await;
+    assert_eq!(std::fs::read(out.join("full")).unwrap(), b"");
+    let empty = format!("{dir}/empty");
+    assert_eq!(fetch(&empty, "copy").await, b"");
+    if let Ok(version) = std::fs::read("/proc/version") {
+        assert_eq!(fetch("/proc/version", "version").await, version);
+    }
+
+    // Two uploads of the same new name and a download between them: the later name is refused and
+    // nothing is mixed up.
+    let (a, b) = (vec![1u8; 3_000_000], vec![2u8; 3_000_000]);
+    let mut first = sftp.begin_upload(&dir, "same", false).await.unwrap();
+    let mut second = sftp.begin_upload(&dir, "same", false).await.unwrap();
+    let (x, y, got) = tokio::join!(first.write(&a), second.write(&b), fetch(&empty, "copy2"));
+    assert!(x.is_ok() && y.is_ok() && got.is_empty());
+    first.finish().await.unwrap();
+    let e = second.finish().await.unwrap_err();
+    assert!(matches!(e, ssh::Error::FileExists(_)), "{e}");
+    assert_eq!(std::fs::read(out.join("same")).unwrap(), a);
+    assert!(leftovers(&out).is_empty());
+
+    // A replacement whose connection is lost halfway leaves the old file as it was.
+    let mut cut = sftp.begin_upload(&dir, "same", true).await.unwrap();
+    cut.write(&b).await.unwrap();
+    session.disconnect().await;
+    assert!(cut.finish().await.is_err());
+    assert_eq!(std::fs::read(out.join("same")).unwrap(), a);
 }
 
 /// A server that knows only ECDH on NIST curves (e.g. a network device or a system in FIPS mode):

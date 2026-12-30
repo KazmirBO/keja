@@ -111,14 +111,14 @@ impl Session {
             }
             Ok((out, code))
         };
-        let res = tokio::time::timeout_at(deadline, run).await;
-        match res {
-            Ok(res) => res,
-            Err(_) => {
-                let _ = channel.close().await;
-                Err(timed_out())
-            }
+        let res = tokio::time::timeout_at(deadline, run)
+            .await
+            .unwrap_or_else(|_| Err(timed_out()));
+        // The channel does not close by itself: left open it counts towards `MaxSessions`.
+        if res.is_err() {
+            let _ = channel.close().await;
         }
+        res
     }
 
     /// Current directory of the shell of this session (Linux servers only). `None` when it cannot

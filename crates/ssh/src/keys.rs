@@ -248,6 +248,15 @@ pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyE
     Ok(SecretKey(Arc::new(key)))
 }
 
+/// Public key data of an encrypted key, for which no passphrase is needed. Only the OpenSSH format
+/// has them outside the encrypted part; `None` for the others and for a damaged key.
+pub fn encrypted_key_info(text: &str) -> Option<KeyInfo> {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let key = PrivateKey::from_openssh(text).ok()?;
+    key.is_encrypted()
+        .then(|| KeyInfo::of_public(key.public_key()))
+}
+
 /// Import into the hosts file: decodes like `parse_key` and returns the decrypted OpenSSH text (LF)
 /// and the public key data.
 pub fn import_key(

@@ -23,7 +23,7 @@ use crate::attempt::Attempt;
 use crate::dto::ForwardStatus;
 use crate::flow::{Flow, SSH_WINDOW};
 use crate::session_log;
-use crate::state::{AppState, Live, PromptAnswer, TrustAnswer};
+use crate::state::{AppState, Live, PromptAnswer, TrustAnswer, TrustQuestion};
 
 #[derive(Serialize, Clone)]
 struct TrustRequest {
@@ -131,23 +131,21 @@ pub async fn ask_trust(
     fingerprint: String,
     cancel: impl std::future::Future<Output = ()>,
 ) -> bool {
-    let info = TrustSubject {
+    let info = TrustedKey {
+        protocol,
         host: peer.host,
         port: peer.port,
         algorithm,
         fingerprint,
+        via: peer.via.as_ref().map(|(_, route)| route.clone()),
     };
-    let route = peer.via.as_ref().map(|(_, route)| route.clone());
     let state = app.state::<AppState>();
     let previous = {
         let guard = state.inner.lock().await;
         let Some(u) = guard.as_ref() else {
             return false;
         };
-        let known = u
-            .doc
-            .trusted(protocol, &info.host, info.port, route.as_deref());
-        match previous_key(&known, &info.algorithm, &info.fingerprint) {
+        match previous_key(&u.doc, &info) {
             None => return true,
             Some(previous) => previous,
         }
@@ -167,7 +165,7 @@ pub async fn ask_trust(
             info.host, info.port
         ),
     };
-    let subject = match &route {
+    let subject = match &info.via {
         Some(r) => format!("{subject} (through {r})"),
         None => subject,
     };
@@ -180,18 +178,35 @@ pub async fn ask_trust(
         },
         info.algorithm
     ));
+    let subject_name = format!("{} ({}:{})", peer.name, info.host, info.port);
     let id = Uuid::new_v4();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    state.trust.lock().expect("trust").insert(id, tx);
+    let (answer, rx) = tokio::sync::oneshot::channel();
+    let question = TrustQuestion {
+        key: info.clone(),
+        changed,
+        answer,
+    };
+    state.trust.lock().expect("trust").insert(id, question);
     // A file lock may have passed between the check and inserting the question into the map
     // (`cancel_trust` did not see it then): without checking again the question would reach a
-    // locked interface.
-    if state.inner.lock().await.is_none() {
+    // locked interface. In the same way another question may have just remembered this key.
+    let trusted = {
+        let guard = state.inner.lock().await;
+        guard
+            .as_ref()
+            .map(|u| previous_key(&u.doc, &info).is_none())
+    };
+    if trusted != Some(false) {
         state.trust.lock().expect("trust").remove(&id);
         state.log(format!(
-            "{subject}: question interrupted (the hosts file was locked)"
+            "{subject}: {}",
+            if trusted.is_some() {
+                "remembered in the meantime"
+            } else {
+                "question interrupted (the hosts file was locked)"
+            }
         ));
-        return false;
+        return trusted.is_some();
     }
     let req = TrustRequest {
         id,
@@ -228,9 +243,10 @@ pub async fn ask_trust(
     state.log(format!(
         "{subject}: {}",
         match &asked {
-            Asked::Answer(a) if a.accept && a.remember => "trusted and remembered",
-            Asked::Answer(a) if a.accept => "trusted for this connection only",
-            Asked::Answer(_) => "rejected in the question window",
+            Asked::Answer(TrustAnswer::Remember) => "trusted and remembered",
+            Asked::Answer(TrustAnswer::Remembered) => "trusted, the same key was just remembered",
+            Asked::Answer(TrustAnswer::Once) => "trusted for this connection only",
+            Asked::Answer(TrustAnswer::Reject) => "rejected in the question window",
             Asked::Timeout => "no answer to the question within 120 s",
             Asked::Interrupted => {
                 "question interrupted (session closed, file locked or interface reloaded)"
@@ -238,34 +254,74 @@ pub async fn ask_trust(
         }
     ));
     match asked {
-        Asked::Answer(a) if a.accept => {
-            if a.remember {
-                let key = TrustedKey {
-                    protocol,
-                    host: info.host,
-                    port: info.port,
-                    algorithm: info.algorithm,
-                    fingerprint: info.fingerprint,
-                    via: route,
-                };
-                if let Err(e) = state
-                    .mutate(|doc| {
-                        if changed {
-                            doc.trust_only(key);
-                        } else {
-                            doc.trust(key);
-                        }
-                        Ok(())
-                    })
-                    .await
-                {
+        Asked::Answer(TrustAnswer::Remember) => {
+            match remember_key(&state, info, changed).await {
+                Ok(same) => {
+                    for id in same {
+                        let _ = app.emit("trust-expired", id);
+                    }
+                }
+                Err(e) => {
                     state.log(format!("could not remember the trusted key: {e}"));
+                    // The next connection will ask again, which looks like a changed key.
+                    let _ = app.emit(
+                        "trust-not-saved",
+                        lang::tr!(
+                            "The key of {subject_name} was not saved, so the next connection will ask about it again: {e}",
+                            "Klucz {subject_name} nie został zapisany, więc przy następnym połączeniu pytanie pojawi się znowu: {e}"
+                        ),
+                    );
                 }
             }
             true
         }
+        Asked::Answer(TrustAnswer::Once | TrustAnswer::Remembered) => true,
         _ => false,
     }
+}
+
+/// Remembers the key of an accepted question. The other open questions about the very same key (e.g.
+/// several hosts behind one new bastion) are answered with it; returns their identifiers. A question
+/// about a changed key always waits for its own answer. When the key cannot be saved, nothing else
+/// is answered.
+async fn remember_key(
+    state: &AppState,
+    key: TrustedKey,
+    changed: bool,
+) -> Result<Vec<Uuid>, String> {
+    let saved = key.clone();
+    state
+        .mutate(|doc| {
+            if changed {
+                doc.trust_only(saved);
+            } else {
+                doc.trust(saved);
+            }
+            Ok(())
+        })
+        .await?;
+    let mut open = state.trust.lock().expect("trust");
+    let same: Vec<Uuid> = open
+        .iter()
+        .filter(|(_, q)| !q.changed && same_key(&q.key, &key))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in &same {
+        if let Some(q) = open.remove(id) {
+            let _ = q.answer.send(TrustAnswer::Remembered);
+        }
+    }
+    Ok(same)
+}
+
+/// The same server reached the same way with the same key.
+fn same_key(a: &TrustedKey, b: &TrustedKey) -> bool {
+    a.protocol == b.protocol
+        && a.host.eq_ignore_ascii_case(&b.host)
+        && a.port == b.port
+        && a.via == b.via
+        && a.algorithm == b.algorithm
+        && a.fingerprint == b.fingerprint
 }
 
 /// How the trust question ended.
@@ -278,21 +334,18 @@ enum Asked {
 /// `None`: the key is trusted. `Some(previous)`: we have to ask; `previous` is the remembered
 /// fingerprint that does not match (for another algorithm with its name), or `None` on the first
 /// connection.
-fn previous_key(
-    known: &[&TrustedKey],
-    algorithm: &str,
-    fingerprint: &str,
-) -> Option<Option<String>> {
+fn previous_key(doc: &model::Document, key: &TrustedKey) -> Option<Option<String>> {
+    let known = doc.trusted(key.protocol, &key.host, key.port, key.via.as_deref());
     if known
         .iter()
-        .any(|k| k.algorithm == algorithm && k.fingerprint == fingerprint)
+        .any(|k| k.algorithm == key.algorithm && k.fingerprint == key.fingerprint)
     {
         return None;
     }
     Some(
         known
             .iter()
-            .find(|k| k.algorithm == algorithm)
+            .find(|k| k.algorithm == key.algorithm)
             .map(|k| k.fingerprint.clone())
             .or_else(|| {
                 known
@@ -302,13 +355,6 @@ fn previous_key(
     )
 }
 
-struct TrustSubject {
-    host: String,
-    port: u16,
-    algorithm: String,
-    fingerprint: String,
-}
-
 #[tauri::command]
 pub async fn answer_trust(
     state: State<'_, AppState>,
@@ -316,7 +362,7 @@ pub async fn answer_trust(
     accept: bool,
     remember: bool,
 ) -> Result<(), String> {
-    let tx = state
+    let question = state
         .trust
         .lock()
         .expect("trust")
@@ -325,7 +371,11 @@ pub async fn answer_trust(
             "The question expired and the connection was aborted. Connect again.",
             "Pytanie wygasło, a połączenie zostało przerwane. Połącz się ponownie.",
         ))?;
-    let _ = tx.send(TrustAnswer { accept, remember });
+    let _ = question.answer.send(match (accept, remember) {
+        (false, _) => TrustAnswer::Reject,
+        (true, false) => TrustAnswer::Once,
+        (true, true) => TrustAnswer::Remember,
+    });
     Ok(())
 }
 
@@ -514,7 +564,7 @@ fn plan_for(doc: &model::Document, id: Id) -> Result<HopPlan, String> {
     })?;
     Ok(HopPlan {
         name: host.name.clone(),
-        host: host.address.clone(),
+        host: model::bare_address(&host.address).to_owned(),
         port: r.port,
         username,
         stored_key: ssh_key.map(|k| k.openssh.into()),
@@ -562,10 +612,10 @@ fn cli_username(user: String, domain: Option<&str>) -> String {
     }
 }
 
-/// Keepalive interval from the settings (seconds); 0 turns it off.
 /// Keepalive of the bastions of a tunnel when the settings turn it off.
 const TUNNEL_KEEPALIVE_SECS: u16 = 30;
 
+/// Keepalive interval from the settings (seconds); 0 turns it off.
 fn keepalive(secs: u16) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs.into()))
 }
@@ -590,15 +640,29 @@ fn expand_key_path(path: &str) -> Result<std::path::PathBuf, String> {
     }
 }
 
+/// What `build_hop` makes of a plan.
+struct Built {
+    hop: Hop,
+    /// A note about a key file that is not used.
+    skipped: Option<String>,
+    /// The question about the passphrase of a key file whose key the agent has, and the fingerprint
+    /// of that key: it is asked only when the login without the file fails.
+    passphrase: Option<(String, String)>,
+}
+
 /// Builds the list of methods in this order: key from the hosts file, key file, agent, saved
-/// password. `one_time_password` concerns only the target and replaces all its methods.
+/// password. The agent tries the key of an encrypted file before its other keys. `one_time_password`
+/// concerns only the target and replaces all its methods. `agent_has` tells whether the agent has the
+/// key with the given fingerprint; it is asked only about an encrypted key file of the target, before
+/// the question about the passphrase.
 fn build_hop(
     plan: HopPlan,
     target: bool,
     one_time_password: Option<&str>,
     key_passphrase: Option<&str>,
     keepalive: Option<Duration>,
-) -> Result<(Hop, Option<String>), String> {
+    agent_has: &dyn Fn(&str) -> bool,
+) -> Result<Built, String> {
     let HopPlan {
         name,
         host,
@@ -621,15 +685,17 @@ fn build_hop(
         keepalive,
     };
     if let (true, Some(pw)) = (target, one_time_password) {
-        return Ok((
-            hop(vec![Auth::Password(Arc::new(Zeroizing::new(
-                pw.to_owned(),
-            )))]),
-            None,
-        ));
+        let password = Auth::Password(Arc::new(Zeroizing::new(pw.to_owned())));
+        return Ok(Built {
+            hop: hop(vec![password]),
+            skipped: None,
+            passphrase: None,
+        });
     }
     let mut methods = Vec::new();
     let mut skipped = None;
+    let mut passphrase = None;
+    let mut agent = Auth::Agent;
     if let Some(k) = stored_key {
         let key = ssh::parse_key(&k, None).map_err(|e| {
             lang::tr!(
@@ -677,34 +743,88 @@ fn build_hop(
         } else {
             None
         };
-        let key = ssh::parse_key(&text, pass).map_err(|e| match (e, target) {
-            (ssh::KeyError::NeedsPassphrase, true) => {
-                lang::tr!("NEEDS_KEY_PASSPHRASE:Key {p} is encrypted. Enter its passphrase.", "NEEDS_KEY_PASSPHRASE:Klucz {p} jest zaszyfrowany. Podaj jego hasło.")
+        let needs = lang::tr!(
+            "NEEDS_KEY_PASSPHRASE:Key {p} is encrypted. Enter its passphrase.",
+            "NEEDS_KEY_PASSPHRASE:Klucz {p} jest zaszyfrowany. Podaj jego hasło."
+        );
+        match ssh::parse_key(&text, pass) {
+            Ok(key) => methods.push(Auth::Key {
+                key,
+                origin: KeyOrigin::File(p),
+            }),
+            // A bastion gets no questions about its key. The agent may have the same key, and when
+            // nothing else works either, the message of the failure carries this note.
+            Err(ssh::KeyError::NeedsPassphrase | ssh::KeyError::WrongPassphrase) if !target => {
+                skipped = Some(lang::tr!(
+                    "skipped key {p} of bastion {name}: it is encrypted. Add it to the SSH agent, or import it into the hosts file",
+                    "pominięto klucz {p} bastionu {name}: jest zaszyfrowany. Dodaj go do agenta SSH albo zaimportuj do pliku z hostami"
+                ));
+                if let Some(key) = ssh::encrypted_key_info(&text) {
+                    agent = Auth::AgentFirst(key.fingerprint);
+                }
             }
-            (ssh::KeyError::WrongPassphrase, true) => {
-                lang::tr!("NEEDS_KEY_PASSPHRASE:Wrong passphrase for key {p}. Try again.", "NEEDS_KEY_PASSPHRASE:Nieprawidłowe hasło klucza {p}. Spróbuj ponownie.")
+            Err(ssh::KeyError::NeedsPassphrase) => {
+                let in_agent = ssh::encrypted_key_info(&text)
+                    .filter(|k| key_passphrase.is_none() && agent_has(&k.fingerprint));
+                match in_agent {
+                    Some(key) => {
+                        agent = Auth::AgentFirst(key.fingerprint.clone());
+                        passphrase = Some((needs, key.fingerprint));
+                    }
+                    None => return Err(needs),
+                }
             }
-            (ssh::KeyError::NeedsPassphrase | ssh::KeyError::WrongPassphrase, false) => lang::tr!(
-                "Key {p} of bastion {name} is encrypted. Import it into the hosts file or use the SSH agent.", "Klucz {p} bastionu {name} jest zaszyfrowany. Zaimportuj go do pliku z hostami albo użyj agenta SSH."
-            ),
-            (ssh::KeyError::Invalid(d), _) => {
-                lang::tr!("File {p} does not contain a supported private key: {d}", "Plik {p} nie zawiera obsługiwanego klucza prywatnego: {d}")
+            Err(ssh::KeyError::WrongPassphrase) => {
+                return Err(lang::tr!(
+                    "NEEDS_KEY_PASSPHRASE:Wrong passphrase for key {p}. Try again.",
+                    "NEEDS_KEY_PASSPHRASE:Nieprawidłowe hasło klucza {p}. Spróbuj ponownie."
+                ));
             }
-            (ssh::KeyError::TooLarge, _) => lang::tr!("Key file {p} is too large (the limit is 64 KiB).", "Plik klucza {p} jest za duży (limit 64 KiB)."),
-            (ssh::KeyError::Unreadable(d), _) => {
-                lang::tr!("Cannot read key file {p}: {d}", "Nie można odczytać pliku klucza {p}: {d}")
+            Err(ssh::KeyError::Invalid(d)) => {
+                return Err(lang::tr!(
+                    "File {p} does not contain a supported private key: {d}",
+                    "Plik {p} nie zawiera obsługiwanego klucza prywatnego: {d}"
+                ));
             }
-        })?;
-        methods.push(Auth::Key {
-            key,
-            origin: KeyOrigin::File(p),
-        });
+            Err(ssh::KeyError::TooLarge) => {
+                return Err(lang::tr!(
+                    "Key file {p} is too large (the limit is 64 KiB).",
+                    "Plik klucza {p} jest za duży (limit 64 KiB)."
+                ));
+            }
+            Err(ssh::KeyError::Unreadable(d)) => {
+                return Err(lang::tr!(
+                    "Cannot read key file {p}: {d}",
+                    "Nie można odczytać pliku klucza {p}: {d}"
+                ));
+            }
+        }
     }
-    methods.push(Auth::Agent);
+    methods.push(agent);
     if let Some(pw) = password {
         methods.push(Auth::Password(Arc::new(pw)));
     }
-    Ok((hop(methods), skipped))
+    Ok(Built {
+        hop: hop(methods),
+        skipped,
+        passphrase,
+    })
+}
+
+/// Whether the target was reached but did not let the user in, and may take the key from the file. A
+/// server that accepts passwords alone (a network device) gets no question about the key, and so does
+/// one that has already rejected this very key from the agent.
+fn key_may_help(e: &ssh::Error, fingerprint: &str) -> bool {
+    use ssh::Error as E;
+    match e {
+        E::AuthFailed {
+            key_possible,
+            tried_keys,
+            ..
+        } => *key_possible && !tried_keys.iter().any(|k| k == fingerprint),
+        E::AgentUnavailable(_) | E::NoIdentities | E::AgentTimeout => true,
+        _ => false,
+    }
 }
 
 /// Takes out of the plans the key files on network shares that the user of this computer has not
@@ -783,13 +903,12 @@ pub(crate) async fn open_tunnel(
             .state::<AppState>()
             .log(format!("SSH tunnel: {log_who}: {entry}"));
     });
-    let tunnel = session
-        .tunnel(host.to_owned(), port, log)
-        .await
-        .map_err(|e| {
-            state.log(format!("SSH tunnel: {who}: {e}"));
-            e.to_string()
-        })?;
+    // A bastion may wait long for a host that is off.
+    let opening = session.tunnel(host.to_owned(), port, log);
+    let tunnel = attempt.run(&state, who, opening).await?.map_err(|e| {
+        state.log(format!("SSH tunnel: {who}: {}", e.log_text()));
+        e.to_string()
+    })?;
     state.log(format!(
         "SSH tunnel: {who}: local port {} forwards to {host}:{port}",
         tunnel.port()
@@ -813,8 +932,9 @@ pub(crate) async fn open_direct(
     }
     let state = app.state::<AppState>();
     let session = tunnel_session(app, bastions, keepalive_secs, who, attempt).await?;
-    let direct = session.direct(host, port).await.map_err(|e| {
-        state.log(format!("SSH tunnel: {who}: {e}"));
+    let opening = session.direct(host, port);
+    let direct = attempt.run(&state, who, opening).await?.map_err(|e| {
+        state.log(format!("SSH tunnel: {who}: {}", e.log_text()));
         e.to_string()
     })?;
     state.log(format!("SSH tunnel: {who}: connected to {host}:{port}"));
@@ -839,13 +959,14 @@ pub(crate) async fn connect_bastions(
     let built = tokio::task::spawn_blocking(move || {
         plans
             .into_iter()
-            .map(|plan| build_hop(plan, false, None, None, keepalive))
+            .map(|plan| build_hop(plan, false, None, None, keepalive, &|_| false))
             .collect::<Result<Vec<_>, _>>()
     })
     .await
     .map_err(|e| e.to_string())?
     .inspect_err(|e| state.log(format!("SSH tunnel: {who}: {e}")))?;
-    let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) = built.into_iter().unzip();
+    let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) =
+        built.into_iter().map(|b| (b.hop, b.skipped)).unzip();
     let skipped: Vec<String> = refused
         .into_iter()
         .chain(skipped.into_iter().flatten())
@@ -878,14 +999,14 @@ pub(crate) async fn connect_bastions(
             Ok(session)
         }
         Err(e) => {
-            state.log(format!("SSH tunnel: {who}: {e}"));
+            state.log(format!("SSH tunnel: {who}: {}", e.log_text()));
             let reason = if skipped.is_empty() {
                 e.to_string()
             } else {
                 format!("{e} ({})", skipped.join("; "))
             };
             Err(lang::tr!(
-                "Connecting through the jump host failed: {reason}",
+                "Connecting through the bastion failed: {reason}",
                 "Połączenie przez bastion nie powiodło się: {reason}"
             ))
         }
@@ -1110,6 +1231,9 @@ pub async fn connect_ssh(
     let built = tokio::task::spawn_blocking(move || {
         let key_passphrase = key_passphrase.map(Zeroizing::new);
         let password = password.map(Zeroizing::new);
+        // This closure runs on a thread for blocking work, so it may wait for the agent.
+        let runtime = tokio::runtime::Handle::current();
+        let agent_has = |fingerprint: &str| runtime.block_on(ssh::agent_has_key(fingerprint));
         plans
             .into_iter()
             .enumerate()
@@ -1120,13 +1244,14 @@ pub async fn connect_ssh(
                     password.as_deref().map(String::as_str),
                     key_passphrase.as_deref().map(String::as_str),
                     keepalive,
+                    &agent_has,
                 )
             })
             .collect::<Result<Vec<_>, _>>()
     })
     .await
     .map_err(|e| e.to_string())?
-    .inspect_err(|e| {
+    .inspect_err(|e: &String| {
         if !e.starts_with("NEEDS_KEY_PASSPHRASE:") {
             state.log(format!("SSH: {who}: {e}"));
         } else if let Some(reason) = e.strip_prefix("NEEDS_KEY_PASSPHRASE:") {
@@ -1140,7 +1265,20 @@ pub async fn connect_ssh(
             }
         }
     })?;
-    let (hops, skipped): (Vec<Hop>, Vec<Option<String>>) = built.into_iter().unzip();
+    let mut hops = Vec::new();
+    let mut skipped = Vec::new();
+    // Set only for the target.
+    let mut key_question = None;
+    for b in built {
+        hops.push(b.hop);
+        skipped.push(b.skipped);
+        key_question = b.passphrase;
+    }
+    if key_question.is_some() {
+        state.log(format!(
+            "SSH: {who}: the key file is encrypted, the SSH agent has the same key and will be used"
+        ));
+    }
     let skipped: Vec<String> = refused
         .into_iter()
         .chain(skipped.into_iter().flatten())
@@ -1178,7 +1316,13 @@ pub async fn connect_ssh(
     let session = match attempt.run(&state, &who, connecting).await? {
         Ok(s) => s,
         Err(e) => {
-            state.log(format!("SSH: {who}: {e}"));
+            state.log(format!("SSH: {who}: {}", e.log_text()));
+            // The agent had the key of the encrypted file, but the server has not seen it (the agent
+            // did not sign, or its other keys used up the attempts): the file is left.
+            if let Some((question, _)) = key_question.filter(|(_, key)| key_may_help(&e, key)) {
+                state.log(format!("SSH: {who}: the key file needs a passphrase"));
+                return Err(question);
+            }
             // No agent, no keys or the keys rejected: the frontend will ask for the password and
             // try again. A server that does not accept a password (neither directly nor through
             // keyboard-interactive) gets no question, because the password would not be sent
@@ -1732,13 +1876,13 @@ fn forward_spec(f: &model::forward::Forward) -> ssh::ForwardSpec {
         ForwardKind::Local => ssh::ForwardSpec::Local {
             bind: f.bind.clone(),
             port: f.port,
-            host: f.host.clone(),
+            host: model::bare_address(&f.host).to_owned(),
             host_port: f.host_port,
         },
         ForwardKind::Remote => ssh::ForwardSpec::Remote {
             bind: f.bind.clone(),
             port: f.port,
-            host: f.host.clone(),
+            host: model::bare_address(&f.host).to_owned(),
             host_port: f.host_port,
         },
         ForwardKind::Dynamic => ssh::ForwardSpec::Dynamic {
@@ -1879,7 +2023,9 @@ mod tests {
         let mut b = Batcher::new(rx);
         tx.send(data(b"x")).await.unwrap();
         assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"x"));
-        let first = tokio::time::Instant::now();
+        // The moment the gap counts from. A clock read here would come later when the thread of the
+        // test is held up on a loaded machine, and the wait would then look too short.
+        let first = b.last_small.unwrap();
         tx.send(data(b"y")).await.unwrap();
         assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"y"));
         assert!(
@@ -1912,19 +2058,112 @@ mod tests {
 
     #[test]
     fn changed_algorithm_is_reported_as_a_change() {
-        let ed = key("ssh-ed25519", "AAA");
-        let known = [&ed];
-        assert_eq!(previous_key(&known, "ssh-ed25519", "AAA"), None);
+        let mut doc = model::Document::default();
+        assert_eq!(previous_key(&doc, &key("ssh-ed25519", "AAA")), Some(None));
+        doc.trust(key("ssh-ed25519", "AAA"));
+        assert_eq!(previous_key(&doc, &key("ssh-ed25519", "AAA")), None);
         assert_eq!(
-            previous_key(&known, "ssh-ed25519", "BBB"),
+            previous_key(&doc, &key("ssh-ed25519", "BBB")),
             Some(Some("AAA".into()))
         );
         // Another algorithm with a remembered key is also a change, not a first connection.
         assert_eq!(
-            previous_key(&known, "ecdsa-sha2-nistp256", "CCC"),
+            previous_key(&doc, &key("ecdsa-sha2-nistp256", "CCC")),
             Some(Some("ssh-ed25519 AAA".into()))
         );
-        assert_eq!(previous_key(&[], "ssh-ed25519", "AAA"), Some(None));
+    }
+
+    /// An unlocked state with an empty document in a directory of its own.
+    async fn unlocked(tag: &str) -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mrm-sess-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        let doc = model::Document::default();
+        let master = format!("main-{tag}");
+        let params = vault::KdfParams::FAST_FOR_TESTS;
+        let vault = vault::Vault::create(&path, &master, params, &doc).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(crate::state::Unlocked { vault, doc });
+        (state, dir)
+    }
+
+    fn ask(
+        state: &AppState,
+        key: TrustedKey,
+        changed: bool,
+    ) -> tokio::sync::oneshot::Receiver<TrustAnswer> {
+        let (answer, rx) = tokio::sync::oneshot::channel();
+        let question = TrustQuestion {
+            key,
+            changed,
+            answer,
+        };
+        state.trust.lock().unwrap().insert(Uuid::new_v4(), question);
+        rx
+    }
+
+    #[tokio::test]
+    async fn a_remembered_key_answers_only_the_same_questions() {
+        let (state, dir) = unlocked("same").await;
+        let base = || key("ssh-ed25519", "AAA");
+        let mut same = ask(
+            &state,
+            TrustedKey {
+                host: "H".into(),
+                ..base()
+            },
+            false,
+        );
+        let others = [
+            TrustedKey {
+                fingerprint: "BBB".into(),
+                ..base()
+            },
+            TrustedKey {
+                algorithm: "ssh-rsa".into(),
+                ..base()
+            },
+            TrustedKey {
+                via: Some("gw:22".into()),
+                ..base()
+            },
+            TrustedKey { port: 23, ..base() },
+            TrustedKey {
+                host: "other".into(),
+                ..base()
+            },
+            TrustedKey {
+                protocol: Protocol::Ftp,
+                ..base()
+            },
+        ];
+        let mut waiting: Vec<_> = others.into_iter().map(|k| ask(&state, k, false)).collect();
+        waiting.push(ask(&state, base(), true));
+
+        let answered = remember_key(&state, base(), false).await.unwrap();
+        assert_eq!(answered.len(), 1);
+        assert!(matches!(same.try_recv(), Ok(TrustAnswer::Remembered)));
+        assert_eq!(state.trust.lock().unwrap().len(), waiting.len());
+        for rx in &mut waiting {
+            assert!(rx.try_recv().is_err());
+        }
+        assert_eq!(
+            state.read(|d| Ok(previous_key(d, &base()))).await.unwrap(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_key_that_was_not_saved_answers_nothing() {
+        let (state, dir) = unlocked("unsaved").await;
+        let k = key("ssh-ed25519", "AAA");
+        let mut same = ask(&state, k.clone(), false);
+        // The file cannot be saved without its folder.
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(remember_key(&state, k, false).await.is_err());
+        assert!(same.try_recv().is_err());
+        assert_eq!(state.trust.lock().unwrap().len(), 1);
     }
 
     fn plan() -> HopPlan {
@@ -1998,7 +2237,8 @@ mod tests {
         pw: Option<&str>,
         kp: Option<&str>,
     ) -> Result<(Hop, Option<String>), String> {
-        build_hop(plan, target, pw, kp, Some(ssh::DEFAULT_KEEPALIVE))
+        let keepalive = Some(ssh::DEFAULT_KEEPALIVE);
+        build_hop(plan, target, pw, kp, keepalive, &|_| false).map(|b| (b.hop, b.skipped))
     }
 
     #[test]
@@ -2108,12 +2348,72 @@ mod tests {
         };
         let e = hop4(p(), true, None, None).unwrap_err();
         assert!(e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
-        let e = hop4(p(), false, None, Some("key-phrase")).unwrap_err();
-        assert!(!e.starts_with("NEEDS_KEY_PASSPHRASE:"), "{e}");
-        assert!(e.contains("of bastion") && e.contains("SSH agent"), "{e}");
+        // On a bastion the file is left out with a note, and the agent gets its turn.
+        let (hop, skipped) = hop4(p(), false, None, Some("key-phrase")).unwrap();
+        assert!(matches!(hop.methods.as_slice(), [Auth::AgentFirst(_)]));
+        let note = skipped.unwrap();
+        assert!(
+            note.contains("of bastion") && note.contains("SSH agent"),
+            "{note}"
+        );
         let (ok, _) = hop4(p(), true, None, Some("key-phrase")).unwrap();
         assert_eq!(ok.methods.len(), 2);
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn encrypted_key_of_the_agent_is_asked_about_only_later() {
+        let d = dir("agent");
+        let Some(k) = keygen(&d, "k", "key-phrase") else {
+            return;
+        };
+        let text = std::fs::read_to_string(&k).unwrap();
+        let known = ssh::parse_key(&text, Some("key-phrase")).unwrap().info();
+        let build = |passphrase: Option<&str>, agent_has: &dyn Fn(&str) -> bool| {
+            let p = HopPlan {
+                key_path: Some(k.to_string_lossy().into_owned()),
+                ..plan()
+            };
+            build_hop(p, true, None, passphrase, None, agent_has)
+        };
+        let b = build(None, &|f| f == known.fingerprint).unwrap();
+        assert!(
+            matches!(b.hop.methods.as_slice(), [Auth::AgentFirst(k)] if *k == known.fingerprint)
+        );
+        assert_eq!(b.skipped, None);
+        let (question, key) = b.passphrase.unwrap();
+        assert_eq!(key, known.fingerprint);
+        assert!(question.starts_with("NEEDS_KEY_PASSPHRASE:"), "{question}");
+        // The agent has other keys: the question comes at once.
+        assert!(build(None, &|_| false).is_err());
+        // With a passphrase from the user the file is used, whatever the agent has.
+        let b = build(Some("key-phrase"), &|_| true).unwrap();
+        assert!(matches!(
+            b.hop.methods.as_slice(),
+            [Auth::Key { .. }, Auth::Agent]
+        ));
+        assert_eq!(b.passphrase, None);
+        assert!(build(Some(""), &|_| true).is_err());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_key_that_cannot_help_is_not_asked_about() {
+        let failed = |key_possible, tried: &[&str]| ssh::Error::AuthFailed {
+            user: "u".into(),
+            offered: "password".into(),
+            tried: String::new(),
+            password_possible: true,
+            key_possible,
+            dropped: false,
+            tried_keys: tried.iter().map(|k| (*k).to_owned()).collect(),
+        };
+        assert!(!key_may_help(&failed(false, &[]), "K"));
+        assert!(key_may_help(&failed(true, &["other"]), "K"));
+        // The agent has signed with it and the server did not take it.
+        assert!(!key_may_help(&failed(true, &["other", "K"]), "K"));
+        assert!(key_may_help(&ssh::Error::NoIdentities, "K"));
+        assert!(!key_may_help(&ssh::Error::Timeout("h:22".into()), "K"));
     }
 
     #[test]

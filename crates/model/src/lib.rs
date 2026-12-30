@@ -792,6 +792,16 @@ pub fn route(host: &str, port: u16) -> String {
     format!("{}:{port}", host.to_ascii_lowercase())
 }
 
+/// An IPv6 address without the brackets it has in a URL (`[::1]`): the system finds no address for
+/// one written with them. Anything else stays as it is.
+pub fn bare_address(address: &str) -> &str {
+    address
+        .strip_prefix('[')
+        .and_then(|a| a.strip_suffix(']'))
+        .filter(|a| a.parse::<std::net::Ipv6Addr>().is_ok())
+        .unwrap_or(address)
+}
+
 /// Identifier of an RDP certificate fingerprint among the trusted keys. It is stored in the file,
 /// so it does not depend on the interface language: a translated label made the same certificate
 /// look changed after a language switch or on a computer with another language.
@@ -1101,6 +1111,21 @@ impl Document {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn only_an_ipv6_address_loses_its_brackets() {
+        assert_eq!(bare_address("[2001:db8::1]"), "2001:db8::1");
+        for same in [
+            "::1",
+            "srv.example",
+            "[srv]",
+            "[10.0.0.1]",
+            "[::1",
+            "[::1]:22",
+        ] {
+            assert_eq!(bare_address(same), same);
+        }
+    }
 
     fn tree_with_chain() -> (Tree, Id, Id, Id, Id) {
         let mut t = Tree::default();

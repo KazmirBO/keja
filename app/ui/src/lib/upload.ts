@@ -49,7 +49,7 @@ export interface UploadDeps {
   cancel(upload: string): Promise<void>;
   askConflict(name: string): Promise<Conflict>;
   progress(p: Progress): void;
-  /** Request to abort (checked between chunks). */
+  /** Request to abort (checked between chunks, and an error after it is only its consequence). */
   cancelled(): boolean;
 }
 
@@ -85,6 +85,10 @@ export async function runUploads(files: Source[], deps: UploadDeps): Promise<Upl
     try {
       upload = await deps.start(file.name, file.size, replaceAll);
     } catch (e) {
+      if (deps.cancelled()) {
+        result.cancelled = true;
+        return result;
+      }
       if (existingName(e) === null) {
         result.error = { name: file.name, message: String(e) };
         return result;
@@ -103,7 +107,8 @@ export async function runUploads(files: Source[], deps: UploadDeps): Promise<Upl
       try {
         upload = await deps.start(file.name, file.size, true);
       } catch (e2) {
-        result.error = { name: file.name, message: String(e2) };
+        if (deps.cancelled()) result.cancelled = true;
+        else result.error = { name: file.name, message: String(e2) };
         return result;
       }
     }
@@ -128,7 +133,8 @@ export async function runUploads(files: Source[], deps: UploadDeps): Promise<Upl
       // The backend aborts the upload by itself on a chunk error; `cancel` cleans up when the error
       // was on the file reading side (e.g. the file was deleted from disk along the way).
       await deps.cancel(upload).catch(() => {});
-      result.error = { name: file.name, message: String(e) };
+      if (deps.cancelled()) result.cancelled = true;
+      else result.error = { name: file.name, message: String(e) };
       return result;
     }
     totalSent += file.size;
@@ -174,6 +180,29 @@ export function droppedFiles(data: DataTransfer): { files: File[]; folders: numb
 /** Whether the dragged data contains files (and not e.g. a tab or a host). */
 export function hasFiles(data: DataTransfer | null): boolean {
   return !!data && [...data.types].includes('Files');
+}
+
+/**
+ * Target directory from the form field; `null` for an empty one. `given` is what the field started
+ * with: a path from the server is used exactly, because spaces at the end are part of a name there
+ * (`/srv/a ` is not `/srv/a`). A path typed or pasted loses them: they come from copying it.
+ */
+export function targetDir(text: string, given: string): string | null {
+  const dir = text === given ? text : text.trim();
+  return dir.trim() ? dir : null;
+}
+
+/**
+ * The path under which the files panel has the target directory: without `~`, repeated `/` and `/` at
+ * the end. `null` when it needs the home directory and that is not known.
+ */
+export function listedDir(dir: string, home: string | null): string | null {
+  let path = dir;
+  if (!dir.startsWith('/')) {
+    if (home === null) return null;
+    path = dir === '~' ? home : `${home}/${dir.replace(/^~\//, '')}`;
+  }
+  return `/${path.split('/').filter(Boolean).join('/')}`;
 }
 
 // Last target directory for a host, for the time the program runs (cleared when the file is

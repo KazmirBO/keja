@@ -51,6 +51,9 @@ impl From<ftp::Error> for FileErr {
             ftp::Error::NotADirectory(_) => "target directory does not exist",
             ftp::Error::Timeout(_) => "timed out",
             ftp::Error::Lost(..) => "connection lost",
+            ftp::Error::DataConnection(..) => "the data connection did not open",
+            ftp::Error::Cancelled => "cancelled",
+            ftp::Error::AuthFailed(..) | ftp::Error::PasswordRejected(..) => "login failed",
             ftp::Error::Closed => "session ended",
             ftp::Error::CertChanged => "the server certificate changed",
             _ => "FTP error",
@@ -160,10 +163,12 @@ impl Files {
         })
     }
 
-    pub async fn plan_removal(&self, path: &str) -> Result<Removal, FileErr> {
+    /// `cancel` ends the walk only over FTP, where it holds the connection of the panel; SFTP answers
+    /// other requests meanwhile.
+    pub async fn plan_removal(&self, path: &str, cancel: &AtomicBool) -> Result<Removal, FileErr> {
         Ok(match self {
             Files::Sftp(s) => s.plan_removal(path).await?.into(),
-            Files::Ftp(f) => f.plan_removal(path).await?.into(),
+            Files::Ftp(f) => f.plan_removal(path, cancel).await?.into(),
         })
     }
 
@@ -174,10 +179,11 @@ impl Files {
         })
     }
 
-    pub async fn scan(&self, path: &str) -> Result<ssh::Tree, FileErr> {
+    /// `cancel` as in `plan_removal`.
+    pub async fn scan(&self, path: &str, cancel: &AtomicBool) -> Result<ssh::Tree, FileErr> {
         Ok(match self {
             Files::Sftp(s) => s.scan(path).await?,
-            Files::Ftp(f) => f.scan(path).await?,
+            Files::Ftp(f) => f.scan(path, cancel).await?,
         })
     }
 
