@@ -616,17 +616,22 @@ impl Upload {
 
     /// Gives the temporary file the owner and the group of the replaced one. An extra like the
     /// permissions: only root can change the owner, and an ordinary user only the group to one of
-    /// their own, so after a refusal at least the group is tried.
-    async fn restore_owner(&self) {
+    /// their own, so after a refusal at least the group is tried. Returns the bits of the
+    /// permissions that may be given back: setuid and setgid only together with the user or the
+    /// group they belonged to, otherwise a program would run with the rights of somebody else.
+    async fn restore_owner(&self) -> u32 {
+        const SETUID: u32 = 0o4000;
+        const SETGID: u32 = 0o2000;
+        let all = 0o7777;
         let Some((uid, gid)) = self.keep_owner else {
-            return;
+            return all & !(SETUID | SETGID);
         };
         let temp = self.temp.as_str();
         let Ok(now) = self.sftp.symlink_metadata(temp).await else {
-            return;
+            return all & !(SETUID | SETGID);
         };
         if now.uid == Some(uid) && now.gid == Some(gid) {
-            return;
+            return all;
         }
         // SFTP sends both numbers together, so one alone would reset the other.
         let owner = |uid, gid| FileAttributes {
@@ -634,11 +639,21 @@ impl Upload {
             gid: Some(gid),
             ..FileAttributes::empty()
         };
-        if self.sftp.set_metadata(temp, owner(uid, gid)).await.is_err()
-            && let Some(own) = now.uid
-        {
-            let _ = self.sftp.set_metadata(temp, owner(own, gid)).await;
+        if self.sftp.set_metadata(temp, owner(uid, gid)).await.is_ok() {
+            return all;
         }
+        let mut group = now.gid == Some(gid);
+        if let Some(own) = now.uid {
+            group |= self.sftp.set_metadata(temp, owner(own, gid)).await.is_ok();
+        }
+        let mut lost = 0;
+        if now.uid != Some(uid) {
+            lost |= SETUID;
+        }
+        if !group {
+            lost |= SETGID;
+        }
+        all & !lost
     }
 
     async fn complete(&mut self, keep_temp: &mut bool) -> Result<()> {
@@ -646,10 +661,10 @@ impl Upload {
             file.shutdown().await.map_err(write_err)?;
         }
         // Before the permissions, because a change of the owner clears the setuid bits.
-        self.restore_owner().await;
+        let allowed = self.restore_owner().await;
         if let Some(mode) = self.keep_mode {
             let attrs = FileAttributes {
-                permissions: Some(mode),
+                permissions: Some(mode & allowed),
                 ..FileAttributes::empty()
             };
             // The permissions are an extra: their absence does not interrupt the upload. The

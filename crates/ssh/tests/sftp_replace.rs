@@ -424,7 +424,7 @@ async fn replaced_file_keeps_its_owner_and_group() {
         eprintln!("skipped: not root");
         return;
     }
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o6750)).unwrap();
     for not_root in [false, true] {
         let (_session, sftp, log) = connect(Behavior {
             posix_rename: true,
@@ -434,8 +434,9 @@ async fn replaced_file_keeps_its_owner_and_group() {
         .await;
         replace(&sftp, &dir, "config.php").await.unwrap();
         let m = std::fs::metadata(&file).unwrap();
-        assert_eq!(m.mode() & 0o7777, 0o640);
-        // An ordinary user keeps at least the group.
+        // An ordinary user keeps at least the group. Without the user the setuid bit goes too: the
+        // program would run with the rights of whoever sent it.
+        assert_eq!(m.mode() & 0o7777, if not_root { 0o2750 } else { 0o6750 });
         let owner = if not_root { me } else { 1000 };
         assert_eq!((m.uid(), m.gid()), (owner, 33), "{:?}", log.lock());
     }
