@@ -96,8 +96,9 @@ jobs:
           persist-credentials: false
       # The program looks at both the mark of the release and the hyphen in its number: a stable
       # release left marked as a pre-release would not be offered to anyone who does not ask for
-      # pre-releases. Checked before the long build.
-      - name: Pre-release mark
+      # pre-releases. The section of the version in CHANGELOG.md is the description of the release
+      # (see "Description and checksums"). Both are checked before the long build.
+      - name: Pre-release mark and description
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         shell: bash
         env:
@@ -109,6 +110,10 @@ jobs:
           if [[ "$version" == *-* ]]; then expected=true; fi
           if [ "$PRERELEASE" != "$expected" ]; then
             echo "::error::Version $version needs \"Mark as a pre-release\" set to $expected, and this run has $PRERELEASE. Start the workflow again with the right choice."
+            exit 1
+          fi
+          if ! awk -v v="$version" 'index($0, "## " v " ") == 1 { p = 1; next } /^## / { p = 0 } p' CHANGELOG.md | grep '[^[:space:]]' > /dev/null; then
+            echo "::error::No section $version in CHANGELOG.md. Add it before the release."
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
