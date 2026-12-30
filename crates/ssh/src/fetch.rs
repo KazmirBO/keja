@@ -290,8 +290,12 @@ impl Sftp {
                 if matches!(kind, FileType::Dir | FileType::Other) {
                     match self.inner.symlink_metadata(join(&dir, &e.name)).await {
                         Ok(m) => (kind, meta) = (m.file_type(), m),
-                        // Gone in the meantime.
-                        Err(e) if is_no_such_file(&e) => continue,
+                        // Gone in the meantime. A name outside UTF-8 is there, but the server does
+                        // not find it under its changed form: leaving it out in silence would hide
+                        // that a whole directory is missing from the download.
+                        Err(gone) if is_no_such_file(&gone) && !e.name.contains('\u{FFFD}') => {
+                            continue;
+                        }
                         // Not known what it is: a directory stays on the list, but nobody enters it.
                         Err(e) if server_answered(&e) => {
                             if kind == FileType::Dir {
