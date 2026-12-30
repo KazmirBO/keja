@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Id, Snippet } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -82,7 +83,10 @@
     for (const id of targets) if (terminalAction(id)?.send?.(what)) sent++;
     if (sent) notify(tn('shell.snippets.sent', sent));
     else notify(t('shell.snippets.none_sent'), true);
+    const here = sent > 0 && ui.activeTab !== null && targets.includes(ui.activeTab);
     onclose();
+    // Opened from the menu of a tab, the window would give focus back to the tab.
+    if (here) void tick().then(() => ui.sessionFocus++);
   }
 
   function key(e: KeyboardEvent) {
