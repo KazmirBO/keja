@@ -219,8 +219,8 @@ pub async fn connect_rdp(
                 }
                 let (clip, client) = (clip.clone(), client.clone());
                 let started = Instant::now();
-                let _ = tauri::async_runtime::spawn_blocking(move || clip.announce_local(&client))
-                    .await;
+                let _ =
+                    tauri::async_runtime::spawn_blocking(move || clip.check_local(&client)).await;
                 delay = clip_poll_delay(started.elapsed());
             }
         });
@@ -514,17 +514,25 @@ impl SessionClip {
             .send(InvokeResponseBody::Json(msg.to_string()));
     }
 
-    /// Announces a change of the local clipboard to the server (blocking). False when there was
-    /// nothing to announce.
-    fn announce_local(&self, client: &RdpClient) -> bool {
+    /// Checks the local clipboard (blocking). A change is announced to the server and wins over the
+    /// deferred remote one; if there is none, the data fetched without focus is set or the deferred
+    /// remote change is fetched. When the clipboard could not be read, both wait for the next check.
+    fn check_local(&self, client: &RdpClient) {
         let change = self.sync.local_announcement();
         if change.too_large {
             self.notice(&clipboard::local_too_large());
         }
-        change.message.is_some_and(|msg| {
+        if let Some(msg) = change.message {
             let _ = client.send(&msg);
-            true
-        })
+            return;
+        }
+        match self.sync.take_pending() {
+            Some(Resume::Fetch(f)) => {
+                let _ = client.send(&f.command());
+            }
+            Some(Resume::Put(ready, number)) => self.put(ready, number),
+            None => {}
+        }
     }
 
     /// Next step after data of the remote clipboard came or failed.
@@ -561,6 +569,10 @@ impl SessionClip {
 
     /// Data waits for the focus; `files` is the number of items when these are files.
     fn held(&self, files: Option<usize>) {
+        // Focus has just returned, so the data goes in after the check of the local clipboard.
+        if self.sync.watching.load(Ordering::Relaxed) {
+            return;
+        }
         self.notice(&match files {
             Some(count) => lang::tr!(
                 "Items from the remote session clipboard were downloaded ({count}). They will go to the clipboard when you return to the session window.", "Pobrano elementy ze schowka zdalnej sesji ({count}). Trafią do schowka po powrocie do okna sesji."
@@ -729,26 +741,14 @@ pub fn rdp_clipboard_focus(
             "The session no longer exists.",
             "Sesja już nie istnieje.",
         ))?;
-    clip.sync.watching.store(focused, Ordering::Relaxed);
+    clip.sync.focus(focused);
     if focused && clip.enabled() {
-        // A local change from the time without focus is announced and wins over the deferred remote
-        // one; if there is none, we set the data fetched without focus or fetch the deferred remote
-        // change. The announcement is not forced, so as not to overwrite the remote clipboard with
-        // old local contents.
+        // The announcement is not forced, so as not to overwrite the remote clipboard with old local
+        // contents.
         tauri::async_runtime::spawn_blocking(move || {
             // Focus may have gone before the task started.
-            if !clip.sync.watching.load(Ordering::Relaxed) {
-                return;
-            }
-            if clip.announce_local(&client) {
-                return;
-            }
-            match clip.sync.take_pending() {
-                Some(Resume::Fetch(f)) => {
-                    let _ = client.send(&f.command());
-                }
-                Some(Resume::Put(ready, number)) => clip.put(ready, number),
-                None => {}
+            if clip.sync.watching.load(Ordering::Relaxed) {
+                clip.check_local(&client);
             }
         });
     }
