@@ -2,6 +2,33 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc17 - 2026-12-30
+
+A pre-release, the seventeenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc16 and the fixes from a review of the whole program. The changes were checked by the tests, and the program was run on Linux. They were not yet checked with a real security key, a real Windows server or on Windows. The format of the hosts file does not change.
+
+### Changes
+
+- RDP, security keys (WebAuthn, Windows): a request for a key plugged into your computer now goes whole to Windows, like in its own Remote Desktop client. Before, a program on the remote desktop that sent only the hash of its data was refused at once, and some extensions were lost. Opening a hosts file of Keja through RDP works the way it did. This version has to be on the computer with the key.
+- RDP, KeePassXC and smart cards: a click on the notification no longer takes the focus away from a key that waits for a touch, and pulling the key out several times no longer makes the reader disappear until the next connection.
+- RDP, clipboard: after two quick copies the newer one is pasted, a copy from the server never replaces a newer local one, and a format that is too large gives way to the next one. A message says when the clipboard is over the limit.
+- RDP, session: a lost network ends the session with a message after about 2 minutes instead of a frozen picture, a decoder that failed is started again, and a refused login says why.
+- Hosts file: a security key that does not answer no longer blocks the recovery code. A failed save while a key is removed is repeated without touching every key again.
+- Synchronization: two quick saves cannot swap their order, a folder that hangs holds up one save and not every one, and a security key or a recovery code added on one computer stays after a merge. A conflict can be reported in cases that were resolved silently before.
+- SSH: several hosts behind one new bastion ask about its key once, a key file with a passphrase asks for it only when the agent does not have the key, and a server with a low limit of login attempts gets the saved password on a second connection.
+- SFTP and FTP: a file cut on the way over FTP is reported, stopping an upload works at once, and a removal does not follow a link shown as a directory.
+- VNC and keys: closing a VNC session releases the keys still held, `~` works in VNC on Windows, the Windows key reaches RDP on Linux while the keys are captured, and one notch of the wheel is one notch. In VNC, 1:1 now means one physical pixel, so on a scaled screen the image is smaller than before.
+- Import: refreshing from an `.rdp`, `ssh_config` or CSV file without folders leaves hosts in the folder you put them in, and `ssh_config` is read the way `ssh` reads it, so an update can change the user, port, key or bastion of a host.
+- Interface: the window opened last is on top and takes the keys, locking the file hides everything at once, and Polish letters in the terminal have the right font from the first print. In a program that uses the mouse the right button goes to that program; with Shift the menu opens as before. Saving an SSH host as VNC or FTP removes its saved SSH key.
+- Updating: a failed installation can be tried again without another download, and the update from this version to the stable 0.2.2 will work on Debian and Ubuntu.
+- Dependencies: `zbus` and `zvariant` updated because of RUSTSEC-2026-0740 and RUSTSEC-2026-0741.
+
+### Packages
+
+- `keja_0.2.2-rc17_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc17_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc17_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc16 - 2026-12-29
 
 A pre-release, the sixteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc15, a recovery code for the hosts file and changes in adding a security key on Windows. The changes were checked by the tests; they were not yet checked with a real key.
