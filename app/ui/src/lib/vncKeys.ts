@@ -23,6 +23,11 @@ const BY_KEY: Record<string, number> = {
 };
 for (let n = 1; n <= 24; n++) BY_KEY[`F${n}`] = 0xffbe + n - 1;
 
+/** Keys that WebKitGTK does not name ("Unidentified"): F13 to F24, Tab with Shift and the 5 of the
+ *  numeric pad without Num Lock ("Clear" in Chromium), by their position. */
+const UNNAMED: Record<string, number> = { Tab: BY_KEY.Tab, Numpad5: 0xff9d };
+for (let n = 13; n <= 24; n++) UNNAMED[`F${n}`] = BY_KEY[`F${n}`];
+
 /**
  * ISO 8859-2 from 0xa1 on. The letters it adds to Latin-1 have keysyms older than the Unicode range
  * (0x100 + the code in the table), and these stand in the keyboard layouts: wayvnc and QEMU look a
@@ -46,8 +51,7 @@ export function keysymFor(code: string, key: string): number | null {
   if (key === 'AltGraph') return BY_KEY.AltGraph;
   const byCode = BY_CODE[code];
   if (byCode !== undefined) return byCode;
-  // WebKitGTK names F13 to F24 only by their position.
-  const named = BY_KEY[key] ?? (/^F\d+$/.test(code) ? BY_KEY[code] : undefined);
+  const named = BY_KEY[key] ?? (key === 'Unidentified' || key === 'Clear' ? UNNAMED[code] : undefined);
   if (named !== undefined) return named;
   const chars = Array.from(key);
   if (chars.length !== 1) return null;

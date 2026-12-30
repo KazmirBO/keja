@@ -214,6 +214,13 @@ describe('keys reported incompletely', () => {
     expect(createKeyTracker('mac').event('KeyC', 'c', true, 0, new DomEvent())).toEqual([press(0x63), release(0x63)]);
   });
 
+  it('knows Tab with Shift and the 5 of the numeric pad, which WebKitGTK does not name', () => {
+    expect(keysymFor('Tab', 'Unidentified')).toBe(0xff09);
+    expect(keysymFor('Numpad5', 'Unidentified')).toBe(0xff9d);
+    expect(keysymFor('Numpad5', 'Clear')).toBe(0xff9d);
+    expect(keysymFor('Numpad5', '5')).toBe(0x35);
+  });
+
   it('knows F13 to F24 also by the position alone, as WebKitGTK reports them', () => {
     expect(keysymFor('F13', 'Unidentified')).toBe(0xffca);
     expect(keysymFor('F24', 'F24')).toBe(0xffd5);
