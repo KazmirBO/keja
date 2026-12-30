@@ -41,6 +41,15 @@ describe('watchSelection', () => {
     expect(reached).toBe(1);
   });
 
+  it('takes a quick click on macOS, whose buttons are read late', () => {
+    const el = new EventTarget();
+    let reached = 0;
+    watchSelection(el, new EventTarget(), { drag: () => {}, done: () => {} }, true);
+    el.addEventListener('mousedown', () => reached++);
+    el.dispatchEvent(Object.assign(new Event('mousedown'), { button: 0, buttons: 0 }));
+    expect(reached).toBe(1);
+  });
+
   it('another button released while selecting does not end the selection', () => {
     const { el, doc, seen, fire } = setup();
     fire(el, 'mousedown', 0, 1);
