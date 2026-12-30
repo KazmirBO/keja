@@ -40,7 +40,7 @@ const EMPTY: Duration = Duration::from_millis(100);
 const REFRESH_AGAIN: Duration = Duration::from_secs(1);
 /// Time after which a connection without any answer from the other end is broken.
 const TCP_TIMEOUT: Duration = Duration::from_secs(30);
-/// Keepalive of a quiet connection (a hidden view asks for nothing). On Linux the first check after
+/// Keepalive of a quiet connection on Linux (a hidden view asks for nothing). There the first check after
 /// `TCP_TIMEOUT` of silence with an unanswered probe breaks the connection, so several probes have to
 /// fit before it: with the first one at `TCP_TIMEOUT` one lost packet ended the session.
 const TCP_PROBE_AFTER: Duration = Duration::from_secs(10);
@@ -488,9 +488,15 @@ struct Inherited {
 /// keys go nowhere until the system gives up, about 15 minutes on Linux.
 fn watch_connection(tcp: &tokio::net::TcpStream) {
     let socket = socket2::SockRef::from(tcp);
+    // Elsewhere only the number of lost probes counts, so more of them would end a session sooner.
+    let (first, next) = if cfg!(target_os = "linux") {
+        (TCP_PROBE_AFTER, TCP_PROBE_EVERY)
+    } else {
+        (TCP_TIMEOUT, TCP_TIMEOUT / 3)
+    };
     let keepalive = socket2::TcpKeepalive::new()
-        .with_time(TCP_PROBE_AFTER)
-        .with_interval(TCP_PROBE_EVERY);
+        .with_time(first)
+        .with_interval(next);
     let _ = socket.set_tcp_keepalive(&keepalive);
     // Keepalive does not work while sent data waits for a confirmation, and the loop sends a
     // request every second.
