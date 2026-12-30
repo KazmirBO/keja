@@ -1986,7 +1986,9 @@ mod tests {
         let mut b = Batcher::new(rx);
         tx.send(data(b"x")).await.unwrap();
         assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"x"));
-        let first = tokio::time::Instant::now();
+        // The moment the gap counts from. A clock read here would come later when the thread of the
+        // test is held up on a loaded machine, and the wait would then look too short.
+        let first = b.last_small.unwrap();
         tx.send(data(b"y")).await.unwrap();
         assert!(matches!(b.next().await, Some(ShellEvent::Data(d)) if d == b"y"));
         assert!(
