@@ -160,7 +160,8 @@
     lastIndex = rowKeys.findIndex((r) => r.key === key);
   }
 
-  // A removed row hands focus to the row that took its place.
+  // A removed row hands focus to the row that took its place. A row moved to another folder is made
+  // anew there and keeps the focus: otherwise its neighbor would be the one selected.
   let rowHadFocus = false;
   $effect.pre(() => {
     void rowKeys;
@@ -168,7 +169,8 @@
   });
   $effect(() => {
     if (!rowKeys.length || !rowHadFocus || treeEl.contains(document.activeElement) || modalOpen()) return;
-    focusRow(Math.min(Math.max(lastIndex, 0), rowKeys.length - 1));
+    const moved = rowKeys.findIndex((r) => r.key === untrack(() => lastRow));
+    focusRow(moved >= 0 ? moved : Math.min(Math.max(lastIndex, 0), rowKeys.length - 1));
   });
 
   function openSortMenu(e: MouseEvent) {
