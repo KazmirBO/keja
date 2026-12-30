@@ -16,10 +16,10 @@ use ironrdp_cliprdr::backend::CliprdrBackend;
 use ironrdp_cliprdr::pdu::{
     ClipboardFileAttributes, ClipboardFormat, ClipboardFormatId, ClipboardFormatName,
     ClipboardGeneralCapabilityFlags, FileContentsFlags, FileContentsRequest, FileContentsResponse,
-    FileDescriptor, FormatDataRequest, FormatDataResponse, LockDataId,
+    FileDescriptor, FormatDataRequest, FormatDataResponse, LockDataId, PackedFileList,
 };
 use ironrdp_cliprdr::{Client, Cliprdr, CliprdrSvcMessages};
-use ironrdp_core::IntoOwned as _;
+use ironrdp_core::{IntoOwned as _, decode};
 use ironrdp_pdu::PduResult;
 use ironrdp_pdu::gcc::ChannelName;
 use ironrdp_session::ActiveStage;
@@ -53,13 +53,16 @@ const DATA_TIMEOUT: Duration = Duration::from_secs(120);
 /// A request older than this when a new format list arrives was lost: the server answers in order,
 /// so it would have answered before sending the list. Without this one unanswered request (some
 /// servers skip the answer when a program does not give its data) would shift all later answers.
-const LOST_REQUEST: Duration = Duration::from_secs(30);
+const LOST_REQUEST: Duration = Duration::from_secs(10);
 /// Most requests for data waiting for the server. Below the limit of the library (64), which
 /// reports a request over it as answered.
 const MAX_REQUESTS: usize = 32;
 /// Pause before a format list the server refused is sent again, and how many times.
 const LIST_RETRY: Duration = Duration::from_millis(500);
 const MAX_LIST_RETRIES: u8 = 2;
+/// The pause when the server goes on refusing the first list: without it the channel is not
+/// initialized and nothing works in either direction, so it is never given up.
+const FIRST_LIST_RETRY: Duration = Duration::from_secs(5);
 /// The largest local file for a server without `HUGE_FILE_SUPPORT_ENABLED` (MS-RDPECLIP
 /// 2.2.2.1.1.1).
 const MAX_SMALL_FILE: u64 = u32::MAX as u64;
@@ -843,7 +846,11 @@ impl ClipState {
         } else if self.phase == Phase::Ready && self.announced.is_none() {
             crate::log("clipboard: the server refused a format list that is out of date");
         } else if self.refusals >= MAX_LIST_RETRIES {
-            crate::log("clipboard: the server refused the format list again, not repeating it");
+            if self.phase == Phase::Initializing {
+                self.retry_at = Some(now + FIRST_LIST_RETRY);
+            } else {
+                crate::log("clipboard: the server refused the format list again, not repeating it");
+            }
         } else {
             self.refusals += 1;
             self.retry_at = Some(now + LIST_RETRY);
@@ -1105,8 +1112,14 @@ impl ClipState {
     /// on its way useless: they would replace what the user has just copied.
     fn local_change(&mut self) {
         self.unwanted_requests();
-        self.retry_at = None;
-        self.refusals = 0;
+        // The application may still ask for the contents of the server from before the copy.
+        self.remote = RemoteFormats::default();
+        // A refused first list is still sent again, now with the new contents: files alone would
+        // wait for the end of the initialization, which does not come without that list.
+        if self.phase != Phase::Initializing {
+            self.retry_at = None;
+            self.refusals = 0;
+        }
         if self.download.is_some() {
             self.abort_download(lang::pick(
                 "The local clipboard changed, the file download was interrupted.",
@@ -1205,8 +1218,23 @@ impl ClipState {
             Some(Pending::Data(kind)) => kind,
             // The library passes a refused or unreadable file list here too.
             Some(Pending::Files) => {
-                crate::log("clipboard: the server sent no file list or an unreadable one");
-                no_file_list();
+                // It counts its requests by itself, so after one the server never answered it takes
+                // a good list for other data, too.
+                match data.and_then(|d| decode::<PackedFileList>(&d).ok()) {
+                    Some(mut list) => {
+                        for file in &mut list.files {
+                            if let Some((dir, name)) = file.name.rsplit_once('\\') {
+                                file.relative_path = Some(dir.to_owned());
+                                file.name = name.to_owned();
+                            }
+                        }
+                        self.take_file_list(list.files);
+                    }
+                    None => {
+                        crate::log("clipboard: the server sent no file list or an unreadable one");
+                        no_file_list();
+                    }
+                }
                 return;
             }
             None => return,
@@ -1251,6 +1279,10 @@ impl ClipState {
             crate::log("clipboard: skipped a file list the program did not ask for");
             return;
         }
+        self.take_file_list(files);
+    }
+
+    fn take_file_list(&mut self, files: Vec<FileDescriptor>) {
         let list = describe_remote(&files);
         self.remote_files = files;
         crate::emit(&FromWorker::ClipFiles { files: list });
@@ -2984,6 +3016,43 @@ mod tests {
         refuse(&mut side);
         side.announce(&[text_format()]);
         assert!(side.st.retry_due(later()));
+        // Files copied in the meantime wait for the end of the initialization, so they do not stop
+        // the repetition, and neither does the number of refusals.
+        for _ in 0..=MAX_LIST_RETRIES {
+            refuse(&mut side);
+            side.st.local_change();
+            assert!(side.st.retry_due(Instant::now() + FIRST_LIST_RETRY));
+        }
+    }
+
+    #[test]
+    fn a_file_list_after_an_unanswered_request_is_still_read() {
+        let mut side = Side::new();
+        let Some(past) = past(LOST_REQUEST) else {
+            return;
+        };
+        side.fetch(Pending::Data(ClipKind::Text));
+        side.st.requests[0].at = past;
+        let file_list = ClipboardFormat::new(FILES).with_name(ClipboardFormatName::FILE_LIST);
+        side.announce(&[file_list]);
+        side.fetch(Pending::Files);
+        let _ = emitted();
+        // The library takes this answer for the text it still waits for.
+        let list = PackedFileList {
+            files: vec![remote_file(Some("dir"), "a.txt", Some(1))],
+        };
+        side.answer(FormatDataResponse::new_file_list(&list).unwrap());
+        assert_eq!(side.st.remote_files.len(), 1);
+        let (plan, ..) = plan_download(Path::new("d"), &side.st.remote_files);
+        assert_eq!(plan[0].dest, Path::new("d/dir/a.txt"));
+    }
+
+    #[test]
+    fn contents_older_than_a_local_copy_are_not_fetched() {
+        let mut side = Side::new();
+        side.announce(&[text_format(), html_format()]);
+        side.st.local_change();
+        assert!(side.st.remote.kinds().is_empty());
     }
 
     #[test]
