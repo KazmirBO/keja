@@ -95,7 +95,9 @@
 
   onMount(() => {
     init().catch((e) => notify(String(e), true));
-    const unlisten = listen<TrustRequest>('trust-request', (e) => trustQueue.push(e.payload));
+    // A question sent just before the backend got the lock arrives after the queues were emptied. The
+    // lock ends its connection without a word, so its window would stay above the unlock screen.
+    const unlisten = listen<TrustRequest>('trust-request', (e) => { if (ui.phase === 'unlocked') trustQueue.push(e.payload); });
     // Lock from the tray (or from another place in the backend): we hide the tree, the tabs and the
     // windows.
     const unlistenLock = listen('vault-locked', () => onLocked());
@@ -108,7 +110,7 @@
     const unlistenNotSaved = listen<string>('trust-not-saved', (e) => {
       if (ui.phase === 'unlocked') notify(e.payload, true);
     });
-    const unlistenPrompt = listen<ServerPromptRequest>('ssh-prompt-request', (e) => promptQueue.push(e.payload));
+    const unlistenPrompt = listen<ServerPromptRequest>('ssh-prompt-request', (e) => { if (ui.phase === 'unlocked') promptQueue.push(e.payload); });
     // The server's question expired on the backend side: the window disappears, the login was
     // aborted anyway.
     const unlistenPromptExpired = listen<string>('ssh-prompt-expired', (e) => {
