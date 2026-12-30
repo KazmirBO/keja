@@ -68,6 +68,8 @@ struct Behavior {
     /// Only this much of the data gets through, as when a proxy on the way closes the data
     /// connection, and both sides take it for the end of the file (0: everything).
     cut_data: usize,
+    /// Takes this many bytes of an upload every 100 ms (0: no limit).
+    slow_stor: usize,
     /// Like IIS: `LIST` in the DOS format without an answer to `-a`, names without letter case, and
     /// no rename to a taken name.
     iis: bool,
@@ -284,6 +286,12 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                     }
                     "STOR" => {
                         let mut buf = Vec::new();
+                        if b.slow_stor > 0 {
+                            let mut part = vec![0; b.slow_stor];
+                            while d.read(&mut part).await.is_ok_and(|n| n > 0) {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                        }
                         let _ = d.read_to_end(&mut buf).await;
                         if b.cut_data > 0 {
                             buf.truncate(b.cut_data);
@@ -964,6 +972,24 @@ async fn a_file_cut_on_the_way_is_not_a_success() {
         assert_eq!(fetch(tree).await.unwrap().bytes, 2);
         std::fs::remove_file(&to).unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abort_does_not_wait_for_a_slow_link() {
+    let (s, c) = start(Behavior {
+        slow_stor: 1000,
+        ..Default::default()
+    })
+    .await;
+    let mut up = c.begin_upload("/", "big", false).await.unwrap();
+    // As much as the system buffers take: at 10 kB/s they would drain for minutes.
+    let data = vec![1u8; 100_000];
+    while let Ok(res) = tokio::time::timeout(Duration::from_secs(1), up.write(&data)).await {
+        res.unwrap();
+    }
+    let aborted = tokio::time::timeout(Duration::from_secs(20), up.abort()).await;
+    assert!(aborted.is_ok());
+    assert!(s.names("").is_empty(), "{:?}", s.names(""));
 }
 
 #[tokio::test]

@@ -1590,8 +1590,13 @@ impl Upload {
     /// Stops the upload and removes the temporary file (if the connection is still alive).
     pub async fn abort(mut self) {
         let target = self.client.target().to_string();
-        // Closing the data connection ends the transfer; the next command reads its reply.
-        drop(self.stream.take());
+        // Closing the data connection ends the transfer; the next command reads its reply. Without
+        // the linger time the system would first send all that waits in its buffer, which on a slow
+        // link takes longer than anybody waits for the removal of the temporary file.
+        if let Some(stream) = self.stream.take() {
+            let socket = socket2::SockRef::from(stream.get_ref().get_ref());
+            let _ = socket.set_linger(Some(Duration::ZERO));
+        }
         if let Some(mut conn) = self.conn.take() {
             let _ = timed(&target, conn.rm(&self.temp)).await;
         }
