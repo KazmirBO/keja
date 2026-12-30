@@ -455,6 +455,11 @@
       else document.execCommand('copy');
     };
     term.attachCustomKeyEventHandler((e) => {
+      // AltGr alone types nothing, but xterm takes it for a dead key and drops the next key without a
+      // character (Backspace, an arrow).
+      if (e.key === 'AltGraph') return false;
+      // WebKitGTK opens its window with emoji on Ctrl+. and Ctrl+; and gives it the keyboard.
+      if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === '.' || e.key === ';')) e.preventDefault();
       if (matchAppAction(ui.doc?.settings, e)) return false;
       if (!isCopy(e)) return true;
       e.preventDefault();
