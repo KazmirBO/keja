@@ -15,7 +15,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use suppaftp::tokio::{AsyncRustlsConnector, AsyncRustlsStream, ImplAsyncFtpStream};
 use suppaftp::types::FileType;
@@ -44,6 +44,30 @@ const MAX_IDLE: usize = 2;
 /// How long an idle transfer connection is used again. Servers drop idle connections (vsftpd after
 /// 300 s, IIS after 120 s) and the pool gets no keepalive, so an older one is closed instead.
 const IDLE_FRESH: Duration = Duration::from_secs(60);
+/// Since when a connection is idle.
+#[derive(Clone, Copy)]
+struct Rest {
+    mono: Instant,
+    wall: SystemTime,
+}
+
+impl Rest {
+    fn now() -> Self {
+        Self {
+            mono: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// The longer of the times by both clocks: on Linux the monotonic one stands still while the
+    /// computer sleeps, and the server or a router has forgotten the connection by then.
+    fn lasts(&self) -> Duration {
+        self.mono
+            .elapsed()
+            .max(self.wall.elapsed().unwrap_or(Duration::ZERO))
+    }
+}
+
 /// TCP keepalive of every connection: the control connection of a transfer is quiet for as long as
 /// the data flows, and NAT routers drop quiet connections (some after 300 s).
 const TCP_KEEPALIVE: Duration = Duration::from_secs(60);
@@ -184,7 +208,7 @@ struct Inner {
     home: String,
     /// `None` after the connection broke; the next operation opens a new one.
     control: Mutex<Option<Stream>>,
-    idle: std::sync::Mutex<Vec<(Stream, Instant)>>,
+    idle: std::sync::Mutex<Vec<(Stream, Rest)>>,
     closed: AtomicBool,
     /// The server does not list hidden names on `LIST -a` (or refuses it), so `LIST` goes plain.
     plain_list: AtomicBool,
@@ -547,7 +571,7 @@ impl Client {
         }
         let fresh = {
             let mut idle = self.inner.idle.lock().expect("idle");
-            idle.retain(|(_, since)| since.elapsed() < IDLE_FRESH);
+            idle.retain(|(_, since)| since.lasts() < IDLE_FRESH);
             idle.pop()
         };
         match fresh {
@@ -563,7 +587,7 @@ impl Client {
         }
         let mut idle = self.inner.idle.lock().expect("idle");
         if idle.len() < MAX_IDLE {
-            idle.push((stream, Instant::now()));
+            idle.push((stream, Rest::now()));
         }
     }
 
@@ -774,6 +798,19 @@ async fn login(target: &str, stream: &mut Stream, params: &Params, addr: SocketA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// During sleep only the wall clock moves on Linux.
+    #[test]
+    fn a_connection_from_before_a_sleep_is_not_fresh() {
+        let hour = Duration::from_secs(3600);
+        let mut rest = Rest::now();
+        assert!(rest.lasts() < IDLE_FRESH);
+        rest.wall = SystemTime::now() - hour;
+        assert!(rest.lasts() >= hour);
+        // A clock set back does not hide the monotonic time and does not fail.
+        rest.wall = SystemTime::now() + hour;
+        assert!(rest.lasts() < IDLE_FRESH);
+    }
 
     /// A server that drops an idle connection is ordinary; its message must not quote the library.
     #[test]
