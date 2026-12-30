@@ -108,8 +108,23 @@ export function notify(message: string, error = false) {
   noticeTimer = setTimeout(() => (ui.notice = null), 6000);
 }
 
+const THEME_KEY = 'mrm.theme';
+
+/** The theme is kept in the hosts file, which is still encrypted on the unlock screen, so the last one
+ *  is remembered on this computer. Without it the system decides. */
+function lastTheme(): Settings['theme'] {
+  try {
+    const mode = localStorage.getItem(THEME_KEY);
+    return mode === 'dark' || mode === 'light' ? mode : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+/** The theme of the settings, or the remembered one while the hosts file is locked. */
 export function applyTheme(settings: Settings | undefined) {
-  const mode = settings?.theme ?? 'system';
+  const mode = settings?.theme ?? lastTheme();
+  if (settings) try { localStorage.setItem(THEME_KEY, mode); } catch { /* no local storage */ }
   const light = mode === 'light' || (mode === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
   const before = document.documentElement.dataset.theme;
   if (light) document.documentElement.dataset.theme = 'light';

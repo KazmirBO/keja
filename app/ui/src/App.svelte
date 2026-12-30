@@ -94,6 +94,8 @@
   });
 
   onMount(() => {
+    // The unlock screen comes before the settings.
+    applyTheme(undefined);
     init().catch((e) => notify(String(e), true));
     const unlisten = listen<TrustRequest>('trust-request', (e) => trustQueue.push(e.payload));
     // Lock from the tray (or from another place in the backend): we hide the tree, the tabs and the
