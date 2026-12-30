@@ -224,6 +224,14 @@ pub(crate) fn describe(e: &FtpError) -> String {
                 text
             }
         }
+        // The text of the TLS library for this is an English sentence with an address of its manual.
+        FtpError::ConnectionError(io) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
+            lang::pick(
+                "the server closed the connection",
+                "serwer zamknął połączenie",
+            )
+            .into()
+        }
         FtpError::ConnectionError(io) => io.to_string(),
         FtpError::SecureError(s) => s.clone(),
         FtpError::BadResponse => lang::pick(
@@ -772,4 +780,24 @@ async fn login(target: &str, stream: &mut Stream, params: &Params, addr: SocketA
         stream.set_passive_nat_workaround(true);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server that drops an idle connection is ordinary; its message must not quote the library.
+    #[test]
+    fn a_connection_closed_by_the_server_is_said_in_words() {
+        let raw = std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "peer closed connection without sending TLS close_notify: https://docs.rs/rustls",
+        );
+        let e = FtpError::ConnectionError(raw);
+        assert_eq!(describe(&e), "the server closed the connection");
+        assert_eq!(
+            lang::with(lang::Lang::Pl, || describe(&e)),
+            "serwer zamknął połączenie"
+        );
+    }
 }
