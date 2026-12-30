@@ -40,6 +40,11 @@ const EMPTY: Duration = Duration::from_millis(100);
 const REFRESH_AGAIN: Duration = Duration::from_secs(1);
 /// Time after which a connection without any answer from the other end is broken.
 const TCP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Keepalive of a quiet connection (a hidden view asks for nothing). On Linux the first check after
+/// `TCP_TIMEOUT` of silence with an unanswered probe breaks the connection, so several probes have to
+/// fit before it: with the first one at `TCP_TIMEOUT` one lost packet ended the session.
+const TCP_PROBE_AFTER: Duration = Duration::from_secs(10);
+const TCP_PROBE_EVERY: Duration = Duration::from_secs(3);
 const NO_INTERFACE: &str = "the interface no longer receives the session";
 
 /// A running VNC session in `AppState::vnc`. Taking it out of the map drops the sender, which ends
@@ -484,8 +489,8 @@ struct Inherited {
 fn watch_connection(tcp: &tokio::net::TcpStream) {
     let socket = socket2::SockRef::from(tcp);
     let keepalive = socket2::TcpKeepalive::new()
-        .with_time(TCP_TIMEOUT)
-        .with_interval(TCP_TIMEOUT / 3);
+        .with_time(TCP_PROBE_AFTER)
+        .with_interval(TCP_PROBE_EVERY);
     let _ = socket.set_tcp_keepalive(&keepalive);
     // Keepalive does not work while sent data waits for a confirmation, and the loop sends a
     // request every second.
@@ -747,7 +752,14 @@ mod tests {
         let socket = socket2::SockRef::from(&tcp);
         assert!(socket.keepalive().unwrap());
         #[cfg(target_os = "linux")]
-        assert_eq!(socket.tcp_user_timeout().unwrap(), Some(TCP_TIMEOUT));
+        {
+            let limit = socket.tcp_user_timeout().unwrap().unwrap();
+            assert_eq!(limit, TCP_TIMEOUT);
+            // One lost probe is not a lost connection.
+            let first = socket.tcp_keepalive_time().unwrap();
+            let next = socket.tcp_keepalive_interval().unwrap();
+            assert!(first + next * 3 < limit, "{first:?}, then every {next:?}");
+        }
     }
 
     #[test]
