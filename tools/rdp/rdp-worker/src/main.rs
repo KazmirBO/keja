@@ -307,7 +307,13 @@ fn main() {
             });
         }
         Err(e) => {
-            log(format!("session failed after {}", elapsed(started)));
+            // The message for the user no longer says which error of the system it was.
+            let kind = e
+                .chain()
+                .find_map(|inner| inner.downcast_ref::<io::Error>())
+                .map(|inner| format!(" ({:?})", inner.kind()))
+                .unwrap_or_default();
+            log(format!("session failed after {}{kind}", elapsed(started)));
             emit(&FromWorker::Error {
                 message: format!("{e:#}"),
             });

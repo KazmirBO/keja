@@ -36,6 +36,33 @@ impl std::fmt::Display for NoAnswer {
 
 impl std::error::Error for NoAnswer {}
 
+/// The connection ended while the session was writing or reading. The error of the system says
+/// "Broken pipe" or "Connection reset by peer", which does not tell the user what happened.
+#[derive(Debug)]
+pub(crate) struct Broken;
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(lang::pick(
+            "the connection was broken (the server closed it or the network failed)",
+            "połączenie zostało przerwane (serwer je zamknął albo zawiodła sieć)",
+        ))
+    }
+}
+
+impl std::error::Error for Broken {}
+
+/// Only the text changes, the kind stays. `TimedOut` and the codes of a silent server on Windows
+/// have a message of their own in the session loop.
+fn broken(e: io::Error) -> io::Error {
+    match e.kind() {
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset => {
+            io::Error::new(e.kind(), Broken)
+        }
+        _ => e,
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Sock {
     tcp: TcpStream,
@@ -86,7 +113,7 @@ impl Sock {
                     }
                     return Ok(());
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(broken(e)),
             }
         }
         self.pending.clear();
@@ -118,7 +145,7 @@ impl Read for Sock {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.nonblocking {
             self.push()?;
-            return self.tcp.read(buf);
+            return self.tcp.read(buf).map_err(broken);
         }
         self.tcp.read(buf).map_err(|e| match e.kind() {
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => match self.tcp.read_timeout() {
@@ -265,6 +292,36 @@ mod tests {
             }
         };
         assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn a_connection_the_server_dropped_is_described_without_the_error_of_the_system() {
+        let (mut sock, server) = pair();
+        sock.set_polling().unwrap();
+        drop(server);
+        let started = Instant::now();
+        let err = loop {
+            assert!(started.elapsed() < Duration::from_secs(30));
+            if let Err(e) = sock.write(b"key") {
+                break e;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        // Windows may also report an aborted connection, which the session loop describes.
+        if cfg!(windows) && err.kind() == io::ErrorKind::ConnectionAborted {
+            return;
+        }
+        assert!(
+            matches!(
+                err.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "the connection was broken (the server closed it or the network failed)"
+        );
     }
 
     #[test]
