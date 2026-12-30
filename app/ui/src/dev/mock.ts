@@ -342,7 +342,7 @@ const handlers: Record<string, Handler> = {
     if (text !== '123456' && backup < 0) {
       codeFailures += 1;
       if (codeFailures >= 5) { pendingCode = false; throw 'TOTP_EXPIRED:Too many wrong codes. Enter the master password again.'; }
-      throw 'TOTP_BAD:Wrong code. Check that the clock of your phone is set correctly.';
+      throw 'TOTP_BAD:Wrong code. Check that the clocks of this computer and of your phone are set correctly.';
     }
     if (backup >= 0) recoveryCodes.splice(backup, 1);
     pendingCode = false;

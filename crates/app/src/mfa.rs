@@ -126,8 +126,8 @@ pub(crate) async fn finish_unlock(state: &AppState, code: &str, now: u64) -> Res
                 ))
             } else {
                 Err(lang::pick(
-                    "TOTP_BAD:Wrong code. Check that the clock of your phone is set correctly.",
-                    "TOTP_BAD:Nieprawidłowy kod. Sprawdź, czy zegar telefonu jest dobrze ustawiony.",
+                    "TOTP_BAD:Wrong code. Check that the clocks of this computer and of your phone are set correctly.",
+                    "TOTP_BAD:Nieprawidłowy kod. Sprawdź, czy zegary tego komputera i telefonu są dobrze ustawione.",
                 ))
             }
         }
