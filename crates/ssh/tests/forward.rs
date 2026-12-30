@@ -480,7 +480,17 @@ async fn a_program_that_does_not_read_does_not_stop_the_session() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (answer, ..) = session.exec_capture("x", 100, limit).await.unwrap();
         assert_eq!(answer, EXEC_ANSWER, "{total}");
-        let echo = tokio::time::timeout(limit, echo_through(port_of(&states[1]), b"other"));
+        let echo = tokio::time::timeout(limit, async {
+            loop {
+                match echo_through(port_of(&states[1]), b"other").await {
+                    // WSAENOBUFS: a busy Windows machine is short of socket buffers for a moment.
+                    Err(e) if cfg!(windows) && e.raw_os_error() == Some(10055) => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    other => break other,
+                }
+            }
+        });
         assert_eq!(echo.await.unwrap().unwrap(), b"other", "{total}");
         let mut got = 0;
         let mut buf = vec![0u8; 1 << 16];
