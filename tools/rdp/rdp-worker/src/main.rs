@@ -2548,8 +2548,6 @@ pub(crate) mod tests {
             }
         }
 
-        /// Sound and a measurement of the connection between Demand Active and Font Map used to
-        /// end the session: the library decodes every packet as a part of the sequence.
         /// What the user can act on is said in words, in the language of the process; other statuses keep
         /// the technical message.
         #[test]
@@ -2573,6 +2571,8 @@ pub(crate) mod tests {
             assert_eq!(refused_login(NStatusCode::SUCCESS), None);
         }
 
+        /// Sound and a measurement of the connection between Demand Active and Font Map used to
+        /// end the session: the library decodes every packet as a part of the sequence.
         #[test]
         fn other_channels_do_not_break_it() {
             let sound = from_server(
