@@ -2,6 +2,21 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc18 - 2026-12-30
+
+A pre-release, the eighteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc17 and updating from the unlock screen. The change was checked by the tests and in a browser with a stand-in for the program; an installation started from this screen was not yet checked on a real system. The format of the hosts file does not change.
+
+### Changes
+
+- Updating: the program can be updated without unlocking the hosts file. The unlock screen has a "Check for updates" button next to the language choice. When there is a newer version, the button changes to "Update to ..." and opens the same window as before. A version found by the check after startup shows there at once. Pre-releases count according to the setting of the computer.
+
+### Packages
+
+- `keja_0.2.2-rc18_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc18_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc18_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc17 - 2026-12-30
 
 A pre-release, the seventeenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc16 and the fixes from a review of the whole program. The changes were checked by the tests, and the program was run on Linux. They were not yet checked with a real security key, a real Windows server or on Windows. The format of the hosts file does not change.
