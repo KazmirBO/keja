@@ -492,6 +492,22 @@ async fn a_program_that_does_not_read_does_not_stop_the_session() {
             }
         });
         assert_eq!(echo.await.unwrap().unwrap(), b"other", "{total}");
+        let closed = || {
+            let log = log.lock().unwrap();
+            log.iter().any(|e| e.contains("does not read"))
+        };
+        // On a slow machine the buffer fills only after the checks above. A program that starts to
+        // read before the connection is closed gets everything, so it reads after the entry.
+        if !stays {
+            let gives_up = async {
+                while !closed() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(60), gives_up)
+                .await
+                .expect("the connection stays open");
+        }
         let mut got = 0;
         let mut buf = vec![0u8; 1 << 16];
         while got < total {
@@ -501,12 +517,7 @@ async fn a_program_that_does_not_read_does_not_stop_the_session() {
             }
         }
         assert_eq!(got == total, stays, "{got} of {total}");
-        let closed = log
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e.contains("does not read"));
-        assert_eq!(closed, !stays);
+        assert_eq!(closed(), !stays);
     }
 }
 
