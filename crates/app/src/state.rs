@@ -282,7 +282,7 @@ fn diag_text(msg: &str) -> String {
         }
         let hidden = matches!(
             c,
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
         );
         if c.is_control() || hidden {
             out.extend(c.escape_unicode());
