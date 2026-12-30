@@ -1,8 +1,8 @@
 //! Random directory trees over SFTP on a real `sshd`: whatever is downloaded, sent back, interrupted
 //! or removed must be complete, and nothing outside the named tree may change. The trees come from a
 //! seed, so a failure repeats (`KEJA_TREE_SEEDS=17` or `1-500`). Skipped without `sshd` and
-//! `ssh-keygen`.
-#![cfg(unix)]
+//! `ssh-keygen`. Linux only: other systems do not keep all of these names apart.
+#![cfg(target_os = "linux")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -87,6 +87,7 @@ fn setup() -> Option<Env> {
     let dir = std::env::temp_dir().join(format!("keja-trees-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     for name in ["host", "user"] {
         let key = dir.join(name);
         output(
@@ -436,10 +437,10 @@ fn make(
 }
 
 /// Everything under `dir`: the path, and what is there (the content, the target of a link, the mode
-/// is left out).
+/// is left out). What the tests themselves must not read is only named.
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(dir: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        for e in std::fs::read_dir(dir).unwrap() {
+        for e in std::fs::read_dir(dir).into_iter().flatten() {
             let e = e.unwrap();
             let rel = rel.join(e.file_name());
             let meta = e.path().symlink_metadata().unwrap();
@@ -450,7 +451,10 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
                 walk(&e.path(), &rel, out);
                 b"dir".to_vec()
             } else if meta.is_file() {
-                [b"file ", &std::fs::read(e.path()).unwrap()[..]].concat()
+                match std::fs::read(e.path()) {
+                    Ok(data) => [b"file ", &data[..]].concat(),
+                    Err(_) => b"locked".to_vec(),
+                }
             } else {
                 format!("special {}", meta.ino()).into_bytes()
             };
@@ -551,7 +555,6 @@ fn seeds() -> Vec<u64> {
 /// Something next to the trees that no operation on them may touch.
 fn outside(env: &Env) -> PathBuf {
     let dir = env.place("outside");
-    env.give(&dir);
     for f in ["file", "other", "sub/deep"] {
         let path = dir.join(f);
         let _ = std::fs::create_dir(path.parent().unwrap());
