@@ -32,6 +32,8 @@ const MAX_LINK_CHECKS: usize = 200;
 const MAX_SCAN_PATH_BYTES: usize = 64 << 20;
 /// How long to wait for the reason after the server closed the data connection of an upload.
 const REASON_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for a new connection that only removes a hidden file.
+const TIDY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -1395,6 +1397,32 @@ impl Upload {
         Ok(())
     }
 
+    /// Removes a hidden file nobody needs any more and gives the connection back. When the
+    /// connection ends on this very command, it is tried once more with a new one, because nobody
+    /// would find the file later. Returns whether the file is gone.
+    async fn tidy(&self, mut conn: Stream, path: &str) -> bool {
+        let target = self.client.target();
+        let mut again = false;
+        loop {
+            match timed(target, conn.rm(path)).await {
+                Ok(Err(e)) if is_broken(&e) && !again => {
+                    let new = tokio::time::timeout(TIDY_TIMEOUT, self.client.take_conn()).await;
+                    let Ok(Ok(new)) = new else {
+                        return false;
+                    };
+                    (conn, again) = (new, true);
+                }
+                Ok(Err(e)) if is_broken(&e) => return false,
+                Ok(res) => {
+                    self.client.put_conn(conn);
+                    // The first attempt may have removed it before the connection ended.
+                    return res.is_ok() || (again && res.is_err_and(|e| code(&e) == Some(550)));
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
     /// Sends the next chunk.
     pub async fn write(&mut self, data: &[u8]) -> Result<()> {
         let target = self.client.target().to_string();
@@ -1442,6 +1470,8 @@ impl Upload {
         };
         // The temporary file stays when it is the only copy of the data that is left.
         let mut keep_temp = false;
+        // The old file moved aside, when the new one has taken its place.
+        let mut replaced = None;
         let mut res = async {
             timed(&target, stream.finish())
                 .await?
@@ -1542,7 +1572,7 @@ impl Upload {
             .map_err(&lost)?
             {
                 Ok(()) => {
-                    let _ = timed(&target, conn.rm(&backup)).await;
+                    replaced = Some(backup.clone());
                     Ok(())
                 }
                 Err(e) => {
@@ -1563,10 +1593,17 @@ impl Upload {
         }
         .await;
         match &mut res {
-            Ok(()) => self.client.put_conn(conn),
+            Ok(()) => match replaced {
+                Some(old) => {
+                    self.tidy(conn, &old).await;
+                }
+                None => self.client.put_conn(conn),
+            },
             Err(e) if !e.breaks_connection() => {
-                if !keep_temp {
-                    let removed = matches!(timed(&target, conn.rm(&self.temp)).await, Ok(Ok(())));
+                if keep_temp {
+                    self.client.put_conn(conn);
+                } else {
+                    let removed = self.tidy(conn, &self.temp).await;
                     match e {
                         Error::NoRename(_, _, left) => *left = !removed,
                         // Every other reason names the file too.
@@ -1580,7 +1617,6 @@ impl Upload {
                         _ => {}
                     }
                 }
-                self.client.put_conn(conn);
             }
             Err(_) => {}
         }

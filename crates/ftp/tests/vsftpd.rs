@@ -939,6 +939,22 @@ async fn a_full_disk_is_the_reason_of_a_failed_upload() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_old_file_goes_even_when_the_connection_ends_on_it() {
+    let (s, c) = start(Behavior {
+        iis: true,
+        drop_at_dele: 1,
+        ..Default::default()
+    })
+    .await;
+    s.put("web.config", "OLD");
+    upload(&c, "/", "web.config", true).await.unwrap();
+    assert_eq!(s.read("web.config"), "NEW");
+    assert_eq!(s.names(""), ["web.config"]);
+    // The dead connection is not kept for the next file.
+    upload(&c, "/", "next.txt", false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_cut_on_the_way_is_not_a_success() {
     for no_dot_names in [false, true] {
         let (s, c) = start(Behavior {
