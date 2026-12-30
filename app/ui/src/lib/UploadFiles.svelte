@@ -91,7 +91,8 @@
 
   /** For a host without a remembered directory the field waits for the home directory, so the window
    *  opens with the focus on itself. The field takes it over when it is ready: Enter then sends the
-   *  files. Focus the user has already moved stays. */
+   *  files, but not an Enter still held from the choice of the files. Focus the user has already
+   *  moved stays. */
   function takeFocus(field: HTMLInputElement) {
     if (document.activeElement === field.closest('[role="dialog"]')) field.focus();
   }
@@ -190,6 +191,7 @@
           id="upload-dir" type="text" class="mono" class:invalid={p.invalid} spellcheck="false" autocomplete="off"
           placeholder={p.loading ? t('shell.upload.loading_home') : ''} disabled={p.loading || !!p.error}
           value={p.dir} oninput={(e) => (plan = { ...p, dir: e.currentTarget.value, invalid: false })}
+          onkeydown={(e) => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); }}
           {@attach !p.loading && takeFocus}
         />
         {#if p.invalid}
