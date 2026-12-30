@@ -68,13 +68,13 @@ pub struct PendingKey {
 }
 
 impl PendingKey {
-    fn expired(&self) -> bool {
+    fn expired(&self, now: Instant) -> bool {
         let ttl = if self.challenge.has_recovery() {
             PENDING_CODE_TTL
         } else {
             PENDING_TTL
         };
-        self.since.elapsed() > ttl
+        now.duration_since(self.since) > ttl
     }
 }
 
@@ -343,12 +343,16 @@ fn read_twice(
 /// Drops the challenge set aside, the unsaved recovery code and the started removal after their time
 /// is up. They keep waiting while a key operation is in progress (`key_op`), so as not to interrupt a touch.
 pub fn expire(state: &AppState) {
+    expire_at(state, Instant::now());
+}
+
+fn expire_at(state: &AppState, now: Instant) {
     let Ok(_op) = state.key_op.try_lock() else {
         return;
     };
     {
         let mut slot = state.pending_key.lock().expect("pending_key");
-        if slot.as_ref().is_some_and(PendingKey::expired) {
+        if slot.as_ref().is_some_and(|p| p.expired(now)) {
             *slot = None;
         }
     }
@@ -356,7 +360,7 @@ pub fn expire(state: &AppState) {
         let mut slot = state.recovery_new.lock().expect("recovery_new");
         if slot
             .as_ref()
-            .is_some_and(|c| c.since.elapsed() > NEW_CODE_TTL)
+            .is_some_and(|c| now.duration_since(c.since) > NEW_CODE_TTL)
         {
             *slot = None;
         }
@@ -364,7 +368,7 @@ pub fn expire(state: &AppState) {
     let mut slot = state.key_removal.lock().expect("key_removal");
     if slot
         .as_ref()
-        .is_some_and(|r| r.since.elapsed() > REMOVAL_TTL)
+        .is_some_and(|r| now.duration_since(r.since) > REMOVAL_TTL)
     {
         *slot = None;
     }
@@ -374,7 +378,7 @@ pub fn expire(state: &AppState) {
 fn waiting(state: &AppState) -> Result<Arc<KeyChallenge>, String> {
     let mut slot = state.pending_key.lock().expect("pending_key");
     match slot.as_ref() {
-        Some(p) if !p.expired() => Ok(p.challenge.clone()),
+        Some(p) if !p.expired(Instant::now()) => Ok(p.challenge.clone()),
         Some(_) => {
             *slot = None;
             Err(
@@ -1368,28 +1372,28 @@ mod tests {
     async fn expire_drops_stale_removal_only_when_no_key_operation_runs() {
         let d = dir("expiry");
         let state = unlocked_state(&d).await;
-        let old = Instant::now() - REMOVAL_TTL - Duration::from_secs(1);
-        let stale = || Removal {
+        // The time after the removal, not a removal in the past: on Windows the clock starts with the
+        // system, so on a machine turned on just now it does not go that far back.
+        let since = Instant::now();
+        let later = since + REMOVAL_TTL + Duration::from_secs(1);
+        let removal = || Removal {
             target: Target::Key(vec![1]),
             base_salt: [0; vault::KEY_SECRET_LEN],
             new_salt: [1; vault::KEY_SECRET_LEN],
             collected: Vec::new(),
-            since: old,
+            since,
         };
         // A key operation is in progress (e.g. waiting for a touch): the removal keeps waiting.
-        *state.key_removal.lock().unwrap() = Some(stale());
+        *state.key_removal.lock().unwrap() = Some(removal());
         {
             let _op = state.key_op.lock().await;
-            expire(&state);
+            expire_at(&state, later);
             assert!(state.key_removal.lock().unwrap().is_some());
         }
         // Without an operation an expired removal disappears, and a fresh one stays.
-        expire(&state);
+        expire_at(&state, later);
         assert!(state.key_removal.lock().unwrap().is_none());
-        *state.key_removal.lock().unwrap() = Some(Removal {
-            since: Instant::now(),
-            ..stale()
-        });
+        *state.key_removal.lock().unwrap() = Some(removal());
         expire(&state);
         assert!(state.key_removal.lock().unwrap().is_some());
     }
