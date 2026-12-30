@@ -502,7 +502,16 @@
     // Paste with the right button: the backend reads the text (the browser clipboard may be
     // blocked).
     const onContext = (e: MouseEvent) => {
-      if (!opts.pasteRightClick) return;
+      if (!opts.pasteRightClick) {
+        // The button belongs to a program that uses the mouse. The menu of the window would open
+        // over it, and on Linux it also takes the release, so the program would see the button
+        // held down. With Shift the mouse works on the text, as in xterm, and the menu stays.
+        if (term && term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       api
