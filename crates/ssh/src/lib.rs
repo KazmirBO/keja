@@ -54,15 +54,19 @@ pub const MAX_AUTH_ATTEMPTS: usize = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The name has no address (`lookup`), nothing answered under it or the connection broke during
-    /// the key exchange. The text of the system stays out of the message (it comes in the language
-    /// of the system); `log_text` has the kind and the code of the error.
+    /// The name has no address (`lookup`) or nothing answered under it. The text of the system stays
+    /// out of the message (it comes in the language of the system); `log_text` has the kind and the
+    /// code of the error.
     #[error("{}", connect_text(.target, *.lookup, .error))]
     Connect {
         target: String,
         lookup: bool,
         error: std::io::Error,
     },
+    /// The server took the connection and ended it before the login: it has too many of them (all
+    /// lines of a switch, `MaxStartups`), it blocks this address, or it is not an SSH server.
+    #[error("{}", lang::tr!("{0} closed the connection before the login (too many connections at a time, this computer blocked by the server, or something other than SSH on this port)", "{0} zamyka połączenie przed logowaniem (za dużo połączeń naraz, ten komputer zablokowany przez serwer albo na tym porcie działa coś innego niż SSH)", .target))]
+    HungUp { target: String, error: russh::Error },
     #[error("{}", lang::tr!("the SSH agent is unavailable: {0}", "agent SSH jest niedostępny: {0}", .0))]
     AgentUnavailable(String),
     #[error("{}", lang::tr!("the SSH agent has no keys", "agent SSH nie ma żadnych kluczy"))]
@@ -193,6 +197,9 @@ fn forward_text(bastion: &str, target: &str, reason: &Option<ChannelOpenFailure>
 
 fn bastion_text(host: &str, error: &Error) -> String {
     if error.password_may_help() {
+        // The text of an agent error may end with a full stop of its own.
+        let error = error.to_string();
+        let error = error.trim_end_matches('.');
         lang::tr!(
             "bastion {host}: {error}. The program asks for a password only for the target host, so check the login data saved with the bastion",
             "bastion {host}: {error}. Program pyta o hasło tylko dla hosta docelowego, więc sprawdź dane logowania zapisane przy bastionie"
@@ -361,6 +368,10 @@ impl Error {
             Error::Connect { error, .. } => match error.raw_os_error() {
                 Some(code) => format!("{:?}, os error {code}", error.kind()),
                 None => format!("{:?}", error.kind()),
+            },
+            Error::HungUp { error, .. } => match error {
+                russh::Error::IO(io) => format!("{:?}", io.kind()),
+                other => format!("{other:?}"),
             },
             Error::Forward {
                 reason: Some(reason),
@@ -1372,11 +1383,19 @@ async fn try_methods<H: client::Handler>(
     // failed attempts, so keys from the agent sent before the password used up the limit before the
     // password arrived. An empty list (the server did not give it) means: we try everything as
     // before.
-    let mut offered = match handle.authenticate_none(hop.username.clone()).await? {
-        AuthResult::Success => return Ok(AuthUsed::None),
-        AuthResult::Failure {
+    let target = || format!("{}:{}", hop.host, hop.port);
+    let mut offered = match handle.authenticate_none(hop.username.clone()).await {
+        Ok(AuthResult::Success) => return Ok(AuthUsed::None),
+        Ok(AuthResult::Failure {
             remaining_methods, ..
-        } => remaining_methods,
+        }) => remaining_methods,
+        Err(error) if connection_lost(&error) => {
+            return Err(Error::HungUp {
+                target: target(),
+                error,
+            });
+        }
+        Err(e) => return Err(e.into()),
     };
     let allows = |offered: &russh::MethodSet, kind: MethodKind| {
         offered.is_empty() || offered.contains(&kind)
@@ -1386,7 +1405,6 @@ async fn try_methods<H: client::Handler>(
         asking,
         hop,
     });
-    let target = || format!("{}:{}", hop.host, hop.port);
     let mut tried: Vec<String> = Vec::new();
     let mut skipped: Option<Error> = None;
     // The user has already answered, in this attempt, questions of the server asked without a
@@ -1778,11 +1796,8 @@ async fn dial(way: &Way<'_>, gex: bool) -> Result<Dialed> {
     }
     match e {
         russh::Error::KexInit => Ok(Dialed::KexFailed),
-        russh::Error::IO(error) => Err(Error::Connect {
-            target,
-            lookup: false,
-            error,
-        }),
+        // The TCP connection was there already (its own errors come from `connecting`).
+        error if connection_lost(&error) => Err(Error::HungUp { target, error }),
         russh::Error::NoCommonAlgo { kind, theirs, .. } => {
             Err(no_common(target, hop.legacy, &kind, &theirs))
         }

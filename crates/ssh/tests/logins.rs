@@ -362,6 +362,31 @@ async fn a_closed_port_is_told_apart() {
     assert!(err.log_text().contains("ConnectionRefused, os error"));
 }
 
+/// A switch with all its lines taken, `MaxStartups`, a blocked address: the server takes the
+/// connection and closes it, before its banner or after it.
+#[tokio::test]
+async fn a_server_that_hangs_up_before_the_login_is_named() {
+    for banner in ["", "SSH-2.0-x\r\n", "Exceeded MaxStartups\r\n"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(banner.as_bytes()).await.unwrap();
+        });
+        let err = connect(&[hop(port, vec![key("client")])]).await;
+        let err = err.err().unwrap();
+        assert!(matches!(err, Error::HungUp { .. }), "{banner:?}: {err:?}");
+        let text = err.to_string();
+        assert!(
+            text.starts_with(&format!(
+                "127.0.0.1:{port} closed the connection before the login"
+            )),
+            "{text}"
+        );
+        assert!(!err.password_may_help());
+    }
+}
+
 /// Closing the tab while the bastion opens the connection drops the future: the connection to the
 /// bastion must end with it.
 #[tokio::test]
