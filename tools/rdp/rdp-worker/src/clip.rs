@@ -2052,8 +2052,9 @@ mod tests {
         answer.to_file_list().unwrap().files
     }
 
-    // Unix only: Windows does not have such names.
-    #[cfg(unix)]
+    // Windows does not have such names, and the disk of a Mac usually takes "Read.me" and "read.me"
+    // for one file.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn local_names_a_windows_server_cannot_have_are_changed_and_stay_different() {
         let root = tmp("names");
