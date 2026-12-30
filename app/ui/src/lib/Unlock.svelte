@@ -95,6 +95,8 @@
       password = repeat = recovery = '';
       ui.phase = await api.vaultState();
       loadRescue();
+      // The button that opened the file is gone: the password can be typed at once.
+      void tick().then(focusStep);
     } catch (err) {
       error = String(err);
     } finally {
@@ -118,6 +120,7 @@
       ui.phase = await api.vaultState().catch(() => ui.phase);
       loadRescue();
       busy = false;
+      void tick().then(focusStep);
     }
   }
 
@@ -131,6 +134,7 @@
       rescued = [t('unlock.rescue.done'), ...(kept ? [t('unlock.rescue.kept', { path: kept })] : [])];
       password = repeat = recovery = '';
       ui.phase = await api.vaultState();
+      void tick().then(focusStep);
     } catch (err) {
       error = String(err);
     } finally {
