@@ -447,6 +447,8 @@
         hostId, desktop, password, connecting,
         (x, y, w, h, rgba) => renderer?.draw(x, y, w, h, rgba),
         (c) => {
+          // Closed while connecting: the canvas is gone, and nobody waits for the messages.
+          if (disposed) return;
           if (c.t === 'connected' || c.t === 'resized') {
             resizeCanvas(c.width, c.height);
             if (status !== 'connected') locks.refresh();
