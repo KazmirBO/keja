@@ -227,6 +227,15 @@ fn non_empty(v: &mut Option<String>) {
     }
 }
 
+/// Text without the spaces around it, as the form saves it: a user name with one at its end, easy
+/// to miss in a list, would not sign in.
+fn trimmed(v: &mut Option<String>) {
+    non_empty(v);
+    if let Some(s) = v {
+        *s = s.trim().to_owned();
+    }
+}
+
 /// Brings the fields from the file to the form the host form would save, and rejects values the
 /// form would not accept. It computes the SSH key data (algorithm, fingerprint) from the key
 /// itself: the file could give someone else's fingerprint with a different key. It removes a key
@@ -234,10 +243,10 @@ fn non_empty(v: &mut Option<String>) {
 /// would open it and send the user's NTLM hash to a server chosen by the file's author. One typed
 /// by hand is still accepted by the form.
 fn clean_fields(f: &mut Fields) -> Result<bool, String> {
-    non_empty(&mut f.username);
-    non_empty(&mut f.domain);
+    trimmed(&mut f.username);
+    trimmed(&mut f.domain);
+    trimmed(&mut f.rdp_kdc);
     non_empty(&mut f.terminal_scheme);
-    non_empty(&mut f.rdp_kdc);
     non_empty(&mut f.ssh_key_path);
     non_empty(&mut f.ssh_term);
     non_empty(&mut f.ssh_login_command);
@@ -1027,6 +1036,7 @@ mod tests {
         let mut pkg = transfer::export(&doc, None, Parts::ALL).unwrap();
         let f = &mut pkg.hosts.iter_mut().find(|h| h.id == db).unwrap().fields;
         f.username = Some("  ".into());
+        f.domain = Some("CORP ".into());
         f.password = Some("".into());
         f.ssh_term = Some(" vt100 ".into());
         f.ssh_login_command = Some("  sudo -i ".into());
@@ -1043,6 +1053,7 @@ mod tests {
             .read(|doc| {
                 let f = &doc.tree.host(db).unwrap().fields;
                 assert_eq!(f.username, None);
+                assert_eq!(f.domain.as_deref(), Some("CORP"));
                 assert_eq!(f.password, None);
                 assert_eq!(f.ssh_term.as_deref(), Some("vt100"));
                 assert_eq!(f.ssh_login_command.as_deref(), Some("sudo -i"));
