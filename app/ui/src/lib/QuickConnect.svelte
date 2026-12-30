@@ -57,7 +57,7 @@
           <button tabindex="-1" class="sel" onclick={() => { onlink(query.trim()); onclose(); }}>
             <Icon name="link" size={16} />
             <span class="name">{t('shell.quick.open_link')}</span>
-            <span class="addr mono muted">{query.trim()}</span>
+            <span class="addr mono muted" title={query.trim()}>{query.trim()}</span>
           </button>
         </li>
       {/if}
@@ -65,9 +65,9 @@
         <li id="qc-{i}" role="option" aria-selected={!isLink && i === index} class="in" style:animation-delay="{i < 6 ? i * 25 : 0}ms">
           <button tabindex="-1" class:sel={i === index} onclick={() => choose(h)} onmousemove={() => (index = i)}>
             <span class="badge {h.protocol}">{h.protocol.toUpperCase()}</span>
-            <span class="name">{h.name}</span>
+            <span class="name" title={h.name}>{h.name}</span>
             {#if recent.has(h.id)}<span class="recent muted" role="img" aria-label={t('shell.quick.recent')} title={t('shell.quick.recent')}><Icon name="clock" size={12} /></span>{/if}
-            <span class="addr mono muted">{h.address}</span>
+            <span class="addr mono muted" title={h.address}>{h.address}</span>
           </button>
         </li>
       {:else}
@@ -93,8 +93,10 @@
   /* Backwards fill keeps staggered items hidden until their delay ends; no fill after, so nothing lingers. */
   li.in { animation: qc-fade var(--dur) var(--ease-out) backwards; }
   @keyframes qc-fade { from { opacity: 0; } }
+  /* A long name must not push the address out: every result stays on one line. */
+  .name, .addr { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .name { font-weight: 500; }
   .recent { display: inline-flex; }
-  .addr { margin-left: auto; }
+  .addr { margin-left: auto; flex: none; max-width: 50%; }
   .empty { padding: 14px; text-align: center; }
 </style>
