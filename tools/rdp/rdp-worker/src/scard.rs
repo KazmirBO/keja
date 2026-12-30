@@ -1119,6 +1119,7 @@ pub(crate) struct Engine<S: Service> {
     cache: HashMap<(Vec<u8>, String), (u32, Vec<u8>)>,
     unsupported_logged: u32,
     establish_failed_logged: bool,
+    context_limit_logged: bool,
     card_limit_logged: bool,
     /// `DISCONNECT_WAIT`, longer in tests.
     disconnect_wait: Duration,
@@ -1138,6 +1139,7 @@ impl<S: Service> Engine<S> {
             cache: HashMap::new(),
             unsupported_logged: 0,
             establish_failed_logged: false,
+            context_limit_logged: false,
             card_limit_logged: false,
             disconnect_wait: DISCONNECT_WAIT,
         }
@@ -1380,8 +1382,39 @@ impl<S: Service> Engine<S> {
         }
     }
 
+    /// Windows stops its card service when the last reader is pulled out, and every context from
+    /// before is dead then. A program that finds its context invalid may open another one without
+    /// releasing it, so in a long session the dead ones alone could take all the slots.
+    fn drop_dead_contexts(&mut self) {
+        let dead: Vec<u32> = self
+            .contexts
+            .iter()
+            .filter(|(_, entry)| guard(|| entry.shared.ctx.is_valid()).is_err())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &dead {
+            self.release_context(*id);
+        }
+        if !dead.is_empty() {
+            self.names.log.log(format!(
+                "contexts that ended with the card service of this computer: {}",
+                dead.len()
+            ));
+        }
+    }
+
     fn establish(&mut self, req: Req) {
         if self.contexts.len() >= MAX_CONTEXTS {
+            self.drop_dead_contexts();
+        }
+        if self.contexts.len() >= MAX_CONTEXTS {
+            if !self.context_limit_logged {
+                self.context_limit_logged = true;
+                crate::log(format!(
+                    "cards: {MAX_CONTEXTS} contexts open, the server did not release them; \
+                     further ones refused (code {E_NO_MEMORY:#010x})"
+                ));
+            }
             self.reply(req, Body::Context(E_NO_MEMORY, 0));
             return;
         }
@@ -1421,28 +1454,37 @@ impl<S: Service> Engine<S> {
         self.reply(req, Body::Context(OK, id));
     }
 
+    /// Releases a context with the cards connected in it; false when there is none.
+    fn release_context(&mut self, context: u32) -> bool {
+        let Some(entry) = self.contexts.remove(&context) else {
+            return false;
+        };
+        entry.shared.release();
+        log_stuck(
+            self.cards.values().filter(|card| card.context == context),
+            |entry| self.names.log.log(entry),
+        );
+        let before = self.live_cards();
+        self.cards.retain(|_, card| card.context != context);
+        let left = before - self.live_cards();
+        if left > 0 {
+            self.names.log.log(format!(
+                "a context was released with cards still connected: {left}"
+            ));
+        }
+        true
+    }
+
     /// Releasing, checking and cancelling a context: the call code tells them apart.
     fn context_call(&mut self, req: Req, context: u32) {
         let code = match req.io_control_code {
-            ScardIoCtlCode::ReleaseContext => match self.contexts.remove(&context) {
-                Some(entry) => {
-                    entry.shared.release();
-                    log_stuck(
-                        self.cards.values().filter(|card| card.context == context),
-                        |entry| self.names.log.log(entry),
-                    );
-                    let before = self.live_cards();
-                    self.cards.retain(|_, card| card.context != context);
-                    let left = before - self.live_cards();
-                    if left > 0 {
-                        self.names.log.log(format!(
-                            "the server released a context with cards still connected: {left}"
-                        ));
-                    }
+            ScardIoCtlCode::ReleaseContext => {
+                if self.release_context(context) {
                     OK
+                } else {
+                    E_INVALID_HANDLE
                 }
-                None => E_INVALID_HANDLE,
-            },
+            }
             ScardIoCtlCode::IsValidContext => match self.contexts.get(&context) {
                 Some(entry) => code_of(guard(|| entry.shared.ctx.is_valid())),
                 None => E_INVALID_HANDLE,
@@ -1704,6 +1746,7 @@ mod tests {
     use crate::otp_hid::tests::{FakeKey, Touch};
 
     const WAIT: Duration = Duration::from_secs(5);
+    const E_SERVICE_STOPPED: Code = 0x8010_001E;
     const YUBI: &str = "Yubico YubiKey OTP+FIDO+CCID 0";
     const ATR: [u8; 23] = YUBIKEY_ATR;
 
@@ -1716,6 +1759,8 @@ mod tests {
         wake: Condvar,
         establish_error: Option<Code>,
         panic_on_list: bool,
+        /// How many times the card service stopped; the contexts from before are dead.
+        stops: AtomicU32,
         /// How long disconnecting a card takes.
         disconnect_time: Duration,
     }
@@ -1731,7 +1776,7 @@ mod tests {
     }
 
     struct MockService(Arc<World>);
-    struct MockCtx(Arc<World>);
+    struct MockCtx(Arc<World>, u32);
     struct MockCard(Arc<World>);
     struct MockTx<'a>(&'a MockCard);
 
@@ -1740,7 +1785,10 @@ mod tests {
         fn establish(&self) -> Result<MockCtx, Code> {
             match self.0.establish_error {
                 Some(code) => Err(code),
-                None => Ok(MockCtx(Arc::clone(&self.0))),
+                None => Ok(MockCtx(
+                    Arc::clone(&self.0),
+                    self.0.stops.load(Ordering::Relaxed),
+                )),
             }
         }
     }
@@ -1790,7 +1838,11 @@ mod tests {
         }
 
         fn is_valid(&self) -> Result<(), Code> {
-            Ok(())
+            if self.0.stops.load(Ordering::Relaxed) == self.1 {
+                Ok(())
+            } else {
+                Err(E_SERVICE_STOPPED)
+            }
         }
 
         fn connect(
@@ -2416,9 +2468,11 @@ mod tests {
         rig.connected(other, YUBI);
         logs();
         assert_eq!(rig.release(context), Body::Long(OK));
-        assert!(logs().contains(
-            &"cards: the server released a context with cards still connected: 2".to_owned()
-        ));
+        assert!(
+            logs().contains(
+                &"cards: a context was released with cards still connected: 2".to_owned()
+            )
+        );
         // The card of the released context no longer exists.
         assert_eq!(
             rig.call(ScardIoCtlCode::StatusA, status_call(context, kept)),
@@ -2586,6 +2640,42 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), MAX_CONTEXTS + MAX_CARDS);
         assert!(!ids.contains(&0));
+    }
+
+    #[test]
+    fn contexts_that_ended_with_the_card_service_free_their_slots() {
+        logs();
+        let mut rig = Rig::with_key(false);
+        // The key is pulled out and put back again and again, and a program opens a new context
+        // each time without releasing the dead one.
+        for _ in 0..MAX_CONTEXTS * 3 {
+            let context = rig.establish();
+            rig.connected(context, YUBI);
+            rig.world.stops.fetch_add(1, Ordering::Relaxed);
+        }
+        assert!(rig.engine.contexts.len() <= MAX_CONTEXTS);
+        assert_eq!(rig.engine.cards.len(), rig.engine.contexts.len());
+
+        // Contexts that work are never taken away; the limit goes to the log once.
+        let alive: Vec<u32> = std::iter::repeat_with(|| {
+            let call = ScardCall::EstablishContextCall(EstablishContextCall { scope: Scope::User });
+            rig.call(ScardIoCtlCode::EstablishContext, call)
+        })
+        .take(MAX_CONTEXTS + 2)
+        .filter_map(|body| match body {
+            Body::Context(OK, id) => Some(id),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(alive.len(), MAX_CONTEXTS);
+        for id in alive {
+            assert_eq!(
+                rig.call(ScardIoCtlCode::IsValidContext, context_call(id)),
+                Body::Long(OK)
+            );
+        }
+        let limit = |entry: &&String| entry.contains("contexts open");
+        assert_eq!(logs().iter().filter(limit).count(), 1);
     }
 
     #[test]
