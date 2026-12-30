@@ -1642,7 +1642,7 @@ impl Upload {
         // link takes longer than anybody waits for the removal of the temporary file.
         if let Some(stream) = self.stream.take() {
             let socket = socket2::SockRef::from(stream.get_ref().get_ref());
-            let _ = socket.set_linger(Some(Duration::ZERO));
+            eprintln!("PROBE linger {:?} then {:?}", socket.set_linger(Some(Duration::ZERO)), socket.linger());
         }
         if let Some(mut conn) = self.conn.take() {
             let _ = timed(&target, conn.rm(&self.temp)).await;

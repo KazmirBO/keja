@@ -296,7 +296,20 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                         let mut buf = Vec::new();
                         if b.slow_stor > 0 {
                             let mut part = vec![0; b.slow_stor];
-                            while d.read(&mut part).await.is_ok_and(|n| n > 0) {
+                            let t0 = std::time::Instant::now();
+                            let mut sum = 0;
+                            let mut last = 0;
+                            loop {
+                                let r = d.read(&mut part).await;
+                                let el = t0.elapsed().as_secs();
+                                if el > last || !matches!(r, Ok(n) if n > 0) {
+                                    last = el;
+                                    eprintln!("PROBE server {:?} sum {sum} {r:?}", t0.elapsed());
+                                }
+                                match r {
+                                    Ok(n) if n > 0 => sum += n,
+                                    _ => break,
+                                }
                                 tokio::time::sleep(Duration::from_millis(100)).await;
                             }
                         }
@@ -1011,6 +1024,7 @@ async fn an_abort_does_not_wait_for_a_slow_link() {
     while let Ok(res) = tokio::time::timeout(Duration::from_secs(1), up.write(&data)).await {
         res.unwrap();
     }
+    eprintln!("PROBE abort starts");
     let aborted = tokio::time::timeout(Duration::from_secs(20), up.abort()).await;
     assert!(aborted.is_ok());
     assert!(s.names("").is_empty(), "{:?}", s.names(""));

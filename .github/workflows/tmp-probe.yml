@@ -1,0 +1,19 @@
+name: tmp-probe
+on:
+  push:
+    branches: [claude/fix-ftp-abort-macos]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sw_vers; sysctl net.inet.tcp | grep -E 'space|auto|blackhole|rst|loopback|mss' || true; python3 tmp-probe/p.py
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.1
+      - run: cargo test --locked -p ftp --test vsftpd an_abort -- --nocapture
