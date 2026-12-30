@@ -147,8 +147,21 @@ pub(crate) fn describe(e: &SftpErr) -> String {
             "serwer nie odpowiedział w czasie",
         )
         .to_string(),
+        // The words of the library for a request whose channel is gone.
+        SftpErr::UnexpectedBehavior(m) if m == "sender dropped" || m == "session closed" => {
+            lang::pick("connection lost", "połączenie przerwane").to_string()
+        }
         SftpErr::UnexpectedBehavior(m) => m.clone(),
         other => other.to_string(),
+    }
+}
+
+/// Like `describe`, for an error of reading or writing an open file. An answer of the server comes
+/// here only as its text.
+pub(crate) fn describe_io(e: &io::Error) -> String {
+    match e.get_ref().and_then(|e| e.downcast_ref::<SftpErr>()) {
+        Some(e) => describe(e),
+        None => server_text(&e.to_string()),
     }
 }
 
@@ -167,7 +180,7 @@ fn dir_named(name: &str) -> Error {
 /// An error of writing to a file already opened. OpenSSH answers a full disk and a used up quota
 /// only with "Failure", so the text names them.
 fn write_err(e: std::io::Error) -> Error {
-    let msg = server_text(&e.to_string());
+    let msg = describe_io(&e);
     let bare = msg.is_empty() || msg.eq_ignore_ascii_case("failure");
     Error::Sftp(if bare {
         lang::pick(
@@ -717,6 +730,10 @@ impl Upload {
         }
         // After a lost connection nobody knows how far the server got, so both names are given.
         let both = |e: Error| {
+            let e = match e {
+                Error::Sftp(text) => text,
+                e => e.to_string(),
+            };
             Error::Sftp(lang::tr!(
                 "{e}; the previous file may now be {backup} and the sent one {temp}",
                 "{e}; poprzedni plik może mieć teraz nazwę {backup}, a wysłany {temp}"
@@ -793,6 +810,18 @@ mod tests {
         }
         let text = write_err(std::io::Error::other("Disk quota exceeded")).to_string();
         assert!(text.ends_with("write: Disk quota exceeded"), "{text}");
+    }
+
+    #[test]
+    fn a_lost_channel_is_said_in_words() {
+        for raw in ["sender dropped", "session closed"] {
+            let e = SftpErr::UnexpectedBehavior(raw.into());
+            assert_eq!(describe(&e), "connection lost");
+            let text = write_err(e.into()).to_string();
+            assert!(text.ends_with("write: connection lost"), "{text}");
+        }
+        let text = write_err(SftpErr::Timeout.into()).to_string();
+        assert!(text.ends_with("did not respond in time"), "{text}");
     }
 
     #[test]

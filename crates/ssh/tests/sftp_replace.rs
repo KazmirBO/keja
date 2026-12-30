@@ -386,6 +386,7 @@ async fn refused_renames_lose_nothing() {
         if left == 2 {
             let e = res.unwrap_err().to_string();
             assert!(dir.names().iter().all(|n| e.contains(n)), "{e}");
+            assert_eq!(e.matches("SFTP: ").count(), 1, "{e}");
         }
     }
 }

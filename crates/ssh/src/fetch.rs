@@ -17,7 +17,7 @@ use russh_sftp::client::fs::File;
 use russh_sftp::protocol::FileType;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::sftp::{Sftp, describe, is_no_such_file, join, server_answered, temp_name};
+use crate::sftp::{Sftp, describe, describe_io, is_no_such_file, join, server_answered, temp_name};
 use crate::{Error, Result};
 
 /// The most items (files and directories) in one download.
@@ -110,7 +110,7 @@ impl RemoteFile {
     /// Reads the next chunk; 0 means end of file. Reads are pipelined (the library reads ahead).
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         self.file.read(buf).await.map_err(|e| {
-            let e = crate::server_text(&e.to_string());
+            let e = describe_io(&e);
             Error::Sftp(lang::tr!("read: {e}", "odczyt: {e}"))
         })
     }
