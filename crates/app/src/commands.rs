@@ -381,6 +381,9 @@ async fn lock_document(state: &AppState) {
 /// lock. Returns the number of sessions closed.
 pub async fn close_all_sessions(state: &AppState) -> usize {
     state.cancel_trust();
+    // Sessions still being connected would be added after the maps are emptied: a program that is
+    // quitting would sign in to a server, or start an RDP process the installer cannot replace.
+    state.attempts.lock().expect("attempts").clear();
     // The key capture belongs to RDP sessions: it must disappear together with them (on Windows a
     // forgotten hook would stop the whole keyboard as long as the window is in the foreground).
     state.keys.release_all();
@@ -440,11 +443,17 @@ pub async fn close_all_sessions(state: &AppState) -> usize {
 /// (`close_all_sessions`), because `app.exit` ends the process without destructors: uploads would
 /// leave temporary files on the server. Otherwise it shows the window and emits `quit-requested`; a
 /// second request while the question waits for an answer quits the program without asking (the
-/// interface may not be responding).
+/// interface may not be responding). During the installation of a deb package the first request only
+/// says that the program is about to restart.
 pub async fn request_quit(app: tauri::AppHandle) {
     use std::sync::atomic::Ordering;
     use tauri::{Emitter, Manager};
     let state = app.state::<AppState>();
+    if state.updates.holds_quit() {
+        crate::present::show_main(&app, None);
+        let _ = app.emit("quit-during-update", ());
+        return;
+    }
     let sessions = state.live_sessions();
     let confirm = sessions > 0
         && state

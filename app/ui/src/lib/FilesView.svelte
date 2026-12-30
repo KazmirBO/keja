@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { api, connectFtp, connectSsh, type Id } from './api';
-  import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
+  import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, onSessionsEnded, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
   import RemoteFiles from './RemoteFiles.svelte';
@@ -21,6 +21,11 @@
   let wrap: HTMLDivElement;
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
+  onSessionsEnded(() => {
+    if (status !== 'connected') return;
+    status = 'closed';
+    message = t('shell.session.closed');
+  });
   let sessionId = $state<string | null>(null);
   let uploader = $state<ReturnType<typeof UploadFiles>>();
   let downloader = $state<ReturnType<typeof DownloadFiles>>();

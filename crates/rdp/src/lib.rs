@@ -7,8 +7,8 @@ use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::Sender;
 
@@ -151,6 +151,63 @@ struct Inner {
     child: Mutex<Child>,
 }
 
+/// The processes started by this program, for `end_all`; the ended ones are dropped at the next start
+/// of a process.
+static STARTED: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
+
+fn started() -> Vec<Arc<Inner>> {
+    let mut list = STARTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|p| p.strong_count() > 0);
+    list.iter().filter_map(Weak::upgrade).collect()
+}
+
+/// Waits at most `limit` for the RDP processes of this program to end and kills the ones that are
+/// left; returns their number. The installer on Windows needs it, because it cannot replace the file
+/// of a running process. It blocks, so it must not run on a runtime thread.
+pub fn end_all(limit: Duration) -> usize {
+    end(started(), limit)
+}
+
+fn end(mut processes: Vec<Arc<Inner>>, limit: Duration) -> usize {
+    for p in &processes {
+        // The end of stdin ends the process. A lock that is taken means that something still writes
+        // there; such a process ends by itself or below.
+        if let Ok(mut stdin) = p.stdin.try_lock() {
+            *stdin = None;
+        }
+    }
+    wait_ended(&mut processes, limit);
+    let late = processes.len();
+    for p in &processes {
+        if let Ok(mut c) = p.child.lock() {
+            let _ = c.kill();
+        }
+    }
+    wait_ended(&mut processes, KILL_WAIT);
+    late
+}
+
+/// How long to wait for a killed process to disappear.
+const KILL_WAIT: Duration = Duration::from_secs(2);
+
+/// Leaves only the processes that have not ended within `limit`.
+fn wait_ended(processes: &mut Vec<Arc<Inner>>, limit: Duration) {
+    let until = Instant::now() + limit;
+    loop {
+        processes.retain(|p| {
+            p.child
+                .lock()
+                .is_ok_and(|mut c| matches!(c.try_wait(), Ok(None)))
+        });
+        if processes.is_empty() || Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Handle to a running RDP process. Dropping the last clone ends the process.
 #[derive(Clone)]
 pub struct RdpClient {
@@ -195,6 +252,13 @@ impl RdpClient {
         let client = Self {
             inner: inner.clone(),
         };
+        {
+            let mut list = STARTED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            list.retain(|p| p.strong_count() > 0);
+            list.push(Arc::downgrade(&inner));
+        }
         match client.send(&ToWorker::Connect(params)) {
             // The process already ended (e.g. a missing library): the thread below says why.
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
@@ -480,8 +544,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn close_kills_worker_even_when_stdin_pipe_is_full() {
-        use std::time::Instant;
-
         let (client, _rx, dir) = spawn_script("close", "exec sleep 100");
         // Fills the pipe: the write blocks with the stdin lock held.
         let writer = client.clone();
@@ -511,5 +573,33 @@ mod tests {
         closer.join().unwrap();
         filler.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Before the installer replaces the files: a process that ends with its stdin is waited for, and
+    /// one that does not is killed.
+    #[cfg(unix)]
+    #[test]
+    fn processes_are_ended_before_an_update() {
+        let (polite, _rx1, dir1) = spawn_script("polite", "cat > /dev/null");
+        let (stuck, _rx2, dir2) = spawn_script("stuck", "exec sleep 100");
+        let ended = |c: &RdpClient| {
+            let mut child = c.inner.child.lock().unwrap();
+            matches!(child.try_wait(), Ok(Some(_)))
+        };
+        // The ones of the other tests must not be touched, so not `end_all` here.
+        for c in [&polite, &stuck] {
+            assert!(started().iter().any(|p| Arc::ptr_eq(p, &c.inner)));
+        }
+        assert_eq!(end(vec![polite.inner.clone()], Duration::from_secs(60)), 0);
+        assert!(ended(&polite));
+        assert!(!ended(&stuck));
+        assert_eq!(
+            end(vec![stuck.inner.clone()], Duration::from_millis(200)),
+            1
+        );
+        assert!(ended(&stuck));
+        for dir in [dir1, dir2] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

@@ -21,7 +21,7 @@
   import { binding } from './shortcuts';
   import { applyTheme, notify, offerOldCopies, refresh, startUpdate, ui } from './store.svelte';
   import { backupCountError, passwordChangeError, settingsError } from './validation';
-  import { fetchUpdate, parseVersion } from './updateCheck';
+  import { fetchUpdate, parseVersion, stillOffered } from './updateCheck';
   import { rebaseSettings } from './settings/rebase';
   import { unfinished } from './settings/unfinished';
 
@@ -85,6 +85,7 @@
       ui.update = r.version;
       updateState = { busy: false, text: t('settings.tools.update_newer', { version: r.version, current }), newer: true, error: false };
     } else if (r.status === 'current') {
+      ui.update = null;
       updateState = { busy: false, text: t('settings.tools.update_current', { current }), newer: false, error: false };
     } else {
       updateState = { busy: false, text: t('settings.tools.update_error'), newer: false, error: true };
@@ -183,7 +184,10 @@
         if (local.hardware_acceleration !== localLoaded.hardware_acceleration) await api.setHardwareAcceleration(local.hardware_acceleration);
         if (local.backup_count !== localLoaded.backup_count) await api.setBackupCount(local.backup_count);
         if (local.check_updates !== localLoaded.check_updates) await api.setCheckUpdates(local.check_updates);
-        if (local.prerelease_updates !== localLoaded.prerelease_updates) await api.setPrereleaseUpdates(local.prerelease_updates);
+        if (local.prerelease_updates !== localLoaded.prerelease_updates) {
+          await api.setPrereleaseUpdates(local.prerelease_updates);
+          ui.update = stillOffered(ui.update, local.prerelease_updates);
+        }
       }
       await refresh();
       // The window may stay open for something unfinished: the saved values are the new start.
@@ -402,7 +406,7 @@
           </span>
         {/if}
       </div>
-      {#if updateState?.newer && ui.update}
+      {#if ui.update}
         {@const version = ui.update}
         <div class="tools">
           <button type="button" class="btn compact" onclick={() => update(version)}><Icon name="download" size={14} /> {t('shell.update.button', { version })}</button>

@@ -1,8 +1,9 @@
 // Checking whether there is a newer release of the program on GitHub. The check itself downloads
 // nothing; after a click the backend downloads and installs the package (`UpdateDialog.svelte`).
 
-/** List of releases in the GitHub API (the repository is public, so without authentication). */
-export const RELEASES_API = 'https://api.github.com/repos/KazmirBO/keja/releases?per_page=30';
+/** List of releases in the GitHub API (the repository is public, so without authentication). The
+ *  largest page: a stable release may lie behind many pre-releases. */
+export const RELEASES_API = 'https://api.github.com/repos/KazmirBO/keja/releases?per_page=100';
 /** Releases page for a human; the backend opens the same address (`open_releases_page`). */
 export const RELEASES_URL = 'https://github.com/KazmirBO/keja/releases';
 
@@ -64,6 +65,15 @@ export function newerVersion(current: string, releases: Release[], includePre = 
     if (!best || compareVersions(v, best.v) > 0) best = { text: r.tag_name.replace(/^v/, ''), v };
   }
   return best?.text ?? null;
+}
+
+/**
+ * What stays of a version offered before when pre-releases are turned off (`includePre`): a
+ * pre-release goes away.
+ */
+export function stillOffered(version: string | null, includePre: boolean): string | null {
+  if (!version || includePre) return version;
+  return parseVersion(version)?.pre.length ? null : version;
 }
 
 /**

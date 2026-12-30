@@ -29,6 +29,7 @@
   import { allowedWithModal, binding, isReloadKey, matchAppAction, tabNumber } from './lib/shortcuts';
   import { api } from './lib/api';
   import { edgeScrollSpeed } from './lib/tree';
+  import { sessionsClosed } from './lib/store.svelte';
   import SplitOverlay from './lib/SplitOverlay.svelte';
   import { paneStyle, panes, placement, rects, type Dir } from './lib/split';
   import { pieces, t, tn } from './lib/i18n/index.svelte';
@@ -124,6 +125,10 @@
     });
     // The backend asks about quitting the program when sessions are open and `confirm_quit` is on.
     const unlistenQuit = listen<QuitRequest>('quit-requested', (e) => (ui.quitConfirm = e.payload));
+    // The installer of an update did not start, after the sessions had been closed for it.
+    const unlistenEnded = listen('sessions-closed', () => sessionsClosed());
+    // An attempt to quit during the installation of an update, which ends with a restart.
+    const unlistenHeld = listen('quit-during-update', () => notify(t('shell.update.quit_waits')));
     // An upload after a save ended in the background.
     const unlistenSync = listen('sync-changed', () => { if (ui.phase === 'unlocked') void refreshSync(); });
     const media = matchMedia('(prefers-color-scheme: light)');
@@ -138,6 +143,8 @@
       void unlistenPromptExpired.then((f) => f());
       void unlistenLink.then((f) => f());
       void unlistenQuit.then((f) => f());
+      void unlistenEnded.then((f) => f());
+      void unlistenHeld.then((f) => f());
       void unlistenSync.then((f) => f());
       media.removeEventListener('change', onScheme);
     };

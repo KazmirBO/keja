@@ -112,6 +112,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&dir)?;
     // Files downloaded through the RDP clipboard in earlier runs are no longer needed.
     let _ = std::fs::remove_dir_all(dir.join("clip"));
+    // A restart after an update repeats the arguments of the first start.
+    let updated = updates::take_restart_mark(&dir);
     // The package of an update that has just been installed. An installer that is still ending keeps
     // its file on Windows; the next start removes it.
     let _ = std::fs::remove_dir_all(updates::dir(&dir));
@@ -136,12 +138,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     // An ssh:// or rdp:// link from the command line waits for the file to be unlocked.
     // `args_os`: an argument with invalid UTF-8 must not stop the start (std::env::args
-    // panics).
+    // panics). After an update it is the link of the previous run, already dealt with.
     *state.pending_link.lock().expect("pending") = link_in(
         std::env::args_os()
             .skip(1)
             .filter_map(|a| a.into_string().ok()),
-    );
+    )
+    .filter(|_| !updated);
     let hardware = state.config.lock().expect("config").hardware_acceleration;
     app.manage(state);
     let handle = app.handle().clone();

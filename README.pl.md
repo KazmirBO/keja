@@ -18,7 +18,7 @@ Hosty VNC i FTP, karta plików, przekierowania portów, fragmenty komend, RDP pr
 - **Terminal SSH** w karcie (xterm.js z WebGL): klucz prywatny z pliku hostów albo ze ścieżki, agent SSH albo hasło, łańcuchy bastionów (jak ProxyJump), kody jednorazowe, o które serwer pyta przy logowaniu, starsze algorytmy dla starych urządzeń (np. AIX), zapamiętane klucze hostów z ostrzeżeniem o zmianie, polecenie po zalogowaniu, przekierowania portów zapisane przy hoście (lokalne, zdalne i proxy SOCKS5, jak `ssh -L`, `-R` i `-D`) uruchamiane z każdym terminalem i wypisane ze stanem na pasku sesji (takie, które wpuszcza inne komputery, rusza dopiero, gdy zezwolisz na nie na tym komputerze), opcjonalny dziennik sesji, szukanie w buforze z podświetleniem wszystkich trafień i licznikiem oraz adresy http(s) w wyjściu, które Ctrl+klik otwiera w przeglądarce (Ctrl+Shift+klik je kopiuje).
 - **Pliki na serwerze** przez SFTP: wysuwany panel obok terminala, który idzie za jego bieżącym katalogiem, albo karta plików bez terminala (także dla kont ograniczonych do SFTP). Wysyłanie przez upuszczenie plików na terminal, pobieranie plików i całych katalogów, tworzenie katalogów, zmiana nazwy i usuwanie.
 - **Hosty FTP** otwierają tę samą kartę plików. Domyślnie połączenie to jawne FTPS, a certyfikat serwera jest zaufany po odcisku; zwykłe FTP tylko wtedy, gdy je wybierzesz, z ostrzeżeniem. Bez nazwy użytkownika Keja loguje się anonimowo; gdy konto może tylko dodawać pliki, po pierwszej odmowie nowe pliki trafiają od razu pod swoje nazwy, a FTP zawsze łączy się bezpośrednio, bez bastionu. Plik hostów z hostem FTP wymaga wersji 0.2.2-rc6 lub nowszej.
-- **RDP w karcie** z NLA, także przez bastion (tunel SSH zestawiany przez Keja): rozdzielczość i skala (HiDPI) podążają za oknem i jego ekranem albo obraz skaluje się do okna, dźwięk zdalnego pulpitu, pełny ekran, Ctrl+Alt+Del, przechwytywanie klawiszy systemowych (Win, Alt+Tab), schowek w obie strony z tekstem, obrazami, plikami i katalogami, zapamiętane certyfikaty i profil łącza dla szybkich albo wolnych połączeń. Na Windows także przekierowanie kluczy bezpieczeństwa FIDO2 (Keja uruchomiona na zdalnym pulpicie może otworzyć plik hostów chroniony takim kluczem) i czytników kart inteligentnych oraz challenge-response YubiKeya dla KeePassXC na zdalnym pulpicie.
+- **RDP w karcie** z NLA, także przez bastion (tunel SSH zestawiany przez Keję): rozdzielczość i skala (HiDPI) podążają za oknem i jego ekranem albo obraz skaluje się do okna, dźwięk zdalnego pulpitu, pełny ekran, Ctrl+Alt+Del, przechwytywanie klawiszy systemowych (Win, Alt+Tab), schowek w obie strony z tekstem, obrazami, plikami i katalogami, zapamiętane certyfikaty i profil łącza dla szybkich albo wolnych połączeń. Na Windows także przekierowanie kluczy bezpieczeństwa FIDO2 (Keja uruchomiona na zdalnym pulpicie może otworzyć plik hostów chroniony takim kluczem) i czytników kart inteligentnych oraz challenge-response YubiKeya dla KeePassXC na zdalnym pulpicie.
 - **VNC w karcie**: host typu VNC łączy się z serwerem VNC (TigerVNC, TightVNC, x11vnc, Udostępnianie ekranu w macOS) hasłem VNC albo, na macOS, kontem macOS, bezpośrednio albo przez bastion. Obraz dopasowuje się do okna albo jest 1:1 (pulpity do 7680x4320 pikseli łącznie), kursor serwera, pełny ekran i Ctrl+Alt+Del. Samo VNC nie jest szyfrowane, więc w sieci, której nie ufasz, używaj bastionu; schowka jeszcze nie ma. Hasło wzięte z katalogu trafia pod nowy adres dopiero po Twojej zgodzie, a nazwę użytkownika konta macOS trzeba wpisać w samym hoście. Nieobsługiwane: serwery przyjmujące tylko szyfrowane połączenia, np. wayvnc z domyślnymi ustawieniami w Raspberry Pi OS. Plik hostów z hostem VNC wymaga wersji 0.2.2-rc8 lub nowszej.
 - **Akceleracja sprzętowa**: RDP korzysta z potoku graficznego (EGFX), więc serwer może wysyłać H.264, dekodowane na karcie graficznej przez GStreamer na Linuksie (VA-API, NVDEC) albo Media Foundation na Windows, z procesorem jako zapasem. Obraz RDP i terminal są rysowane przez WebGL.
 - **Podział ekranu** na maksymalnie cztery sesje obok siebie albo jedna nad drugą, przez przeciągnięcie karty na obszar sesji, z powiększaniem pojedynczego panelu.
@@ -56,7 +56,7 @@ gh attestation verify keja_<wersja>_x64-setup.exe --repo KazmirBO/keja
 
 Suma kontrolna wykrywa uszkodzone pobranie; podmianę pakietu w wydaniu wykrywa dopiero atestacja.
 
-Gdy okno zostaje puste (na Linuksie zwykle sterownik NVIDIA z WebKitGTK), uruchom Keja z `WEBKIT_DISABLE_DMABUF_RENDERER=1` albo ustaw `"hardware_acceleration": false` w `config.json` w katalogu danych.
+Gdy okno zostaje puste (na Linuksie zwykle sterownik NVIDIA z WebKitGTK), uruchom Keję z `WEBKIT_DISABLE_DMABUF_RENDERER=1` albo ustaw `"hardware_acceleration": false` w `config.json` w katalogu danych.
 
 ### Aktualizacja
 
@@ -73,18 +73,18 @@ Kopia zbudowana ze źródeł albo rozpakowana ręcznie dostaje odnośnik do stro
 
 Przy pierwszym uruchomieniu ustawiasz hasło główne (co najmniej 8 znaków). Nie da się go odzyskać: bez niego pliku hostów nie można odszyfrować. Jeśli masz już plik z hostami z innego komputera, wybierz "Mam już plik z hostami..." i wskaż jego `hosts.mrm`; program kopiuje go do katalogu danych i pyta o jego hasło, nie zmieniając wskazanego pliku.
 
-Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/dev.multiremotemanager.client/`, na macOS `~/Library/Application Support/dev.multiremotemanager.client/` (identyfikator pochodzi z wczesnej roboczej nazwy programu i zostaje, żeby istniejące dane się odnalazły). Żeby wypróbować program bez dotykania własnych danych, zakończ Keję i uruchom ją poleceniem `env XDG_DATA_HOME=/tmp/proba keja`. Gdy inna Keja już działa, to polecenie tylko pokaże jej okno, z prawdziwymi hostami.
+Plik hostów `hosts.mrm` leży w katalogu danych: na Linuksie `~/.local/share/dev.multiremotemanager.client/`, w Windows `%APPDATA%\dev.multiremotemanager.client\`, na macOS `~/Library/Application Support/dev.multiremotemanager.client/` (identyfikator pochodzi z wczesnej roboczej nazwy programu i zostaje, żeby istniejące dane się odnalazły). Żeby wypróbować program bez dotykania własnych danych, zakończ Keję i uruchom ją poleceniem `env XDG_DATA_HOME=/tmp/proba keja`. Gdy inna Keja już działa, to polecenie tylko pokaże jej okno, z prawdziwymi hostami.
 
 ## Bezpieczeństwo
 
-- Plik hostów jest szyfrowany w całości algorytmem XChaCha20-Poly1305 kluczem wyprowadzonym z hasła głównego przez Argon2id. Odszyfrowuje go tylko backend w Rust, a hasła nigdy nie trafiają do warstwy interfejsu. Zapis jest atomowy, z rotowanymi kopiami zapasowymi (domyślnie pięć, do 20) i pierwszą wersją z każdego z ostatnich 7 dni ze zmianami; można je przywrócić z programu.
+- Plik hostów jest szyfrowany w całości algorytmem XChaCha20-Poly1305 kluczem wyprowadzonym z hasła głównego przez Argon2id. Odszyfrowuje go tylko backend w Rust, a hasła nigdy nie trafiają do warstwy interfejsu. Zapis jest atomowy, z rotowanymi kopiami zapasowymi (domyślnie pięć, do 20) i wersją z początku każdego z ostatnich 7 dni ze zmianami; można je przywrócić z programu.
 - Opcjonalnie **klucz sprzętowy FIDO2** staje się częścią szyfrowania (rozszerzenie hmac-secret): plik otwiera wtedy tylko hasło razem z jednym z maksymalnie czterech zarejestrowanych kluczy. Klucz musi mieć PIN. Zarejestruj dwa i trzymaj drugi w bezpiecznym miejscu albo utwórz **kod odzyskiwania**: 28 znaków do zapisania, które razem z hasłem otwierają plik zamiast klucza, także w systemie bez obsługi kluczy, i pozwalają usunąć zgubiony klucz. Kod działa wiele razy, zmiana hasła go zachowuje, a usunięcie dowolnego klucza unieważnia. Klucz można zarejestrować na komputerze, do którego jest wpięty, albo przez RDP z włączonym przekierowaniem kluczy zabezpieczeń; w Windows zajmuje on jedno z miejsc na klucze dostępu na kluczu. Kopie zapasowe sprzed dodania klucza nadal otwiera samo hasło, dlatego po dodaniu klucza albo zmianie hasła program wypisuje starsze kopie i proponuje ich usunięcie.
 - Opcjonalnie przed otwarciem pliku wymagany jest **kod jednorazowy (TOTP)**, z kodami zapasowymi. To bramka w programie, a nie część szyfrowania. Plik z kluczem sprzętowym albo kodami ma nowszą wersję formatu, której starsze wersje programu nie otworzą, a plik z kodem odzyskiwania wymaga wersji, która zna takie kody.
 - Klucz prywatny SSH można zapisać w pliku hostów, pod ochroną hasła głównego, albo wskazać ścieżką.
 - Klucze hostów oraz certyfikaty RDP i FTPS są zapamiętywane, z ostrzeżeniem o zmianie. Ten sam adres prywatny za dwoma bastionami to dwa różne serwery.
 - Schowek RDP działa tylko wtedy, gdy widok sesji ma fokus, i da się go wyłączyć dla hosta albo katalogu, a w Ustawieniach dla wszystkich. Serwer z przekierowanym kluczem bezpieczeństwa też może go użyć tylko wtedy.
 - Dziennik sesji, jeśli go włączysz, zapisuje wyjście terminala jawnym tekstem w katalogu `logs`. Dziennik diagnostyczny pomija sekrety, ale zawiera nazwy, adresy i loginy; "Kopiuj do zgłoszenia" zamienia je na znaczniki.
-- Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia. Nową wersję program pobiera dopiero po kliknięciu "Zaktualizuj do ..." na dole okna (zobacz [Aktualizacja](#aktualizacja)).
+- Jedyne połączenie, które Keja nawiązuje sama, to sprawdzenie nowych wydań w `api.github.com` po uruchomieniu. Nie wysyła żadnych danych z programu, niczego nie pobiera i da się je wyłączyć w Ustawieniach, Narzędzia. Nową wersję program pobiera dopiero po kliknięciu "Zaktualizuj do ..." (zobacz [Aktualizacja](#aktualizacja)).
 
 ## Stan
 
@@ -162,7 +162,7 @@ cargo build -p app --features custom-protocol
 ./target/debug/keja
 ```
 
-- RDP działa w osobnym procesie (`tools/rdp`, własny workspace Cargo), bo zależności IronRDP nie mieszczą się w jednym `Cargo.lock` z biblioteką SSH. Aplikacja potrzebuje jego kopii w `crates/app/binaries`, także do `cargo clippy` i `cargo test` całego workspace. Na Windows plik ma rozszerzenie `.exe`.
+- RDP działa w osobnym procesie (`tools/rdp`, własny workspace Cargo), żeby awaria albo limit pamięci dotyczyły jednej sesji, a nie całej aplikacji. Aplikacja potrzebuje jego kopii w `crates/app/binaries`, także do `cargo clippy` i `cargo test` całego workspace. Na Windows plik ma rozszerzenie `.exe`.
 - Cecha `custom-protocol` wbudowuje interfejs w binarkę. Bez niej okno ładuje `http://localhost:1420` i potrzebuje działającego `pnpm --dir app/ui dev`.
 - Po zmianie interfejsu powtórz `pnpm --dir app/ui build` i budowę aplikacji, a po zmianie procesu RDP jego budowę.
 
@@ -197,7 +197,7 @@ Sam interfejs działa w przeglądarce bez Tauri i bez prawdziwych połączeń: `
 | `crates/app` | aplikacja Tauri: polecenia, sesje, schowek, zasobnik |
 | `app/ui` | interfejs (Svelte 5, xterm.js) |
 | `tools/rdp` | proces RDP na IronRDP i sonda diagnostyczna |
-| `design` | tokeny wizualne, ikony, plansze projektowe i zrzuty ekranu |
+| `design` | ikony, plansze projektowe i zrzuty ekranu |
 | `site` | [strona programu](https://kazmirbo.github.io/keja/) na GitHub Pages |
 
 Architektura i pułapki są opisane w [CLAUDE.md](CLAUDE.md), napisanym dla asystenta programistycznego, ale przydatnym także ludziom.

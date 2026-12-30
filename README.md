@@ -71,18 +71,18 @@ A copy built from source or unpacked by hand gets a link to the releases page. T
 
 On the first run you set the master password (at least 8 characters). It cannot be recovered: without it the hosts file cannot be decrypted. If you already have a hosts file from another computer, choose "I already have a hosts file..." and point at its `hosts.mrm`; the program copies it to the data directory and asks for its password, without changing the file you pointed at.
 
-The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/dev.multiremotemanager.client/`, on macOS `~/Library/Application Support/dev.multiremotemanager.client/` (the identifier comes from the program's early working name and stays so that existing data is found). To try the program without touching your own data, quit Keja and start it with `env XDG_DATA_HOME=/tmp/trial keja`. While another Keja is running, that command only shows its window, with your real hosts.
+The hosts file `hosts.mrm` lies in the data directory: on Linux `~/.local/share/dev.multiremotemanager.client/`, on Windows `%APPDATA%\dev.multiremotemanager.client\`, on macOS `~/Library/Application Support/dev.multiremotemanager.client/` (the identifier comes from the program's early working name and stays so that existing data is found). To try the program without touching your own data, quit Keja and start it with `env XDG_DATA_HOME=/tmp/trial keja`. While another Keja is running, that command only shows its window, with your real hosts.
 
 ## Security
 
-- The hosts file is encrypted as a whole with XChaCha20-Poly1305 and a key derived from the master password with Argon2id. It is decrypted only in the Rust backend, and passwords never reach the interface layer. Saves are atomic, with rotated backups (five by default, up to 20) and the first version of each of the last 7 days with changes, which you can restore from the program.
+- The hosts file is encrypted as a whole with XChaCha20-Poly1305 and a key derived from the master password with Argon2id. It is decrypted only in the Rust backend, and passwords never reach the interface layer. Saves are atomic, with rotated backups (five by default, up to 20) and the version from the start of each of the last 7 days with changes, which you can restore from the program.
 - Optionally a **FIDO2 hardware key** becomes part of the encryption (the hmac-secret extension): the file then opens only with the password and one of up to four registered keys. The key must have a PIN. Register two and keep the second in a safe place, or create a **recovery code**: 28 characters to write down, which open the file together with the password in place of the key, also on a system without support for keys, and remove a lost key. The code can be used many times, changing the password keeps it, and removing any key ends it. A key can be registered on the computer it is plugged into or through RDP with the redirection of security keys turned on; on Windows it takes one of the places for passkeys on the key. Backups from before adding the key still open with the password alone, so after adding a key or changing the password the program lists the older copies and offers to delete them.
 - Optionally a **one-time code (TOTP)** is required before the file opens, with backup codes. It is a gate in the program, not part of the encryption. A file with a hardware key or codes has a newer format that older versions of the program cannot open, and a file with a recovery code needs a program that knows such codes.
 - An SSH private key can be stored in the hosts file, protected by the master password, or given by a path.
 - Host keys and RDP and FTPS certificates are remembered, with a warning when one changes. The same private address behind two bastions counts as two servers.
 - The RDP clipboard works only while the session view has focus and can be turned off for a host or folder, or for all of them in Settings. A server that redirects a security key can use it only then too.
 - The session log, if you turn it on, writes the terminal output in plain text to the `logs` directory. The diagnostic log leaves secrets out, but it names hosts, addresses and logins; "Copy for a report" replaces them with markers.
-- The only connection Keja makes on its own is a check for new releases on `api.github.com` after start. It sends no data from the program, downloads nothing and can be turned off in Settings, Tools. A new version is downloaded only after you click "Update to ..." at the bottom of the window (see [Updating](#updating)).
+- The only connection Keja makes on its own is a check for new releases on `api.github.com` after start. It sends no data from the program, downloads nothing and can be turned off in Settings, Tools. A new version is downloaded only after you click "Update to ..." (see [Updating](#updating)).
 
 ## Status
 
@@ -160,7 +160,7 @@ cargo build -p app --features custom-protocol
 ./target/debug/keja
 ```
 
-- RDP runs in a separate process (`tools/rdp`, its own Cargo workspace), because the IronRDP dependencies do not fit into one `Cargo.lock` with the SSH library. The application needs its copy in `crates/app/binaries`, also for `cargo clippy` and `cargo test` of the whole workspace. On Windows the file has the `.exe` extension.
+- RDP runs in a separate process (`tools/rdp`, its own Cargo workspace), so that a crash or a memory limit concerns one session and not the whole application. The application needs its copy in `crates/app/binaries`, also for `cargo clippy` and `cargo test` of the whole workspace. On Windows the file has the `.exe` extension.
 - The `custom-protocol` feature embeds the interface in the binary. Without it the window loads `http://localhost:1420` and needs a running `pnpm --dir app/ui dev`.
 - After a change of the interface repeat `pnpm --dir app/ui build` and the build of the application, after a change of the RDP process its build.
 
@@ -195,7 +195,7 @@ The interface alone runs in a browser without Tauri and without real connections
 | `crates/app` | the Tauri application: commands, sessions, clipboard, tray |
 | `app/ui` | interface (Svelte 5, xterm.js) |
 | `tools/rdp` | the RDP process on IronRDP and a diagnostic probe |
-| `design` | visual tokens, icons, design boards and screenshots |
+| `design` | icons, design boards and screenshots |
 | `site` | the [website](https://kazmirbo.github.io/keja/) on GitHub Pages |
 
 Architecture and pitfalls are described in [CLAUDE.md](CLAUDE.md), written for a coding assistant but useful to people too.

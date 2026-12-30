@@ -78,18 +78,55 @@ impl Default for Config {
     }
 }
 
+/// Runs a file operation again for a moment when another program holds the file open on Windows (an
+/// antivirus, a backup program): there it is refused until the file is closed. Without that a file
+/// locked at the start would count as damaged and lose to the defaults.
+fn patiently<T>(op: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    if cfg!(windows) {
+        for wait in [50, 100, 150] {
+            match op() {
+                // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                }
+                done => return done,
+            }
+        }
+    }
+    op()
+}
+
+/// A problem found while loading the configuration.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// Description for the diagnostic log.
+    pub log: String,
+    /// Set when the whole file could not be used, so the defaults took its place.
+    pub reset: Option<Reset>,
+}
+
+/// The defaults took the place of a file that could not be used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reset {
+    /// Name under which the previous file was kept, if that worked.
+    pub kept: Option<String>,
+}
+
 impl Config {
     /// Loads the configuration. A missing file gives the defaults. A file that exists but cannot be
     /// used (bad JSON, invalid UTF-8, a read error) is set aside as `config.json.bad`, so that the
     /// first save does not wipe out e.g. the sync folder, and the second element of the result
-    /// describes the problem for the diagnostic log.
-    pub fn load(path: &Path) -> (Self, Option<String>) {
+    /// describes the problem.
+    pub fn load(path: &Path) -> (Self, Option<Problem>) {
         // Reading bytes, not text: invalid UTF-8 should go down the same path as bad JSON.
-        let problem = match std::fs::read(path) {
-            Ok(bytes) => match serde_json::from_slice::<Self>(&bytes) {
+        let problem = match patiently(|| std::fs::read(path)) {
+            // Some editors on Windows put a byte order mark before the text.
+            Ok(bytes) => match serde_json::from_slice::<Self>(
+                bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+            ) {
                 Ok(mut c) => {
-                    let warning = c.sanitize();
-                    return (c, warning);
+                    let problem = c.sanitize().map(|log| Problem { log, reset: None });
+                    return (c, problem);
                 }
                 Err(e) => format!("damaged configuration ({e})"),
             },
@@ -106,18 +143,18 @@ impl Config {
         let bad = std::iter::once(with_suffix(".bad"))
             .chain((2..1000).map(|n| with_suffix(&format!(".bad-{n}"))))
             .find(|p| std::fs::symlink_metadata(p).is_err());
-        let kept = bad.as_ref().filter(|b| std::fs::rename(path, b).is_ok());
-        (
-            Self::default(),
-            Some(format!(
-                "{problem}, default values were used{}",
-                match kept.and_then(|b| b.file_name()) {
-                    Some(name) =>
-                        format!("; the previous file was kept as {}", name.to_string_lossy()),
-                    None => String::new(),
-                }
-            )),
-        )
+        let kept = bad
+            .filter(|b| patiently(|| std::fs::rename(path, b)).is_ok())
+            .and_then(|b| Some(b.file_name()?.to_string_lossy().into_owned()));
+        let log = format!(
+            "{problem}, default values were used{}",
+            match &kept {
+                Some(name) => format!("; the previous file was kept as {name}"),
+                None => String::new(),
+            }
+        );
+        let reset = Some(Reset { kept });
+        (Self::default(), Some(Problem { log, reset }))
     }
 
     /// Fixes values that the settings commands do not allow but that someone could have typed into
@@ -153,7 +190,7 @@ impl Config {
         f.write_all(&serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(tmp, path)
+        patiently(|| std::fs::rename(&tmp, path))
     }
 }
 
@@ -191,9 +228,14 @@ mod tests {
         c.save(&p).unwrap();
         assert_eq!(Config::load(&p), (c, None));
         std::fs::write(&p, b"{not json").unwrap();
-        let (loaded, warning) = Config::load(&p);
+        let (loaded, problem) = Config::load(&p);
         assert_eq!(loaded, Config::default());
-        assert!(warning.unwrap().contains("config.json.bad"));
+        let problem = problem.unwrap();
+        assert!(problem.log.contains("config.json.bad"));
+        assert_eq!(
+            problem.reset.unwrap().kept.as_deref(),
+            Some("config.json.bad")
+        );
         assert_eq!(
             std::fs::read(dir.join("config.json.bad")).unwrap(),
             b"{not json"
@@ -232,7 +274,9 @@ mod tests {
         assert_eq!(c.backup_count, MAX_BACKUPS);
         assert_eq!(c.sync_folder, None);
         assert_eq!(c.sync_base, None);
-        let warning = warning.unwrap();
+        let problem = warning.unwrap();
+        assert_eq!(problem.reset, None, "the rest of the file is in use");
+        let warning = problem.log;
         assert!(warning.contains("number of backups"));
         assert!(warning.contains("relative path"));
         assert!(!warning.contains("Sync"), "no paths in the log");
@@ -250,6 +294,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The README tells to edit the file by hand, and e.g. PowerShell 5 saves UTF-8 with the mark.
+    #[test]
+    fn a_byte_order_mark_does_not_lose_the_settings() {
+        let dir = std::env::temp_dir().join(format!("mrm-cfg-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        std::fs::write(&p, b"\xef\xbb\xbf{\"hardware_acceleration\": false}\r\n").unwrap();
+        let (c, problem) = Config::load(&p);
+        assert_eq!(problem, None);
+        assert!(!c.hardware_acceleration);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn second_broken_file_does_not_overwrite_first_backup() {
         let dir = std::env::temp_dir().join(format!("mrm-cfg-twice-{}", std::process::id()));
@@ -259,7 +316,7 @@ mod tests {
         let _ = Config::load(&p);
         std::fs::write(&p, b"{second").unwrap();
         let (_, warning) = Config::load(&p);
-        assert!(warning.unwrap().contains("config.json.bad-2"));
+        assert!(warning.unwrap().log.contains("config.json.bad-2"));
         assert_eq!(
             std::fs::read(dir.join("config.json.bad")).unwrap(),
             b"{first"
@@ -280,7 +337,7 @@ mod tests {
         std::fs::write(&p, broken).unwrap();
         let (loaded, warning) = Config::load(&p);
         assert_eq!(loaded, Config::default());
-        assert!(warning.unwrap().contains("config.json.bad"));
+        assert!(warning.unwrap().log.contains("config.json.bad"));
         assert_eq!(std::fs::read(dir.join("config.json.bad")).unwrap(), broken);
         // Saving the defaults does not touch the file set aside.
         loaded.save(&p).unwrap();

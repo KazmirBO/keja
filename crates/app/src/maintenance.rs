@@ -1225,6 +1225,8 @@ pub struct LocalConfig {
     language: Option<String>,
     /// Hardware acceleration (`Config::hardware_acceleration`).
     hardware_acceleration: bool,
+    /// The settings were damaged at the start and are the defaults now.
+    reset: Option<crate::config::Reset>,
 }
 
 #[tauri::command]
@@ -1267,6 +1269,7 @@ fn local_config(state: &AppState) -> LocalConfig {
         prerelease_updates,
         language,
         hardware_acceleration,
+        reset: state.config_reset.clone(),
         logs_dir: state.data_dir.join("logs").display().to_string(),
     }
 }

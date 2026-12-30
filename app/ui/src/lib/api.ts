@@ -229,10 +229,12 @@ export interface OldCopies { copies: OldCopy[]; folder_error: string | null }
 export interface BackupRescue { n: number; modified: number; missing: boolean }
 export interface LocalConfig { log_sessions: boolean; rdp_clipboard: boolean; hardware_acceleration: boolean; logs_dir: string; backup_count: number; check_updates: boolean; prerelease_updates: boolean;
   /** Saved language choice (`en` or `pl`); `null` when the user has not chosen yet. */
-  language: string | null }
+  language: string | null;
+  /** The settings were damaged at the start and are the defaults now; `kept` names the previous file. */
+  reset: { kept: string | null } | null }
 export interface QuitRequest { sessions: number }
 /** How this copy of the program can be updated; `command` only for `portage`. */
-export interface UpdateMethod { kind: 'installer' | 'deb' | 'portage' | 'dmg' | 'page'; command: string | null }
+export interface UpdateMethod { kind: 'installer' | 'deb' | 'portage' | 'restart' | 'dmg' | 'page'; command: string | null }
 export interface UpdateProgress { bytes: number; total: number }
 export interface LinkView {
   protocol: Protocol; host: string; port: number | null; username: string | null;

@@ -7,7 +7,7 @@
   import { WebLinksAddon } from '@xterm/addon-web-links';
   import { api, connectSsh, sshWrite, type ForwardStatus, type Id } from './api';
   import { describeForward, failedCount, opensToOthers, statusText } from './forwards';
-  import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
+  import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, onSessionsEnded, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { loadTerminalFont, terminalOptions } from './terminalOptions';
   import { clearAllGlyphAtlases, fontReady, trackAtlasOwner } from './glyphAtlas';
@@ -32,6 +32,11 @@
   let wrap: HTMLDivElement;
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
+  onSessionsEnded(() => {
+    if (status !== 'connected') return;
+    status = 'closed';
+    message = t('shell.session.closed');
+  });
   let term: Terminal | undefined;
   let fit: FitAddon | undefined;
   let sessionId = $state<string | null>(null);

@@ -12,7 +12,7 @@
   // checks the version and the package; a copy it cannot replace gets a command or the releases page.
   let { version, unsaved, onclose }: { version: string; unsaved: boolean; onclose: () => void } = $props();
 
-  type Step = 'prepare' | 'ask' | 'download' | 'install' | 'opened' | 'command' | 'page' | 'error';
+  type Step = 'prepare' | 'ask' | 'download' | 'install' | 'opened' | 'command' | 'restart' | 'page' | 'error';
   let step = $state<Step>('prepare');
   let method = $state<UpdateMethod | null>(null);
   let error = $state('');
@@ -35,7 +35,11 @@
   }
 
   function fail(e: unknown) {
-    if (gone) return;
+    if (gone) {
+      // The file was locked during the installation: the window is gone, its result still matters.
+      if (step === 'install') notify(String(e), true);
+      return;
+    }
     error = String(e);
     step = 'error';
   }
@@ -44,9 +48,11 @@
     error = '';
     step = 'prepare';
     try {
-      method ??= await api.updateMethod();
+      // Portage may have replaced the program since the last look.
+      method = await api.updateMethod();
       if (gone) return;
       if (method.kind === 'portage') step = 'command';
+      else if (method.kind === 'restart') step = 'restart';
       else if (method.kind === 'page') step = 'page';
       else await go();
     } catch (e) {
@@ -77,7 +83,7 @@
         }
       }
       step = 'install';
-      // The backend forgets the package when the installation fails.
+      // For another try the backend is asked again: it still has the package, unless it is damaged.
       ready = false;
       const result = await api.updateInstall();
       if (!gone && result === 'opened') step = 'opened';
@@ -137,6 +143,8 @@
     <p>{t('shell.update.portage')}</p>
     <p class="command mono">{method?.command}</p>
     <p class="muted small">{t('shell.update.portage_note')}</p>
+  {:else if step === 'restart'}
+    <p>{t('shell.update.restart')}</p>
   {:else if step === 'page'}
     <p>{t('shell.update.page')}</p>
   {:else}

@@ -12,7 +12,7 @@
   import { system } from './platform';
   import { matchAppAction } from './shortcuts';
   import { buttonMask, createKeyTracker, CTRL_ALT_DEL, CTRL_HOLD, wheelBit, type KeyMessage } from './vncKeys';
-  import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
+  import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, onSessionsEnded, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
   import { busyOutside, releaseFocusInside } from './focus';
 
   // A VNC session in the frames of an RDP one (`RdpView.svelte`): the same drawing, panel and
@@ -44,6 +44,11 @@
   const cursor = $derived(shape ? pointerCursor(shape, ratio) : '');
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
+  onSessionsEnded(() => {
+    if (status !== 'connected') return;
+    status = 'closed';
+    message = t('shell.session.closed');
+  });
   let sessionId = $state<string | null>(null);
   const keys = createKeyTracker(system());
   let holdTimer: ReturnType<typeof setTimeout> | undefined;

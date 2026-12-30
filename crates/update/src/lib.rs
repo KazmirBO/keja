@@ -67,6 +67,21 @@ pub enum Error {
     Disk(#[from] std::io::Error),
 }
 
+impl Error {
+    /// Text for the diagnostic log, which is always in English.
+    pub fn log(&self) -> String {
+        match self {
+            Self::NotNewer(_) => "not a newer version".into(),
+            Self::NoPackage => "no package for this system".into(),
+            Self::Network(e) => format!("network: {}", network(e)),
+            Self::Status(code) => format!("GitHub answered with status {code}"),
+            Self::Answer => "an answer that is not understood".into(),
+            Self::Digest => "the checksum or the size does not match".into(),
+            Self::Disk(e) => format!("disk: {e}"),
+        }
+    }
+}
+
 /// The innermost cause: the outer texts only say that a request failed.
 fn network(e: &reqwest::Error) -> String {
     let mut cause: &dyn std::error::Error = e;
@@ -107,9 +122,10 @@ pub struct Source {
     files: String,
 }
 
-/// Servers that keep the files of GitHub releases (a download is redirected there).
+/// Servers of GitHub: the ones that keep the files of releases (a download is redirected there) and
+/// the API, which redirects to itself when the repository gets another name or owner.
 fn github_host(host: &str) -> bool {
-    host == "github.com" || host.ends_with(".githubusercontent.com")
+    matches!(host, "github.com" | "api.github.com") || host.ends_with(".githubusercontent.com")
 }
 
 impl Source {
@@ -181,8 +197,9 @@ impl Source {
         package_in(&body, &wanted, &name)
     }
 
-    /// Downloads a package to a new file and checks its size and checksum. A file that failed the
-    /// check is removed. `progress` gets the number of bytes so far.
+    /// Downloads a package to a new file and checks its size and checksum. A file that is not
+    /// complete and correct is removed, also after an error and when the caller stops waiting.
+    /// `progress` gets the number of bytes so far.
     pub async fn fetch(
         &self,
         version: &str,
@@ -199,11 +216,14 @@ impl Source {
         if !answer.status().is_success() {
             return Err(Error::Status(answer.status().as_u16()));
         }
+        // Declared before `file`, so the file is closed first (Windows does not remove an open one).
+        let mut partial = Partial(None);
         let mut file = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
             .await?;
+        partial.0 = Some(path);
         let mut hash = Sha256::new();
         let mut done = 0u64;
         while let Some(chunk) = answer.chunk().await? {
@@ -219,10 +239,22 @@ impl Source {
         file.sync_all().await?;
         drop(file);
         if done != package.size || hash.finalize()[..] != package.sha256[..] {
-            let _ = tokio::fs::remove_file(path).await;
             return Err(Error::Digest);
         }
+        partial.0 = None;
         Ok(())
+    }
+}
+
+/// Removes the file of a download that did not end well: what is left of it takes room on a disk
+/// that may just have run out of it.
+struct Partial<'a>(Option<&'a Path>);
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -419,6 +451,9 @@ mod tests {
     #[test]
     fn servers_of_github() {
         assert!(github_host("github.com"));
+        assert!(github_host("api.github.com"));
+        assert!(!github_host("api.github.com.example.org"));
+        assert!(!github_host("evil.github.com"));
         assert!(github_host("release-assets.githubusercontent.com"));
         assert!(!github_host("githubusercontent.com.example.org"));
         assert!(!github_host("evilgithub.com"));
@@ -469,6 +504,44 @@ mod tests {
         }
     }
 
+    /// The server gives a half of the package and then breaks the connection or falls silent.
+    #[tokio::test]
+    async fn an_interrupted_download_leaves_no_file() {
+        let dir = Dir::new("broken");
+        for silent in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 4096]).await;
+                let head = b"HTTP/1.1 200 OK\r\ncontent-length: 100000\r\n\r\n";
+                socket.write_all(head).await.unwrap();
+                socket.write_all(&[7u8; 50_000]).await.unwrap();
+                if silent {
+                    std::future::pending::<()>().await;
+                }
+            });
+            let path = dir.0.join("p.deb");
+            let (some, mut started) = tokio::sync::mpsc::unbounded_channel();
+            let (source, package) = (source(&address), package(&[7u8; 100_000]));
+            let work = source.fetch("0.3.0", &package, &path, |n| {
+                let _ = some.send(n);
+            });
+            if silent {
+                // A cancelled download: `select!` drops the future in the middle.
+                tokio::select! {
+                    r = work => panic!("{r:?}"),
+                    n = started.recv() => assert!(n.is_some()),
+                }
+            } else {
+                let res = work.await;
+                assert!(matches!(res, Err(Error::Network(_))), "{res:?}");
+                assert!(started.recv().await.is_some());
+            }
+            assert!(!path.exists(), "silent: {silent}");
+        }
+    }
+
     #[tokio::test]
     async fn does_not_follow_redirects_elsewhere() {
         let dir = Dir::new("redirect");
@@ -485,6 +558,17 @@ mod tests {
         let text = res.unwrap_err().to_string();
         assert!(text.contains("a redirect to another server"), "{text}");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_log_stays_in_english() {
+        lang::with(lang::Lang::Pl, || {
+            for e in [Error::Digest, Error::Status(503), Error::NoPackage] {
+                assert!(e.log().is_ascii());
+                assert_ne!(e.to_string(), e.log());
+            }
+            assert_eq!(Error::Status(503).log(), "GitHub answered with status 503");
+        });
     }
 
     #[tokio::test]
