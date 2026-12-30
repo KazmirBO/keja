@@ -6,8 +6,9 @@
 //! stays) and works in two steps: `plan_removal` counts what would go, the interface asks the user
 //! with these numbers, and `remove` walks the tree again and removes only when it still has the
 //! same number of items, so a directory that changed in the meantime is not removed blindly.
-//! SFTP works on paths, so a directory swapped for a link between that second walk and the removal
-//! of its contents cannot be detected; the window is the time of one removal.
+//! SFTP works on paths, so a directory swapped for a link after that second walk would lead the
+//! removal to its target. Before the files of every directory the way to it is therefore checked
+//! again; a swap in the middle of the files of one directory cannot be detected.
 
 use russh_sftp::protocol::FileType;
 
@@ -309,6 +310,34 @@ impl Sftp {
         Ok(plan)
     }
 
+    /// Checks that `root` and every directory from it down to `dir` is still a directory and not a
+    /// link. The error is the reason for the user.
+    async fn check_way(&self, root: &str, dir: &str) -> std::result::Result<(), String> {
+        let ends = dir.match_indices('/').map(|(i, _)| i);
+        let ends = ends.filter(|&i| i >= root.len()).chain([dir.len()]);
+        // All at once: a tree with many directories on a slow link pays one round trip for each.
+        let mut asked = tokio::task::JoinSet::new();
+        for end in ends {
+            let (sftp, way) = (self.inner.clone(), dir[..end].to_string());
+            asked.spawn(async move { (sftp.symlink_metadata(way.as_str()).await, way) });
+        }
+        while let Some(answer) = asked.join_next().await {
+            match answer.map_err(|e| e.to_string())? {
+                (Ok(m), _) if m.is_dir() => {}
+                // Removed from outside, and its files with it.
+                (Err(e), _) if is_no_such_file(&e) => {}
+                (Ok(_), way) => {
+                    return Err(lang::tr!(
+                        "{way} is no longer a directory (a link?)",
+                        "{way} nie jest już katalogiem (dowiązanie?)"
+                    ));
+                }
+                (Err(e), _) => return Err(describe(&e)),
+            }
+        }
+        Ok(())
+    }
+
     /// Removes `path` when it still has `files` items other than directories and `dirs`
     /// directories (the numbers the user confirmed, from `plan_removal`). Stops at the first error
     /// and says how many items were removed before it.
@@ -323,7 +352,23 @@ impl Sftp {
                 .into(),
             ));
         }
+        let stopped = |done: usize, why: String| {
+            Error::Sftp(lang::tr!(
+                "removal stopped after {done} of {} items: {why}",
+                "usuwanie przerwane po {done} z {} elementów: {why}",
+                plan.items.len()
+            ))
+        };
+        let mut checked = "";
         for (done, (item, is_dir)) in plan.items.iter().enumerate() {
+            // Only for files: `rmdir` cannot take away anything but an empty directory.
+            let dir = split(item).0;
+            if plan.kind == RemovalKind::Dir && !is_dir && dir != checked {
+                self.check_way(&plan.path, dir)
+                    .await
+                    .map_err(|why| stopped(done, why))?;
+                checked = dir;
+            }
             let res = if *is_dir {
                 self.inner.remove_dir(item.as_str()).await
             } else {
@@ -334,12 +379,7 @@ impl Sftp {
                 // Already gone (removed from outside in the meantime): the goal is reached.
                 Err(e) if is_no_such_file(&e) => {}
                 Err(e) => {
-                    return Err(Error::Sftp(lang::tr!(
-                        "removal stopped after {done} of {} items: {}",
-                        "usuwanie przerwane po {done} z {} elementów: {}",
-                        plan.items.len(),
-                        describe(&e)
-                    )));
+                    return Err(stopped(done, describe(&e)));
                 }
             }
         }
