@@ -301,7 +301,12 @@ fn parse_line(line: &str, mlsd: bool, separator: usize) -> Option<std::result::R
     } else {
         return Some(Err(()));
     };
-    let name = format!("{blanks}{}", file.name());
+    // Of a name made only of blanks the library gives the last one, which `blanks` already has.
+    let name = if file.name().trim().is_empty() {
+        blanks.to_string()
+    } else {
+        format!("{blanks}{}", file.name())
+    };
     if name == "." || name == ".." {
         return None;
     }
@@ -620,6 +625,8 @@ pub struct RemovalPlan {
     pub dirs: usize,
     /// Paths in removal order, the contents before their directory (`true` marks a directory).
     items: Vec<(String, bool)>,
+    /// `path` of a directory as `PWD` gives it.
+    place: String,
 }
 
 /// Stops a walk that nobody waits for any more. Asked between two commands, so the connection stays
@@ -662,6 +669,7 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str, cancel: &AtomicBool) -> R
         files: 0,
         dirs: 0,
         items: Vec::new(),
+        place: join(&above.path, name),
     };
     if kind != RemovalKind::Dir {
         plan.files = 1;
@@ -690,7 +698,7 @@ async fn plan(s: &mut Stream, cl: &Client, path: &str, cancel: &AtomicBool) -> R
     let mut stack = vec![Step::Enter {
         dir: path.to_string(),
         depth: 0,
-        expected: join(&above.path, name),
+        expected: plan.place.clone(),
     }];
     while let Some(step) = stack.pop() {
         go_on(cl, cancel)?;
@@ -900,10 +908,27 @@ impl Client {
             // to remove a directory in use.
             let _ = timed(&target, s.cwd("/")).await?;
             let total = plan.items.len();
+            let mut checked = "";
             for (done, (item, dir)) in plan.items.iter().enumerate() {
                 // Closing the session (also by locking the hosts file) stops the removal.
                 if self.is_closed() {
                     return Err(Error::Closed);
+                }
+                // A directory swapped for a link since the walk would lead to files elsewhere, so
+                // the place is checked again before the files of every directory.
+                let parent = split(item).0;
+                if plan.kind == RemovalKind::Dir && !dir && parent != checked {
+                    let expected = format!("{}{}", plan.place, &parent[plan.path.len()..]);
+                    if enter(s, &target, parent).await?
+                        && pwd(s, &target).await?.is_some_and(|now| now != expected)
+                    {
+                        return Err(Error::Server(lang::tr!(
+                            "removal stopped after {done} of {total} items: {parent} now leads to another directory (a link?)",
+                            "usuwanie przerwane po {done} z {total} elementów: {parent} prowadzi teraz do innego katalogu (dowiązanie?)"
+                        )));
+                    }
+                    let _ = timed(&target, s.cwd("/")).await?;
+                    checked = parent;
                 }
                 let r = if *dir {
                     timed(&target, s.rmdir(item)).await
@@ -1748,6 +1773,7 @@ mod tests {
         assert_eq!(name(&lines[0], 2), "a");
         assert_eq!(name(&lines[1], 2), " b");
         assert_eq!(name(&lines[0], 1), " a");
+        assert_eq!(name(&ls("   "), 1), "  ");
         // The columns of IIS are known, those of another server are not.
         for (line, want) in [
             ("12-17-26  10:00AM                 1234  a.txt", " a.txt"),

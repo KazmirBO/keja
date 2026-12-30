@@ -39,6 +39,8 @@ struct Behavior {
     dele_delay: Duration,
     /// A directory that is really a link: its path and what `PWD` says inside.
     link_dir: Option<(&'static str, &'static str)>,
+    /// `link_dir` is an ordinary directory until the first `DELE`.
+    linked_at_dele: bool,
     /// A line added to every listing.
     odd_line: Option<&'static str>,
     /// Ends every upload with 552 after this many bytes (0: no limit).
@@ -222,7 +224,11 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
             "PWD" if b.no_pwd => done(false),
             "PWD" => {
                 let shown = match b.link_dir {
-                    Some((link, target)) if cwd.starts_with(link) => cwd.replacen(link, target, 1),
+                    Some((link, target))
+                        if cwd.starts_with(link) && (!b.linked_at_dele || s.count("DELE") > 0) =>
+                    {
+                        cwd.replacen(link, target, 1)
+                    }
                     _ if cwd.is_empty() => "/".into(),
                     _ => cwd.clone(),
                 };
@@ -297,7 +303,14 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                 if let Some(name) = b.vanishes {
                     let _ = std::fs::remove_file(s.real("", name));
                 }
-                done(std::fs::remove_file(&path).is_ok())
+                let removed = std::fs::remove_file(&path).is_ok();
+                if let (true, Some((link, target)), 1) =
+                    (b.linked_at_dele, b.link_dir, s.count("DELE"))
+                {
+                    std::fs::remove_dir_all(s.real("", link))?;
+                    std::fs::rename(s.real("", target), s.real("", link))?;
+                }
+                done(removed)
             }
             "RMD" => done(std::fs::remove_dir(&path).is_ok()),
             "RNFR" if path.exists() => {
@@ -717,6 +730,25 @@ async fn a_link_shown_as_a_directory_is_not_removed_with_its_contents() {
     for s in [s, s2] {
         assert_eq!(s.count("DELE") + s.count("RMD"), 0);
     }
+}
+
+/// The same when the directory becomes a link after its contents were counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_stops_at_a_directory_swapped_for_a_link() {
+    let (s, c) = start(Behavior {
+        link_dir: Some(("/tree/sub", "/other")),
+        linked_at_dele: true,
+        ..Default::default()
+    })
+    .await;
+    for f in ["tree/first", "tree/sub/deep/a", "other/deep/a"] {
+        s.put(f, "x");
+    }
+    let plan = c.plan_removal("/tree", &NEVER).await.unwrap();
+    let e = c.remove("/tree", plan.files, plan.dirs).await.unwrap_err();
+    // The test server stands the other directory in place of the link.
+    assert_eq!(s.names("tree/sub/deep"), ["a"], "{e}");
+    assert!(e.to_string().contains("after 1 of"), "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
