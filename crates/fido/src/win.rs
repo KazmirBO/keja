@@ -456,6 +456,11 @@ impl Authenticator for WinKey {
                 .into(),
             ));
         }
+        // The key may leave the identifier out when the question concerned a single credential.
+        let credential = match credentials {
+            [only] if credential.is_empty() => only.clone(),
+            _ => credential,
+        };
         if !credentials.contains(&credential) {
             return Err(Error::Other(
                 lang::pick(
