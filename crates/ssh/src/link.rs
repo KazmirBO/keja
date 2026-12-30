@@ -122,7 +122,9 @@ mod tests {
 
     const STALL: Duration = Duration::from_millis(200);
 
-    #[tokio::test]
+    // The clock of the test moves only when every task waits: on a real one a loaded machine could be
+    // late with the slow reads by more than the limit.
+    #[tokio::test(start_paused = true)]
     async fn a_write_the_network_does_not_take_ends() {
         let (near, mut far) = tokio::io::duplex(1000);
         let (mut link, hold) = Link::new(near, Some(STALL));
