@@ -393,7 +393,7 @@ fn run(
     }
     // Card reader redirection: the channels are created only for hosts with the setting enabled and
     // only where there is a card service (Windows). Without them the session works as before.
-    let (scard_tx, scard_rx) = mpsc::channel::<scard::Reply>();
+    let (scard_tx, scard_rx) = mpsc::channel::<scard::Answer>();
     let smartcard = match params.smartcard {
         CardRedirect::Off => None,
         mode => {
@@ -581,8 +581,11 @@ fn run(
         // Card service responses ready after a while (the card answered or someone touched the
         // key). Each goes separately: an encoding error of one goes to the log and does not take
         // the others with it.
-        while let Ok(reply) = scard_rx.try_recv() {
-            let messages = SvcProcessorMessages::<scard::Channel>::new(vec![scard::encode(reply)]);
+        while let Ok(answer) = scard_rx.try_recv() {
+            let Some(message) = answer.into_message() else {
+                continue;
+            };
+            let messages = SvcProcessorMessages::<scard::Channel>::new(vec![message]);
             match stage.process_svc_processor_messages(messages) {
                 Ok(frame) => link.send(&frame).context(lang::pick(
                     "sending the smart card reader response",
@@ -1959,7 +1962,7 @@ fn webauthn_handlers(_window: Option<i64>) -> Option<webauthn::HandlerFactory> {
 #[cfg(windows)]
 fn smartcard_channels(
     neutral: bool,
-    replies: mpsc::Sender<scard::Reply>,
+    replies: mpsc::Sender<scard::Answer>,
     focus: Arc<Focus>,
 ) -> Option<scard::Channel> {
     let mut engine = scard::Engine::new(scard_pcsc::System, replies, neutral);
@@ -1976,7 +1979,7 @@ fn smartcard_channels(
 #[cfg(not(windows))]
 fn smartcard_channels(
     _neutral: bool,
-    _replies: mpsc::Sender<scard::Reply>,
+    _replies: mpsc::Sender<scard::Answer>,
     _focus: Arc<Focus>,
 ) -> Option<scard::Channel> {
     None
