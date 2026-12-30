@@ -1246,4 +1246,88 @@ mod tests {
         let more = serde_json::json!({"tree": {"hosts": [{"id": 1}, {"id": 2}]}});
         assert!(!covers(&known, &more));
     }
+
+    /// The hosts of a file: they are only ever added, so they tell which changes a version has.
+    fn hosts_in(path: &std::path::Path) -> std::collections::BTreeSet<model::Id> {
+        let (_, doc) = Vault::open::<Document>(path, &secret()).unwrap();
+        doc.tree.hosts.iter().map(|h| h.id).collect()
+    }
+
+    /// The user synchronizes: takes what the state says without a question, merges a conflict.
+    async fn settle(state: &AppState) {
+        let (folder, base) = folder_of(state);
+        let (ours, theirs) = (hosts_in(&state.path), hosts_in(&sync::remote_path(&folder)));
+        let new_base = match status(state).await.as_str() {
+            "in_sync" => {
+                assert_eq!(ours, theirs, "in sync");
+                return;
+            }
+            "conflict" => {
+                let p = plan_in(state, &folder, base.as_deref()).await.unwrap();
+                assert!(p.common && p.plan.conflicts.is_empty(), "only new hosts");
+                let hashes = (p.local.as_str(), p.remote.as_str());
+                merge_in(state, &folder, base.as_deref(), Vec::new(), hashes)
+                    .await
+                    .unwrap()
+            }
+            one_side => {
+                match one_side {
+                    "local_changes" => assert!(ours.is_superset(&theirs), "the upload loses hosts"),
+                    "remote_changes" => assert!(theirs.is_superset(&ours), "the pull loses hosts"),
+                    other => panic!("unexpected state {other}"),
+                }
+                upload(state, &folder, base.as_deref()).await
+            }
+        };
+        state.config.lock().unwrap().sync_base = Some(new_base);
+        let mut guard = state.inner.lock().await;
+        if guard.is_none() {
+            let (vault, doc) = Vault::open::<Document>(&state.path, &secret()).unwrap();
+            *guard = Some(Unlocked { vault, doc });
+        }
+        drop(guard);
+        let both: std::collections::BTreeSet<_> = ours.union(&theirs).copied().collect();
+        assert_eq!(hosts_in(&state.path), both);
+        assert_eq!(hosts_in(&sync::remote_path(&folder)), both);
+    }
+
+    /// Random order of changes on two computers, of the sync tool, which keeps the file of one of
+    /// them, and of synchronizations: no change is lost and both end with the same file.
+    #[tokio::test]
+    async fn two_computers_never_lose_a_change_in_any_order() {
+        for seed in 1..=12u64 {
+            let (a, remote, _) = in_sync(&format!("order-{seed}")).await;
+            let pcs = [second_computer(&a, &remote).await, a];
+            let mut added = std::collections::BTreeSet::new();
+            // xorshift, so that a failure repeats.
+            let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            for step in 0..24 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let pc = (x >> 40) as usize % 2;
+                let action = (x >> 20) % 7;
+                // Shown only when the test fails.
+                println!("seed {seed}, step {step}: computer {pc}, action {action}");
+                match action {
+                    0..3 => {
+                        added.insert(add_host(&pcs[pc], &format!("host-{step}")).await);
+                    }
+                    3..5 => tool_keeps(&pcs[pc], &pcs[1 - pc]),
+                    _ => settle(&pcs[pc]).await,
+                }
+            }
+            println!("seed {seed}: the end");
+            for from in [0, 1, 0] {
+                settle(&pcs[from]).await;
+                tool_keeps(&pcs[from], &pcs[1 - from]);
+            }
+            settle(&pcs[1]).await;
+            assert_eq!(hosts_in(&pcs[0].path), added);
+            assert_eq!(
+                std::fs::read(&pcs[0].path).unwrap(),
+                std::fs::read(&pcs[1].path).unwrap()
+            );
+        }
+    }
 }
