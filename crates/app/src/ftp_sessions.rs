@@ -120,7 +120,7 @@ pub async fn connect_ftp(
     let started = Instant::now();
     if plan.skipped_bastion {
         state.log(format!(
-            "FTP: {who}: the inherited jump host is not used, FTP connects directly"
+            "FTP: {who}: the inherited bastion is not used, FTP connects directly"
         ));
     }
     if plan.plain {

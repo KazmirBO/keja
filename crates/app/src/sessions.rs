@@ -996,7 +996,7 @@ pub(crate) async fn connect_bastions(
                 format!("{e} ({})", skipped.join("; "))
             };
             Err(lang::tr!(
-                "Connecting through the jump host failed: {reason}",
+                "Connecting through the bastion failed: {reason}",
                 "Połączenie przez bastion nie powiodło się: {reason}"
             ))
         }
