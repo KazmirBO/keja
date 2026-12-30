@@ -3,7 +3,7 @@
 //! The file has a header row and the columns `name`, `address`, `protocol` and optionally `folder`
 //! (a path of folders separated with a slash, e.g. `Servers/Databases`); the Polish column names
 //! written by versions up to 0.1.x (`nazwa`, `adres`, `protokol`, `katalog`) are read as well. The separator is a comma, a semicolon or a tab (recognised from the header),
-//! fields may be in quotes. Such a list carries no passwords or options: the package has only
+//! fields may be in quotes, and a first line `sep=;` (written by Excel) is accepted. Such a list carries no passwords or options: the package has only
 //! names, addresses, the protocol and the folder structure.
 //!
 //! The identifiers are computed from the host address and from the folder path, so importing a
@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
+use crate::link::{is_direction_char, is_format_char};
 use crate::transfer::{self, Package, Parts};
 use crate::{Fields, Folder, Host, Id, Protocol};
 
@@ -83,9 +84,18 @@ fn delimiter(header: &str) -> char {
         .unwrap_or(',')
 }
 
-/// Most records `records` returns: the header, `MAX_ITEMS` hosts and one more, so that a longer
-/// file ends with `Error::TooMany` without collecting all of it.
-const MAX_RECORDS: usize = transfer::MAX_ITEMS + 2;
+/// Separator from the line `sep=;`, which Excel reads and writes before the header.
+fn declared_delimiter(line: &str) -> Option<char> {
+    let value = line.get(4..)?;
+    let mut chars = value.chars();
+    let delim = chars.next().filter(|c| matches!(c, ',' | ';' | '\t'))?;
+    // An editor may have filled the line up with separators.
+    (line[..4].eq_ignore_ascii_case("sep=") && chars.all(|c| c == delim)).then_some(delim)
+}
+
+/// Most records `records` returns: the line with the separator, the header, `MAX_ITEMS` hosts and
+/// one more, so that a longer file ends with `Error::TooMany` without collecting all of it.
+const MAX_RECORDS: usize = transfer::MAX_ITEMS + 3;
 
 /// Adds a record unless all its fields are blank (an empty line, a line of separators).
 fn push_record(out: &mut Vec<(usize, Vec<String>)>, start: usize, fields: Vec<String>) {
@@ -95,13 +105,15 @@ fn push_record(out: &mut Vec<(usize, Vec<String>)>, start: usize, fields: Vec<St
 }
 
 /// Splits the text into records and fields, skipping blank records and stopping after
-/// `MAX_RECORDS`. A field in quotes may contain the separator, a line end and a doubled quote. Also
-/// returns the number of the file line in which the record starts.
+/// `MAX_RECORDS`. A field in quotes, also after spaces, may contain the separator, a line end and a
+/// doubled quote. Also returns the number of the file line in which the record starts.
 fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> {
     let mut out = Vec::new();
     let mut fields = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
+    // The field already has text or quotes, so a further quotation mark is an ordinary character.
+    let mut begun = false;
     let mut line = 1usize;
     let mut start = 1usize;
     let mut chars = text.chars().peekable();
@@ -122,13 +134,18 @@ fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> 
             continue;
         }
         match c {
-            '"' if field.is_empty() => quoted = true,
+            '"' if !begun => {
+                field.clear();
+                quoted = true;
+                begun = true;
+            }
             // Line end: LF, CRLF or CR alone (old exports from a Mac).
             '\r' | '\n' => {
                 if c == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
                 fields.push(std::mem::take(&mut field));
+                begun = false;
                 push_record(&mut out, start, std::mem::take(&mut fields));
                 if out.len() >= MAX_RECORDS {
                     return Ok(out);
@@ -136,8 +153,14 @@ fn records(text: &str, delim: char) -> Result<Vec<(usize, Vec<String>)>, Error> 
                 line += 1;
                 start = line;
             }
-            c if c == delim => fields.push(std::mem::take(&mut field)),
-            _ => field.push(c),
+            c if c == delim => {
+                fields.push(std::mem::take(&mut field));
+                begun = false;
+            }
+            _ => {
+                begun |= !c.is_whitespace();
+                field.push(c);
+            }
         }
     }
     if quoted {
@@ -190,6 +213,22 @@ fn add_folders(folders: &mut BTreeMap<Vec<String>, (Vec<String>, Id)>, path: &[S
     }
 }
 
+/// Text of a cell without the characters `bad` finds, trimmed.
+fn clean(cell: &str, bad: fn(char) -> bool) -> String {
+    let text: String = cell.chars().filter(|c| !bad(*c)).collect();
+    text.trim().to_owned()
+}
+
+const _: () = assert!(transfer::MAX_NAME == 1024);
+
+/// What `transfer::good_name` refuses in a cell that is not blank.
+fn bad_text() -> &'static str {
+    lang::pick(
+        "a name or address is longer than 1024 characters or contains a line break or another control character",
+        "nazwa albo adres ma ponad 1024 znaki albo zawiera koniec wiersza lub inny znak sterujący",
+    )
+}
+
 /// Builds an import package from CSV text.
 pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     if text.len() > MAX_CSV {
@@ -200,12 +239,16 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     if text.contains('\0') {
         return Err(Error::NotText);
     }
-    let header_line = text
+    let first_line = text
         .split(['\r', '\n'])
         .find(|l| !l.trim().is_empty())
         .ok_or(Error::Empty)?;
-    let delim = delimiter(header_line);
+    let declared = declared_delimiter(first_line);
+    let delim = declared.unwrap_or_else(|| delimiter(first_line));
     let mut rows = records(text, delim)?.into_iter();
+    if declared.is_some() {
+        rows.next();
+    }
     let (_, header) = rows.next().ok_or(Error::Empty)?;
     let name_col = find(&header, &["nazwa", "name"]).ok_or(Error::MissingColumn("name"))?;
     let addr_col =
@@ -223,13 +266,18 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
     for (row, fields) in rows {
         let get = |i: usize| fields.get(i).map(|v| v.trim()).unwrap_or("");
         let fail = |reason| Error::Row { row, reason };
-        let name = get(name_col);
-        let address = get(addr_col);
+        // Without the invisible characters `strip_marks` removes, because the identifiers come from
+        // the address and the path: two spellings that read the same are one host.
+        let name = &clean(get(name_col), is_direction_char);
+        let address = &clean(get(addr_col), is_format_char);
         if name.is_empty() {
             return Err(fail(lang::pick("the name is missing", "brak nazwy")));
         }
         if address.is_empty() {
             return Err(fail(lang::pick("the address is missing", "brak adresu")));
+        }
+        if !transfer::good_name(name) || !transfer::good_name(address) {
+            return Err(fail(bad_text()));
         }
         let protocol = match get(proto_col).to_lowercase().as_str() {
             "ssh" => Protocol::Ssh,
@@ -253,9 +301,8 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
             .map(get)
             .unwrap_or("")
             .split('/')
-            .map(str::trim)
+            .map(|p| clean(p, is_direction_char))
             .filter(|p| !p.is_empty())
-            .map(str::to_owned)
             .collect();
         // The limits are checked at the row, before the folders are created: a deep path or a huge
         // list must not take memory before `transfer::check` rejects the package.
@@ -264,6 +311,9 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
                 "the folder path has too many levels (32 at most)",
                 "ścieżka katalogu ma za dużo poziomów (najwyżej 32)",
             )));
+        }
+        if !path.iter().all(|p| transfer::good_name(p)) {
+            return Err(fail(bad_text()));
         }
         add_folders(&mut folders, &path);
         if folders.len() + hosts.len() >= transfer::MAX_ITEMS {
@@ -298,6 +348,8 @@ pub fn package_from_csv(text: &str) -> Result<Package, Error> {
         parts: Parts::default(),
         root,
         overlay: true,
+        // With the column an empty cell means the top level.
+        no_structure: folder_col.is_none(),
         folders: folders
             .iter()
             .map(|(key, (path, id))| Folder {
@@ -519,7 +571,7 @@ mod tests {
         assert_eq!(err(&"x".repeat(MAX_CSV + 1)), Error::TooLarge);
         // A row in quotes spread over two file lines: the number of the next one is right.
         assert_eq!(
-            err("name,address,protocol\n\"a\nb\",a.example,ssh\nc,,ssh\n"),
+            err("name,address,protocol,note\na,a.example,ssh,\"x\ny\"\nc,,ssh,\n"),
             Error::Row {
                 row: 4,
                 reason: "the address is missing"
@@ -528,11 +580,69 @@ mod tests {
     }
 
     #[test]
-    fn names_with_control_characters_fail_the_import_check() {
-        // A control character in a name passes through CSV (a field in quotes), but not through the
-        // package check that the import performs.
-        let p = package_from_csv("name,address,protocol\n\"a\nb\",a.example,ssh\n").unwrap();
-        assert_eq!(check(&p), Err(transfer::Error::BadName));
+    fn names_the_import_check_would_refuse_are_reported_with_the_row() {
+        let long = "x".repeat(transfer::MAX_NAME + 1);
+        for row in [
+            "\"a\nb\",b.example,ssh,".to_owned(),
+            "b,\"b\u{7}.example\",ssh,".to_owned(),
+            "b,b.example,ssh,\"A/B\nC\"".to_owned(),
+            format!("{long},b.example,ssh,"),
+        ] {
+            let text = format!("name,address,protocol,folder\na,a.example,ssh,\n{row}\n");
+            let err = package_from_csv(&text).err();
+            assert!(
+                matches!(err, Some(Error::Row { row: 3, reason }) if reason == bad_text()),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quotes_after_a_space_still_quote() {
+        let p = package_from_csv(
+            "\"name\", \"address\", \"protocol\"\n\"SRV\", \"10.0.0.1\" , ssh\n \"A, \"\"B\"\"\", b.example, ssh\n5\" disk, c.example, ssh\n",
+        )
+        .unwrap();
+        let rows: Vec<_> = p.hosts.iter().map(|h| (&*h.name, &*h.address)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("SRV", "10.0.0.1"),
+                ("A, \"B\"", "b.example"),
+                ("5\" disk", "c.example")
+            ]
+        );
+        // A closed field does not open again.
+        let r = records("\"\" \"a,b\n", ',').unwrap();
+        assert_eq!(r[0].1, [" \"a", "b"]);
+    }
+
+    #[test]
+    fn a_line_with_the_separator_is_skipped() {
+        let p = package_from_csv("sep=;\nname;address;protocol\na, b;b.example;ssh\n").unwrap();
+        assert_eq!(p.hosts[0].name, "a, b");
+        // The rows keep the numbers of the file.
+        let err = package_from_csv("\u{feff}SEP=,\r\nname,address,protocol\r\na,,ssh\r\n").err();
+        assert!(matches!(err, Some(Error::Row { row: 3, .. })), "{err:?}");
+        let tab = package_from_csv("sep=\t\nname\taddress\tprotocol\na\tb.example\tssh\n");
+        assert_eq!(tab.unwrap().hosts.len(), 1);
+        assert_eq!(declared_delimiter("sep=;;;"), Some(';'));
+        assert_eq!(declared_delimiter("sep=x"), None);
+        assert_eq!(declared_delimiter("zażółć=;"), None);
+    }
+
+    #[test]
+    fn invisible_characters_do_not_make_another_host() {
+        let head = "name,address,protocol,folder\n";
+        let p = package_from_csv(&format!(
+            "{head}a\u{61c}b,b\u{2060}c\u{ad}d,ssh,X\u{200e}\n"
+        ))
+        .unwrap();
+        assert_eq!((&*p.hosts[0].name, &*p.hosts[0].address), ("ab", "bcd"));
+        assert_eq!(p.hosts[0].id, host_id("bcd"));
+        assert_eq!(p.folders[0].id, folder_id(&["X".into()]));
+        let err = package_from_csv(&format!("{head}a,b\u{200b},ssh,\na2,b,ssh,\n")).err();
+        assert!(matches!(err, Some(Error::Row { row: 3, .. })), "{err:?}");
     }
 
     #[test]

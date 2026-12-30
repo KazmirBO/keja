@@ -111,7 +111,7 @@ Separatorem może być przecinek, średnik albo tabulator, pola mogą być w cud
 
 Identyfikator hosta wynika z jego adresu, a katalogu z jego ścieżki, więc import odświeżonej listy z opcją "Zaktualizuj" zmienia te same hosty zamiast je dublować i zachowuje dane ustawione w programie. Import nie usuwa hostów, które zniknęły z listy.
 
-Nowy host w katalogu z zapisanym hasłem loguje się tym hasłem, dlatego podgląd i raport każdego importu wymieniają takie hosty z adresami.
+Nowy host w katalogu z zapisanym hasłem loguje się tym hasłem, dlatego podgląd i raport każdego importu wymieniają takie hosty z adresami. Raport wymienia też hosty, które już masz, a które plik przeniósł do takiego katalogu.
 
 <details>
 <summary>Przykład: komputery z jednostki organizacyjnej Active Directory</summary>
@@ -134,10 +134,10 @@ Get-ADComputer -Filter * -SearchBase $ou | ForEach-Object {
 
 ## Import z innych programów
 
-To samo okno (Ustawienia, "Import i eksport") czyta pliki innych programów; rodzaj pliku program rozpoznaje po zawartości. Ponowny import odświeżonego pliku z opcją "Zaktualizuj" zmienia te same hosty zamiast je dublować: adres, port i wartości zapisane w pliku pochodzą z pliku, a to, co ustawisz w Keja, a czego plik nie ma, zostaje. Wpisy, których nie da się zachować, są pomijane, a podgląd mówi, ile ich było.
+To samo okno (Ustawienia, "Import i eksport") czyta pliki innych programów; rodzaj pliku program rozpoznaje po zawartości. Ponowny import odświeżonego pliku z opcją "Zaktualizuj" zmienia te same hosty zamiast je dublować: adres, port i wartości zapisane w pliku pochodzą z pliku, a to, co ustawisz w Kei, a czego plik nie ma, zostaje. Wpisy, których nie da się zachować, są pomijane, a podgląd mówi, ile ich było.
 
-- **Konfiguracja klienta OpenSSH** (`~/.ssh/config`): każdy alias `Host` bez wzorca staje się hostem SSH w katalogu `ssh_config`, z wartościami ustalonymi tak jak w `ssh` (wygrywa pierwsza wartość, `Host *` daje domyślne): `HostName`, `Port`, `User`, pierwszy `IdentityFile` (bezwzględny albo od `~`), `ProxyJump` jako bastion, gdy host skoku jest w tym samym pliku, oraz starsze algorytmy, gdy lista algorytmów dodaje któryś przez `+`. `Match` i `Include` są pomijane.
-- **mRemoteNG** (`confCons.xml`): kontenery stają się katalogami, a połączenia SSH2, RDP i VNC hostami z portem, użytkownikiem, domeną, hasłem i opisem jako notatką; wartości, które mRemoteNG dziedziczy, zostają dziedziczone z katalogu. Hasła program odszyfrowuje domyślnym hasłem głównym mRemoteNG albo, gdy plik ma własne, tym, które wpiszesz (pliki AES-GCM z mRemoteNG 1.76 i starsze AES-CBC; inne szyfry przychodzą bez haseł). Hasła trafiają do programu tylko przy zaznaczonym polu "Hasła".
+- **Konfiguracja klienta OpenSSH** (`~/.ssh/config`): każdy alias `Host` bez wzorca staje się hostem SSH w katalogu `ssh_config`, z wartościami ustalonymi tak jak w `ssh` (wygrywa pierwsza wartość, `Host *` daje domyślne): `HostName`, `Port`, `User`, pierwszy `IdentityFile` (bezwzględny albo od `~`), `ProxyJump` jako bastion, gdy host skoku jest w tym samym pliku, oraz starsze algorytmy, gdy lista algorytmów dodaje któryś przez `+`. `Include` i bloki `Match` z warunkami są pomijane.
+- **mRemoteNG** (`confCons.xml`): kontenery stają się katalogami, a połączenia SSH2, RDP i VNC hostami z portem, użytkownikiem, domeną, hasłem i opisem jako notatką; wartości, które mRemoteNG dziedziczy, zostają dziedziczone z katalogu (odziedziczony port zapisuje się na hoście). Hasła program odszyfrowuje domyślnym hasłem głównym mRemoteNG albo, gdy plik ma własne, tym, które wpiszesz (pliki AES-GCM z mRemoteNG 1.76 i starsze AES-CBC; inne szyfry przychodzą bez haseł). Hasła trafiają do programu tylko przy zaznaczonym polu "Hasła".
 - **Pulpit zdalny** (`.rdp`): jeden host RDP nazwany od pliku, z adresem, portem, użytkownikiem i domeną. Hasło zapisane w pliku jest zaszyfrowane dla konta Windows jego autora i program go nie czyta.
 
 ## Budowa ze źródeł

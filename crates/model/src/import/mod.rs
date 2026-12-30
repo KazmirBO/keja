@@ -29,6 +29,9 @@ pub enum Error {
     NotText,
     #[error("{}", lang::tr!("the file contains no host that can be imported", "plik nie zawiera żadnego hosta, który da się zaimportować"))]
     NoHosts,
+    /// An `ssh_config` whose hosts are all in other files.
+    #[error("{}", lang::tr!("the file has no hosts of its own, only references to other files (Include); import those files", "plik nie ma własnych hostów, tylko odwołania do innych plików (Include); zaimportuj tamte pliki"))]
+    OnlyIncludes,
     #[error("{}", lang::tr!("the file contains too many hosts and folders", "plik zawiera za dużo hostów i katalogów"))]
     TooMany,
     #[error("{}", lang::tr!("this is not an mRemoteNG connections file", "to nie jest plik połączeń mRemoteNG"))]
@@ -50,12 +53,18 @@ pub enum Error {
     UnsupportedCipher,
 }
 
-/// Result of reading a foreign file: the package and the number of entries skipped.
+/// Result of reading a foreign file: the package and what of the file did not come over.
 pub struct Converted {
     pub package: Package,
     /// Entries the program cannot keep: another protocol, a host pattern, an empty or invalid name
-    /// or address.
+    /// or address, a reference to another file.
     pub skipped: usize,
+    /// Hosts of an `ssh_config` that the file reaches through a bastion or a command the package
+    /// does not have in full; without the user's correction they connect directly.
+    pub jumps_lost: usize,
+    /// Hosts of an mRemoteNG file that have no password there but will get the one of their folder,
+    /// because an empty value is an inherited one in this program.
+    pub password_from_folder: usize,
 }
 
 /// Text of the file: UTF-8 or UTF-16 with a byte order mark (Remote Desktop and some editors on
@@ -193,6 +202,7 @@ pub(crate) fn finish(
         parts,
         root,
         overlay: true,
+        no_structure: false,
         folders,
         hosts,
         trusted_keys: Vec::new(),
@@ -205,7 +215,12 @@ pub(crate) fn finish(
         // the import refuses the file rather than take a package the check does not accept.
         Err(_) => return Err(Error::NoHosts),
     }
-    Ok(Converted { package, skipped })
+    Ok(Converted {
+        package,
+        skipped,
+        jumps_lost: 0,
+        password_from_folder: 0,
+    })
 }
 
 #[cfg(test)]

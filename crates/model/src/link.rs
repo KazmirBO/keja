@@ -55,16 +55,18 @@ fn percent_decode(s: &str) -> Result<String, LinkError> {
     String::from_utf8(out).map_err(|_| LinkError::Chars)
 }
 
-/// Unicode format characters (category Cf): text direction, zero-width characters, BOM. They would
-/// allow forging the address shown in the confirmation window.
+/// Invisible Unicode format characters (category Cf): text direction, zero-width characters, the
+/// soft hyphen, BOM. With them an address in a confirmation window or a hint would read differently
+/// from the one that opens.
 pub(crate) fn is_format_char(c: char) -> bool {
-    is_direction_char(c) || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}')
+    is_direction_char(c)
+        || matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
 }
 
 /// The format characters that change the direction of the text. Unlike the zero-width joiner, which
 /// belongs to some emoji and scripts, they have no place in a name.
 pub(crate) fn is_direction_char(c: char) -> bool {
-    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 fn valid_text(s: &str) -> bool {
@@ -183,12 +185,6 @@ fn strip_scheme<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
         .map(|_| &s[scheme.len()..])
 }
 
-/// Invisible characters that change how text is shown (direction marks and overrides, zero width
-/// characters), so the address in the hint could read differently from the one that opens.
-fn is_invisible_format(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-}
-
 /// Longest web address that the program passes to the browser (in bytes).
 pub const MAX_WEB_ADDRESS: usize = 8192;
 
@@ -203,7 +199,7 @@ pub fn web_address(input: &str) -> Result<String, LinkError> {
     }
     if input
         .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || is_invisible_format(c))
+        .any(|c| c.is_control() || c.is_whitespace() || is_format_char(c))
     {
         return Err(LinkError::Chars);
     }
@@ -294,6 +290,11 @@ mod tests {
         assert_eq!(parse_link("ssh://a\u{202e}b"), Err(LinkError::Chars));
         assert_eq!(parse_link("ssh://a%E2%80%AEb"), Err(LinkError::Chars));
         assert_eq!(parse_link("ssh://a\u{200b}b@host"), Err(LinkError::Chars));
+        for c in ['\u{61c}', '\u{ad}', '\u{2060}', '\u{2069}', '\u{feff}'] {
+            assert_eq!(parse_link(&format!("ssh://a{c}b")), Err(LinkError::Chars));
+            let web = web_address(&format!("https://a.com/{c}x"));
+            assert_eq!(web, Err(LinkError::Chars));
+        }
         assert_eq!(
             parse_link("rdp://host?domain=a%E2%80%AEb"),
             Err(LinkError::Chars)

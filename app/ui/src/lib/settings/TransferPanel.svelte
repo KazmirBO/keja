@@ -9,7 +9,7 @@
   import { isWindows } from '../platform';
   import { notify, refresh, ui } from '../store.svelte';
   import {
-    MAX_IMPORT_FILE, PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat,
+    MAX_IMPORT_FILE, PARTS, defaultParts, exportPasswordError, exportText, folderChoices, importFormat, inheritedAbove,
     type ImportFormat, type Parts,
   } from '../transfer';
 
@@ -28,6 +28,11 @@
   let exporting = $state(false);
 
   const choices = $derived(folderChoices(ui.doc?.folders ?? []));
+  /** Labels of the data the hosts of the chosen folder take from the folders above it. */
+  const missing = $derived.by(() => {
+    const above = inheritedAbove(ui.doc?.folders ?? [], scope || null, exportParts);
+    return PARTS.filter((p) => above.includes(p.id)).map((p) => p.label);
+  });
   const leaksSecrets = $derived(exportParts.passwords || exportParts.ssh_keys);
 
   onMount(() => {
@@ -104,6 +109,12 @@
     <label class="check"><input type="checkbox" bind:checked={exportParts[p.id]} /><span>{p.label}</span></label>
   {/each}
 </fieldset>
+{#if missing.length}
+  <div class="form-note missing" role="status">
+    {t('data.transfer_panel.inherited_missing')}
+    <ul>{#each missing as m (m)}<li>{m}</li>{/each}</ul>
+  </div>
+{/if}
 {#if leaksSecrets}
   <div class="state" role="status">
     <Icon name="alert" size={20} />
@@ -161,6 +172,7 @@
   .parts legend { font-size: 12px; color: var(--text-muted); padding: 0 4px; }
   .parts .check { margin-bottom: 10px; }
   .state { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 12px; margin-bottom: 14px; font-size: 13px; }
+  .missing ul { margin: 4px 0 0; padding-left: 18px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .result, .error { margin-top: 12px; font-size: 13px; display: flex; gap: 6px; align-items: flex-start; overflow-wrap: anywhere; }
   .result :global(svg), .error :global(svg) { flex: none; margin-top: 2px; }
