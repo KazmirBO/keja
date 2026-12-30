@@ -141,9 +141,12 @@ pub(crate) fn compare(
     let keys = unlocked
         .and_then(|u| u.vault.compare_keys(data))
         .unwrap_or_default();
-    // The last synchronized version is not among our earlier files and cannot be read, although our
-    // file has a list of them.
-    let replaced_ours = || theirs.is_none() && unlocked.is_some_and(|u| !u.doc.lineage.is_empty());
+    // The last synchronized version is not among our earlier files, although our file has a list of
+    // them, and it cannot be read or has no list (an older program saved it).
+    let replaced_ours = || {
+        theirs.as_ref().is_none_or(|(_, list)| list.is_empty())
+            && unlocked.is_some_and(|u| !u.doc.lineage.is_empty())
+    };
     let (status, review) = match (by_hash, order) {
         (_, Relation::RemoteNewer) if keys.missing_there => (Status::Conflict, false),
         (_, Relation::RemoteNewer) => (Status::RemoteChanged, keys.other_code),
@@ -2253,6 +2256,31 @@ mod tests {
         let e = run(&state, Some(sync::Keep::Remote)).await.err().unwrap();
         assert!(e.contains("changed since you chose"), "{e}");
         assert_eq!(std::fs::read(sync::remote_path(&remote)).unwrap(), ours);
+    }
+
+    /// A backup took the place of the file, and the folder holds the last synchronized version, which
+    /// a program without the list of earlier files (0.2.1 and older) saved.
+    #[tokio::test]
+    async fn a_backup_does_not_replace_a_version_of_an_older_program_without_a_question() {
+        let (state, remote) = synced("oldprogram").await;
+        add_folder(&state, "A").await;
+        add_folder(&state, "B").await;
+        change_there(&remote, |vault, doc| {
+            doc.lineage = Default::default();
+            doc.tree.add_folder("Theirs", None).unwrap();
+            vault.save(doc).unwrap();
+        });
+        let theirs = std::fs::read(sync::remote_path(&remote)).unwrap();
+        run(&state, Some(sync::Keep::Remote)).await.unwrap();
+        state.config.lock().unwrap().sync_base = Some(sync::hash_bytes(&theirs));
+        std::fs::remove_file(&state.path).unwrap();
+        rescue_backup_in(&state, 1).await.unwrap();
+        let (vault, doc) = Vault::open::<Document>(&state.path, "main-pass").unwrap();
+        *state.inner.lock().await = Some(Unlocked { vault, doc });
+        assert_eq!(sync_view(&state).await.status, Some("conflict"));
+        let e = run(&state, None).await.err().unwrap();
+        assert!(e.contains("Conflict"), "{e}");
+        assert_eq!(std::fs::read(sync::remote_path(&remote)).unwrap(), theirs);
     }
 
     #[tokio::test]
