@@ -35,6 +35,11 @@ const REASON_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to wait for a new connection that only removes a hidden file.
 const TIDY_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A size smaller than what was sent is asked for again this many times, because a server may still
+/// be writing the file down.
+const SIZE_AGAIN: u32 = 3;
+const SIZE_PAUSE: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Dir,
@@ -1478,9 +1483,15 @@ impl Upload {
                 .map_err(|e| op_err(&target, lang::pick("upload", "wysyłka"), &e))?;
             // For the server a data connection cut on the way (e.g. by a proxy) may look like the
             // end of the file, and then it reports success.
-            if let Some(size) = size_of(&mut conn, &target, &self.temp).await?
-                && size < self.written
-            {
+            let mut size = size_of(&mut conn, &target, &self.temp).await?;
+            for _ in 0..SIZE_AGAIN {
+                if size.is_none_or(|size| size >= self.written) {
+                    break;
+                }
+                tokio::time::sleep(SIZE_PAUSE).await;
+                size = size_of(&mut conn, &target, &self.temp).await?;
+            }
+            if size.is_some_and(|size| size < self.written) {
                 return Err(Error::Server(
                     lang::pick(
                         "upload: the connection was cut before the end of the file",
