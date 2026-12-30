@@ -162,7 +162,7 @@
 {/if}
 
 <style>
-  /* Split layers above the session views, but below modal windows (z-index 50) and
+  /* Split layers above the session views, but below modal windows (`windowStack.svelte.ts`) and
      notifications. The views (`.wrap`) have no z-index of their own, so these layers lie above
      their contents. */
   /* A 2 px ring in the accent color and under it 2 px in the background color: one of the two

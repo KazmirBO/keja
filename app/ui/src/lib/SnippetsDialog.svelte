@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Id, Snippet } from './api';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -21,7 +22,8 @@
   let chosenSnippet = $state<Id | null>(null);
   let text = $state('');
   let enter = $state(true);
-  const paneIds = $derived(ui.layout ? panes(ui.layout) : []);
+  // A pane enlarged to the whole area hides the other ones, so the screen shows only that session.
+  const paneIds = $derived(ui.layout && !ui.zoomed ? panes(ui.layout) : []);
   // The tab the window was opened for; more sessions are chosen on purpose, because a sent command
   // cannot be taken back.
   // svelte-ignore state_referenced_locally
@@ -33,7 +35,24 @@
   const sessions = $derived(textTabs(ui.tabs));
   const tabTitle = $derived(ui.tabs.find((x) => x.id === tabId)?.title ?? '');
   const targets = $derived(targetTabs(target, ui.tabs, tabId, paneIds, chosen));
+  /** Terminals on the screen; the other panes (a desktop, files) take no text. */
+  const paneCount = $derived(targetTabs('panes', ui.tabs, tabId, paneIds, chosen).length);
   const raw = $derived(hasControlChars(text));
+
+  let modal = $state<ReturnType<typeof Modal>>();
+  let managing = false;
+  let leave = () => onclose();
+  /** Text typed here is nowhere else, so leaving the window without sending it asks first. */
+  function guard(): string | null {
+    leave = managing ? onmanage : onclose;
+    const saved = (ui.doc?.snippets ?? []).some((s) => s.id === chosenSnippet && s.text === text);
+    return text.trim() && !saved ? t('shell.snippets.discard') : null;
+  }
+  function manage() {
+    managing = true;
+    modal?.requestClose();
+    managing = false;
+  }
 
   function pick(s: Snippet) {
     chosenSnippet = s.id;
@@ -64,7 +83,10 @@
     for (const id of targets) if (terminalAction(id)?.send?.(what)) sent++;
     if (sent) notify(tn('shell.snippets.sent', sent));
     else notify(t('shell.snippets.none_sent'), true);
+    const here = sent > 0 && ui.activeTab !== null && targets.includes(ui.activeTab);
     onclose();
+    // Opened from the menu of a tab, the window would give focus back to the tab.
+    if (here) void tick().then(() => ui.sessionFocus++);
   }
 
   function key(e: KeyboardEvent) {
@@ -72,7 +94,7 @@
   }
 </script>
 
-<Modal title={t('shell.snippets.title')} {onclose} width={680}>
+<Modal bind:this={modal} title={t('shell.snippets.title')} onclose={() => leave()} {guard} width={680}>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <form id="snippet-send" class="layout" novalidate onsubmit={send} onkeydown={key}>
     <div class="list">
@@ -89,7 +111,7 @@
           <li class="empty muted">{ui.doc?.snippets.length ? t('shell.snippets.no_match') : t('shell.snippets.empty')}</li>
         {/each}
       </ul>
-      <button type="button" class="btn compact" onclick={onmanage}><Icon name="pencil" size={14} /> {t('shell.snippets.manage')}</button>
+      <button type="button" class="btn compact" onclick={manage}><Icon name="pencil" size={14} /> {t('shell.snippets.manage')}</button>
     </div>
     <div class="send">
       <div class="field">
@@ -101,8 +123,8 @@
       <fieldset>
         <legend>{t('shell.snippets.target')}</legend>
         <label class="check"><input type="radio" bind:group={target} value="tab" disabled={!tabId} /> <span>{t('shell.snippets.target_tab', { name: tabTitle })}</span></label>
-        {#if paneIds.length > 1}
-          <label class="check"><input type="radio" bind:group={target} value="panes" /> <span>{tn('shell.snippets.target_panes', paneIds.length)}</span></label>
+        {#if paneCount > 1 || target === 'panes'}
+          <label class="check"><input type="radio" bind:group={target} value="panes" /> <span>{tn('shell.snippets.target_panes', paneCount)}</span></label>
         {/if}
         <label class="check"><input type="radio" bind:group={target} value="chosen" /> <span>{t('shell.snippets.target_chosen')}</span></label>
         {#if target === 'chosen'}

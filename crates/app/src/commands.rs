@@ -332,19 +332,25 @@ pub async fn lock(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(
     Ok(())
 }
 
-/// File lock from any place (command, tray): removes the key from memory, closes the SSH and RDP
-/// sessions together with the trust questions, and at the end emits `vault-locked`, so that the
-/// interface hides the tree and the tabs.
+/// File lock from any place (command, tray): removes the key from memory, emits `vault-locked`, so
+/// that the interface hides the tree and the tabs, and closes the sessions together with the trust
+/// questions.
 pub async fn lock_all(app: &tauri::AppHandle, state: &AppState, log: &str) {
     use tauri::Emitter;
-    lock_and_close(state).await;
-    state.log(log);
-    let _ = app.emit("vault-locked", ());
+    lock_and_close(state, || {
+        state.log(log);
+        let _ = app.emit("vault-locked", ());
+    })
+    .await;
 }
 
-/// `lock_all` without the log entry and the event, so that it can be checked without a window.
-pub(crate) async fn lock_and_close(state: &AppState) {
+/// `lock_all` with its log entry and event as `locked`, so that it can be checked without a window.
+/// `locked` does not wait for the sessions: closing them takes seconds when a server stopped
+/// answering, and until then the terminals would stay on the screen. A later event would also throw
+/// a user who has unlocked the file in the meantime back to the unlock screen.
+pub(crate) async fn lock_and_close(state: &AppState, locked: impl FnOnce()) {
     lock_document(state).await;
+    locked();
     close_all_sessions(state).await;
 }
 
@@ -759,6 +765,17 @@ pub(crate) async fn save_host_in(state: &AppState, mut input: HostInput) -> Resu
         // And for a hidden terminal font size and the command after login.
         input.fields.terminal_font_size = None;
         input.fields.ssh_login_command = None;
+    }
+    // The saved key and the legacy algorithms would stay in the file with no way to see or remove
+    // them. The CLI console of an RDP host still logs in with them.
+    if matches!(input.protocol, Protocol::Vnc | Protocol::Ftp) {
+        input.fields.clear_ssh_key = true;
+        input.fields.ssh_legacy = None;
+    }
+    // Only the RDP form shows the port of the CLI console, so a wrong one saved by an earlier version
+    // must not block the save of another host.
+    if input.protocol != Protocol::Rdp && input.fields.cli_port == Some(0) {
+        input.fields.cli_port = None;
     }
     // A bastion of an FTP host is refused when connecting; the form does not offer one.
     if input.protocol == Protocol::Ftp {
@@ -1518,6 +1535,68 @@ mod tests {
             u64::from(d.ssh_keepalive_secs),
             ssh::DEFAULT_KEEPALIVE.as_secs()
         );
+    }
+
+    #[tokio::test]
+    async fn ssh_data_leaves_a_host_that_cannot_use_it() {
+        use crate::dto::{FieldsIo, HostInput};
+        use crate::state::Unlocked;
+        use vault::{KdfParams, Vault};
+        let dir = std::env::temp_dir().join(format!("mrm-sshdata-{}", Id::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hosts.mrm");
+        let mut doc = Document::default();
+        let id = doc
+            .tree
+            .add_host("gw", "10.0.0.1", Protocol::Ssh, None)
+            .unwrap();
+        let fields = &mut doc.tree.hosts[0].fields;
+        fields.ssh_key = Some(StoredKey {
+            openssh: "text".into(),
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: "SHA256:abc".into(),
+        });
+        // Saved by an earlier version; only the RDP form shows this port.
+        fields.cli_port = Some(0);
+        let master = format!("main-{}", "protocol");
+        let vault = Vault::create(&path, &master, KdfParams::FAST_FOR_TESTS, &doc).unwrap();
+        let state = AppState::new(path);
+        *state.inner.lock().await = Some(Unlocked { vault, doc });
+        let save = |protocol, cli_port| {
+            let input = HostInput {
+                id: Some(id),
+                name: "gw".into(),
+                address: "10.0.0.1".into(),
+                protocol,
+                folder: None,
+                notes: String::new(),
+                fields: FieldsIo {
+                    ssh_legacy: Some(true),
+                    cli_port,
+                    ..Default::default()
+                },
+                copy_from: None,
+                forwards: None,
+            };
+            save_host_in(&state, input)
+        };
+        let saved = || async {
+            let fields = |d: &Document| {
+                let f = &d.tree.host(id).unwrap().fields;
+                Ok((f.ssh_key.is_some(), f.ssh_legacy, f.cli_port))
+            };
+            state.read(fields).await.unwrap()
+        };
+        let e = save(Protocol::Rdp, Some(0)).await.unwrap_err();
+        assert!(e.starts_with("The CLI console port"), "{e}");
+        // The CLI console of an RDP host logs in with the key.
+        save(Protocol::Rdp, Some(2222)).await.unwrap();
+        assert_eq!(saved().await, (true, Some(true), Some(2222)));
+        save(Protocol::Ssh, Some(0)).await.unwrap();
+        assert_eq!(saved().await, (true, Some(true), None));
+        save(Protocol::Vnc, None).await.unwrap();
+        assert_eq!(saved().await, (false, None, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

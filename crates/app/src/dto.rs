@@ -9,6 +9,8 @@ use zeroize::Zeroizing;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct FieldsIo {
+    /// `None` inherits; 0 stands for a number that is not a port (`lenient_port`).
+    #[serde(default, deserialize_with = "lenient_port")]
     pub port: Option<u16>,
     pub username: Option<String>,
     pub domain: Option<String>,
@@ -57,8 +59,8 @@ pub struct FieldsIo {
     /// Command after login; `None` inherits. Input and output.
     #[serde(default)]
     pub ssh_login_command: Option<String>,
-    /// Port of the CLI console (SSH) of an RDP host; `None` inherits.
-    #[serde(default)]
+    /// Port of the CLI console (SSH) of an RDP host; `None` inherits, 0 as in `port`.
+    #[serde(default, deserialize_with = "lenient_port")]
     pub cli_port: Option<u16>,
     /// Shell of the CLI console of an RDP host; `None` inherits.
     #[serde(default)]
@@ -145,6 +147,18 @@ fn lenient_font_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u1
     }))
 }
 
+/// Like `lenient_font_size`: a number that is not a port is turned into 0, which `prepare` reports.
+fn lenient_port<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    let v: Option<f64> = serde::Deserialize::deserialize(d)?;
+    Ok(v.map(|n| {
+        if n.fract() == 0.0 && (1.0..=f64::from(u16::MAX)).contains(&n) {
+            n as u16
+        } else {
+            0
+        }
+    }))
+}
+
 pub(crate) fn font_error() -> &'static str {
     lang::pick(
         "The terminal font size must be a number from 9 to 32.",
@@ -155,6 +169,12 @@ pub(crate) fn command_error() -> &'static str {
     lang::pick(
         "The command after login can have at most 1024 characters and cannot contain control characters other than tab.",
         "Polecenie po zalogowaniu może mieć najwyżej 1024 znaki i nie może zawierać znaków sterujących poza tabulatorem.",
+    )
+}
+pub(crate) fn port_error() -> &'static str {
+    lang::pick(
+        "The port must be a number from 1 to 65535.",
+        "Port musi być liczbą od 1 do 65535.",
     )
 }
 pub(crate) fn cli_port_error() -> &'static str {
@@ -203,6 +223,11 @@ pub fn is_network_path(p: &str) -> bool {
         .unwrap_or(p);
     let mut c = p.chars();
     matches!((c.next(), c.next()), (Some('/' | '\\'), Some('/' | '\\')))
+}
+
+/// Text from the form without the spaces around it (often pasted along); nothing left inherits.
+fn trimmed(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
 impl FieldsIo {
@@ -275,6 +300,9 @@ impl FieldsIo {
         {
             return Err(font_error().into());
         }
+        if self.port == Some(0) {
+            return Err(port_error().into());
+        }
         if self.cli_port == Some(0) {
             return Err(cli_port_error().into());
         }
@@ -343,8 +371,8 @@ impl FieldsIo {
         };
         Fields {
             port: self.port,
-            username: self.username.filter(|s| !s.is_empty()),
-            domain: self.domain.filter(|s| !s.is_empty()),
+            username: trimmed(self.username),
+            domain: trimmed(self.domain),
             password,
             ssh_key,
             ssh_key_path: self.ssh_key_path,
@@ -354,7 +382,7 @@ impl FieldsIo {
             terminal_scheme: self.terminal_scheme.filter(|s| !s.is_empty()),
             rdp_multimon: self.rdp_multimon,
             rdp_kerberos: self.rdp_kerberos,
-            rdp_kdc: self.rdp_kdc.filter(|s| !s.is_empty()),
+            rdp_kdc: trimmed(self.rdp_kdc),
             rdp_profile: self.rdp_profile,
             rdp_webauthn: self.rdp_webauthn,
             rdp_smartcard: self.rdp_smartcard,
@@ -533,6 +561,50 @@ mod tests {
         }
         .apply(&existing, None);
         assert_eq!(clear.password, None);
+    }
+
+    #[test]
+    fn login_texts_lose_the_spaces_around_them() {
+        let io = FieldsIo {
+            username: Some(" root ".into()),
+            domain: Some("  ".into()),
+            rdp_kdc: Some("kdc.example\t".into()),
+            password: Some(" secret ".into()),
+            ..Default::default()
+        };
+        let f = io.apply(&Fields::default(), None);
+        assert_eq!(f.username.as_deref(), Some("root"));
+        assert_eq!(f.domain, None);
+        assert_eq!(f.rdp_kdc.as_deref(), Some("kdc.example"));
+        assert_eq!(f.password.as_deref(), Some(" secret "));
+    }
+
+    #[test]
+    fn a_number_that_is_not_a_port_is_named_in_the_error() {
+        let prepare = |json: &str| {
+            serde_json::from_str::<FieldsIo>(json)
+                .unwrap()
+                .prepare()
+                .map(|_| ())
+        };
+        for bad in ["0", "70000", "22.5", "-5"] {
+            assert_eq!(
+                prepare(&format!(r#"{{"port":{bad}}}"#)),
+                Err(port_error().to_owned())
+            );
+            assert_eq!(
+                prepare(&format!(r#"{{"cli_port":{bad}}}"#)),
+                Err(cli_port_error().to_owned())
+            );
+        }
+        for good in ["1", "22", "65535", "null"] {
+            assert_eq!(
+                prepare(&format!(r#"{{"port":{good},"cli_port":{good}}}"#)),
+                Ok(())
+            );
+        }
+        let io: FieldsIo = serde_json::from_str(r#"{"port":22}"#).unwrap();
+        assert_eq!((io.port, io.cli_port), (Some(22), None));
     }
 
     #[test]

@@ -22,9 +22,17 @@
 
   /** Fills the editor and shows it: with a longer list it is below the visible part. */
   function open(s: Snippet) {
-    edit(s);
+    // Already in the editor: what was changed there stays.
+    if (s.id !== editing) edit(s);
     nameInput?.focus({ preventScroll: true });
     nameInput?.closest('.editor')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** The snippet to open after the question about the one typed and not saved. */
+  let replacing = $state<Snippet | null>(null);
+  function askOpen(s: Snippet) {
+    if (hasDraft() && s.id !== editing) replacing = s;
+    else open(s);
   }
 
   function edit(s: Snippet | null) {
@@ -108,7 +116,7 @@
         <span class="name">{s.name}</span>
         <span class="preview mono muted">{previewText(s.text)}</span>
       </div>
-      <button type="button" class="btn compact" disabled={busy} onclick={() => open(s)}><Icon name="pencil" size={14} /> {t('settings.snippets.edit')}</button>
+      <button type="button" class="btn compact" disabled={busy} onclick={() => askOpen(s)}><Icon name="pencil" size={14} /> {t('settings.snippets.edit')}</button>
       <button type="button" id="snippet-remove-{s.id}" class="btn compact" disabled={busy} onclick={() => (removing = s)}><Icon name="trash" size={14} /> {t('settings.snippets.remove')}</button>
     </li>
   {:else}
@@ -135,6 +143,17 @@
   </div>
   {#if error}<div class="error" role="alert"><Icon name="alert" size={14} /> {error}</div>{/if}
 </div>
+
+{#if replacing}
+  {@const s = replacing}
+  <Modal title={t('settings.snippets.replace_title')} onclose={() => (replacing = null)} width={440}>
+    <p class="question">{#each pieces(t('settings.snippets.replace_text')) as part}{#if part === '{name}'}<b>{s.name}</b>{:else}{part}{/if}{/each}</p>
+    {#snippet footer()}
+      <button class="btn primary" type="button" onclick={() => (replacing = null)}>{t('common.go_back')}</button>
+      <button class="btn danger" type="button" onclick={() => { open(s); replacing = null; }}>{t('settings.snippets.replace')}</button>
+    {/snippet}
+  </Modal>
+{/if}
 
 {#if removing}
   {@const s = removing}

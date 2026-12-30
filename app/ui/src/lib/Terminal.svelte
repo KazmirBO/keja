@@ -10,7 +10,8 @@
   import { cancelPasswordPrompts, focusPane, host as hostById, modalOpen, needsKeyPassphrase, needsPassword, notify, onSessionsEnded, reconnect, registerTerminalActions, requestCloseTabs, requestPassword, setTabLive, ui } from './store.svelte';
   import { matchAction, matchAppAction } from './shortcuts';
   import { loadTerminalFont, terminalOptions } from './terminalOptions';
-  import { clearAllGlyphAtlases, fontReady, trackAtlasOwner } from './glyphAtlas';
+  import { stopCursorBlink } from './webglCursor';
+  import { clearAllGlyphAtlases, fontReady, measureCell, trackAtlasOwner } from './glyphAtlas';
   import { terminalTheme } from './terminalThemes';
   import Icon from './Icon.svelte';
   import UploadFiles from './UploadFiles.svelte';
@@ -20,6 +21,8 @@
   import { droppedFiles, hasFiles } from './upload';
   import { decodeOsc7, linkHintParts } from './remoteTree';
   import { hasControl, sanitizePaste } from './paste';
+  import { watchSelection } from './selectionMouse';
+  import { isMac } from './platform';
   import { busyOutside, releaseFocusInside } from './focus';
   import { t, tn } from './i18n/index.svelte';
 
@@ -64,6 +67,10 @@
       if (sessionId === id) forwardStates = states;
     } catch { /* the session has just ended */ }
     forwardBusy = null;
+    // The pressed button lost the focus (disabled, or gone with the start); without it in the list
+    // Escape would not close the list and the next keys would go nowhere.
+    await tick();
+    if (forwardsOpen && document.activeElement === document.body) forwardsBtn?.focus();
   }
   const forwardsFailed = $derived(failedCount(forwardStates));
   $effect(() => {
@@ -126,14 +133,16 @@
   // A bundled font loads on first use, and until then xterm measures the cell and fills its glyph
   // atlas with the fallback font (other width, empty boxes in place of icons). After loading the
   // atlas is cleared and the terminal fitted again. A font that is already loaded (the next tab)
-  // needs neither. The atlas is shared with the other tabs, so it is cleared in all of them
-  // (`glyphAtlas.ts`).
+  // needs neither, but its files for other scripts may still be missing, so loading is asked for
+  // every time (nothing happens when they are there). The atlas is shared with the other tabs, so
+  // it is cleared in all of them (`glyphAtlas.ts`).
   let destroyed = false;
   function redrawWhenFontLoaded(fontFamily: string, fontSize: number) {
-    if (fontReady(fontFamily, fontSize)) return;
+    const ready = fontReady(fontFamily, fontSize);
     void loadTerminalFont(fontFamily, fontSize).then(() => {
-      if (destroyed || !term || term.options.fontFamily !== fontFamily || term.options.fontSize !== fontSize) return;
+      if (ready || destroyed || !term || term.options.fontFamily !== fontFamily || term.options.fontSize !== fontSize) return;
       clearAllGlyphAtlases();
+      measureCell(term);
       refit();
     });
   }
@@ -413,6 +422,8 @@
     // The addon also refreshes the matches after new output, so the counter follows the buffer.
     const resultsSub = search.onDidChangeResults(({ resultIndex, resultCount }) => {
       searchResults = searchText ? { index: resultIndex + 1, count: resultCount } : null;
+      // The text looked for in vain may have been printed since.
+      if (resultCount > 0) searchMiss = false;
     });
     // http and https addresses in plain text.
     term.loadAddon(new WebLinksAddon(activateLink, { hover: (_e, uri) => (linkHint = uri), leave: () => (linkHint = null) }));
@@ -423,11 +434,17 @@
     // The WebGL renderer (on the graphics card) is faster than DOM. When it fails (no WebGL2) or
     // the context is lost, the addon is removed and xterm goes back to the DOM renderer. With
     // hardware acceleration off in the settings the DOM renderer is used from the start.
+    let webgl: WebglAddon | null = null;
     if (ui.gpu) {
       try {
-        const webgl = new WebglAddon();
-        webgl.onContextLoss(() => webgl.dispose());
-        term.loadAddon(webgl);
+        const addon = (webgl = new WebglAddon());
+        addon.onContextLoss(() => {
+          addon.dispose();
+          stopCursorBlink(addon);
+          // The cells of the DOM renderer have another width (WebGL rounds it to whole pixels).
+          refit();
+        });
+        term.loadAddon(addon);
       } catch {
         // the DOM renderer stays
       }
@@ -450,6 +467,11 @@
       else document.execCommand('copy');
     };
     term.attachCustomKeyEventHandler((e) => {
+      // AltGr alone types nothing, but xterm takes it for a dead key and drops the next key without a
+      // character (Backspace, an arrow).
+      if (e.key === 'AltGraph') return false;
+      // WebKitGTK opens its window with emoji on Ctrl+. and Ctrl+; and gives it the keyboard.
+      if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === '.' || e.key === ';')) e.preventDefault();
       if (matchAppAction(ui.doc?.settings, e)) return false;
       if (!isCopy(e)) return true;
       e.preventDefault();
@@ -463,33 +485,45 @@
       files?.promptSeen();
       return true;
     });
+    // Input dropped because the server does not receive it is reported once, not at every key; the
+    // next time after some input has gone through again.
+    let dropped = false;
+    const write = (id: string, bytes: Uint8Array) => void sshWrite(id, bytes).then((taken) => {
+      if (!taken && !dropped && !disposed) notify(t('shell.term.input_dropped', { host: hostName }), true);
+      dropped = !taken;
+    });
     term.onData((s) => {
       if (!sessionId) return;
-      void sshWrite(sessionId, encoder.encode(s));
+      write(sessionId, encoder.encode(s));
       // Enter usually ends a command that may have changed files: the panel refreshes the list
       // after it.
       if (s.includes('\r') || s.includes('\n')) files?.commandSent();
     });
-    term.onBinary((s) => sessionId && void sshWrite(sessionId, Uint8Array.from(s, (c) => c.charCodeAt(0))));
+    term.onBinary((s) => sessionId && write(sessionId, Uint8Array.from(s, (c) => c.charCodeAt(0))));
 
-    // Copy on select: after the mouse button is released, when there is a selection. A selection often
-    // ends outside the terminal, so the release is awaited in the whole document. Searching stops
+    // Copy on select: after the left button is released, when there is a selection. Searching stops
     // following the output meanwhile: its refresh would replace the text selected by the user.
-    const onMouseMove = (e: MouseEvent) => { if (e.buttons & 1) pauseSearch(); };
-    const onMouseUp = () => {
-      document.removeEventListener('mousemove', onMouseMove);
-      if (!term?.hasSelection()) return;
-      pauseSearch();
-      if (opts.copyOnSelect) copySelection();
-    };
-    const onMouseDown = () => {
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp, { once: true });
-    };
+    const stopSelection = watchSelection(el, document, {
+      drag: pauseSearch,
+      done: () => {
+        if (!term?.hasSelection()) return;
+        pauseSearch();
+        if (opts.copyOnSelect) copySelection();
+      },
+    });
     // Paste with the right button: the backend reads the text (the browser clipboard may be
     // blocked).
     const onContext = (e: MouseEvent) => {
-      if (!opts.pasteRightClick) return;
+      if (!opts.pasteRightClick) {
+        // The button belongs to a program that uses the mouse. The menu of the window would open
+        // over it, and on Linux it also takes the release, so the program would see the button
+        // held down. With Shift the mouse works on the text, as in xterm, and the menu stays.
+        if (term && term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       api
@@ -509,13 +543,10 @@
       const clean = sanitizePaste(e.clipboardData.getData('text/plain'));
       if (clean) term?.paste(clean);
     };
-    el.addEventListener('mousedown', onMouseDown, true);
     el.addEventListener('contextmenu', onContext, true);
     el.addEventListener('paste', onPaste, true);
     stopOpts = () => {
-      el.removeEventListener('mousedown', onMouseDown, true);
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
+      stopSelection();
       el.removeEventListener('contextmenu', onContext, true);
       el.removeEventListener('paste', onPaste, true);
     };
@@ -608,7 +639,12 @@
       else void api.cancelConnect(connecting).catch(() => {});
       untrackAtlas();
       resultsSub.dispose();
+      // xterm leaves the WebGL context of a closed terminal to the garbage collector, and a page has a
+      // limit of live ones (about 16): Chromium then takes the oldest, e.g. of an RDP session still open.
+      const canvases = [...(term?.element?.querySelectorAll<HTMLCanvasElement>('canvas:not(.xterm-link-layer)') ?? [])];
       term?.dispose();
+      if (webgl) stopCursorBlink(webgl);
+      for (const c of canvases) c.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
     };
   });
 </script>
@@ -692,7 +728,7 @@
   {#if linkHint !== null && status === 'connected'}
     {@const parts = linkHintParts(linkHint)}
     <div class="link-hint" aria-hidden="true" style:max-width={filesOpen ? 'calc(100% - var(--files-w) - 16px)' : 'calc(100% - 16px)'}>
-      <span class="how">{t('shell.term.link_hint')}</span>
+      <span class="how">{t(isMac() ? 'shell.term.link_hint_mac' : 'shell.term.link_hint')}</span>
       <span class="host">{parts.head}</span><span class="rest">{parts.tail}</span>
     </div>
   {/if}

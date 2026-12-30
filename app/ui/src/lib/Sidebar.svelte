@@ -56,6 +56,8 @@
   // the menu.
   const PEEK_DELAY_MS = 450;
   let peek = $state<{ host: HostView; x: number; y: number } | null>(null);
+  /** Height of the note: its top moves up as far as needed to keep the whole note in the window. */
+  let peekHeight = $state(0);
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
   function showPeek(h: HostView, row: HTMLElement, delay: number) {
     clearTimeout(peekTimer);
@@ -93,8 +95,9 @@
     try { localStorage.setItem(EXPANDED_KEY, JSON.stringify([...next])); } catch { /* no local storage */ }
   }
 
-  // Showing a host from outside (a link): we expand the folders above it, select it and scroll to
-  // it.
+  // Showing a host from outside (a link, a new host): we expand the folders above it, select it and
+  // scroll to it. The arrows go on from it: after its form closes, focus is back on the row the
+  // form was opened from.
   $effect(() => {
     const id = ui.reveal;
     if (!id) return;
@@ -107,7 +110,12 @@
       expanded = next;
       query = '';
       selected = { kind: 'host', id };
-      queueMicrotask(() => document.querySelector(`[data-host="${id}"]`)?.scrollIntoView({ block: 'nearest' }));
+      queueMicrotask(() => {
+        document.querySelector(`[data-host="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+        const key = `host-${id}`;
+        if (!modalOpen() && treeEl.contains(document.activeElement)) rowEl(key)?.focus();
+        else rowFocused(key);
+      });
     });
   });
 
@@ -158,7 +166,8 @@
     lastIndex = rowKeys.findIndex((r) => r.key === key);
   }
 
-  // A removed row hands focus to the row that took its place.
+  // A removed row hands focus to the row that took its place. A row moved to another folder is made
+  // anew there and keeps the focus: otherwise its neighbor would be the one selected.
   let rowHadFocus = false;
   $effect.pre(() => {
     void rowKeys;
@@ -166,7 +175,8 @@
   });
   $effect(() => {
     if (!rowKeys.length || !rowHadFocus || treeEl.contains(document.activeElement) || modalOpen()) return;
-    focusRow(Math.min(Math.max(lastIndex, 0), rowKeys.length - 1));
+    const moved = rowKeys.findIndex((r) => r.key === untrack(() => lastRow));
+    focusRow(moved >= 0 ? moved : Math.min(Math.max(lastIndex, 0), rowKeys.length - 1));
   });
 
   function openSortMenu(e: MouseEvent) {
@@ -184,7 +194,7 @@
   }
 
   async function run(action: () => Promise<unknown>) {
-    try { await action(); await refresh(); } catch (e) { notify(String(e), true); }
+    try { await action(); await refresh(); } catch (e) { if (ui.phase === 'unlocked') notify(String(e), true); }
   }
 
   function askDelete(kind: 'host' | 'folder', id: Id) {
@@ -321,9 +331,11 @@
     scrollFrame = requestAnimationFrame(scrollStep);
   }
   function dragOver(e: DragEvent, target: Id | 'root') {
+    // A session tab, text or a file is not taken: `dropGuard.ts` shows that and refuses the drop.
+    if (!dragging) return;
     e.stopPropagation();
     gap = null;
-    if (target !== 'root' && dragging?.blocked.has(target)) {
+    if (target !== 'root' && dragging.blocked.has(target)) {
       // Without preventDefault the browser shows that dropping is not allowed here.
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
       dropTarget = null;
@@ -333,16 +345,13 @@
     dropTarget = target;
   }
   async function drop(e: DragEvent, target: Id | 'root') {
+    const moved = dragging;
+    if (!moved) return;
     e.preventDefault();
     e.stopPropagation();
-    dropTarget = null;
-    gap = null;
-    dragging = null;
-    scrollSpeed = 0;
-    let payload: { kind: 'host' | 'folder'; id: Id };
-    try { payload = JSON.parse(e.dataTransfer?.getData('text/plain') ?? ''); } catch { return; }
+    dragEnd();
     const dest = target === 'root' ? null : target;
-    await run(() => (payload.kind === 'host' ? api.moveHost(payload.id, dest) : api.moveFolder(payload.id, dest)));
+    await run(() => (moved.kind === 'host' ? api.moveHost(moved.id, dest) : api.moveFolder(moved.id, dest)));
   }
 
   function rowKey(e: KeyboardEvent, kind: 'host' | 'folder', id: Id, key: string) {
@@ -545,7 +554,7 @@
 </aside>
 
 {#if peek}
-  <div id="host-peek" class="peek" role="tooltip" style="left:{peek.x}px; top:{Math.min(peek.y, innerHeight - 220)}px">
+  <div id="host-peek" class="peek" role="tooltip" bind:offsetHeight={peekHeight} style="left:{peek.x}px; top:{Math.max(8, Math.min(peek.y, innerHeight - peekHeight - 8))}px">
     <div class="peek-head"><span class="badge {peek.host.protocol}">{peek.host.protocol.toUpperCase()}</span> <b>{peek.host.name}</b></div>
     <div class="peek-addr mono">{peek.host.address}</div>
     <p class="peek-note">{peek.host.notes}</p>
@@ -553,7 +562,7 @@
 {/if}
 
 {#if menu}
-  <Menu x={menu.x} y={menu.y} onclose={() => (menu = null)}>
+  <Menu x={menu.x} y={menu.y} label={menuHost?.name ?? menuFolder?.name ?? t('shell.sidebar.hosts')} onclose={() => (menu = null)}>
     {#if menuHost}
       <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name={menuHost.protocol === 'ftp' ? 'folder' : 'terminal'} /> {t('shell.connect')}</button>
       {#if menuHost.protocol === 'rdp'}
@@ -639,9 +648,10 @@
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   .star { color: var(--text-muted); display: inline-flex; }
   /* Note preview: like a menu (panel, border, shadow), read only; it does not capture the mouse. */
-  .peek { animation: fade-in var(--dur-fast) var(--ease-out); position: fixed; z-index: 60; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
+  .peek { animation: fade-in var(--dur-fast) var(--ease-out); position: fixed; z-index: 40; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
   .peek-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
-  .peek-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  /* The whole name: the row of a host with a note has no hint of its own with it. */
+  .peek-head b { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
   .peek-addr { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
   .peek-note { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: hidden; }
   .empty { animation: fade-in var(--dur) var(--ease-out); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 12px; color: var(--text-muted); text-align: center; }

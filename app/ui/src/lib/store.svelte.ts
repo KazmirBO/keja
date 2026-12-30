@@ -40,6 +40,8 @@ export interface PasswordPrompt {
 }
 
 export interface Notice {
+  /** Two notices may have the same text and time, so the list needs its own identifier. */
+  id: number;
   time: number;
   text: string;
 }
@@ -97,19 +99,35 @@ export function setRdpBar(pos: BarPos) {
   saveBarPos(pos);
 }
 
+let noticeSeq = 0;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 /** Notification in a toast and in the history; `error` changes the icon to a warning. */
 export function notify(message: string, error = false) {
   ui.noticeError = error;
-  ui.history.unshift({ time: Date.now(), text: message });
+  ui.history.unshift({ id: ++noticeSeq, time: Date.now(), text: message });
   if (ui.history.length > 50) ui.history.pop();
   ui.notice = message;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => (ui.notice = null), 6000);
 }
 
+const THEME_KEY = 'mrm.theme';
+
+/** The theme is kept in the hosts file, which is still encrypted on the unlock screen, so the last one
+ *  is remembered on this computer. Without it the system decides. */
+function lastTheme(): Settings['theme'] {
+  try {
+    const mode = localStorage.getItem(THEME_KEY);
+    return mode === 'dark' || mode === 'light' ? mode : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+/** The theme of the settings, or the remembered one while the hosts file is locked. */
 export function applyTheme(settings: Settings | undefined) {
-  const mode = settings?.theme ?? 'system';
+  const mode = settings?.theme ?? lastTheme();
+  if (settings) try { localStorage.setItem(THEME_KEY, mode); } catch { /* no local storage */ }
   const light = mode === 'light' || (mode === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
   const before = document.documentElement.dataset.theme;
   if (light) document.documentElement.dataset.theme = 'light';
@@ -117,10 +135,42 @@ export function applyTheme(settings: Settings | undefined) {
   if (document.documentElement.dataset.theme !== before) ui.themeRev++;
 }
 
+/** Open tabs follow a new name of their host, like the bar and the messages of the session do. The
+ *  number of a further tab ("name (2)") stays. */
+function renameTabs(before: HostView[], after: HostView[]) {
+  for (const tab of ui.tabs) {
+    const old = before.find((h) => h.id === tab.hostId)?.name;
+    const name = after.find((h) => h.id === tab.hostId)?.name;
+    if (old && name && old !== name && tab.title.startsWith(old)) tab.title = name + tab.title.slice(old.length);
+  }
+}
+
+/** Grows with every lock. An answer asked for before a lock may come after it, and then it must not bring
+ *  the contents of the file back. */
+let locks = 0;
+let docAsked = 0;
+let docShown = 0;
+
+/** Reads the document again. Fails when the file was locked meanwhile, also while the lock is still on its
+ *  way to the backend, so that whoever saved a change says nothing about it above the unlock screen. */
 export async function refresh() {
-  ui.doc = await api.getDoc();
+  if (ui.phase !== 'unlocked' || !(await loadDoc())) throw t('shell.app.locked_meanwhile');
+}
+
+/** `false` when the file was locked before the answer. */
+async function loadDoc(): Promise<boolean> {
+  const at = locks;
+  const asked = ++docAsked;
+  const doc = await api.getDoc();
+  if (at !== locks) return false;
+  // Of two calls at once the later one brings the newer document, also when its answer comes first.
+  if (asked < docShown) return true;
+  docShown = asked;
+  renameTabs(ui.doc?.hosts ?? [], doc.hosts);
+  ui.doc = doc;
   applyTheme(ui.doc.settings);
   void refreshSync();
+  return true;
 }
 
 /** The settings of this computer were damaged at the start; said once, after the unlock. */
@@ -182,7 +232,7 @@ export function startUpdate(version: string, unsaved = false) {
 }
 
 export async function afterUnlock() {
-  await refresh();
+  if (!(await loadDoc())) return;
   ui.phase = 'unlocked';
   tellConfigReset();
 }
@@ -209,6 +259,7 @@ export function mayBeTyping(): boolean {
  * remote version).
  */
 export function onLocked() {
+  locks++;
   ui.closeConfirm = null;
   ui.quitConfirm = null;
   ui.lockConfirm = null;
@@ -258,6 +309,11 @@ export function terminalAction(tabId: string): TerminalActions | undefined {
   return terminalActions.get(tabId);
 }
 
+/** Number of connected sessions; a tab that is connecting or has ended does not count. */
+export function liveCount(): number {
+  return ui.tabs.filter((t) => t.live).length;
+}
+
 export async function lockVault() {
   onLocked();
   await api.lock();
@@ -271,7 +327,7 @@ export async function lockVault() {
  * inactivity and from the tray goes through the backend and does not ask.
  */
 export function requestLock(modal: boolean = modalOpen()) {
-  const live = ui.tabs.filter((t) => t.live).length;
+  const live = liveCount();
   if (live > 0 && !modal && ui.doc?.settings.confirm_close_tab) {
     ui.lockConfirm = live;
     return;
@@ -290,6 +346,14 @@ export function host(id: Id): HostView | undefined {
 
 let tabSeq = 0;
 
+/** What a tab of the host shows. `cli` counts only for an RDP host, `files` only for an SSH one, and an
+ *  FTP host has files alone. */
+function tabKind(h: HostView, cli: boolean, files: boolean): Pick<Tab, 'protocol' | 'cli' | 'files'> {
+  if (cli && h.protocol === 'rdp') return { protocol: 'ssh', cli: true };
+  if ((files && h.protocol === 'ssh') || h.protocol === 'ftp') return { protocol: h.protocol, files: true };
+  return { protocol: h.protocol };
+}
+
 /**
  * Opens a new tab of a host. In a screen split the tab goes to the focused pane (like clicking a tab
  * outside the layout); with `beside` (duplicate of a tab visible in a pane) it first tries a new
@@ -298,8 +362,6 @@ let tabSeq = 0;
  * tab of an SSH host; it is ignored for RDP hosts. An FTP host always opens a files tab.
  */
 export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli = false, files = false) {
-  const asCli = cli && h.protocol === 'rdp';
-  const asFiles = (files && h.protocol === 'ssh') || h.protocol === 'ftp';
   ui.recent = pushRecent(ui.recent, h.id);
   saveRecent(ui.recent);
   const titles = new Set(ui.tabs.filter((t) => t.hostId === h.id).map((t) => t.title));
@@ -307,7 +369,7 @@ export function openHost(h: HostView, beside?: { tab: string; stage: Size }, cli
   for (let n = 2; titles.has(title); n++) title = `${h.name} (${n})`;
   const id = crypto.randomUUID();
   ui.tabs.push({
-    id, hostId: h.id, protocol: asCli ? 'ssh' : h.protocol, ...(asCli ? { cli: true } : {}), ...(asFiles ? { files: true } : {}),
+    id, hostId: h.id, ...tabKind(h, cli, files),
     title, generation: 0, live: false, seq: ++tabSeq,
   });
   if (beside && ui.layout && contains(ui.layout, beside.tab)) {
@@ -538,7 +600,10 @@ const ACTIVITY_INTERVAL_MS = 15_000;
 let lastActivity = -Infinity;
 /** Reports user activity to the backend at most once per 15 s, only with the file unlocked. */
 export function reportActivity(now: number = Date.now()) {
-  if (ui.phase !== 'unlocked' || now - lastActivity < ACTIVITY_INTERVAL_MS) return;
+  const since = now - lastActivity;
+  // A negative time means a clock set back: waiting until it catches up would let the file lock
+  // while the program is in use.
+  if (ui.phase !== 'unlocked' || (since >= 0 && since < ACTIVITY_INTERVAL_MS)) return;
   lastActivity = now;
   void api.userActivity().catch(() => {});
 }
@@ -546,6 +611,14 @@ export function reportActivity(now: number = Date.now()) {
 export function reconnect(id: string) {
   const t = ui.tabs.find((x) => x.id === id);
   if (t) {
+    // The protocol of the host may have changed since the tab was opened.
+    const h = host(t.hostId);
+    if (h) {
+      const kind = tabKind(h, t.cli ?? false, t.files ?? false);
+      t.protocol = kind.protocol;
+      t.cli = kind.cli;
+      t.files = kind.files;
+    }
     t.generation += 1;
     t.live = false;
   }

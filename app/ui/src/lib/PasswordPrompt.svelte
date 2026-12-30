@@ -15,7 +15,16 @@
     prompt.resolve(password);
     password = '';
   }
+  // A window that opened by itself while the user was typing does not close for a moment: Escape
+  // pressed for another window or session must not drop the connection.
+  let ready = $state(false);
+  $effect(() => {
+    const timer = setTimeout(() => (ready = true), focus === 'window' ? 500 : 0);
+    return () => clearTimeout(timer);
+  });
+
   function cancel() {
+    if (!ready) return;
     prompt.resolve(null);
     password = '';
   }

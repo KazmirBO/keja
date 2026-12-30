@@ -40,7 +40,7 @@ describe('texts', () => {
     expect(conflictTitle(conflict({ key: { kind: 'snippet', id: 'a' }, name: 'uptime' }))).toBe('Fragment „uptime”');
   });
   it('says what each side did', () => {
-    expect(editsText(conflict({ local: 'removed', remote: 'changed' }))).toBe('usunięty tutaj, zmieniony w folderze');
+    expect(editsText(conflict({ local: 'removed', remote: 'changed' }))).toBe('usunięto tutaj, zmieniono w folderze');
   });
   it('summarizes the plan with plural forms', () => {
     expect(planSummary({ conflicts: [], from_local: 1, from_remote: 5, kept: 0 })).toEqual([

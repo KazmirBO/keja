@@ -53,6 +53,10 @@ input[type='text'], input[type='password'], input[type='number'], input[type='se
 input[type='search'] { appearance: none; }
 ::placeholder { color: var(--text-muted); opacity: 1; }
 textarea { height: auto; padding: 8px 10px; resize: vertical; min-height: 64px; }
+/* The hidden field of xterm has the size of a cell and follows the cursor. Taller, with the cursor on
+   the last line it reached below the view, and scrolling to a row of the files panel moved the whole
+   view up. */
+.xterm .xterm-helper-textarea { min-height: 0; }
 /* WebKitGTK draws a native select in the GTK theme (light background) and ignores `background`,
    and the text inherits the light color of the dark theme, so it was nearly invisible. Own look
    with an arrow made of two gradients in the token color. */

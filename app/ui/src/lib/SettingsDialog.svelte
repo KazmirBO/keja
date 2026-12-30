@@ -9,6 +9,7 @@
   import AboutDialog from './AboutDialog.svelte';
   import TrustedKeysDialog from './TrustedKeysDialog.svelte';
   import LanguageSelect from './LanguageSelect.svelte';
+  import { withoutHiddenFont } from './validation';
   import { t } from './i18n/index.svelte';
   import SyncPanel from './settings/SyncPanel.svelte';
   import ShortcutsPanel from './settings/ShortcutsPanel.svelte';
@@ -154,6 +155,7 @@
     e.preventDefault();
     error = '';
     invalid = null;
+    settings = withoutHiddenFont(settings);
     const bad = settingsError(settings);
     if (bad) return fail(bad.category, bad.message);
     if (local) {
@@ -374,7 +376,7 @@
     <KeysPanel bind:this={keys} />
     <MfaPanel bind:this={mfa} />
   {:else if id === 'sync'}
-    <SyncPanel {onclose} onmerged={takeMergedSettings} />
+    <SyncPanel onmerged={takeMergedSettings} />
   {:else if id === 'transfer'}
     <TransferPanel folder={exportFolder} />
   {:else if id === 'snippets'}

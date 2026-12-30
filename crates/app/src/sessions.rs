@@ -481,8 +481,12 @@ async fn ask_ssh_prompt(app: AppHandle, question: KbdQuestion, attempt: Attempt)
     };
     if answer.is_none() {
         // An interrupted question is no longer "unanswered in time": the entry disappears here, not
-        // in `PromptGuard`.
-        state.prompts.lock().expect("prompts").remove(&id);
+        // in `PromptGuard`. The dialog of a closed tab must go too (it may still wait behind another
+        // window); after a lock the entry and the dialog are already gone.
+        let waiting = state.prompts.lock().expect("prompts").remove(&id).is_some();
+        if waiting {
+            let _ = app.emit("ssh-prompt-expired", id);
+        }
     }
     state.log(format!(
         "{}: {}",
@@ -1672,11 +1676,15 @@ pub fn ssh_write(state: State<'_, AppState>, request: Request<'_>) -> Result<(),
     let live = live(&state, id)?;
     let shell = live.shell.as_ref().ok_or_else(no_terminal)?;
     shell.write(data.clone()).map_err(|e| {
+        if !matches!(e, ssh::Error::WriteBacklog) {
+            return e.to_string();
+        }
         // The server is not receiving data (the write queue is full): a log entry once per session.
-        if matches!(e, ssh::Error::WriteBacklog) && shell.first_backlog_report() {
+        if shell.first_backlog_report() {
             state.log(format!("SSH: {}: {e}", live.name));
         }
-        e.to_string()
+        // The prefix tells the interface that the typed or pasted text was dropped.
+        format!("WRITE_BACKLOG:{e}")
     })
 }
 

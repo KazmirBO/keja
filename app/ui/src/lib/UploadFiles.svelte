@@ -3,7 +3,7 @@
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import { api, uploadChunk, type Id } from './api';
-  import { notify } from './store.svelte';
+  import { mayBeTyping, notify } from './store.svelte';
   import { dateLocale, t, tn } from './i18n/index.svelte';
   import { fileSource, formatSize, lastDir, listedDir, rememberDir, runUploads, targetDir, type Conflict, type Progress } from './upload';
   import { uploadNotice } from './transferNotice';
@@ -27,7 +27,7 @@
 
   let picker: HTMLInputElement;
   let plan = $state<{ files: File[]; dir: string; loading: boolean; error: string; invalid: boolean } | null>(null);
-  let conflict = $state<{ name: string; dir: string; answer: (c: Conflict) => void } | null>(null);
+  let conflict = $state<{ name: string; dir: string; focus: 'field' | 'window'; answer: (c: Conflict) => void } | null>(null);
   let progress = $state<(Progress & { started: number; now: number }) | null>(null);
   /** The user stopped the upload: the bar says so until the server has let go of the file. */
   let stopping = $state(false);
@@ -127,7 +127,9 @@
         current = null;
         await api.uploadCancel(upload);
       },
-      askConflict: (name) => new Promise<Conflict>((answer) => (conflict = { name, dir, answer })),
+      // The question comes in the middle of the upload, when the user may be typing in the session: Enter
+      // meant for the shell must not replace the file.
+      askConflict: (name) => new Promise<Conflict>((answer) => (conflict = { name, dir, focus: mayBeTyping() ? 'window' : 'field', answer })),
       progress: (p) => (progress = { ...p, started, now: performance.now() }),
       cancelled: () => stopping || destroyed,
     });
@@ -151,6 +153,15 @@
   function answer(c: Conflict) {
     conflict?.answer(c);
     conflict = null;
+  }
+
+  /** Moves a window out of the session view, which is not drawn while another tab is open. Focus is lost
+   *  on the way, and in a view that is not drawn the window could not take it at all. */
+  function atBody(node: HTMLElement) {
+    const at = document.activeElement;
+    document.body.append(node);
+    (node.contains(at) ? (at as HTMLElement) : node.querySelector<HTMLElement>('[role="dialog"]'))?.focus();
+    return { destroy: () => node.remove() };
   }
 
   onDestroy(() => {
@@ -213,15 +224,18 @@
 
 {#if conflict}
   {@const c = conflict}
-  <Modal title={t('shell.upload.exists_title')} onclose={() => answer('cancel')} width={480}>
-    <p class="question">{t('shell.upload.exists_text', { name: c.name, dir: c.dir })}</p>
-    {#snippet footer()}
-      <button class="btn" type="button" onclick={() => answer('cancel')}>{t('shell.upload.stop')}</button>
-      <button class="btn" type="button" onclick={() => answer('skip')}>{t('shell.upload.skip')}</button>
-      <button class="btn" type="button" onclick={() => answer('replace_all')}>{t('shell.upload.replace_all')}</button>
-      <button class="btn primary" type="button" onclick={() => answer('replace')}>{t('shell.upload.replace')}</button>
-    {/snippet}
-  </Modal>
+  <!-- The tab may be in the background by now, so the title names the host. -->
+  <div use:atBody>
+    <Modal title="{t('shell.upload.exists_title')} - {hostName}" onclose={() => answer('cancel')} width={560} focus={c.focus}>
+      <p class="question">{t('shell.upload.exists_text', { name: c.name, dir: c.dir })}</p>
+      {#snippet footer()}
+        <button class="btn" type="button" onclick={() => answer('cancel')}>{t('shell.upload.stop')}</button>
+        <button class="btn" type="button" onclick={() => answer('skip')}>{t('shell.upload.skip')}</button>
+        <button class="btn" type="button" onclick={() => answer('replace_all')}>{t('shell.upload.replace_all')}</button>
+        <button class="btn primary" type="button" onclick={() => answer('replace')}>{t('shell.upload.replace')}</button>
+      {/snippet}
+    </Modal>
+  </div>
 {/if}
 
 {#if progress}

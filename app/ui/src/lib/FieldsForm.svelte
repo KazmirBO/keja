@@ -115,7 +115,8 @@
         {fields.clear_password ? t('hosts.fields.undo') : t('common.delete')}
       </button>
     </span>
-  {:else if inheritedPw}
+  {/if}
+  {#if inheritedPw && (!fields.has_password || fields.clear_password)}
     <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.password_inherited', { from: inheritedPw })}</span>
   {/if}
 </div>
@@ -149,7 +150,7 @@
       <input id="f-key-pass" type="password" bind:value={fields.ssh_key_passphrase} autocomplete="off" />
     {/if}
     <span class="hint">{t('hosts.fields.key_encrypted_note')}</span>
-    {#if !fields.has_ssh_key && !fields.ssh_key?.trim() && inheritedKey}
+    {#if inheritedKey && (fields.clear_ssh_key || (!fields.has_ssh_key && !fields.ssh_key?.trim()))}
       <span class="hint"><Icon name="route" size={12} /> {t('hosts.fields.key_inherited', { from: inheritedKey.from })} <span class="mono">{inheritedKey.algorithm} {inheritedKey.fingerprint}</span></span>
     {/if}
   </div>
@@ -201,7 +202,7 @@
 <div class="field">
   <label for="f-jump">{t('hosts.fields.jump')}</label>
   <select id="f-jump" bind:value={fields.jump_host}>
-    <option value={null}>{hint('jump_host') ? t('hosts.fields.jump_none_inherit') : t('hosts.fields.jump_none')}</option>
+    <option value={null}>{hint('jump_host') ? t('hosts.fields.inherit') : t('hosts.fields.jump_none')}</option>
     {#each jumpCandidates as h (h.id)}<option value={h.id}>{h.name} ({h.address})</option>{/each}
   </select>
   {#if fields.jump_host === null && hint('jump_host')}

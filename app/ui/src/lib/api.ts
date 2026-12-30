@@ -477,9 +477,19 @@ export interface RemovalPlan {
 /** Cleanup of the document visibility listener for open SSH sessions (see `connectSsh`). */
 const sshStops = new Map<string, () => void>();
 
-/** A call with a raw body and the session identifier in a header. */
-export function sshWrite(id: string, data: Uint8Array): Promise<void> {
-  return invoke<void>('ssh_write', data, { headers: { 'x-session': id } }).catch(() => {});
+/** Prefix of the error of `ssh_write` when the server does not receive data and the bytes were dropped. */
+const WRITE_BACKLOG = 'WRITE_BACKLOG:';
+
+/**
+ * Sends terminal input: a call with a raw body and the session identifier in a header. Gives `false`
+ * when the input was dropped because too much of it already waits for the server. Any other error
+ * means a session that has ended, which the view shows by itself.
+ */
+export function sshWrite(id: string, data: Uint8Array): Promise<boolean> {
+  return invoke<void>('ssh_write', data, { headers: { 'x-session': id } }).then(
+    () => true,
+    (e) => !String(e).startsWith(WRITE_BACKLOG),
+  );
 }
 
 /** Connects a files tab of an FTP host. The backend sends no data, only `closed` when the

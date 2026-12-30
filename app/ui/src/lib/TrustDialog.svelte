@@ -5,7 +5,12 @@
   import { notify } from './store.svelte';
   import { pieces, t } from './i18n/index.svelte';
 
-  let { request, ondone }: { request: TrustRequest; ondone: () => void } = $props();
+  let { request, focus, ondone }: {
+    request: TrustRequest;
+    /** Where focus goes: to the window when the user may be typing something else (`App.svelte`). */
+    focus: 'field' | 'window';
+    ondone: () => void;
+  } = $props();
   const changed = $derived(request.previous !== null);
   // RDP and FTPS show a TLS certificate, SSH a host key.
   const rdp = $derived(request.protocol === 'rdp' || request.protocol === 'ftp');
@@ -13,9 +18,10 @@
   const vnc = $derived(request.protocol === 'vnc');
   const text = $derived(vnc ? t('shell.trust.text_vnc') : t(`shell.trust.text_${rdp ? 'rdp' : 'ssh'}_${changed ? 'changed' : 'new'}` as const));
 
-  // The next question appears in the same place, so for a moment after showing the buttons are
-  // inactive: a double click in the previous window will not approve a key without reading the
-  // fingerprint.
+  // The question comes at any moment and the next one appears in the same place, so for a moment
+  // after showing the window takes no answer and does not close: a double click in the previous
+  // window will not approve a key without reading the fingerprint, and Escape pressed for another
+  // window or session will not drop the connection.
   let ready = $state(false);
   $effect(() => {
     const t = setTimeout(() => (ready = true), 500);
@@ -26,7 +32,7 @@
   // question.
   let answering = false;
   async function answer(accept: boolean, remember: boolean) {
-    if (answering) return;
+    if (answering || !ready) return;
     answering = true;
     try {
       await api.answerTrust(request.id, accept, remember);
@@ -37,7 +43,7 @@
   }
 </script>
 
-<Modal title={vnc ? t('shell.trust.title_vnc') : rdp ? (changed ? t('shell.trust.title_rdp_changed') : t('shell.trust.title_rdp_new')) : changed ? t('shell.trust.title_ssh_changed') : t('shell.trust.title_ssh_new')} onclose={() => answer(false, false)} width={560}>
+<Modal title={vnc ? t('shell.trust.title_vnc') : rdp ? (changed ? t('shell.trust.title_rdp_changed') : t('shell.trust.title_rdp_new')) : changed ? t('shell.trust.title_ssh_changed') : t('shell.trust.title_ssh_new')} onclose={() => answer(false, false)} width={560} {focus}>
   <div class="head">
     <Icon name={changed ? 'alert' : 'shield'} size={28} />
     <p>
@@ -56,7 +62,7 @@
   </dl>
   {#snippet footer()}
     <!-- A changed key may be an attack, so then the safe answer stands out. -->
-    <button class="btn" class:primary={changed} onclick={() => answer(false, false)}>{t('shell.trust.reject')}</button>
+    <button class="btn" class:primary={changed} disabled={!ready} onclick={() => answer(false, false)}>{t('shell.trust.reject')}</button>
     <button class="btn" disabled={!ready} onclick={() => answer(true, false)}>{t('shell.trust.once')}</button>
     <button class="btn" class:primary={!changed} disabled={!ready} onclick={() => answer(true, true)}>{changed ? (rdp ? t('shell.trust.accept_new_cert') : t('shell.trust.accept_new_key')) : t('shell.trust.remember')}</button>
   {/snippet}

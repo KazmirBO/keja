@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { api, emptyFields, type FieldsIo, type Forward, type HostView, type Id, type Protocol } from './api';
   import FieldsForm from './FieldsForm.svelte';
   import ForwardsForm from './ForwardsForm.svelte';
@@ -7,7 +8,8 @@
   import Tabs from './Tabs.svelte';
   import { t } from './i18n/index.svelte';
   import { keyImportError, refresh, ui } from './store.svelte';
-  import { errorTab, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
+  import { errorTab, formContents, numberFieldError, TAB_LABELS, visibleTabs, type HostTab } from './hostTabs';
+  import { folderChoices } from './transfer';
 
   export interface Prefill { protocol: Protocol; address: string; port: number | null; username: string | null; domain: string | null }
   let { host, copy = null, defaultFolder = null, prefill = null, onclose }: {
@@ -60,7 +62,7 @@
   }
 
   /** Everything the form holds; closing the window with changes asks first. */
-  const contents = () => JSON.stringify([name, address, protocol, folder, notes, fields, forwards]);
+  const contents = () => formContents([name, address, protocol, folder, notes, fields, forwards]);
   const opened = contents();
   const guard = () => (contents() === opened ? null : t('hosts.host.discard'));
 
@@ -79,10 +81,19 @@
       flag('general');
       return;
     }
+    const bad = numberFieldError((e.currentTarget as HTMLFormElement).querySelectorAll<HTMLInputElement>('input[type=number]'));
+    if (bad) {
+      error = bad.message;
+      flag(bad.tab);
+      void tick().then(() => bad.field.focus());
+      return;
+    }
     busy = true;
     try {
-      await api.saveHost({ id: host?.id ?? null, name, address, protocol, folder, notes, fields, copy_from: host ? null : copy?.id ?? null, forwards: $state.snapshot(forwards) });
+      const saved = await api.saveHost({ id: host?.id ?? null, name, address, protocol, folder, notes, fields, copy_from: host ? null : copy?.id ?? null, forwards: $state.snapshot(forwards) });
       await refresh();
+      // A new host in a collapsed folder would stay out of sight, as if it had not been saved.
+      if (!host) ui.reveal = saved;
       onclose();
     } catch (err) {
       const k = keyImportError(err);
@@ -134,7 +145,7 @@
               <label for="h-folder">{t('hosts.host.folder')}</label>
               <select id="h-folder" bind:value={folder}>
                 <option value={null}>{t('hosts.host.root')}</option>
-                {#each folders as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
+                {#each folderChoices(folders) as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
               </select>
             </div>
           </div>

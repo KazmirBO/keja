@@ -40,6 +40,7 @@ describe('preview', () => {
     expect(previewText('df -h\nfree -m')).toBe('df -h');
     expect(previewText('\u0003')).toBe('^C');
     expect(previewText('\u001b[A\u007f')).toBe('^[[A^?');
+    expect(previewText('\u009b31m\u0080')).toBe('\\x9b31m\\x80');
   });
 });
 

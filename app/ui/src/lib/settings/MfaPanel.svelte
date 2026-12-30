@@ -70,7 +70,7 @@
 
   /** Enter in the code field must not submit the form of the whole settings. */
   const onEnter = (action: () => void) => (e: KeyboardEvent) => {
-    if (e.key === 'Enter') { e.preventDefault(); if (looksLikeCode(code)) action(); }
+    if (e.key === 'Enter') { e.preventDefault(); if (!busy && looksLikeCode(code)) action(); }
   };
 </script>
 

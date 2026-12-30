@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defaultSettings } from './api';
 import { setLanguage } from './i18n/index.svelte';
-import { backupCountError, fontSizeError, passwordChangeError, settingsError, validFontFamily } from './validation';
+import { backupCountError, fontSizeError, passwordChangeError, settingsError, validFontFamily, withoutHiddenFont } from './validation';
 
 // The expected texts here are in Polish (also the Polish plural forms), and the default language is
 // English.
@@ -75,6 +75,16 @@ describe('settingsError', () => {
     expect(settingsError({ ...ok(), ssh_keepalive_secs: 3601 })?.category).toBe('sessions');
     expect(settingsError({ ...ok(), auto_lock_minutes: 1441 })?.category).toBe('security');
     expect(settingsError({ ...ok(), auto_lock_minutes: 1441 })?.message).toBe('Czas automatycznej blokady musi być liczbą od 0 do 1440 minut.');
+  });
+});
+
+describe('withoutHiddenFont', () => {
+  it('drops an invalid custom name only when its field is hidden', () => {
+    const bad = { ...defaultSettings(), terminal_font_custom: 'a, b' };
+    expect(settingsError(withoutHiddenFont({ ...bad, terminal_font: 'bundled' }))).toBeNull();
+    expect(withoutHiddenFont({ ...bad, terminal_font: 'bundled' }).terminal_font_custom).toBe('');
+    expect(settingsError(withoutHiddenFont({ ...bad, terminal_font: 'custom' }))?.category).toBe('terminal');
+    expect(withoutHiddenFont({ ...bad, terminal_font_custom: 'Fira Code' }).terminal_font_custom).toBe('Fira Code');
   });
 });
 

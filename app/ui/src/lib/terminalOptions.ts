@@ -1,4 +1,5 @@
 import { defaultSettings, type CursorShape, type FolderView, type HostView, type Settings, type TerminalFont } from './api';
+import { FONT_SAMPLE } from './glyphAtlas';
 import { inherited } from './tree';
 import { validFontFamily } from './validation';
 
@@ -22,13 +23,13 @@ export function fontStack(s: Pick<Settings, 'terminal_font' | 'terminal_font_cus
 }
 
 /**
- * Loads the regular and the bold face of the first family of the stack. The promise always
- * resolves (a generic family such as `monospace` or a missing font gives nothing to load).
+ * Loads the regular and the bold face of the first family of the stack, with the files for
+ * the scripts of `FONT_SAMPLE`. The promise always resolves (a generic family such as `monospace` or a missing font gives nothing to load).
  */
 export function loadTerminalFont(fontFamily: string, fontSize: number, fonts: FontFaceSet | undefined = globalThis.document?.fonts): Promise<void> {
   const first = fontFamily.split(',')[0].trim();
   if (!fonts || !first) return Promise.resolve();
-  return Promise.all([fonts.load(`${fontSize}px ${first}`), fonts.load(`bold ${fontSize}px ${first}`)]).then(
+  return Promise.all([fonts.load(`${fontSize}px ${first}`, FONT_SAMPLE), fonts.load(`bold ${fontSize}px ${first}`, FONT_SAMPLE)]).then(
     () => undefined,
     () => undefined,
   );

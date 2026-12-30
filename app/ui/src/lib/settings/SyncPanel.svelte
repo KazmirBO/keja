@@ -5,12 +5,12 @@
   import PathPickButton from '../PathPickButton.svelte';
   import { t } from '../i18n/index.svelte';
   import { isWindows } from '../platform';
-  import { onLocked, notify, refresh, refreshSync, ui } from '../store.svelte';
+  import { notify, refresh, refreshSync, ui } from '../store.svelte';
   import { changeText, diffCount, diffGroups, diffIntro, diffIsEmpty, extraLines, type SyncDiff } from '../syncDiff';
   import type { MergeKey, MergePick, MergePlan } from '../syncMerge';
   import SyncMerge from './SyncMerge.svelte';
 
-  let { onclose, onmerged }: { onclose: () => void; onmerged?: () => void } = $props();
+  let { onmerged }: { onmerged?: () => void } = $props();
   // svelte-ignore state_referenced_locally
   let folder = $state(ui.sync?.folder ?? '');
   let error = $state('');
@@ -98,9 +98,8 @@
     run(async () => {
       const r = await api.syncRun(keep);
       if (r.locked) {
-        // onLocked clears notifications, so the message goes after it.
-        onclose();
-        onLocked();
+        // The lock itself came with `vault-locked`, before the sessions were closed: the user may
+        // have unlocked the file since, so nothing is locked or closed here again.
         notify(t('data.sync.downloaded'));
       } else {
         notify(t('data.sync.done'));

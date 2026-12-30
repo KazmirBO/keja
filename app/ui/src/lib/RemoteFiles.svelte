@@ -62,7 +62,10 @@
   const list = $derived(rows(dirs, expanded, showHidden, current));
   const entries = $derived(list.filter((r): r is Extract<Row, { type: 'entry' }> => r.type === 'entry'));
 
-  const rowId = (path: string) => `rf-${encodeURIComponent(path)}`;
+  // Every open panel has rows of its own under the same paths, so the ids carry the panel too:
+  // otherwise focus and scrolling would go to the first panel in the document.
+  const panelId = $props.id();
+  const rowId = (path: string) => `rf-${panelId}-${encodeURIComponent(path)}`;
 
   async function load(path: string, force = false) {
     const id = sessionId;

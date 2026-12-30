@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const userActivity = vi.fn(async () => {});
-vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity } }));
+const getDoc = vi.fn();
+vi.mock('./api', () => ({ api: { lock: vi.fn(async () => {}), userActivity, getDoc, syncStatus: async () => null } }));
 
-const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, reportActivity, setTabLive, onLocked, requestPassword, ui,
-  selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
+const { cancelPasswordPrompts, keyImportError, lockVault, needsKeyPassphrase, closeTab, openHost, requestCloseTabs, answerCloseTabs, requestLock, answerLock, liveCount, notify, reportActivity, setTabLive, onLocked, requestPassword, ui,
+  reconnect, selectTab, focusPane, cyclePane, splitWith, canSplitWith, dropTab, unsplitTab, endSplit, toggleZoom, zoomForFullscreen, endFullscreenZoom, splitErrorText } = await import('./store.svelte');
 const { panes } = await import('./split');
 const { sessionsClosed } = await import('./store.svelte');
 const { setLanguage } = await import('./i18n/index.svelte');
@@ -31,13 +32,52 @@ beforeEach(() => {
   userActivity.mockClear();
 });
 
-describe('tab titles', () => {
+describe('tab titles', async () => {
+  const { refresh } = await import('./store.svelte');
+
   it('does not repeat a title after the middle tab is closed', () => {
     for (let i = 0; i < 3; i++) openHost(host('a'));
     expect(ui.tabs.map((t) => t.title)).toEqual(['a', 'a (2)', 'a (3)']);
     closeTab(ui.tabs[1].id);
     openHost(host('a'));
     expect(ui.tabs.map((t) => t.title)).toEqual(['a', 'a (3)', 'a (2)']);
+  });
+
+  it('follow a new name of the host and stay when the host is gone', async () => {
+    vi.stubGlobal('document', { documentElement: { dataset: {} } });
+    const settings = { theme: 'dark' };
+    ui.doc = { hosts: [host('a'), host('b')], folders: [], settings } as never;
+    for (const id of ['a', 'a', 'b']) openHost(host(id));
+    getDoc.mockResolvedValueOnce({ hosts: [{ ...host('a'), name: 'web (2)' }, host('b')], folders: [], settings });
+    await refresh();
+    expect(ui.tabs.map((t) => t.title)).toEqual(['web (2)', 'web (2) (2)', 'b']);
+    getDoc.mockResolvedValueOnce({ hosts: [host('b')], folders: [], settings });
+    await refresh();
+    expect(ui.tabs.map((t) => t.title)).toEqual(['web (2)', 'web (2) (2)', 'b']);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('notifications', () => {
+  it('two with the same text at the same time differ by the identifier', () => {
+    ui.history = [];
+    vi.spyOn(Date, 'now').mockReturnValue(1);
+    notify('same');
+    notify('same');
+    vi.mocked(Date.now).mockRestore();
+    expect(ui.history.map((n) => [n.time, n.text])).toEqual([[1, 'same'], [1, 'same']]);
+    expect(ui.history[0].id).not.toBe(ui.history[1].id);
+    onLocked();
+  });
+});
+
+describe('number of sessions', () => {
+  it('counts the connected ones, without tabs that are connecting or have ended', () => {
+    for (let i = 0; i < 3; i++) openHost(host('a'));
+    setTabLive(ui.tabs[0].id, true);
+    setTabLive(ui.tabs[1].id, true);
+    setTabLive(ui.tabs[1].id, false);
+    expect(liveCount()).toBe(1);
   });
 });
 
@@ -55,6 +95,41 @@ describe('CLI console', () => {
     openHost(host('l'), undefined, true);
     expect(ui.tabs[0].protocol).toBe('ssh');
     expect(ui.tabs[0].cli).toBeUndefined();
+  });
+});
+
+describe('reconnect', () => {
+  const inDoc = (id: string, protocol: 'ssh' | 'rdp' | 'ftp' | 'vnc') => {
+    const h = { ...host(id), protocol };
+    ui.doc = { hosts: [h], folders: [] } as never;
+    return h;
+  };
+  const kind = () => [ui.tabs[0].protocol, ui.tabs[0].cli ?? false, ui.tabs[0].files ?? false, ui.tabs[0].generation];
+
+  it('keeps the kind of the tab', () => {
+    openHost(inDoc('w', 'rdp'), undefined, true);
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['ssh', true, false, 1]);
+  });
+
+  it('follows a changed protocol of the host', () => {
+    openHost(inDoc('w', 'ssh'));
+    inDoc('w', 'rdp');
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['rdp', false, false, 1]);
+    inDoc('w', 'ftp');
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['ftp', false, true, 2]);
+    inDoc('w', 'vnc');
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['vnc', false, false, 3]);
+  });
+
+  it('a CLI console becomes a plain terminal of an SSH host', () => {
+    openHost(inDoc('w', 'rdp'), undefined, true);
+    inDoc('w', 'ssh');
+    reconnect(ui.tabs[0].id);
+    expect(kind()).toEqual(['ssh', false, false, 1]);
   });
 });
 
@@ -92,6 +167,63 @@ describe('lock', () => {
     await lockVault();
     await expect(p).resolves.toBeNull();
     expect(ui.passwordQueue.length).toBe(0);
+  });
+});
+
+describe('answers that come late', async () => {
+  const { afterUnlock, refresh } = await import('./store.svelte');
+  const doc = (name: string) => ({ hosts: [host(name)], folders: [], settings: { theme: 'dark' } });
+  /** The next read of the document, answered by the returned function. */
+  function read() {
+    let answer!: (name: string) => void;
+    getDoc.mockReturnValueOnce(new Promise((resolve) => (answer = (name) => resolve(doc(name)))));
+    return answer;
+  }
+  beforeEach(() => {
+    vi.stubGlobal('document', { documentElement: { dataset: {} } });
+    getDoc.mockReset();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('the document read before a lock does not come back after it', async () => {
+    const answer = read();
+    const done = refresh();
+    await lockVault();
+    answer('a');
+    await expect(done).rejects.toMatch('zablokowany');
+    expect(ui.doc).toBeNull();
+    // A change that was being saved when the file was locked reads nothing more.
+    await expect(refresh()).rejects.toMatch('zablokowany');
+    expect(getDoc).toHaveBeenCalledTimes(1);
+  });
+
+  it('a lock during the unlock stays', async () => {
+    ui.phase = 'locked';
+    let answer = read();
+    let done = afterUnlock();
+    onLocked();
+    answer('a');
+    await done;
+    expect(ui.phase).toBe('locked');
+    expect(ui.doc).toBeNull();
+    answer = read();
+    done = afterUnlock();
+    answer('a');
+    await done;
+    expect(ui.phase).toBe('unlocked');
+    expect(ui.doc?.hosts[0].name).toBe('a');
+  });
+
+  it('an older document does not replace a newer one', async () => {
+    const older = read();
+    const first = refresh();
+    const newer = read();
+    const second = refresh();
+    newer('new');
+    await second;
+    older('old');
+    await first;
+    expect(ui.doc?.hosts[0].name).toBe('new');
   });
 });
 
@@ -251,6 +383,16 @@ describe('user activity', () => {
     expect(userActivity).toHaveBeenCalledTimes(1);
     reportActivity(1_015_000);
     expect(userActivity).toHaveBeenCalledTimes(2);
+  });
+
+  it('goes on after the clock is set back', () => {
+    ui.phase = 'unlocked';
+    reportActivity(10_000_000);
+    userActivity.mockClear();
+    reportActivity(6_400_000);
+    expect(userActivity).toHaveBeenCalledTimes(1);
+    reportActivity(6_410_000);
+    expect(userActivity).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -430,7 +572,7 @@ describe('screen split', () => {
     expect(splitWith('row', STAGE)).toBe('no_tab');
     expect(canSplitWith('row', STAGE, 'x')).toBe(false);
     expect(splitErrorText('no_tab')).toBe('Brak innej karty do pokazania w nowym panelu.');
-    expect(splitErrorText('limit')).toBe('Najwięcej 4 panele naraz.');
+    expect(splitErrorText('limit')).toBe('Najwyżej 4 panele naraz.');
   });
 
   it('dropping a tab: an edge splits, the center replaces, its own pane does nothing', () => {

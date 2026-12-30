@@ -1358,7 +1358,15 @@ mod tests {
         let rdp = insert_fake_rdp(&state);
         assert_eq!(state.live_sessions(), if rdp.is_some() { 3 } else { 2 });
 
-        crate::commands::lock_and_close(&state).await;
+        // The interface hears about the lock before the sessions are closed.
+        let mut open_when_told = None;
+        let told = || {
+            let locked = state.inner.try_lock().is_ok_and(|inner| inner.is_none());
+            open_when_told = Some((locked, state.live_sessions()));
+        };
+        let before = state.live_sessions();
+        crate::commands::lock_and_close(&state, told).await;
+        assert_eq!(open_when_told, Some((true, before)));
         assert_eq!(state.live_sessions(), 0);
         assert!(state.read(|_| Ok(())).await.is_err(), "the file is locked");
         assert!(client.is_closed(), "the FTP client was not closed");
