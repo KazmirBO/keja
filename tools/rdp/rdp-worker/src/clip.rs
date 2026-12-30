@@ -2485,7 +2485,7 @@ mod tests {
         assert!(
             notices()
                 .iter()
-                .any(|n| n.contains("unsafe or too long names"))
+                .any(|n| n.contains("unsafe or too long name: "))
         );
         assert!(!dir.parent().unwrap().join("outside").exists());
 
