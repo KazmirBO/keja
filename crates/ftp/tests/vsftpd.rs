@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ftp::{Client, Error, Params};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use zeroize::Zeroizing;
 
 /// A walk that nobody cancels.
@@ -251,7 +251,15 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
             }
             "RNFR" | "DELE" if b.add_only => done(false),
             "PASV" => {
-                let l = TcpListener::bind("127.0.0.1:0").await?;
+                let socket = TcpSocket::new_v4()?;
+                if b.slow_stor > 0 {
+                    // What the system has taken for the server stays readable after a reset. Without
+                    // a limit macOS takes so much that the slow reading of it alone lasts longer
+                    // than the test waits.
+                    socket.set_recv_buffer_size(16 * 1024)?;
+                }
+                socket.bind(([127, 0, 0, 1], 0).into())?;
+                let l = socket.listen(16)?;
                 let port = l.local_addr()?.port();
                 data = (!b.dead_pasv).then_some(l);
                 format!("227 Passive (127,0,0,1,{},{}).", port >> 8, port & 255)
