@@ -488,6 +488,13 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// The user touches the key that waits for it.
+        pub(crate) fn touch(&mut self) {
+            if let Some((touch, ..)) = &mut self.waiting {
+                *touch = Touch::After(0);
+            }
+        }
+
         fn status_report(&self, flags: u8) -> [u8; REPORT_SIZE] {
             let [major, minor, patch] = self.version;
             [0, major, minor, patch, self.prog_seq, 0x03, 0, flags]
