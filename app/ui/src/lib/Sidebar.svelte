@@ -56,6 +56,8 @@
   // the menu.
   const PEEK_DELAY_MS = 450;
   let peek = $state<{ host: HostView; x: number; y: number } | null>(null);
+  /** Height of the note: its top moves up as far as needed to keep the whole note in the window. */
+  let peekHeight = $state(0);
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
   function showPeek(h: HostView, row: HTMLElement, delay: number) {
     clearTimeout(peekTimer);
@@ -544,7 +546,7 @@
 </aside>
 
 {#if peek}
-  <div id="host-peek" class="peek" role="tooltip" style="left:{peek.x}px; top:{Math.min(peek.y, innerHeight - 220)}px">
+  <div id="host-peek" class="peek" role="tooltip" bind:offsetHeight={peekHeight} style="left:{peek.x}px; top:{Math.max(8, Math.min(peek.y, innerHeight - peekHeight - 8))}px">
     <div class="peek-head"><span class="badge {peek.host.protocol}">{peek.host.protocol.toUpperCase()}</span> <b>{peek.host.name}</b></div>
     <div class="peek-addr mono">{peek.host.address}</div>
     <p class="peek-note">{peek.host.notes}</p>
@@ -552,7 +554,7 @@
 {/if}
 
 {#if menu}
-  <Menu x={menu.x} y={menu.y} onclose={() => (menu = null)}>
+  <Menu x={menu.x} y={menu.y} label={menuHost?.name ?? menuFolder?.name ?? t('shell.sidebar.hosts')} onclose={() => (menu = null)}>
     {#if menuHost}
       <button role="menuitem" onclick={() => openHost(menuHost)}><Icon name={menuHost.protocol === 'ftp' ? 'folder' : 'terminal'} /> {t('shell.connect')}</button>
       {#if menuHost.protocol === 'rdp'}
@@ -640,7 +642,8 @@
   /* Note preview: like a menu (panel, border, shadow), read only; it does not capture the mouse. */
   .peek { animation: fade-in var(--dur-fast) var(--ease-out); position: fixed; z-index: 40; width: 320px; max-width: calc(100vw - 16px); background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow-float); padding: 10px 12px; pointer-events: none; font-size: 13px; }
   .peek-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
-  .peek-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  /* The whole name: the row of a host with a note has no hint of its own with it. */
+  .peek-head b { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
   .peek-addr { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
   .peek-note { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: hidden; }
   .empty { animation: fade-in var(--dur) var(--ease-out); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 12px; color: var(--text-muted); text-align: center; }

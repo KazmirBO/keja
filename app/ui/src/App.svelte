@@ -298,6 +298,10 @@
     e.preventDefault();
   }
 
+  // The status bar cuts these in a narrow window, so they are also the hints of their fields.
+  const hostsText = $derived(tn('shell.app.hosts_count', ui.doc?.hosts.length ?? 0));
+  const sessionsText = $derived(t('shell.app.open_sessions', { n: liveCount() }));
+
   // Tab menu under the right mouse button.
   let tabMenu = $state<{ x: number; y: number; tabId: string } | null>(null);
   const menuTab = $derived(tabMenu ? ui.tabs.find((t) => t.id === tabMenu!.tabId) : undefined);
@@ -525,8 +529,8 @@
         {/if}
       </div>
       <div class="status mono muted">
-        <span>{tn('shell.app.hosts_count', ui.doc?.hosts.length ?? 0)}</span>
-        <span>{t('shell.app.open_sessions', { n: liveCount() })}</span>
+        <span title={hostsText}>{hostsText}</span>
+        <span title={sessionsText}>{sessionsText}</span>
         {#if ui.layout}
           <span>{ui.zoomed ? t('shell.split.status_zoomed', { n: paneList.length }) : t('shell.split.status', { n: paneList.length })}</span>
         {/if}
