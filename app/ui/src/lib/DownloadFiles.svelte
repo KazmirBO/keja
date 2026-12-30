@@ -68,6 +68,13 @@
     else if (plan?.loading) void api.scanCancel(plan.scan).catch(() => {});
   }
 
+  /** The window opens before the path is known, so its field takes the focus from the window when it
+   *  comes: Enter then starts the download. Focus the user has already moved stays. */
+  function takeFocus(field: HTMLInputElement) {
+    const at = document.activeElement;
+    if (at === field.closest('[role="dialog"]')) field.focus();
+  }
+
   async function go() {
     if (!plan?.info || plan.starting) return;
     const { info, name } = plan;
@@ -136,6 +143,7 @@
             <input
               id="download-target" type="text" class="mono" spellcheck="false" autocomplete="off" value={p.target}
               oninput={(e) => (plan = { ...p, target: e.currentTarget.value, formError: '' })}
+              {@attach takeFocus}
             />
             <!-- The window picks the folder and the name stays from the field: the program
                  overwrites nothing. -->
