@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import { api, type BackupRescue } from './api';
-  import { afterUnlock, ui } from './store.svelte';
+  import { afterUnlock, askForUpdate, startUpdate, ui } from './store.svelte';
   import Icon from './Icon.svelte';
   import LanguageSelect from './LanguageSelect.svelte';
   import { dateLocale, t } from './i18n/index.svelte';
@@ -266,6 +266,24 @@
     error = '';
   }
 
+  // Updating needs nothing from the hosts file, so it works also before the unlock: the check after
+  // startup shows its result here, and without one the button asks GitHub.
+  let checking = $state(false);
+  let checked = $state('');
+
+  async function update() {
+    if (checking) return;
+    if (ui.update) {
+      startUpdate(ui.update);
+      return;
+    }
+    checking = true;
+    checked = t('settings.tools.checking');
+    const config = await api.getLocalConfig().catch(() => null);
+    checked = (await askForUpdate(config?.prerelease_updates ?? false)).text;
+    checking = false;
+  }
+
   const icon = $derived(creating ? 'shield-check' : step === 'key' ? 'key' : step === 'recovery' ? 'file-text' : step === 'code' ? 'shield' : 'lock');
   const title = $derived(
     creating ? t('unlock.title.create')
@@ -387,9 +405,17 @@
       </div>
     {/if}
     {/if}
-    <div class="lang">
-      <label for="unlock-lang" class="muted">{t('common.language')}</label>
-      <LanguageSelect id="unlock-lang" labelled />
+    <div class="foot">
+      <!-- One button for both steps: it keeps the focus when the check finds a new version. -->
+      <button type="button" class="btn compact" disabled={busy} aria-disabled={checking} onclick={update}>
+        <Icon name={ui.update ? 'download' : 'refresh'} size={14} />
+        {ui.update ? t('shell.update.button', { version: ui.update }) : t('settings.tools.check_now')}
+      </button>
+      <div class="lang">
+        <label for="unlock-lang" class="muted">{t('common.language')}</label>
+        <LanguageSelect id="unlock-lang" labelled />
+      </div>
+      <span class="checked muted" role="status">{checked}</span>
     </div>
     {#if busy}<div class="progress" aria-hidden="true"><span></span></div>{/if}
   </form>
@@ -422,7 +448,10 @@
   .back { margin-top: 8px; }
   /* Second way of the first run: below the create button, separated by a line like the language choice. */
   .existing-file { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
-  .lang { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: center; justify-content: flex-end; font-size: 12px; }
+  .foot { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; }
+  .lang { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .checked { flex-basis: 100%; overflow-wrap: anywhere; }
+  .checked:empty { margin-top: -10px; }
   .lang :global(select) { width: auto; }
   /* overflow-wrap: the message may contain a long file path without spaces. */
   /* Frame without color: the meaning is carried by the border, as with an error. overflow-wrap

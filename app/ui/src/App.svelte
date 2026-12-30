@@ -588,9 +588,6 @@
       {/snippet}
     </Modal>
   {/if}
-  {#if ui.updating}
-    <UpdateDialog version={ui.updating.version} unsaved={ui.updating.unsaved} onclose={() => (ui.updating = null)} />
-  {/if}
   {#if ui.oldCopies}
     <OldCopiesDialog />
   {/if}
@@ -626,6 +623,11 @@
       {/snippet}
     </Modal>
   {/if}
+{/if}
+
+<!-- Also over the unlock screen; it stays when the file is unlocked meanwhile. -->
+{#if ui.updating}
+  <UpdateDialog version={ui.updating.version} unsaved={ui.updating.unsaved} onclose={() => (ui.updating = null)} />
 {/if}
 
 {#if question}
