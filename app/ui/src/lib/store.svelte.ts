@@ -576,11 +576,13 @@ export function keyImportError(error: unknown): { message: string; needsPassphra
 export async function offerOldCopies(asked = false) {
   try {
     const found = await api.oldCopies();
+    // Locked meanwhile: the names of the copies stay off the unlock screen.
+    if (ui.phase !== 'unlocked') return;
     if (found.copies.length) ui.oldCopies = found;
     else if (found.folder_error) notify(t('shell.old_copies.folder_error', { error: found.folder_error }), true);
     else if (asked) notify(t('shell.old_copies.none'));
   } catch (e) {
-    notify(String(e), true);
+    if (ui.phase === 'unlocked') notify(String(e), true);
   }
 }
 

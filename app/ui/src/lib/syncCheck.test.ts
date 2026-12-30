@@ -11,6 +11,7 @@ vi.mock('./api', () => ({ api: { syncStatus, oldCopies } }));
 const { offerOldCopies, refreshSync, ui } = await import('./store.svelte');
 
 beforeEach(() => {
+  ui.phase = 'unlocked';
   ui.oldCopies = null;
   ui.notice = null;
 });
@@ -51,4 +52,14 @@ it('the check for older copies says that there are none only when asked', async 
   await offerOldCopies(true);
   expect(ui.noticeError).toBe(true);
   expect(ui.notice).toContain('no answer');
+});
+
+it('copies found after a lock stay off the unlock screen', async () => {
+  let found = (_: unknown) => {};
+  oldCopies.mockReturnValue(new Promise((resolve) => (found = resolve)));
+  const offered = offerOldCopies(true);
+  ui.phase = 'locked';
+  found({ copies: [{ name: 'hosts.mrm.bak1', remote: false }], folder_error: null });
+  await offered;
+  expect([ui.oldCopies, ui.notice]).toEqual([null, null]);
 });
