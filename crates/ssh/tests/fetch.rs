@@ -12,7 +12,7 @@ struct FixedFile(usize);
 
 impl FetchSource for Fixed {
     type File = FixedFile;
-    async fn open_file(&self, _: &str) -> Result<FixedFile, OpenError> {
+    async fn open_file(&self, _: &str, _: Option<u64>) -> Result<FixedFile, OpenError> {
         Ok(FixedFile(self.0))
     }
 }

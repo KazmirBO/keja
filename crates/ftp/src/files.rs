@@ -1446,6 +1446,19 @@ impl Upload {
             timed(&target, stream.finish())
                 .await?
                 .map_err(|e| op_err(&target, lang::pick("upload", "wysyłka"), &e))?;
+            // For the server a data connection cut on the way (e.g. by a proxy) may look like the
+            // end of the file, and then it reports success.
+            if let Some(size) = size_of(&mut conn, &target, &self.temp).await?
+                && size < self.written
+            {
+                return Err(Error::Server(
+                    lang::pick(
+                        "upload: the connection was cut before the end of the file",
+                        "wysyłka: połączenie zostało przerwane przed końcem pliku",
+                    )
+                    .into(),
+                ));
+            }
             if let Some(mode) = self.mode {
                 // An extra: a server without `SITE CHMOD` refuses it and the upload goes on.
                 match timed(
@@ -1585,12 +1598,23 @@ impl Upload {
     }
 }
 
+/// The size of a file as the server gives it; `None` when it does not say.
+async fn size_of(s: &mut Stream, target: &str, path: &str) -> Result<Option<u64>> {
+    match timed(target, s.size(path)).await? {
+        Ok(n) => Ok(Some(n as u64)),
+        Err(e) if is_broken(&e) => Err(op_err(target, "SIZE", &e)),
+        Err(_) => Ok(None),
+    }
+}
+
 /// A file being downloaded, with its own connection.
 pub struct FtpFile {
     client: Client,
     conn: Option<Stream>,
     stream: Option<Transfer>,
     path: String,
+    /// The size from the scan.
+    expected: Option<u64>,
     /// Bytes received so far.
     read: u64,
 }
@@ -1598,7 +1622,11 @@ pub struct FtpFile {
 impl ssh::FetchSource for Client {
     type File = FtpFile;
 
-    async fn open_file(&self, path: &str) -> std::result::Result<FtpFile, ssh::OpenError> {
+    async fn open_file(
+        &self,
+        path: &str,
+        expected: Option<u64>,
+    ) -> std::result::Result<FtpFile, ssh::OpenError> {
         use ssh::OpenError;
         plain_path(path).map_err(|_| OpenError::File)?;
         // A connection that cannot be opened (e.g. the server allows only one per address) would
@@ -1614,6 +1642,7 @@ impl ssh::FetchSource for Client {
                 conn: Some(conn),
                 stream: Some(stream),
                 path: path.to_string(),
+                expected,
                 read: 0,
             }),
             Ok(Err(e)) => {
@@ -1651,17 +1680,19 @@ impl ssh::FetchRead for FtpFile {
             self.read += n as u64;
             return Ok(n);
         }
-        // End of data: only the reply of the server says whether the whole file arrived.
+        // End of data: only the server says whether the whole file arrived. It may report success
+        // also when somebody on the way (e.g. a proxy) cut the data connection.
+        let short = self.expected.is_none_or(|size| self.read < size);
         let stream = self.stream.take().expect("checked above");
         match timed(&target, stream.finish()).await {
             Ok(Ok(())) => {
                 if let Some(mut conn) = self.conn.take() {
-                    if unclean {
+                    if unclean || short {
                         // The control connection is authenticated, so its answer can be trusted.
-                        let size = timed(&target, conn.size(&self.path))
+                        let size = size_of(&mut conn, &target, &self.path)
                             .await
                             .map_err(|e| e.to_string())?;
-                        if size.is_ok_and(|n| n as u64 > self.read) {
+                        if size.is_some_and(|size| size > self.read) {
                             return Err(lang::tr!(
                                 "the connection was cut before the end of the file",
                                 "połączenie zostało przerwane przed końcem pliku"

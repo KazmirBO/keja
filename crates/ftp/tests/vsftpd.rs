@@ -65,6 +65,9 @@ struct Behavior {
     no_sizes: bool,
     /// This many first `STOR` are refused with 425.
     busy_stor: usize,
+    /// Only this much of the data gets through, as when a proxy on the way closes the data
+    /// connection, and both sides take it for the end of the file (0: everything).
+    cut_data: usize,
     /// Like IIS: `LIST` in the DOS format without an answer to `-a`, names without letter case, and
     /// no rename to a taken name.
     iis: bool,
@@ -282,9 +285,18 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                     "STOR" => {
                         let mut buf = Vec::new();
                         let _ = d.read_to_end(&mut buf).await;
+                        if b.cut_data > 0 {
+                            buf.truncate(b.cut_data);
+                        }
                         std::fs::write(&path, buf)?;
                     }
-                    "RETR" => d.write_all(&std::fs::read(&path)?).await?,
+                    "RETR" => {
+                        let mut buf = std::fs::read(&path)?;
+                        if b.cut_data > 0 {
+                            buf.truncate(b.cut_data);
+                        }
+                        d.write_all(&buf).await?;
+                    }
                     _ if arg == "-a" && b.list_all_is_a_name => {}
                     _ => {
                         tokio::time::sleep(b.list_delay).await;
@@ -915,6 +927,42 @@ async fn a_full_disk_is_the_reason_of_a_failed_upload() {
         };
         assert!(e.to_string().contains("Disk quota exceeded"), "{e}");
         assert!(s.names("").is_empty(), "{:?}", s.names(""));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_cut_on_the_way_is_not_a_success() {
+    for no_dot_names in [false, true] {
+        let (s, c) = start(Behavior {
+            cut_data: 2,
+            no_dot_names,
+            ..Default::default()
+        })
+        .await;
+        let e = upload(&c, "/", "new.txt", false).await.unwrap_err();
+        assert!(e.to_string().contains("cut before the end"), "{e}");
+        assert!(s.names("").is_empty(), "{:?}", s.names(""));
+        if !no_dot_names {
+            s.put("site.conf", "OLD");
+            upload(&c, "/", "site.conf", true).await.unwrap_err();
+            assert_eq!(s.read("site.conf"), "OLD");
+        }
+
+        s.put("backup.tar", "12345");
+        let to = s.root.with_extension(format!("to-{no_dot_names}"));
+        let _ = std::fs::remove_file(&to);
+        let fetch = |tree| {
+            let (c, to) = (c.clone(), to.clone());
+            async move { ssh::fetch_to(&c, &tree, &to, &NEVER, &|_, _| {}, false).await }
+        };
+        let tree = c.scan("/backup.tar", &NEVER).await.unwrap();
+        let e = fetch(tree.clone()).await.unwrap_err();
+        assert!(e.message.contains("cut before the end"), "{}", e.message);
+        assert!(!to.exists());
+        // A file that got shorter after the scan came whole.
+        s.put("backup.tar", "12");
+        assert_eq!(fetch(tree).await.unwrap().bytes, 2);
+        std::fs::remove_file(&to).unwrap();
     }
 }
 

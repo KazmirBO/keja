@@ -119,10 +119,11 @@ impl RemoteFile {
 /// A source of files for `fetch_to`: opens a file on the server by its full path.
 pub trait FetchSource: Sync {
     type File: FetchRead + Send;
-    /// Opens a file for reading.
+    /// Opens a file for reading. `expected` is its size from the scan, if known.
     fn open_file(
         &self,
         path: &str,
+        expected: Option<u64>,
     ) -> impl Future<Output = std::result::Result<Self::File, OpenError>> + Send;
 }
 
@@ -146,7 +147,11 @@ pub trait FetchRead {
 
 impl FetchSource for Sftp {
     type File = RemoteFile;
-    async fn open_file(&self, path: &str) -> std::result::Result<RemoteFile, OpenError> {
+    async fn open_file(
+        &self,
+        path: &str,
+        _: Option<u64>,
+    ) -> std::result::Result<RemoteFile, OpenError> {
         match self.inner.open(path).await {
             Ok(file) => Ok(RemoteFile { file }),
             Err(e) if server_answered(&e) => Err(OpenError::File),
@@ -735,7 +740,7 @@ impl<S: FetchSource> Copy<'_, S> {
         // Opening and reading wait for the server up to 60 s; cancellation does not wait for them
         // to end.
         let opened = tokio::select! {
-            r = self.sftp.open_file(remote) => r,
+            r = self.sftp.open_file(remote, expected) => r,
             () = wait_cancel(self.cancel) => return Ok(()),
         };
         let mut src = match opened {
