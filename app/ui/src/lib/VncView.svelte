@@ -35,6 +35,11 @@
   /** Physical pixels in one CSS pixel, as in `RdpView`. */
   let ratio = $state(window.devicePixelRatio);
   const shown = $derived(shownSize(desk, box, scaled, ratio));
+  // A changed layout of the canvas needs the image drawn again, see `RdpRenderer.repaint`.
+  $effect(() => {
+    void [scaled, shown, box, visible, place];
+    renderer?.repaint();
+  });
   let shape = $state.raw<PointerShape | null>(null);
   const cursor = $derived(shape ? pointerCursor(shape, ratio) : '');
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');

@@ -48,6 +48,11 @@
    *  scale. */
   let ratio = $state(window.devicePixelRatio);
   const shown = $derived(shownSize(desk, box, scaled, ratio));
+  // A changed layout of the canvas needs the image drawn again, see `RdpRenderer.repaint`.
+  $effect(() => {
+    void [scaled, shown, box, visible, place];
+    renderer?.repaint();
+  });
 
   function hostScale(): boolean {
     const h = hostById(hostId);
