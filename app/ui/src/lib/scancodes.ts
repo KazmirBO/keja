@@ -37,6 +37,7 @@ export const SCANCODES: Record<string, [number, boolean]> = {
 };
 
 export function scancodeFor(code: string): { scancode: number; extended: boolean } | null {
-  const e = SCANCODES[code];
+  // WebKitGTK calls the Windows keys "OSLeft" and "OSRight".
+  const e = SCANCODES[code.replace(/^OS/, 'Meta')];
   return e ? { scancode: e[0], extended: e[1] } : null;
 }

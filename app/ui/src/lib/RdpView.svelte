@@ -135,7 +135,7 @@
 
   function onKey(e: KeyboardEvent, down: boolean) {
     // Without a session the keys stay with the interface: Tab goes to the buttons over the image.
-    if (status !== 'connected' || isLocalKey(e.code, os)) return;
+    if (status !== 'connected' || isLocalKey(e.code, os, grabbing)) return;
     for (const code of lostReleases(e, down, os, pressed)) {
       pressed.delete(code);
       const sc = scancodeFor(code);

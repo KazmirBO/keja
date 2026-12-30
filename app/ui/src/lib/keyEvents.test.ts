@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isLocalKey, isTap, lostReleases } from './keyEvents';
 import { system } from './platform';
+import { scancodeFor } from './scancodes';
 
 describe('system', () => {
   it('tells the three systems apart', () => {
@@ -29,6 +30,13 @@ describe('isLocalKey', () => {
     expect(isLocalKey('PrintScreen', 'windows')).toBe(true);
     expect(isLocalKey('PrintScreen', 'other')).toBe(false);
     expect(isLocalKey('F13', 'windows')).toBe(false);
+  });
+  it('sends the Windows key of WebKitGTK only with the keys captured', () => {
+    for (const code of ['OSLeft', 'OSRight']) {
+      expect(isLocalKey(code, 'other')).toBe(true);
+      expect(isLocalKey(code, 'other', true)).toBe(false);
+      expect(scancodeFor(code)).toEqual(scancodeFor(code.replace('OS', 'Meta')));
+    }
   });
 });
 

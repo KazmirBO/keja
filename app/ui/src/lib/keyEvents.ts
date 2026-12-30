@@ -2,7 +2,8 @@
 // pressed on the remote side until its release, so an event that never comes would leave it there.
 import type { System } from './platform';
 
-const MODIFIER = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
+// WebKitGTK calls the Windows key "OSLeft" and "OSRight", the other engines "MetaLeft" and "MetaRight".
+const MODIFIER = /^(Shift|Control|Alt|Meta|OS)(Left|Right)$/;
 
 export const isModifier = (code: string): boolean => MODIFIER.test(code);
 
@@ -11,8 +12,12 @@ export const isModifier = (code: string): boolean => MODIFIER.test(code);
  * PrintScreen and tells the window only about the release. Sent to the remote desktop as well, the
  * key would open the tool for screenshots there, or put the remote picture in the shared clipboard
  * in place of the local one. With the keys captured the hook sends it and nothing comes here.
+ *
+ * On Linux the desktop opens its menu on the Windows key while the window still gets it, so without the
+ * capture (`captured`) the menu of the remote desktop would open as well.
  */
-export const isLocalKey = (code: string, system: System): boolean => system === 'windows' && code === 'PrintScreen';
+export const isLocalKey = (code: string, system: System, captured = false): boolean =>
+  (system === 'windows' && code === 'PrintScreen') || (!captured && code.startsWith('OS'));
 
 /**
  * Whether the event stands for a press and a release at once. macOS gives no release of a key
