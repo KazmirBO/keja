@@ -54,21 +54,14 @@ const DIAG_LIMIT: usize = 500;
 /// Time limit of an operation on the sync folder. The folder is often a network share (NFS, sshfs,
 /// SMB), which after the network is lost can hang a read forever; the operation then keeps running
 /// in a blocking thread, but the command returns with an error and holds nothing the file lock
-/// waits for. In tests the limits are shorter, so that the test of a hung folder does not take over
-/// ten seconds.
-#[cfg(not(test))]
+/// waits for.
 pub const FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-#[cfg(test)]
-pub const FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Limit of an upload after a save. It runs in the background, so it can take longer than the
 /// operations that the user waits for. An upload that ends after its limit leaves an older base than
 /// the file in the folder, and when the file here changed in the meantime, nothing goes up by itself
 /// any more.
-#[cfg(not(test))]
 const UPLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-#[cfg(test)]
-const UPLOAD_TIMEOUT: std::time::Duration = FOLDER_TIMEOUT;
 
 /// A shorter limit for the check before saving (`sync_pre`): it is the only folder operation done
 /// under the document lock, so this is the longest the file lock waits for it.
@@ -188,7 +181,15 @@ pub struct FolderIo {
     /// The check of the folder state (`sync_status`) in progress. The next one waits for it as a
     /// task, so the checks every 30 s do not add threads waiting for a hung folder.
     pub checking: Arc<tokio::sync::Mutex<()>>,
+    /// Held by `hang`, so an operation gives up after `HUNG_LIMIT`.
+    #[cfg(test)]
+    hung: AtomicBool,
 }
+
+/// Limit of an operation on a folder that a test holds: the test does not wait the whole time, while
+/// the operations of the other tests keep the real limits and do not depend on the speed of the disk.
+#[cfg(test)]
+const HUNG_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Most operations on the sync folder that may wait for it at the same time (`folder_io`).
 const MAX_FOLDER_WAITING: usize = 4;
@@ -326,8 +327,10 @@ impl FolderIo {
         let (held, is_held) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let _one = self.one.lock().unwrap();
+            self.hung.store(true, Ordering::SeqCst);
             held.send(()).unwrap();
             let _ = wait.recv();
+            self.hung.store(false, Ordering::SeqCst);
         });
         is_held.recv().unwrap();
         release
@@ -346,6 +349,12 @@ impl FolderIo {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
+        #[cfg(test)]
+        let limit = if self.hung.load(Ordering::SeqCst) {
+            limit.min(HUNG_LIMIT)
+        } else {
+            limit
+        };
         let waiting = self.pending.fetch_add(1, Ordering::SeqCst);
         let pending = Pending(self);
         if waiting >= MAX_FOLDER_WAITING {
