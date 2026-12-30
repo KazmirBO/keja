@@ -61,6 +61,10 @@
       if (sessionId === id) forwardStates = states;
     } catch { /* the session has just ended */ }
     forwardBusy = null;
+    // The pressed button lost the focus (disabled, or gone with the start); without it in the list
+    // Escape would not close the list and the next keys would go nowhere.
+    await tick();
+    if (forwardsOpen && document.activeElement === document.body) forwardsBtn?.focus();
   }
   const forwardsFailed = $derived(failedCount(forwardStates));
   $effect(() => {
