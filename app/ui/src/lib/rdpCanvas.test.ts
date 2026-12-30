@@ -85,6 +85,27 @@ describe('createRenderer', () => {
     expect(calls.filter((c) => c === 'drawArrays')).toHaveLength(1);
   });
 
+  // WebKitGTK drops the picture of the canvas when its layout changes: the view asks for it again.
+  it('draws the last image again on request, once per frame', () => {
+    const { gl, calls } = fakeGl();
+    const { canvas } = fakeCanvas(gl);
+    const frames: (() => void)[] = [];
+    const r = createRenderer(canvas, true, (fn) => frames.push(fn), () => {})!;
+    r.repaint();
+    expect(frames).toHaveLength(0);
+    r.resize(100, 50);
+    frames.shift()!();
+    r.repaint();
+    r.repaint();
+    expect(frames).toHaveLength(1);
+    frames.shift()!();
+    expect(calls.filter((c) => c === 'drawArrays')).toHaveLength(2);
+    expect(calls.filter((c) => c === 'texStorage2D')).toHaveLength(1);
+    r.dispose();
+    r.repaint();
+    expect(frames).toHaveLength(0);
+  });
+
   it('goes over to 2D once when the context is lost', () => {
     const { gl } = fakeGl();
     const { canvas, listeners } = fakeCanvas(gl);

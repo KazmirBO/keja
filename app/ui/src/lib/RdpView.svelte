@@ -5,13 +5,16 @@
   import Icon from './Icon.svelte';
   import { t } from './i18n/index.svelte';
   import { DEFAULT_BAR, anchorBar, barStyle, clampBar } from './rdpBar';
-  import { desktopFor, fittedSize } from './rdpSize';
+  import { desktopFor, pixelAt, shownSize } from './rdpSize';
+  import { followDensity } from './density';
+  import { createWheel } from './wheel';
+  import { isLocalKey, isTap, lostReleases } from './keyEvents';
   import { LockTracker, type Locks } from './rdpLocks';
-  import { isChromium } from './platform';
+  import { isChromium, system } from './platform';
   import { inherited } from './tree';
   import { scancodeFor } from './scancodes';
   import { createSerialQueue, grabActive, grabWanted, keyRoute, parseRelease } from './rdpKeys';
-  import { pointerCss, validPointer, type PointerShape } from './rdpPointer';
+  import { pointerCursor, rdpButton, validPointer, type PointerShape } from './rdpPointer';
   import { createRenderer, type RdpRenderer, type RendererKind } from './rdpCanvas';
   import { binding, matchAction } from './shortcuts';
   import { cancelPasswordPrompts, closeTab, endFullscreenZoom, focusPane, host as hostById, modalOpen, needsPassword, notify, reconnect, requestPassword, setRdpBar, setTabLive, ui, zoomForFullscreen } from './store.svelte';
@@ -44,11 +47,12 @@
   /** Physical pixels in one CSS pixel; changes when the window moves to a screen with another
    *  scale. */
   let ratio = $state(window.devicePixelRatio);
-  /** Size of the canvas on the screen: fitted in the scaling mode, otherwise one pixel of the
-   *  desktop on one physical pixel. `null` leaves the size of the canvas itself. */
-  const shown = $derived(
-    scaled ? fittedSize(desk, box) : ratio === 1 || !desk.width ? null : { width: desk.width / ratio, height: desk.height / ratio },
-  );
+  const shown = $derived(shownSize(desk, box, scaled, ratio));
+  // A changed layout of the canvas needs the image drawn again, see `RdpRenderer.repaint`.
+  $effect(() => {
+    void [scaled, shown, box, visible, place];
+    renderer?.repaint();
+  });
 
   function hostScale(): boolean {
     const h = hostById(hostId);
@@ -58,8 +62,7 @@
   }
   /** Remote pointer, kept across a new canvas element; `null` means the default one. */
   let pointer = $state.raw<PointerShape | 'hidden' | null>(null);
-  const imageSet = CSS.supports('cursor', 'image-set(url("a.png") 2x) 1 1, default');
-  const cursor = $derived(pointer === null ? '' : pointer === 'hidden' ? 'none' : shapeCss(pointer, ratio));
+  const cursor = $derived(pointer === null ? '' : pointer === 'hidden' ? 'none' : pointerCursor(pointer, ratio));
   /** H.264 decoder of the image, from the process; `null` until the first H.264 picture (the
    *  image then comes in codecs decoded by the processor). */
   let video = $state<{ decoder: string; hardware: boolean } | null>(null);
@@ -68,20 +71,18 @@
   let status = $state<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   let message = $state('');
   let sessionId = $state<string | null>(null);
+  const os = system();
   const pressed = new Set<string>();
   /** Pressed mouse buttons (RDP numbering), released when focus is lost. */
   const buttons = new Set<number>();
-  /** Unsent remainder of touchpad scrolling (in pixels). */
-  let wheelRest = { x: 0, y: 0 };
+  const wheel = createWheel();
   let pendingMove: { x: number; y: number } | null = null;
 
   const send = (cmd: Parameters<typeof rdpSend>[1]) => sessionId && void rdpSend(sessionId, cmd);
 
   function toRemote(e: MouseEvent) {
     const r = canvas.getBoundingClientRect();
-    const x = Math.round(((e.clientX - r.left) * canvas.width) / r.width);
-    const y = Math.round(((e.clientY - r.top) * canvas.height) / r.height);
-    return { x: Math.max(0, Math.min(canvas.width - 1, x)), y: Math.max(0, Math.min(canvas.height - 1, y)) };
+    return { x: pixelAt(e.clientX, r.left, r.width, canvas.width), y: pixelAt(e.clientY, r.top, r.height, canvas.height) };
   }
 
   const locks = new LockTracker(isChromium());
@@ -103,9 +104,8 @@
   function onButton(e: MouseEvent, down: boolean) {
     e.preventDefault();
     canvas.focus();
-    const map: Record<number, number> = { 0: 0, 1: 1, 2: 2, 3: 3, 4: 4 };
-    const button = map[e.button];
-    if (button === undefined) return;
+    const button = rdpButton(e, down);
+    if (button === null) return;
     if (down) buttons.add(button);
     else if (!buttons.delete(button)) return;
     sendLocks(locks.beforeMouse(e));
@@ -113,32 +113,22 @@
     send({ t: 'mouse_button', button, down });
   }
 
-  /** Number of full wheel "notches" from the delta; the remainder of smooth scrolling waits for
-   *  further events. */
-  function wheelSteps(delta: number, mode: number, axis: 'x' | 'y'): number {
-    // Lines and pages are converted to pixels; one notch is about 100 px.
-    const px = mode === 1 ? delta * 40 : mode === 2 ? delta * 800 : delta;
-    if (Math.abs(px) >= 50) {
-      wheelRest[axis] = 0;
-      return Math.sign(px) * Math.max(1, Math.round(Math.abs(px) / 100));
-    }
-    wheelRest[axis] += px;
-    if (Math.abs(wheelRest[axis]) < 50) return 0;
-    const steps = Math.sign(wheelRest[axis]);
-    wheelRest[axis] = 0;
-    return steps;
-  }
-
   function onWheel(e: WheelEvent) {
     e.preventDefault();
-    // One wheel notch is 120 units in RDP; fast scrolling is limited to 5 notches per event.
-    const y = Math.max(-5, Math.min(5, wheelSteps(e.deltaY, e.deltaMode, 'y')));
-    const x = Math.max(-5, Math.min(5, wheelSteps(e.deltaX, e.deltaMode, 'x')));
+    // One wheel notch is 120 units in RDP.
+    const { x, y } = wheel(e);
     for (let i = 0; i < Math.abs(y); i++) send({ t: 'wheel', vertical: true, delta: -Math.sign(y) * 120 });
     for (let i = 0; i < Math.abs(x); i++) send({ t: 'wheel', vertical: false, delta: Math.sign(x) * 120 });
   }
 
   function onKey(e: KeyboardEvent, down: boolean) {
+    // Without a session the keys stay with the interface: Tab goes to the buttons over the image.
+    if (status !== 'connected' || isLocalKey(e.code, os, grabbing)) return;
+    for (const code of lostReleases(e, down, os, pressed)) {
+      pressed.delete(code);
+      const sc = scancodeFor(code);
+      if (sc) send({ t: 'key', ...sc, down: false });
+    }
     // The release of a key whose press went to the session goes there too, also when the keys held
     // in the meantime make an application shortcut of it: otherwise it would stay pressed there.
     const held = down || !pressed.has(e.code) ? null : scancodeFor(e.code);
@@ -174,6 +164,12 @@
     }
     e.preventDefault();
     e.stopPropagation();
+    if (isTap(e, down, os)) {
+      sendLocks(locks.beforeKey(e));
+      send({ t: 'key', ...sc, down: true });
+      send({ t: 'key', ...sc, down: false });
+      return;
+    }
     if (down) {
       sendLocks(locks.beforeKey(e));
       pressed.add(e.code);
@@ -353,25 +349,6 @@
     pointer = c.t === 'pointer_hidden' ? 'hidden' : c.t === 'pointer' ? validPointer(c) : null;
   }
 
-  function shapeCss(p: PointerShape, density: number): string {
-    try {
-      const full = document.createElement('canvas');
-      full.width = p.width;
-      full.height = p.height;
-      full.getContext('2d')!.putImageData(new ImageData(Uint8ClampedArray.from(p.rgba), p.width, p.height), 0, 0);
-      return pointerCss(p, density, imageSet, (reduce) => {
-        if (reduce === 1) return full.toDataURL();
-        const small = document.createElement('canvas');
-        small.width = Math.max(1, Math.round(p.width / reduce));
-        small.height = Math.max(1, Math.round(p.height / reduce));
-        small.getContext('2d')!.drawImage(full, 0, 0, small.width, small.height);
-        return small.toDataURL();
-      });
-    } catch {
-      return '';
-    }
-  }
-
   // In a screen split the pane first takes the whole session area (zoom), and leaving full screen
   // restores the layout if it was the full screen that zoomed it.
   async function toggleFullscreen() {
@@ -470,6 +447,8 @@
         hostId, desktop, password, connecting,
         (x, y, w, h, rgba) => renderer?.draw(x, y, w, h, rgba),
         (c) => {
+          // Closed while connecting: the canvas is gone, and nobody waits for the messages.
+          if (disposed) return;
           if (c.t === 'connected' || c.t === 'resized') {
             resizeCanvas(c.width, c.height);
             if (status !== 'connected') locks.refresh();
@@ -525,17 +504,10 @@
     observer.observe(stage);
     followRoom = scheduleResize;
 
-    // Another scale of the screen (the window moved to another one, a changed setting) asks for a new
-    // size and scale of the desktop. The size of the stage may stay the same, so the observer alone
-    // would miss it. A query matches one ratio, so each change needs a new one.
-    let density: MediaQueryList | undefined;
-    const followDensity = () => {
-      density?.removeEventListener('change', followDensity);
-      density = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-      density.addEventListener('change', followDensity);
-      scheduleResize();
-    };
-    followDensity();
+    // Another scale of the screen asks for a new size and scale of the desktop.
+    const endDensity = followDensity(scheduleResize);
+    // Also the first look at the ratio: it may have changed since the view was made.
+    scheduleResize();
 
     // A modal window takes focus from the canvas, but we also check the state explicitly, on every
     // focus change. Deferred: focusout is also triggered by removing an element from the DOM during
@@ -566,7 +538,7 @@
       cancelPasswordPrompts(tabId);
       clearTimeout(resizeTimer);
       observer.disconnect();
-      density?.removeEventListener('change', followDensity);
+      endDensity();
       document.removeEventListener('focusin', checkModal);
       document.removeEventListener('focusout', checkModal);
       void unlisten.then((f) => f()).catch(() => {});

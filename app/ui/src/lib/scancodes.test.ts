@@ -7,6 +7,10 @@ describe('scancodeFor', () => {
     expect(scancodeFor('ArrowUp')).toEqual({ scancode: 0x48, extended: true });
     expect(scancodeFor('NumpadEnter')).toEqual({ scancode: 0x1c, extended: true });
     expect(scancodeFor('Delete')).toEqual({ scancode: 0x53, extended: true });
+    expect(scancodeFor('PrintScreen')).toEqual({ scancode: 0x37, extended: true });
+    expect(scancodeFor('F13')).toEqual({ scancode: 0x64, extended: false });
+    expect(scancodeFor('F24')).toEqual({ scancode: 0x76, extended: false });
+    expect(scancodeFor('IntlRo')).toEqual({ scancode: 0x73, extended: false });
   });
   it('an unknown key returns null', () => {
     expect(scancodeFor('LaunchMail')).toBeNull();

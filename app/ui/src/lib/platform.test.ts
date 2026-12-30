@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isChromium, isWindows } from './platform';
+import { isChromium, isMac, isWindows } from './platform';
 
 describe('isWindows', () => {
   it('recognizes WebView2 on Windows', () => {
@@ -8,6 +8,13 @@ describe('isWindows', () => {
   it('does not take WebKitGTK on Linux or an empty name for Windows', () => {
     expect(isWindows('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15')).toBe(false);
     expect(isWindows('')).toBe(false);
+  });
+});
+
+describe('isMac', () => {
+  it('recognizes only macOS', () => {
+    expect(isMac('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)')).toBe(true);
+    expect(isMac('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15')).toBe(false);
   });
 });
 

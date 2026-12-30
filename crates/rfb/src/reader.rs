@@ -53,14 +53,21 @@ where
 {
     match from.read_u8().await? {
         0 => {
-            while shared.lock().finished >= MAX_UNREPORTED {
+            while shared.lock().finished.len() >= MAX_UNREPORTED {
                 shared.room.notified().await;
             }
             from.read_u8().await?;
             for _ in 0..from.read_u16().await? {
+                // A few bytes may move the whole desktop, and what is already in the buffer is read
+                // without waiting, so a closed session would otherwise go on for minutes.
+                tokio::task::coop::consume_budget().await;
                 rectangle(from, zrle, shared).await?;
             }
-            shared.lock().finished += 1;
+            {
+                let mut state = shared.lock();
+                let changed = std::mem::take(&mut state.changed);
+                state.finished.push_back(changed);
+            }
             shared.news.notify_one();
         }
         // Colors of a palette, which the pixel format does not use.

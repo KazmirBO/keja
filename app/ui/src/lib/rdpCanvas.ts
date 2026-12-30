@@ -19,6 +19,10 @@ export interface RdpRenderer {
   resize(width: number, height: number): void;
   /** A changed rectangle, `rgba` of `w * h * 4` bytes. */
   draw(x: number, y: number, w: number, h: number, rgba: Uint8ClampedArray): void;
+  /** The view changed the layout of the canvas: the image is drawn again. WebKitGTK may drop the
+   *  picture of a WebGL canvas then (the switch of the scaling mode does it every time), and a
+   *  desktop on which nothing changes would stay black. */
+  repaint(): void;
   dispose(): void;
 }
 
@@ -136,6 +140,11 @@ export function createWebglRenderer(
     gl.viewport(0, 0, width, height);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
+  const presentSoon = () => {
+    if (pending) return;
+    pending = true;
+    schedule(present);
+  };
 
   return {
     kind: 'webgl',
@@ -171,10 +180,7 @@ export function createWebglRenderer(
         return;
       }
       // A new texture is black until the server sends the image (texStorage2D leaves it zeroed).
-      if (!pending) {
-        pending = true;
-        schedule(present);
-      }
+      presentSoon();
     },
     draw(x, y, w, h, rgba) {
       if (lost || disposed || !texture) return;
@@ -183,10 +189,10 @@ export function createWebglRenderer(
       if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height) return;
       if (rgba.length < w * h * 4) return;
       gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-      if (!pending) {
-        pending = true;
-        schedule(present);
-      }
+      presentSoon();
+    },
+    repaint() {
+      if (!lost && !disposed && texture) presentSoon();
     },
     dispose() {
       if (disposed) return;
@@ -214,6 +220,9 @@ export function create2dRenderer(canvas: HTMLCanvasElement): RdpRenderer | null 
     },
     draw(x, y, w, h, rgba) {
       ctx.putImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, w, h), x, y);
+    },
+    repaint() {
+      // A 2D canvas keeps its picture.
     },
     dispose() {},
   };

@@ -30,3 +30,22 @@ export function fittedSize(desk: Size, box: Size): Size | null {
     height: Math.max(1, Math.floor(desk.height * scale)),
   };
 }
+
+/** Size of the image on the screen: fitted to the room in the scaling mode, otherwise one pixel of
+ * the desktop on one physical pixel. `null` leaves the size of the canvas itself. */
+export function shownSize(desk: Size, box: Size, scaled: boolean, ratio: number): Size | null {
+  if (scaled) return fittedSize(desk, box);
+  return ratio === 1 || !desk.width ? null : { width: desk.width / ratio, height: desk.height / ratio };
+}
+
+/** Pixel of a desktop with the given side under the mouse, along one axis. `start` and `length` are
+ * those of the image on the screen. */
+export function pixelAt(client: number, start: number, length: number, side: number): number {
+  const scale = side / length;
+  const at = (client - start) * scale;
+  // The engines cut the position to whole CSS pixels. In an enlarged image the middle of that pixel
+  // decides, because rounding would move the second half of every pixel of the desktop to the next
+  // one; otherwise the nearest pixel is right.
+  const middle = scale >= 1 ? 0.5 : Number.isInteger(client) ? scale / 2 : 0;
+  return Math.max(0, Math.min(side - 1, Math.floor(at + middle)));
+}

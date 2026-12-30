@@ -4,6 +4,8 @@
 //! Security types: none, VNC authentication (type 2, a challenge encrypted with DES) and Apple
 //! Remote Desktop (type 30: Diffie-Hellman, then the account encrypted with AES).
 
+use std::time::Duration;
+
 use aes::Aes128;
 use des::Des;
 use des::cipher::{Array, BlockCipherEncrypt, KeyInit};
@@ -19,6 +21,9 @@ const VNC_AUTH: u8 = 2;
 const APPLE: u8 = 30;
 /// Longest part of a reason of the server that is read.
 const MAX_REASON: u32 = 4096;
+/// Time for the reason of a rejected password; a server that gives none must not turn the rejection
+/// into a handshake that takes too long.
+const REASON_TIMEOUT: Duration = Duration::from_secs(3);
 /// Longest name of a desktop.
 const MAX_NAME: u32 = 65_536;
 /// Longest Diffie-Hellman number of Apple Remote Desktop, in bytes.
@@ -51,8 +56,9 @@ where
     let version = match &raw {
         b"RFB 003.007\n" => Version::V7,
         b"RFB 003.008\n" => Version::V8,
-        // macOS; it lists its security types only to a client of 3.7 or newer.
-        b"RFB 003.889\n" if username.is_some() && password.is_some() => Version::V8,
+        // macOS, which speaks 3.8. A client of 3.3 would not get the list of the security types,
+        // and only the list tells a missing password or user name from a refusal.
+        b"RFB 003.889\n" => Version::V8,
         // RFC 6143, 7.1.1: other numbers are to be read as 3.3.
         _ if raw.starts_with(b"RFB ") => Version::V3,
         _ => return Err(Error::NotVnc),
@@ -93,14 +99,18 @@ where
             if stream.read_u32().await? != 0 {
                 // Only 3.8 says why; the server may also just close the connection.
                 let why = match version {
-                    Version::V8 => reason(stream).await.ok(),
+                    Version::V8 => tokio::time::timeout(REASON_TIMEOUT, reason(stream))
+                        .await
+                        .ok()
+                        .and_then(Result::ok),
                     _ => None,
                 };
                 return Err(Error::WrongPassword(why));
             }
         }
-        // Login by an account needs both; the type is known, the password is missing.
-        (Some(_), None) => return Err(Error::NeedsPassword),
+        // Login by an account needs both; the type is known, one of them is missing.
+        (Some(_), _) if has(APPLE) => return Err(Error::NeedsPassword),
+        (None, _) if has(APPLE) => return Err(Error::NeedsAccount),
         _ => return Err(Error::Unsupported),
     }
     // Other clients of the desktop stay connected.

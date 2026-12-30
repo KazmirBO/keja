@@ -17,6 +17,7 @@ mod login;
 mod reader;
 mod zrle;
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -35,7 +36,7 @@ const MAX_SIDE: u16 = 16_384;
 /// Most pixels of a desktop (8K); the image takes 4 bytes for each.
 const MAX_PIXELS: u32 = 7680 * 4320;
 /// Updates decoded but not reported by `Client::next` yet, above which nothing is read.
-const MAX_UNREPORTED: u32 = 2;
+const MAX_UNREPORTED: usize = 2;
 /// Messages waiting for the network. More means that the server does not read them.
 const MAX_WAITING: usize = 4096;
 /// Time for the last messages (e.g. released keys) when the session is closed.
@@ -77,6 +78,15 @@ pub enum Error {
         )
     )]
     Unsupported,
+    /// Apple Remote Desktop alone, and no user name was given.
+    #[error(
+        "{}",
+        lang::pick(
+            "this server logs in with an account: enter the user name in the settings of the host",
+            "ten serwer wymaga logowania kontem: wpisz nazwę użytkownika w ustawieniach hosta"
+        )
+    )]
+    NeedsAccount,
     #[error(
         "{}",
         lang::pick(
@@ -150,7 +160,7 @@ fn rejected(reason: Option<&str>) -> String {
 /// limited in length.
 fn clean(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() && !matches!(*c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .take(200)
         .collect()
 }
@@ -223,8 +233,9 @@ pub enum Update {
 pub enum Progress {
     /// The first change since the last `Client::take_updates`: a large update shows piece by piece.
     Started,
-    /// The server answered an update request; all its changes are ready.
-    Answered,
+    /// The server answered an update request; all its changes are ready. `changed`: there were any,
+    /// also when `Client::take_updates` took them before the end of the update.
+    Answered { changed: bool },
 }
 
 /// Input for the server.
@@ -312,11 +323,54 @@ struct State {
     whole: bool,
     /// The last cursor shape since the last `take_updates`.
     cursor: Option<Update>,
-    /// Updates of the server decoded since `Client::next` last reported one.
-    finished: u32,
+    /// The update that is being read has changed something.
+    changed: bool,
+    /// Decoded updates that `Client::next` has not reported yet, with their `changed`.
+    finished: VecDeque<bool>,
     /// Changes appeared since the last `take_updates` and `Client::next` has not said so yet.
     started: bool,
     end: Option<Error>,
+    /// Keysyms and the pointer the server knows as pressed, released by `Client::close`.
+    held: Held,
+}
+
+#[derive(Default)]
+struct Held {
+    /// In the order they were pressed.
+    keys: Vec<u32>,
+    /// The last position and mask of the pointer.
+    pointer: (u16, u16, u8),
+}
+
+impl Held {
+    fn follow(&mut self, input: Input) {
+        match input {
+            Input::Key { keysym, down } => {
+                self.keys.retain(|k| *k != keysym);
+                if down {
+                    self.keys.push(keysym);
+                }
+            }
+            Input::Pointer { x, y, buttons } => self.pointer = (x, y, buttons),
+            Input::Refresh | Input::FullRefresh => {}
+        }
+    }
+
+    /// The input that releases everything.
+    fn release(&mut self) -> Vec<Input> {
+        let mut out: Vec<_> = std::mem::take(&mut self.keys)
+            .into_iter()
+            .map(|keysym| Input::Key {
+                keysym,
+                down: false,
+            })
+            .collect();
+        let (x, y, buttons) = self.pointer;
+        if buttons != 0 {
+            out.push(Input::Pointer { x, y, buttons: 0 });
+        }
+        out
+    }
 }
 
 struct Shared {
@@ -336,9 +390,11 @@ impl Shared {
                 resized: false,
                 whole: false,
                 cursor: None,
-                finished: 0,
+                changed: false,
+                finished: VecDeque::new(),
                 started: false,
                 end: None,
+                held: Held::default(),
             }),
             news: Notify::new(),
             room: Notify::new(),
@@ -354,9 +410,12 @@ impl Shared {
         let mut state = self.lock();
         let had = state.has_updates();
         let out = change(&mut state);
-        if !had && state.has_updates() {
-            state.started = true;
-            self.news.notify_one();
+        if state.has_updates() {
+            state.changed = true;
+            if !had {
+                state.started = true;
+                self.news.notify_one();
+            }
         }
         out
     }
@@ -458,11 +517,10 @@ impl Client {
         loop {
             {
                 let mut state = self.shared.lock();
-                if state.finished > 0 {
-                    state.finished -= 1;
+                if let Some(changed) = state.finished.pop_front() {
                     state.started = false;
                     self.shared.room.notify_one();
-                    return Ok(Progress::Answered);
+                    return Ok(Progress::Answered { changed });
                 }
                 if std::mem::take(&mut state.started) {
                     return Ok(Progress::Started);
@@ -494,6 +552,7 @@ impl Client {
     pub fn input(&self, input: Input) -> Result<(), Error> {
         let mut state = self.shared.lock();
         let (width, height) = (state.fb.width, state.fb.height);
+        state.held.follow(input);
         let message = match input {
             Input::Key { keysym, down } => {
                 let mut m = vec![4, u8::from(down), 0, 0];
@@ -527,8 +586,17 @@ impl Client {
         })
     }
 
-    /// Ends the session after the messages that wait.
+    /// Ends the session after the messages that wait. Releases what is still pressed first: some
+    /// servers keep the keys of a client that is gone, and a Ctrl left like that spoils the typing
+    /// at the remote computer.
     pub async fn close(mut self) {
+        let release = self.shared.lock().held.release();
+        for input in release {
+            // A connection that has already ended has nobody to tell.
+            if self.input(input).is_err() {
+                break;
+            }
+        }
         self.out = None;
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, &mut self.writer).await;
     }

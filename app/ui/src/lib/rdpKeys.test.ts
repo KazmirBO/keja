@@ -79,9 +79,10 @@ describe('release_keys action', () => {
     expect(matchAppAction(settings({}), { ...ev, code: 'KeyK' })).toBe('quick_connect');
   });
   it('a value without a scancode is replaced by the default shortcut, also in the hint and in matching', () => {
-    const bad = settings({ release_keys: 'Ctrl+PrintScreen' });
-    expect(hasScancode('Ctrl+PrintScreen')).toBe(false);
-    expect(hasScancode('Ctrl+F13')).toBe(false);
+    const bad = settings({ release_keys: 'Ctrl+Pause' });
+    expect(hasScancode('Ctrl+Pause')).toBe(false);
+    expect(hasScancode('Ctrl+LaunchMail')).toBe(false);
+    expect(hasScancode('Ctrl+PrintScreen')).toBe(true);
     expect(hasScancode('Ctrl+Shift+F12')).toBe(true);
     expect(binding(bad, 'release_keys')).toBe('Ctrl+Shift+F12');
     expect(matchAction(bad, ev)).toBe('release_keys');
