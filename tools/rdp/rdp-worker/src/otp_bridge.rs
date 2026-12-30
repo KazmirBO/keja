@@ -18,8 +18,9 @@
 //! answer "conditions not satisfied" (`69 85`) instead of waiting. Over HID the bridge does the same
 //! for such a short challenge: when the key starts waiting for a touch, it cancels the command.
 //! A real challenge waits for the touch and the user is told about it. It is carried out only while
-//! the session has the focus (`focus`), and waits for the key only that long: the user could
-//! otherwise touch the key for another program and answer a challenge of the server.
+//! the session has the focus (`focus`), and the waiting ends when the user leaves the session for
+//! longer than a moment (`TOUCH_AWAY`): they could otherwise touch the key for another program and
+//! answer a challenge of the server.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +56,10 @@ const E_INSUFFICIENT_BUFFER: Code = 0x8010_0008;
 /// this long. KeePassXC repeats a failed challenge 20 times within about 5 seconds, and each repeat
 /// would otherwise wait for a touch again.
 const TOUCH_COOLDOWN: Duration = Duration::from_secs(6);
+/// A challenge that already waits for a touch goes on this long without the focus (after the grace
+/// of `focus`). Ending it at once would fail an unlock because the user clicked beside the remote
+/// desktop or looked into another tab, and the key itself waits only about 15 seconds.
+const TOUCH_AWAY: Duration = Duration::from_secs(4);
 /// This many bridge entries go to the log in one window of `LogCap` (KeePassXC looks for keys every
 /// time its window shows, and repeats a failed challenge 20 times).
 const MAX_LOGGED: u32 = 40;
@@ -67,6 +72,8 @@ pub(crate) struct Bridge {
     focus: Arc<Focus>,
     announced: AtomicBool,
     log: LogCap,
+    /// `TOUCH_AWAY`, shorter in tests.
+    touch_away: Duration,
 }
 
 impl Bridge {
@@ -77,6 +84,7 @@ impl Bridge {
             busy: Mutex::new(None),
             announced: AtomicBool::new(false),
             log: LogCap::new("cards: OTP bridge", MAX_LOGGED),
+            touch_away: TOUCH_AWAY,
         }
     }
 
@@ -348,9 +356,16 @@ fn hmac(bridge: &Bridge, link: &mut Option<OpenLink>, command: u8, challenge: &[
     // the touch.
     let unfocused = || bridge.focus.check() == Err(Refusal::NoFocus);
     let announced = Cell::new(false);
+    let away = Cell::new(None::<Instant>);
     let on_touch: &dyn Fn() -> bool = &|| {
         if unfocused() {
-            return false;
+            let since = away.get().unwrap_or_else(Instant::now);
+            away.set(Some(since));
+            if since.elapsed() >= bridge.touch_away {
+                return false;
+            }
+        } else {
+            away.set(None);
         }
         if !announced.replace(true) {
             bridge.focus.notify(Notice::Touch);
@@ -799,12 +814,45 @@ pub(crate) mod tests {
         assert!(frames.is_empty(), "the challenge does not reach the key");
     }
 
-    #[test]
-    fn waiting_for_a_touch_ends_with_the_focus() {
+    /// A key that waits for a touch as long as nobody touches it, and the limit of `TOUCH_AWAY`.
+    fn waiting_rig(touch_away: Duration) -> Rig {
         let mut rig = Rig::new(FakeKey::new(None, Some(Touch::After(u32::MAX))));
+        let keys = FakeKeys::new(Arc::clone(&rig.key));
+        rig.bridge = CardBridge::new(Some(Arc::new(Bridge {
+            touch_away,
+            ..Bridge::new(Box::new(keys), Arc::clone(&rig.focus))
+        })));
         rig.send(&select_otp());
         notices();
-        // A short loss of the focus does not end the waiting, a longer one does.
+        rig
+    }
+
+    #[test]
+    fn waiting_for_a_touch_goes_on_for_a_while_without_the_focus() {
+        let mut rig = waiting_rig(TOUCH_AWAY * 10);
+        let (focus, key) = (Arc::clone(&rig.focus), Arc::clone(&rig.key));
+        let user = std::thread::spawn(move || {
+            while key.lock().unwrap().frames.is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // A click beside the remote desktop; the grace ends, and only then comes the touch.
+            focus.set(false);
+            while focus.check().is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            key.lock().unwrap().touch();
+        });
+        let response = rig.send(&keepassxc_challenge(0x38, &[0x33; 32]));
+        user.join().unwrap();
+        assert_eq!(sw(&response), SW_OK);
+        assert_eq!(response.len(), 22);
+        assert_eq!(notices(), 1, "only to touch the key");
+    }
+
+    #[test]
+    fn waiting_for_a_touch_ends_when_the_user_left_the_session() {
+        let mut rig = waiting_rig(Duration::ZERO);
         rig.focus.set(false);
         let challenge = keepassxc_challenge(0x38, &[0x33; 32]);
         assert_eq!(rig.send(&challenge), SW_CONDITIONS.to_vec());

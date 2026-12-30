@@ -656,7 +656,10 @@
 {#snippet toast(text: string, icon: string)}
   <!-- An error is told apart by the icon (shape), not color alone. -->
   <!-- Only opacity leaves the element on exit, so the translateX centering stays intact. -->
-  <div class="toast" out:fade={{ duration: duration(DUR) }}><Icon name={icon} size={14} /> {text}</div>
+  <!-- A click on it must not take the focus away from the session: an RDP server that waits for a touch
+       of the security key would get a refusal. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="toast" onmousedown={(e) => e.preventDefault()} out:fade={{ duration: duration(DUR) }}><Icon name={icon} size={14} /> {text}</div>
 {/snippet}
 
 <style>
