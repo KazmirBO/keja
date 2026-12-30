@@ -19,6 +19,7 @@ use russh_sftp::client::{Config, RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
+use crate::fetch::is_bidi_control;
 use crate::{Error, Result, Session};
 
 /// Longest file name in bytes (the typical limit of file systems).
@@ -96,6 +97,24 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
     }
 }
 
+/// Longest text of a server quoted in a message, in characters.
+const MAX_SERVER_TEXT: usize = 300;
+
+/// Text of a server in one row to quote in a message, without control characters and the ones that
+/// change the direction of text: with them the server could rewrite the sentence around its text.
+pub fn server_text(raw: &str) -> String {
+    let rows: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    rows.join(" ")
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .take(MAX_SERVER_TEXT)
+        .collect()
+}
+
 /// Readable description of an SFTP error (status codes in the current language, with the message of
 /// the server when it gave one).
 pub(crate) fn describe(e: &SftpErr) -> String {
@@ -116,7 +135,7 @@ pub(crate) fn describe(e: &SftpErr) -> String {
                 ),
                 _ => lang::pick("the operation failed", "operacja nie powiodła się"),
             };
-            let msg = s.error_message.trim();
+            let msg = server_text(&s.error_message);
             if msg.is_empty() || msg.eq_ignore_ascii_case(&s.status_code.to_string()) {
                 what.to_string()
             } else {
@@ -140,8 +159,8 @@ fn sftp_err(what: &str, e: SftpErr) -> Error {
 /// An error of writing to a file already opened. OpenSSH answers a full disk and a used up quota
 /// only with "Failure", so the text names them.
 fn write_err(e: std::io::Error) -> Error {
-    let msg = e.to_string();
-    let bare = msg.trim().is_empty() || msg.trim().eq_ignore_ascii_case("failure");
+    let msg = server_text(&e.to_string());
+    let bare = msg.is_empty() || msg.eq_ignore_ascii_case("failure");
     Error::Sftp(if bare {
         lang::pick(
             "the server could not save the data (its disk or the quota of the account may be full)",
@@ -149,7 +168,7 @@ fn write_err(e: std::io::Error) -> Error {
         )
         .into()
     } else {
-        lang::tr!("write: {e}", "zapis: {e}")
+        lang::tr!("write: {msg}", "zapis: {msg}")
     })
 }
 
@@ -718,6 +737,24 @@ impl Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_of_a_server_cannot_rewrite_the_message() {
+        let e = SftpErr::Status(russh_sftp::protocol::Status {
+            id: 1,
+            status_code: StatusCode::Failure,
+            error_message: format!("quota\r\n\u{202e}\u{1b}[2J exceeded{}", "!".repeat(5000)),
+            language_tag: String::new(),
+        });
+        let text = describe(&e);
+        assert!(
+            text.starts_with("the operation failed (quota [2J exceeded!"),
+            "{text}"
+        );
+        assert!(text.len() < 400, "{}", text.len());
+        let text = write_err(std::io::Error::other("a\u{202e}b\nc")).to_string();
+        assert!(text.ends_with("write: ab c"), "{text}");
+    }
 
     #[test]
     fn a_write_that_failed_without_a_reason_names_the_likely_one() {

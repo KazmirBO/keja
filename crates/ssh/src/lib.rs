@@ -47,7 +47,9 @@ pub use forward::{
     MAX_SOCKS_CONNECTIONS, SOCKS_HANDSHAKE,
 };
 mod sftp;
-pub use sftp::{MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, temp_name, valid_file_name};
+pub use sftp::{
+    MAX_DIR_LEN, MAX_NAME_LEN, Sftp, Upload, remote_dir, server_text, temp_name, valid_file_name,
+};
 
 /// Limit of authentication attempts per hop (sshd disconnects after 6 by default).
 pub const MAX_AUTH_ATTEMPTS: usize = 5;

@@ -202,18 +202,7 @@ struct Inner {
 pub(crate) fn describe(e: &FtpError) -> String {
     match e {
         FtpError::UnexpectedResponse(r) => {
-            let text = String::from_utf8_lossy(&r.body);
-            let text: String = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let text = text
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(300)
-                .collect::<String>();
+            let text = ssh::server_text(&String::from_utf8_lossy(&r.body));
             if text.is_empty() {
                 lang::tr!(
                     "the server answered {}",

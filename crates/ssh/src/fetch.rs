@@ -109,10 +109,10 @@ pub struct RemoteFile {
 impl RemoteFile {
     /// Reads the next chunk; 0 means end of file. Reads are pipelined (the library reads ahead).
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-        self.file
-            .read(buf)
-            .await
-            .map_err(|e| Error::Sftp(lang::tr!("read: {e}", "odczyt: {e}")))
+        self.file.read(buf).await.map_err(|e| {
+            let e = crate::server_text(&e.to_string());
+            Error::Sftp(lang::tr!("read: {e}", "odczyt: {e}"))
+        })
     }
 }
 
@@ -409,7 +409,7 @@ const RESERVED: &[&str] = &[
 
 /// A character that controls text direction (bidi). It is invisible and it reorders what is
 /// displayed: a file manager shows `invoice` + U+202E + `fdp.exe` as `invoiceexe.pdf`.
-fn is_bidi_control(c: char) -> bool {
+pub(crate) fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
