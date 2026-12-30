@@ -8,7 +8,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -612,6 +612,11 @@ impl Downloads {
     }
 }
 
+/// After this many failed checks in a row remote data does not wait for the local clipboard any more.
+/// The contents of a program that hangs cannot be read until something replaces them, and the data
+/// from the server is often the only thing that will.
+const FAILED_CHECKS: u8 = 3;
+
 /// Clipboard sync state of one session.
 pub struct ClipSync {
     /// Whether the session window has focus: only then do we announce local clipboard changes and
@@ -620,6 +625,8 @@ pub struct ClipSync {
     /// The window got focus and the local clipboard has not been read since then: it may hold
     /// something newer, so remote data waits for that check like without focus.
     unchecked: AtomicBool,
+    /// Checks of the local clipboard that failed since the last successful one (`FAILED_CHECKS`).
+    failed_checks: AtomicU8,
     /// Counts the remote changes that came with focus: one that comes while the local clipboard is
     /// being read is newer than what the read finds.
     remote_changes: AtomicU64,
@@ -648,6 +655,7 @@ impl ClipSync {
         Self {
             watching: AtomicBool::new(false),
             unchecked: AtomicBool::new(false),
+            failed_checks: AtomicU8::new(0),
             remote_changes: AtomicU64::new(0),
             last: Mutex::default(),
             announced: Mutex::new(None),
@@ -670,7 +678,9 @@ impl ClipSync {
 
     /// Whether remote data may go to the local clipboard now.
     fn open(&self) -> bool {
-        self.watching.load(Ordering::Relaxed) && !self.unchecked.load(Ordering::Relaxed)
+        self.watching.load(Ordering::Relaxed)
+            && (!self.unchecked.load(Ordering::Relaxed)
+                || self.failed_checks.load(Ordering::Relaxed) >= FAILED_CHECKS)
     }
 
     /// An announcement, if the local clipboard changed since the last one (blocking, called from
@@ -684,6 +694,11 @@ impl ClipSync {
         let mut last = self.last.lock().expect("clip");
         let remote_changes = self.remote_changes.load(Ordering::Relaxed);
         let read = read();
+        let failed = match read {
+            Some(_) => 0,
+            None => self.failed_checks.load(Ordering::Relaxed).saturating_add(1),
+        };
+        self.failed_checks.store(failed, Ordering::Relaxed);
         // The read can take seconds: when the window lost focus in the meantime, the contents may
         // come from another program the user switched to, so they wait for focus to return
         // (`last` is not updated, the next read sees them as new).
@@ -1428,6 +1443,28 @@ mod tests {
         let change = sync.announce(|| Some(text("local")));
         assert_eq!(change, LocalChange::default());
         assert!(matches!(sync.take_pending(), Some(Resume::Put(..))));
+    }
+
+    #[test]
+    fn a_local_clipboard_that_cannot_be_read_does_not_hold_remote_data_for_ever() {
+        let (sync, _) = session("unreadable");
+        let fetch = Fetch::Kind(ClipKind::Text);
+        let copy = || sync.on_remote(vec![ClipKind::Text], false);
+        // The user goes back and forth between the session and another program in the meantime.
+        for _ in 0..FAILED_CHECKS {
+            sync.focus(true);
+            assert_eq!(copy(), None);
+            assert_eq!(sync.take_pending(), None);
+            assert_eq!(sync.announce(|| None), LocalChange::default());
+            sync.focus(false);
+        }
+        sync.focus(true);
+        assert_eq!(sync.take_pending(), Some(Resume::Fetch(fetch)));
+        assert!(copy().is_some());
+        // Once the clipboard can be read, a check counts again.
+        assert!(sync.announce(|| Some(text("local"))).message.is_some());
+        sync.focus(true);
+        assert_eq!(copy(), None);
     }
 
     #[test]
