@@ -147,7 +147,16 @@ impl Read for Sock {
             self.push()?;
             return self.tcp.read(buf).map_err(broken);
         }
-        self.tcp.read(buf).map_err(|e| match e.kind() {
+        // On Linux a read with a time limit ends early with `Interrupted` when the computer goes to
+        // sleep or the process is stopped for a moment. Not every reader above tries again: IronRDP
+        // and the system TLS library would end the connection.
+        let got = loop {
+            match self.tcp.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                got => break got,
+            }
+        };
+        got.map_err(|e| match e.kind() {
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => match self.tcp.read_timeout() {
                 Ok(Some(limit)) => io::Error::new(io::ErrorKind::TimedOut, NoAnswer(limit)),
                 _ => e,
