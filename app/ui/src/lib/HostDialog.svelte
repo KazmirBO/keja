@@ -90,8 +90,10 @@
     }
     busy = true;
     try {
-      await api.saveHost({ id: host?.id ?? null, name, address, protocol, folder, notes, fields, copy_from: host ? null : copy?.id ?? null, forwards: $state.snapshot(forwards) });
+      const saved = await api.saveHost({ id: host?.id ?? null, name, address, protocol, folder, notes, fields, copy_from: host ? null : copy?.id ?? null, forwards: $state.snapshot(forwards) });
       await refresh();
+      // A new host in a collapsed folder would stay out of sight, as if it had not been saved.
+      if (!host) ui.reveal = saved;
       onclose();
     } catch (err) {
       const k = keyImportError(err);
