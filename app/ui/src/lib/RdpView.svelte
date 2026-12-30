@@ -643,7 +643,9 @@
           canvas.focus();
         }}
       ></div>
-      <button class="icon-btn" title={fullscreen ? t('shell.rdp.exit_fullscreen') : t('shell.rdp.fullscreen')} aria-label={fullscreen ? t('shell.rdp.exit_fullscreen') : t('shell.rdp.fullscreen')} onclick={toggleFullscreen}>
+      <!-- Every button gives the focus back to the desktop: typing goes on there, and without it the
+           server gets a refusal when it asks for the security key. -->
+      <button class="icon-btn" title={fullscreen ? t('shell.rdp.exit_fullscreen') : t('shell.rdp.fullscreen')} aria-label={fullscreen ? t('shell.rdp.exit_fullscreen') : t('shell.rdp.fullscreen')} onclick={() => { canvas.focus(); void toggleFullscreen(); }}>
         <Icon name="fullscreen" size={18} />
       </button>
       <button
@@ -669,7 +671,7 @@
       >
         <Icon name="scale" size={18} />
       </button>
-      <button class="icon-btn" title="Ctrl+Alt+Del" aria-label={t('shell.rdp.send_cad')} onclick={() => send({ t: 'ctrl_alt_del' })}>
+      <button class="icon-btn" title="Ctrl+Alt+Del" aria-label={t('shell.rdp.send_cad')} onclick={() => { send({ t: 'ctrl_alt_del' }); canvas.focus(); }}>
         <Icon name="ctrl-alt-del" size={18} />
       </button>
       <!-- Where the image is decoded and drawn: text, not color, carries the state. -->
