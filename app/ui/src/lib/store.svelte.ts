@@ -547,7 +547,10 @@ const ACTIVITY_INTERVAL_MS = 15_000;
 let lastActivity = -Infinity;
 /** Reports user activity to the backend at most once per 15 s, only with the file unlocked. */
 export function reportActivity(now: number = Date.now()) {
-  if (ui.phase !== 'unlocked' || now - lastActivity < ACTIVITY_INTERVAL_MS) return;
+  const since = now - lastActivity;
+  // A negative time means a clock set back: waiting until it catches up would let the file lock
+  // while the program is in use.
+  if (ui.phase !== 'unlocked' || (since >= 0 && since < ACTIVITY_INTERVAL_MS)) return;
   lastActivity = now;
   void api.userActivity().catch(() => {});
 }

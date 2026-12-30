@@ -326,6 +326,16 @@ describe('user activity', () => {
     reportActivity(1_015_000);
     expect(userActivity).toHaveBeenCalledTimes(2);
   });
+
+  it('goes on after the clock is set back', () => {
+    ui.phase = 'unlocked';
+    reportActivity(10_000_000);
+    userActivity.mockClear();
+    reportActivity(6_400_000);
+    expect(userActivity).toHaveBeenCalledTimes(1);
+    reportActivity(6_410_000);
+    expect(userActivity).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('screen split', () => {
