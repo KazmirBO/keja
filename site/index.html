@@ -243,11 +243,13 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
       <li>TLS fallback for older Windows servers, from Windows</li>
       <li>YubiKey challenge-response for KeePassXC over RDP</li>
       <li>Opening a hosts file with a FIDO2 key redirected through RDP</li>
+      <li>Installing an update from the program window</li>
       <li>Custom tree order and pre-release notifications</li>
     </ul></div>
     <div><h3>Waiting for a real-world check</h3><ul>
       <li>Opening a hosts file with a FIDO2 key plugged into the same Windows computer</li>
-      <li>Installing an update from the program window</li>
+      <li>Adding a FIDO2 key to a hosts file on Windows and through RDP</li>
+      <li>Opening a hosts file with a recovery code</li>
       <li>Signing in to websites with a FIDO2 key redirected through RDP, smart cards in a redirected reader</li>
       <li>H.264 decoding on a real graphics card and server</li>
       <li>TLS fallback for older Windows servers on Linux and macOS</li>
@@ -274,7 +276,7 @@ footer .in{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-betwe
 const R=/*@RELEASES@*/[];
 // One line per release line (major.minor.patch without -rc), newest first. A line without an entry shows no summary.
 const S={
-"0.2.2":"<strong>VNC hosts</strong>, <strong>FTP and FTPS hosts</strong> and a files tab without a terminal, port forwards and command snippets, RDP through a bastion with sound and scaling, import from OpenSSH, mRemoteNG and <code>.rdp</code> files, merging both versions after a sync conflict, short interface animations, a FIDO2 key and YubiKey challenge-response for KeePassXC on the remote desktop, and <strong>updating from the program window</strong>.",
+"0.2.2":"<strong>VNC hosts</strong>, <strong>FTP and FTPS hosts</strong> and a files tab without a terminal, port forwards and command snippets, RDP through a bastion with sound and scaling, import from OpenSSH, mRemoteNG and <code>.rdp</code> files, merging both versions after a sync conflict, short interface animations, a FIDO2 key and YubiKey challenge-response for KeePassXC on the remote desktop, a <strong>recovery code</strong> for a lost hardware key, and <strong>updating from the program window</strong>.",
 "0.2.1":"<strong>Hardware acceleration</strong> on by default (H.264 decoded on the GPU, RDP drawn with WebGL), a custom or A-Z tree order, the bundled Iosevka Term font with Nerd Fonts icons, a <strong>macOS disk image</strong>, a more detailed diagnostic log and the fixes of a maintenance and security review.",
 "0.2.0":"<strong>English becomes the main language</strong> of the program, with Polish as the second interface language; the server file panel refreshes after commands.",
 "0.1.3":"One-time codes during SSH login, <strong>search and links in the terminal</strong>, adopting an existing hosts file, the list of trusted keys and the RDP process on a newer IronRDP stack, with fixes for older Windows and RDS servers.",
@@ -355,7 +357,7 @@ const F=[
 $('feat').innerHTML=F.map(([i,h,p])=>`<div><h3>${I[i]}${h}</h3><p>${p}</p></div>`).join('');
 
 // security facts, kept in step with the Security section of README.md
-const X=[["Argon2id","derives the key from your master password"],["XChaCha20-Poly1305","encrypts the whole hosts file"],["FIDO2 hmac-secret","optional hardware key as part of the encryption, up to 4 keys"],["TOTP","optional one-time code before the file opens, with backup codes"],["Up to 20 backups","rotated on every save (5 by default), restorable from the program"],["Keys and certificates","SSH host keys and RDP and FTPS certificates remembered, with a warning when one changes"]];
+const X=[["Argon2id","derives the key from your master password"],["XChaCha20-Poly1305","encrypts the whole hosts file"],["FIDO2 hmac-secret","optional hardware key as part of the encryption, up to 4 keys and a recovery code"],["TOTP","optional one-time code before the file opens, with backup codes"],["Up to 20 backups","rotated on every save (5 by default), restorable from the program"],["Keys and certificates","SSH host keys and RDP and FTPS certificates remembered, with a warning when one changes"]];
 $('facts').innerHTML=X.map(([b,s])=>`<div><b>${b}</b><span>${s}</span></div>`).join('');
 
 $('stack').innerHTML=[["Rust","backend"],["Tauri 2","shell"],["Svelte 5","interface"],["xterm.js","terminal"],["russh","SSH and SFTP"],["IronRDP","RDP"],["suppaftp","FTP"],["GStreamer","H.264 on Linux"]].map(([a,b])=>`<span>${a}<small>${b}</small></span>`).join('');
