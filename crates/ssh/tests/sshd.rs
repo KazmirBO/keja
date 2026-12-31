@@ -781,6 +781,67 @@ async fn key_formats_authenticate() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
+/// Post-quantum hybrid keys made by `ssh-keygen`, from a file, from the hosts file and from the
+/// agent. Needs OpenSSH 10.7; the test in `post_quantum.rs` covers the login without it.
+#[tokio::test]
+async fn post_quantum_keys_authenticate() {
+    let Some(env) = setup() else {
+        return eprintln!("skipped: no sshd/ssh-agent");
+    };
+    let keygen = find("ssh-keygen").unwrap();
+    let authorized = env.dir.join("authorized_keys");
+    for (kind, algorithm) in [
+        ("mldsa44-ed25519", "ssh-mldsa44-ed25519"),
+        ("mldsa87-p384", "ssh-mldsa87-p384"),
+    ] {
+        let locked = format!("{kind}_enc");
+        for (name, pass) in [(kind, ""), (locked.as_str(), KEY_PASS)] {
+            let made = Command::new(&keygen)
+                .args(["-q", "-t", kind, "-N", pass, "-f"])
+                .arg(env.key_path(name))
+                .output()
+                .unwrap();
+            if !made.status.success() {
+                return eprintln!("skipped: ssh-keygen without {kind}");
+            }
+            let mut lines = std::fs::read_to_string(&authorized).unwrap();
+            lines += &std::fs::read_to_string(env.key_path(&format!("{name}.pub"))).unwrap();
+            std::fs::write(&authorized, lines).unwrap();
+        }
+        let info = |name: &str| KeyInfo {
+            algorithm: algorithm.into(),
+            fingerprint: env.fingerprint(name),
+        };
+        for (name, pass) in [(kind, None), (locked.as_str(), Some(KEY_PASS))] {
+            let used = connect_one(&env, vec![env.file_key(name, pass)])
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(
+                used,
+                AuthUsed::KeyFile {
+                    path: env.key_path(name).display().to_string(),
+                    info: info(name),
+                }
+            );
+        }
+        let (stored, _) = env.stored_key(kind);
+        assert_eq!(
+            connect_one(&env, vec![stored]).await.unwrap(),
+            AuthUsed::StoredKey(info(kind))
+        );
+        let mut guard = Guard(Vec::new());
+        let (add, agent) = (find("ssh-add").unwrap(), find("ssh-agent").unwrap());
+        let keys = [env.key_path(kind)];
+        let sock = start_agent(&env.dir, kind, &keys, &mut guard, &add, &agent);
+        assert_eq!(
+            connect_one(&env, vec![Auth::AgentSocket(sock)])
+                .await
+                .unwrap(),
+            AuthUsed::Agent(info(kind))
+        );
+    }
+}
+
 /// A server without `ssh-rsa` (SHA-1) accepts an RSA key signed with rsa-sha2-*.
 #[tokio::test]
 async fn rsa_key_uses_sha2() {
