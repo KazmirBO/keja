@@ -237,7 +237,11 @@ pub fn parse_key(text: &str, passphrase: Option<&str>) -> Result<SecretKey, KeyE
         return Err(KeyError::NeedsPassphrase);
     }
     match key.algorithm() {
-        Algorithm::Ed25519 | Algorithm::Ecdsa { .. } | Algorithm::Rsa { .. } => {}
+        Algorithm::Ed25519
+        | Algorithm::Ecdsa { .. }
+        | Algorithm::Rsa { .. }
+        | Algorithm::MlDsa44Ed25519
+        | Algorithm::MlDsa87P384 => {}
         other => {
             return Err(KeyError::Invalid(lang::tr!(
                 "unsupported key algorithm {other}",
@@ -470,6 +474,48 @@ mod tests {
                 assert_eq!(info.fingerprint, fp, "{name}");
                 assert_eq!(info.algorithm, alg, "{name}");
             }
+        }
+    }
+
+    /// Post-quantum hybrid keys made by the library: the `ssh-keygen` of most systems does not know
+    /// them yet (`ssh-mldsa87-p384` came with OpenSSH 10.7).
+    #[test]
+    fn post_quantum_keys_parse_and_import() {
+        use russh::keys::key::safe_rng;
+        use ssh_key::private::{MlDsa44Ed25519Keypair, MlDsa87P384Keypair};
+
+        let mut rng = safe_rng();
+        for (key, alg) in [
+            (
+                PrivateKey::from(MlDsa44Ed25519Keypair::random(&mut rng).unwrap()),
+                "ssh-mldsa44-ed25519",
+            ),
+            (
+                PrivateKey::from(MlDsa87P384Keypair::random(&mut rng)),
+                "ssh-mldsa87-p384",
+            ),
+        ] {
+            let info = KeyInfo::of_public(key.public_key());
+            assert_eq!(info.algorithm, alg);
+            let plain = key.to_openssh(LineEnding::LF).unwrap();
+            assert_eq!(parse_key(&plain, None).unwrap().info(), info, "{alg}");
+
+            let locked = key.encrypt(&mut rng, PASS).unwrap();
+            let locked = locked.to_openssh(LineEnding::LF).unwrap();
+            assert_eq!(encrypted_key_info(&locked), Some(info.clone()), "{alg}");
+            assert_eq!(
+                parse_key(&locked, None).err(),
+                Some(KeyError::NeedsPassphrase),
+                "{alg}"
+            );
+            assert_eq!(
+                parse_key(&locked, Some("wrong-phrase")).err(),
+                Some(KeyError::WrongPassphrase),
+                "{alg}"
+            );
+            let (stored, imported) = import_key(&locked, Some(PASS)).unwrap();
+            assert_eq!(imported, info, "{alg}");
+            assert_eq!(parse_key(&stored, None).unwrap().info(), info, "{alg}");
         }
     }
 
