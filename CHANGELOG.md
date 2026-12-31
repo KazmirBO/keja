@@ -2,6 +2,21 @@
 
 Description of the releases. The section of a version goes into the description of the release on GitHub (the `release` workflow). Versions up to 0.1.3 had Polish-only backend messages and Polish file names; where an entry quotes such a message or name, it is quoted as the program showed it.
 
+## 0.2.2-rc19 - 2026-12-31
+
+A pre-release, the nineteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc18 and post-quantum SSH keys. The logins were checked on Linux by the tests, with a real OpenSSH 10.7 server and keys made by its `ssh-keygen`. The program window with such a key, Windows and macOS were not checked by hand. The format of the hosts file does not change.
+
+### Changes
+
+- SSH, keys: the program accepts the post-quantum hybrid keys of OpenSSH, `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`. They work as a key saved in the hosts file, as a key file (also with a passphrase) and through the SSH agent. The server needs OpenSSH 10.6 for the first type and 10.7 for the second; an older server refuses the key and the program goes on to the next login method. An earlier version of Keja opens a hosts file with such a key, but cannot log in with it.
+
+### Packages
+
+- `keja_0.2.2-rc19_x64-setup.exe` - installer for Windows (NSIS, 64-bit).
+- `keja_0.2.2-rc19_amd64.deb` - package for Debian and Ubuntu (from Ubuntu 22.04 and Debian 12).
+- `keja_0.2.2-rc19_aarch64.dmg` - disk image for macOS (Apple silicon, 11 or newer).
+- `SHA256SUMS` - checksums of the packages.
+
 ## 0.2.2-rc18 - 2026-12-30
 
 A pre-release, the eighteenth candidate for version 0.2.2: the packages are unsigned. It contains everything from 0.2.2-rc17 and updating from the unlock screen. The change was checked by the tests and in a browser with a stand-in for the program; an installation started from this screen was not yet checked on a real system. The format of the hosts file does not change.
