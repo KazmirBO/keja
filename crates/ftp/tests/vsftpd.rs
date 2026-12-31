@@ -11,6 +11,7 @@ use std::time::Duration;
 use ftp::{Client, Error, Params};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 /// A walk that nobody cancels.
@@ -68,8 +69,8 @@ struct Behavior {
     /// Only this much of the data gets through, as when a proxy on the way closes the data
     /// connection, and both sides take it for the end of the file (0: everything).
     cut_data: usize,
-    /// Takes this many bytes of an upload every 100 ms (0: no limit).
-    slow_stor: usize,
+    /// Takes nothing of an upload until `Server::go`, like a link that stands still.
+    held_stor: bool,
     /// Like IIS: `LIST` in the DOS format without an answer to `-a`, names without letter case, and
     /// no rename to a taken name.
     iis: bool,
@@ -82,6 +83,10 @@ struct Server {
     renames: AtomicUsize,
     conns: AtomicUsize,
     refused: AtomicUsize,
+    /// Lets a `held_stor` upload go on.
+    go: Notify,
+    /// Bytes that came in a `held_stor` upload.
+    received: AtomicUsize,
 }
 
 impl Drop for Server {
@@ -286,10 +291,11 @@ async fn serve(s: &Server, sock: TcpStream, conns: usize) -> std::io::Result<()>
                     }
                     "STOR" => {
                         let mut buf = Vec::new();
-                        if b.slow_stor > 0 {
-                            let mut part = vec![0; b.slow_stor];
-                            while d.read(&mut part).await.is_ok_and(|n| n > 0) {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
+                        if b.held_stor {
+                            s.go.notified().await;
+                            let mut part = vec![0; 64 * 1024];
+                            while let Ok(n @ 1..) = d.read(&mut part).await {
+                                s.received.fetch_add(n, Ordering::SeqCst);
                             }
                         }
                         let _ = d.read_to_end(&mut buf).await;
@@ -375,6 +381,8 @@ async fn try_start(behavior: Behavior) -> (Arc<Server>, ftp::Result<Client>) {
         renames: AtomicUsize::new(0),
         conns: AtomicUsize::new(0),
         refused: AtomicUsize::new(0),
+        go: Notify::new(),
+        received: AtomicUsize::new(0),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -993,20 +1001,29 @@ async fn a_file_cut_on_the_way_is_not_a_success() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_abort_does_not_wait_for_a_slow_link() {
     let (s, c) = start(Behavior {
-        slow_stor: 5000,
+        held_stor: true,
         ..Default::default()
     })
     .await;
     let mut up = c.begin_upload("/", "big", false).await.unwrap();
-    // As much as the system buffers take. What the server's side has already received stays readable
-    // after the reset (over 300 KB on macOS, about 7 s at 50 kB/s); on Linux the data waiting on
-    // this side would take about a minute more.
-    let data = vec![1u8; 100_000];
+    // As much as the system buffers of both sides take.
+    let data = vec![1u8; 4096];
+    let mut sent = 0;
     while let Ok(res) = tokio::time::timeout(Duration::from_secs(1), up.write(&data)).await {
         res.unwrap();
+        sent += data.len();
     }
-    let aborted = tokio::time::timeout(Duration::from_secs(20), up.abort()).await;
+    // The server reads only after the abort has closed the data connection. What waited on this side
+    // must be gone by then; otherwise the server would still get all of it, however long it takes.
+    // The amount is compared and not the time: how much stays readable on the side of the server
+    // after the reset depends on the system.
+    let aborted = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(biased; up.abort(), async { s.go.notify_one() });
+    })
+    .await;
     assert!(aborted.is_ok());
+    let received = s.received.load(Ordering::SeqCst);
+    assert!(received < sent, "{received} of {sent}");
     assert!(s.names("").is_empty(), "{:?}", s.names(""));
 }
 
