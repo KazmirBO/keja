@@ -782,7 +782,9 @@ async fn key_formats_authenticate() {
 }
 
 /// Post-quantum hybrid keys made by `ssh-keygen`, from a file, from the hosts file and from the
-/// agent. Needs OpenSSH 10.7; the test in `post_quantum.rs` covers the login without it.
+/// agent. Needs OpenSSH 10.7; the test in `post_quantum.rs` covers the login without it. Versions
+/// before 10.6 (macOS) make an experimental `ssh-mldsa44-ed25519@openssh.com` key instead, which
+/// OpenSSH has dropped since.
 #[tokio::test]
 async fn post_quantum_keys_authenticate() {
     let Some(env) = setup() else {
@@ -801,11 +803,13 @@ async fn post_quantum_keys_authenticate() {
                 .arg(env.key_path(name))
                 .output()
                 .unwrap();
-            if !made.status.success() {
-                return eprintln!("skipped: ssh-keygen without {kind}");
+            let public = env.key_path(&format!("{name}.pub"));
+            let public = std::fs::read_to_string(public).unwrap_or_default();
+            if !made.status.success() || public.split(' ').next() != Some(algorithm) {
+                return eprintln!("skipped: ssh-keygen without {algorithm}");
             }
             let mut lines = std::fs::read_to_string(&authorized).unwrap();
-            lines += &std::fs::read_to_string(env.key_path(&format!("{name}.pub"))).unwrap();
+            lines += &public;
             std::fs::write(&authorized, lines).unwrap();
         }
         let info = |name: &str| KeyInfo {
